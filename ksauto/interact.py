@@ -16,7 +16,7 @@ import logging
 import random
 import time
 
-from . import config
+from . import config, timing
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ class VideoInteractor:
         for name, action in pending:
             if action(nodes):
                 actions.append(name)
-                time.sleep(random.uniform(0.5, 1.2))
+                timing.pause(0.5, 1.2)
 
         # 评论最后做，因为它会打开面板
         if do_comment and self.comment(nodes=nodes):

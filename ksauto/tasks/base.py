@@ -11,11 +11,10 @@
 任务内部约定：结束条件满足时直接 return，由 runner 调用 finish() 回到起点。
 """
 import logging
-import random
-import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from .. import timing
 from ..interact import VideoInteractor
 
 log = logging.getLogger(__name__)
@@ -72,5 +71,5 @@ class VideoTaskBase(BaseTask):
             return []
         if actions:
             log.info("  互动完成: %s", "、".join(actions))
-            time.sleep(random.uniform(0.5, 1.5))
+            timing.pause(0.5, 1.5)
         return actions

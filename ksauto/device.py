@@ -15,20 +15,14 @@ import time
 import adbutils
 from PIL import Image
 
-from . import config
+from . import config, timing
+from .screen import Screen, parse_nodes
 
 log = logging.getLogger(__name__)
 
 
 class DeviceError(RuntimeError):
     pass
-
-
-def _parse_bounds(text: str):
-    m = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", text or "")
-    if not m:
-        return None
-    return tuple(map(int, m.groups()))
 
 
 def jittered_point(bounds, jitter_px: int = None):
@@ -201,6 +195,13 @@ class Device:
             time.sleep(0.8)
         return last
 
+    def snapshot(self, image: bool = False) -> Screen:
+        """采集一次统一快照（包名/Activity/控件树，截图可选）。
+
+        识别器与页面识别共用同一份快照，避免同一决策内重复 dump。
+        """
+        return Screen.capture(self, image=image)
+
     def has_desc(self, desc: str) -> bool:
         """界面里是否存在指定 content-desc 的控件（比整棵 dump 快）。"""
         if self._u2 is not None:
@@ -210,81 +211,55 @@ class Device:
                 self._u2 = None
         return f'content-desc="{desc}"' in self.dump()
 
-    @staticmethod
-    def _attr(tag: str, name: str) -> str:
-        m = re.search(name + r'="([^"]*)"', tag)
-        return m.group(1) if m else ""
-
-    @staticmethod
-    def _tag_bounds(tag: str):
-        bounds = _parse_bounds(Device._attr(tag, "bounds"))
-        if bounds and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
-            return bounds
-        return None
-
-    def _node_tags(self):
-        for m in re.finditer(r"<node\b[^>]*>", self.dump()):
-            yield m.group(0)
+    def _nodes(self):
+        """当前界面的节点快照（统一由 screen.parse_nodes 解析）。"""
+        return parse_nodes(self.dump())
 
     def find_bounds(self, desc: str):
         """返回 content-desc 完全匹配的第一个控件的 (x1, y1, x2, y2)。"""
-        for tag in self._node_tags():
-            if self._attr(tag, "content-desc") != desc:
-                continue
-            bounds = self._tag_bounds(tag)
-            if bounds:
-                return bounds
+        for n in self._nodes():
+            if n.desc == desc and n.area > 0:
+                return n.bounds
         return None
 
     def find_bounds_prefix(self, prefix: str, clickable: bool = True, min_x: int = 0):
         """content-desc 以 prefix 开头的控件（可选只看可点击、限制在右半屏）。"""
-        for tag in self._node_tags():
-            if not self._attr(tag, "content-desc").startswith(prefix):
+        for n in self._nodes():
+            if not n.desc.startswith(prefix):
                 continue
-            if clickable and self._attr(tag, "clickable") != "true":
+            if clickable and not n.clickable:
                 continue
-            bounds = self._tag_bounds(tag)
-            if bounds and bounds[0] >= min_x:
-                return bounds
+            if n.area > 0 and n.bounds[0] >= min_x:
+                return n.bounds
         return None
 
     def find_clickable_descs(self, min_x: int = 0):
         """一次 dump 取出所有可点击节点：{content-desc: bounds}。"""
         result = {}
-        for tag in self._node_tags():
-            if self._attr(tag, "clickable") != "true":
+        for n in self._nodes():
+            if not n.clickable or not n.desc or n.area <= 0:
                 continue
-            desc = self._attr(tag, "content-desc")
-            if not desc:
-                continue
-            bounds = self._tag_bounds(tag)
-            if bounds and bounds[0] >= min_x:
-                result.setdefault(desc, bounds)
+            if n.bounds[0] >= min_x:
+                result.setdefault(n.desc, n.bounds)
         return result
 
     def find_bounds_by_resource_id(self, resource_id: str):
-        for tag in self._node_tags():
-            if self._attr(tag, "resource-id") != resource_id:
-                continue
-            bounds = self._tag_bounds(tag)
-            if bounds:
-                return bounds
+        for n in self._nodes():
+            if n.rid == resource_id and n.area > 0:
+                return n.bounds
         return None
 
     def find_text_by_resource_id(self, resource_id: str):
         """resource-id 对应节点的 text；节点不存在返回 None，文本为空返回 ""。"""
-        for tag in self._node_tags():
-            if self._attr(tag, "resource-id") == resource_id:
-                return self._attr(tag, "text")
+        for n in self._nodes():
+            if n.rid == resource_id:
+                return n.text
         return None
 
     def find_bounds_by_text(self, text: str):
-        for tag in self._node_tags():
-            if self._attr(tag, "text") != text:
-                continue
-            bounds = self._tag_bounds(tag)
-            if bounds:
-                return bounds
+        for n in self._nodes():
+            if n.text == text and n.area > 0:
+                return n.bounds
         return None
 
     def set_text(self, text: str, resource_id: str = None) -> None:
@@ -402,11 +377,10 @@ class Device:
             self._adb_shell(
                 ["monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])
 
-        deadline = time.time() + config.APP_FRONT_TIMEOUT
-        while time.time() < deadline:
-            if self.is_foreground(package):
-                log.info("%s 已进入前台", config.APP_NAME)
-                return True
-            time.sleep(0.5)
+        if timing.wait_until(lambda: self.is_foreground(package),
+                             config.APP_FRONT_TIMEOUT, interval=0.5,
+                             desc="等待应用进入前台"):
+            log.info("%s 已进入前台", config.APP_NAME)
+            return True
         log.warning("%ss 内未检测到 %s 进入前台", config.APP_FRONT_TIMEOUT, config.APP_NAME)
         return False

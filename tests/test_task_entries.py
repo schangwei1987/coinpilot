@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""任务入口条件测试：找不到对应入口时必须返回 False（跳过，不执行）。"""
+import unittest
+
+from ksauto import config
+from ksauto.tasks.claim_chest import ClaimChestTask
+from ksauto.tasks.watch_ad import WatchAdTask
+from ksauto.tasks.watch_ad_video import WatchAdVideoTask
+from ksauto.tasks.watch_continuous_ad import WatchContinuousAdTask
+from ksauto.tasks.watch_video import WatchVideoTask
+
+
+class FakePage:
+    def __init__(self, visible=False, form="none"):
+        self._visible = visible
+        self._form = form
+
+    def is_visible(self):
+        return self._visible
+
+    def in_activity(self):
+        return self._form != "none"
+
+    def form(self):
+        return self._form
+
+
+class FakeFeed(FakePage):
+    pass
+
+
+class FakeChest(FakePage):
+    def __init__(self, claim=None):
+        super().__init__()
+        self._claim = claim
+
+    def find_claim(self):
+        return self._claim
+
+
+class FakeStartPage:
+    def __init__(self, in_center=True, action=None, entries=None, ad_entry=None):
+        self.in_center = in_center
+        self.action = action
+        self.entries = entries or {}
+        self.ad_entry = ad_entry
+
+    def is_task_center(self):
+        return self.in_center
+
+    def action_point(self):
+        return self.action
+
+    def find_daily_task_action(self, title, button):
+        return self.entries.get((title, button))
+
+    def find_ad_entry(self):
+        return self.ad_entry
+
+
+class FakeCtx:
+    def __init__(self, start_page, feed=None, ad_page=None,
+                 chest_page=None, ad_video_page=None):
+        self.start_page = start_page
+        self.feed = feed or FakeFeed()
+        self.ad_page = ad_page or FakePage()
+        self.chest_page = chest_page or FakeChest()
+        self.ad_video_page = ad_video_page or FakePage()
+        self.device = None
+
+
+class TaskEntryTest(unittest.TestCase):
+    def test_watch_ad_video_skips_when_entry_missing(self):
+        task = WatchAdVideoTask(max_videos=1)
+        ctx = FakeCtx(FakeStartPage(in_center=True))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_watch_ad_video_accepts_old_entry(self):
+        task = WatchAdVideoTask(max_videos=1)
+        entries = {(config.AD_VIDEO_TASK_TITLE,
+                    config.AD_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_watch_ad_video_rejects_continuous_entry(self):
+        task = WatchAdVideoTask(max_videos=1)
+        entries = {(config.CONTINUOUS_AD_TASK_TITLE,
+                    config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_continuous_ad_accepts_new_entry(self):
+        task = WatchContinuousAdTask(max_videos=1)
+        entries = {(config.CONTINUOUS_AD_TASK_TITLE,
+                    config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_continuous_ad_rejects_old_entry(self):
+        task = WatchContinuousAdTask(max_videos=1)
+        entries = {(config.AD_VIDEO_TASK_TITLE,
+                    config.AD_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_continuous_ad_skips_when_not_task_center(self):
+        task = WatchContinuousAdTask(max_videos=1)
+        entries = {(config.CONTINUOUS_AD_TASK_TITLE,
+                    config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeStartPage(in_center=False, entries=entries))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_continuous_ad_accepts_feed_page(self):
+        task = WatchContinuousAdTask(max_videos=1)
+        ctx = FakeCtx(FakeStartPage(in_center=False),
+                      ad_video_page=FakePage(form="feed"))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_watch_ad_skips_when_entry_missing(self):
+        task = WatchAdTask(max_rounds=1)
+        ctx = FakeCtx(FakeStartPage(in_center=True, ad_entry=None))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_watch_ad_accepts_entry(self):
+        task = WatchAdTask(max_rounds=1)
+        ctx = FakeCtx(FakeStartPage(in_center=True, ad_entry=(1, 2, 3, 4)))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_claim_chest_skips_when_not_claimable(self):
+        task = ClaimChestTask()
+        ctx = FakeCtx(FakeStartPage(in_center=True), chest_page=FakeChest(None))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_claim_chest_accepts_claimable(self):
+        task = ClaimChestTask()
+        ctx = FakeCtx(FakeStartPage(in_center=True),
+                      chest_page=FakeChest((1, 2, 3, 4)))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_watch_video_skips_without_action_point(self):
+        task = WatchVideoTask(max_videos=1)
+        ctx = FakeCtx(FakeStartPage(in_center=True, action=None))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_watch_video_accepts_action_point(self):
+        task = WatchVideoTask(max_videos=1)
+        ctx = FakeCtx(FakeStartPage(in_center=True, action=(100, 200)))
+        self.assertTrue(task.can_start(ctx))
+
+
+if __name__ == "__main__":
+    unittest.main()

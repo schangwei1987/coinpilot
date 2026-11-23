@@ -1,12 +1,17 @@
 # 快手极速版自动化（ksauto）
 
 通过 adb / uiautomator2 控制 Android 手机，自动打开快手极速版，在「去赚钱」页执行任务。
-当前实现四个小任务，可用 `--tasks` 选择：
+当前实现五个小任务，可用 `--tasks` 选择：
 
 1. **看视频任务**：连续看视频赚金币；
 2. **看广告得金币**：任务中心「日常任务」→「领福利」→ 看奖励视频 → 领取金币；
-3. **刷广告视频赚金币**：日常任务第二行 → 领福利 → 广告视频流，看进度环换下一个；
-4. **领取宝箱**：任务中心右侧宝箱挂件「点击领 XXX」→ 关闭「开宝箱奖励已到账」弹窗。
+3. **刷广告视频赚金币**（任务键 `watch-ad-video`）：日常任务「刷广告视频赚金币」→
+   「领福利」→ 旧版 X/50 广告视频流，看进度环换下一个；
+4. **连续刷广告得金币**（任务键 `watch-continuous-ad`）：日常任务
+   「连续刷广告得金币」→「领金币」→ 底部倒计时奖励视频，看完一条上滑下一条；
+5. **领取宝箱**：任务中心右侧宝箱挂件「点击领 XXX」→ 关闭「开宝箱奖励已到账」弹窗。
+
+> 第 3、4 项是两个**独立任务**，入口文案不同；哪个入口不存在就跳过哪个。
 
 功能要点：
 
@@ -18,8 +23,9 @@
 - 直播广告关不掉 / 返回键退不出去 → 退出应用重新进入兜底
 - 广告页进不去 / 抓不到有效倒计时 → 立即退出（有弹窗就关），继续下一轮
 - 看广告循环执行，直到「领福利」入口消失或连续 5 次抓不到有效广告
-- 刷广告视频：每 5 秒测左上角进度环，停滞就上滑下一个；右侧可随机点赞/收藏/评论
-- 刷广告视频：左上角 `X/Y` 计数达到总数（如 50/50）即完成任务
+- 刷广告视频：左上角进度环 + `X/Y` 计数，达到总数完成任务
+- 连续刷广告：底部倒计时结束、出现「金币已到手」后上滑下一条；
+  关闭按钮会弹「别走！」挽留框，点其 X 连广告页一起退出回任务中心
 - 领取宝箱：没有「点击领 XXX」就直接跳过；领取后点 X 关闭奖励弹窗
 - 起点页被宝箱奖励弹窗遮挡时自动识别并关闭
 - 切换视频前随机延时 1~5 秒
@@ -44,6 +50,9 @@ python main.py --tasks watch-ad
 
 # 只跑「刷广告视频赚金币」
 python main.py --tasks watch-ad-video
+
+# 只跑「连续刷广告得金币」
+python main.py --tasks watch-continuous-ad
 
 # 只跑「领取宝箱」
 python main.py --tasks claim-chest
@@ -112,7 +121,7 @@ python main.py -s 192.168.0.32:5555
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `-s, --serial` | 自动 | 设备 serial，如 `192.168.110.97:5555` |
-| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `claim-chest` / `all`，也接受中文名 |
+| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `claim-chest` / `all`，也接受中文名 |
 | `--list-tasks` | 关闭 | 列出可用任务后退出 |
 | `--open-only` | 关闭 | 只打开并进入「去赚钱」，不执行任务 |
 | `--max-videos` | `0` | 调试用：最多看 N 个视频后结束；0 表示按结束条件 |
@@ -135,7 +144,9 @@ python main.py -s 192.168.0.32:5555
 | `--ad-back-delay-min` | `1.0` | 领取完成后到按返回键的最短随机延时（秒） |
 | `--ad-back-delay-max` | `5.0` | 领取完成后到按返回键的最长随机延时（秒） |
 | `--ad-live-wait` | `30.0` | 直播形式广告等待右上角关闭按钮出现的秒数 |
-| `--max-ad-videos` | `0` | 调试用：最多看 N 个广告视频后结束；0 表示直到进度达到总数 |
+| `--max-ad-videos` | `0` | 调试用：最多看 N 个广告视频后结束（`watch-ad-video` / `watch-continuous-ad` 共用）；0 表示按结束条件 |
+| `--inspect` | 关闭 | 打印当前界面的模块识别结果（module / score / signals / overlays）后退出 |
+| `--watch` | 关闭 | 配合 `--inspect`：每 2 秒刷新一次识别结果 |
 | `--dump-ui DIR` | — | 保存当前界面截图 + 控件树到 DIR 后退出（定位调试） |
 | `-v, --verbose` | 关闭 | 调试日志 |
 
@@ -292,6 +303,38 @@ X/Y 达到总数（如 50/50）→ 完成任务
   （评论面板、发送、关闭流程均已在真机验证）；
 - 连续 5 个视频无进度作为安全阀结束；`--max-ad-videos N` 可用于调试。
 
+## 连续刷广告得金币任务（watch-continuous-ad）
+
+入口是日常任务「连续刷广告得金币」→「领金币」。它与上一节是**两个独立任务**，
+入口标题和按钮都不同。点击后进入 `PhotoDetailActivity` 的奖励视频页：
+
+```
+任务中心「日常任务」
+      │
+      ├─ 点击「连续刷广告得金币」行的「领金币」
+      │
+      ▼
+奖励视频页（PhotoDetailActivity）
+      │
+      ├─ 底部倒计时：「观看 23 秒后 可得 19 金币」（文案拆成多个 TextView）
+      ├─ 每 2s 读取倒计时；结束出现「恭喜～金币已到手」
+      ├─ 提示「继续上滑得更多金币」→ 上滑进入下一条
+      │
+      ▼
+关闭：左上角 video_close_icon → 「别走！上滑1个」挽留框 → close_view
+      → 连广告页一起退出回任务中心
+```
+
+要点：
+
+- 页面识别：`PhotoDetailActivity` + `commercial_neo:id/award_video_root_view`
+  或 `award_video_player_container`；
+- 倒计时解析：拼接所有 TextView 后用
+  `观看\s*(\d+)\s*秒后\s*可得\s*(\d+)\s*金币`；
+- 领取 toast 期间顶栏（含关闭按钮）会消失约 2 秒，脚本最多等 5 秒再判定；
+- 找不到关闭按钮时按返回键唤起挽留框，再点 `close_view`；
+- 单次运行硬上限 50 条，连续 3 条未完成结束；`--max-ad-videos N` 调试。
+
 ## 领取宝箱任务
 
 入口是任务中心右侧的宝箱挂件，文案会变化：
@@ -354,37 +397,48 @@ ksauto/
   config.py             常量与可调参数
   device.py             uiautomator2 / adb 双后端设备层
   vision.py             截图视觉识别（无 OCR）
+  screen.py             统一界面快照 / 控件树解析
+  timing.py             统一轮询与随机停顿
+  sampler.py            进度环采样判定（两个视频任务共用）
+  recognizer.py         模块识别 + 叠加控件探测
+  modules/              基础模块：任务中心/视频流/广告/直播/广告视频流/短剧…
   interact.py           随机互动：点赞 / 收藏 / 评论
-  pages.py              页面对象：起点页、看视频页、广告页、广告视频页、宝箱弹窗
+  pages.py              页面对象（Phase 3 将拆到 modules/overlays/）
   tasks/
     base.py             任务契约 BaseTask / TaskContext
     watch_video.py      看视频任务
     watch_ad.py         看广告得金币任务
-    watch_ad_video.py   刷广告视频赚金币任务
+    watch_ad_video.py   刷广告视频赚金币任务（旧 X/50 形态）
+    watch_continuous_ad.py  连续刷广告得金币任务（新形态）
     claim_chest.py      领取宝箱任务
   runner.py             任务调度
   cli.py                命令行解析与装配
+tests/                  纯函数 / 识别快照 / 入口条件测试
 docs/
   ARCHITECTURE.md       架构、算法、标定与扩展指南
+  MODULE_ARCHITECTURE.md  模块化重构方案与真机实测记录
 ```
 
 ## 环境依赖
 
-- Python 3.13（已在 `.venv` 中配置）
+- Python 3.13+（当前 `.venv` 为 3.14，已实测可用）
 - 依赖清单见 [requirements.txt](requirements.txt)
 - 手机开启 USB 调试 / 无线调试并授权
 - 首次使用 uiautomator2 会自动安装 ATX 服务
 
 ```bash
-# 创建并激活虚拟环境
+# 创建虚拟环境
 python -m venv .venv
-source .venv/Scripts/activate        # Git Bash
-# .venv\Scripts\activate.bat         # cmd
 
-# 安装依赖（中文 Windows 先开启 UTF-8，否则安装 weditor 会报 GBK 解码错误）
-set PYTHONUTF8=1
-pip install -r requirements.txt
+# Git Bash：开启 UTF-8 后安装（否则 weditor 构建时 pbr 用 GBK 读 setup.cfg 会解码失败）
+PYTHONUTF8=1 .venv/Scripts/python.exe -m pip install -r requirements.txt
+
+# cmd：
+# set PYTHONUTF8=1
+# .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+注意用 `.venv` 里的 pip，不要用全局 `pip`，否则依赖会装到系统 Python 上。
 
 版本约束说明（勿随意升级）：
 

@@ -116,6 +116,34 @@ AD_VIDEO_MAX_WATCH = 120.0          # 单个广告视频最长观看时间（安
 AD_VIDEO_MAX_DEAD = 5               # 连续 N 个无进度视频 → 结束
 AD_VIDEO_ENTER_TIMEOUT = 15.0       # 点击领福利后等待页面出现
 
+# ---- 连续刷广告得金币（新形态，2026-11 真机实测）----
+# 任务中心第二行：标题「连续刷广告得金币」，按钮「领金币」。
+# 点击进入 PhotoDetailActivity 的 commercial_neo 奖励视频页：
+#   底部倒计时文案被拆成多个 TextView
+#   （「观看」「23」「秒后 可得」「19金币」）；
+#   看完出现「恭喜～金币已到手」，随后提示「继续上滑得更多金币」。
+# 左上角 video_close_icon 点击会弹「别走！上滑1个」挽留框，
+# 点其 close_view 会连同广告页一起退出回任务中心（不需要返回键）。
+# 注意：它与「刷广告视频赚金币」是两个独立任务，入口文案不同：
+#   刷广告视频赚金币：标题「刷广告视频赚金币」+ 按钮「领福利」→ 旧 X/50 形态
+#   连续刷广告得金币：标题「连续刷广告得金币」+ 按钮「领金币」→ 本形态
+CONTINUOUS_AD_TASK_TITLE = "连续刷广告得金币"
+CONTINUOUS_AD_CLAIM_TEXT = "领金币"
+AD_VIDEO_FEED_ROOT_RID = "com.kuaishou.nebula.commercial_neo:id/award_video_root_view"
+AD_VIDEO_FEED_PLAYER_RID = "com.kuaishou.nebula.commercial_neo:id/award_video_player_container"
+AD_VIDEO_FEED_COUNTDOWN_RID = "com.kuaishou.nebula:id/award_video_count_down_container"
+AD_VIDEO_FEED_CLOSE_RID = "com.kuaishou.nebula.commercial_neo:id/video_close_icon"
+AD_VIDEO_FEED_COUNTDOWN_RE = r"观看\s*(\d+)\s*秒后\s*可得\s*(\d+)\s*金币"
+AD_VIDEO_FEED_CLAIMED_HINTS = ("金币已到手",)
+AD_VIDEO_FEED_CONTINUE_HINTS = ("继续上滑",)
+AD_VIDEO_FEED_END_HINTS = ("今日已达上限", "今日已完成", "明天再来", "明日再来")
+AD_VIDEO_FEED_SAMPLE_INTERVAL = 2.0   # 倒计时/领取状态轮询间隔
+AD_VIDEO_FEED_MAX_WATCH = 90.0        # 单条广告最长等待（安全阀）
+AD_VIDEO_FEED_CLOSE_WAIT = 5.0        # 领取 toast 期间顶栏会消失，等关闭按钮恢复
+AD_VIDEO_FEED_NEXT_TIMEOUT = 12.0     # 上滑后等待下一条广告出现
+AD_VIDEO_FEED_MAX_FAILURES = 3        # 连续 N 条未完成 → 结束
+AD_VIDEO_FEED_SAFETY_MAX = 50         # 单次运行的硬上限（没有计数控件时兜底）
+
 # ---- 领取宝箱任务 ----
 # 宝箱挂件在任务中心右侧。可领取时文案「点击领176」且 clickable=true；
 # 倒计时中则是「19:55 领58」，此时开始条件不满足。

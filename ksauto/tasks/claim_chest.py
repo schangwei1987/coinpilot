@@ -23,9 +23,12 @@ class ClaimChestTask(BaseTask):
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        if not ctx.start_page.ensure():
+        if not ctx.start_page.is_task_center():
             return False
-        return ctx.chest_page.find_claim() is not None
+        if ctx.chest_page.find_claim() is not None:
+            return True
+        log.info("任务中心没有可领取的宝箱（倒计时中或已领完），跳过")
+        return False
 
     def start(self, ctx) -> bool:
         if not ctx.start_page.ensure():

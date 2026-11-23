@@ -15,10 +15,10 @@
     若当前视频页面根本没有进度条，直接记一次无产出并上滑。
 """
 import logging
-import random
 import time
 
-from .. import config
+from .. import config, timing
+from ..sampler import FeedSampler, Probe
 from .base import VideoTaskBase
 
 log = logging.getLogger(__name__)
@@ -54,13 +54,21 @@ class WatchVideoTask(VideoTaskBase):
         self.swipe_delay_max = config.SWIPE_DELAY_MAX if swipe_delay_max is None else swipe_delay_max
         if self.swipe_delay_min > self.swipe_delay_max:
             self.swipe_delay_min, self.swipe_delay_max = self.swipe_delay_max, self.swipe_delay_min
+        self.sampler = FeedSampler(
+            interval=self.sample_interval,
+            epsilon=self.epsilon,
+            max_watch=self.max_watch_per_video,
+        )
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
         if ctx.feed.is_visible():
             return True
-        if ctx.start_page.ensure():
-            return ctx.start_page.action_point() is not None
+        if not ctx.start_page.is_task_center():
+            return False
+        if ctx.start_page.action_point() is not None:
+            return True
+        log.info("起点页未找到「连续看视频」操作按钮，跳过")
         return False
 
     def start(self, ctx) -> bool:
@@ -125,41 +133,18 @@ class WatchVideoTask(VideoTaskBase):
                     p0 = 0
                 log.info("  初始进度: %d°", p0)
 
-                watch_start = time.time()
-                while True:
-                    time.sleep(self.sample_interval)
-                    if time.time() - watch_start >= self.max_watch_per_video:
-                        log.info("  达到单视频最长观看时间 %.0fs，切换下一个",
-                                 self.max_watch_per_video)
-                        break
+                def probe():
                     p1 = feed.progress(bounds)
-
                     if p1 is None:
-                        if feed.has_widget():
-                            # 挂件在，但圆弧还没出现（进度为 0）
-                            p1 = 0
-                        else:
-                            log.warning("  进度条消失，按无产出处理")
-                            break
+                        # 挂件在但圆弧还没出现 → 按 0；挂件都没了 → 无进度条
+                        return Probe(angle=None, ring_visible=feed.has_widget())
+                    return Probe(angle=p1, ring_visible=True)
 
-                    delta = p1 - p0
-                    log.info("  进度: %d° (Δ%+d°)", p1, delta)
-
-                    if delta < -90:
-                        # 进度被重置：若之前接近满格，说明刚领到红包，算有产出
-                        if p0 >= 300:
-                            productive = True
-                        log.info("  进度重置 %d° → %d°，重新计时", p0, p1)
-                        p0 = p1
-                        continue
-
-                    if delta >= self.epsilon:
-                        productive = True
-                        p0 = p1
-                    else:
-                        log.info("  两次采样进度差小于 %.0f°，判定当前视频无产出",
-                                 self.epsilon)
-                        break
+                result = self.sampler.sample(
+                    p0, probe,
+                    on_tick=lambda p1, delta, prev: self._log_tick(p1, delta, prev))
+                productive = result.productive
+                self._log_result(result)
 
             # ---- 结束条件：连续 N 个视频无产出 ----
             if productive:
@@ -176,9 +161,8 @@ class WatchVideoTask(VideoTaskBase):
                 log.info("达到调试上限 %d 个视频，结束", self.max_videos)
                 return
 
-            delay = random.uniform(self.swipe_delay_min, self.swipe_delay_max)
-            log.info("  %.1fs 后切换到下一个视频", delay)
-            time.sleep(delay)
+            timing.pause(self.swipe_delay_min, self.swipe_delay_max,
+                         "  %.1fs 后切换到下一个视频")
 
             if not self._swipe_next(ctx):
                 log.warning("滑动后未回到看视频页，尝试重新进入任务")
@@ -187,6 +171,22 @@ class WatchVideoTask(VideoTaskBase):
                     return
 
     # ---------- 工具 ----------
+    @staticmethod
+    def _log_tick(p1: int, delta: int, p0: int) -> None:
+        log.info("  进度: %d° (Δ%+d°)", p1, delta)
+        if delta < -90:
+            log.info("  进度重置 %d° → %d°，重新计时", p0, p1)
+
+    def _log_result(self, result) -> None:
+        if result.reason == "timeout":
+            log.info("  达到单视频最长观看时间 %.0fs，切换下一个",
+                     self.max_watch_per_video)
+        elif result.reason == "no_ring":
+            log.warning("  进度条消失，按无产出处理")
+        elif result.reason == "stalled":
+            log.info("  两次采样进度差小于 %.0f°，判定当前视频无产出",
+                     self.epsilon)
+
     def _swipe_next(self, ctx) -> bool:
         ctx.device.swipe_up()
         time.sleep(1.5)

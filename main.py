@@ -11,7 +11,8 @@
 常用命令：
     python main.py                     # 打开 → 去赚钱 → 依次执行全部任务
     python main.py --tasks watch-ad    # 只跑「看广告得金币」
-    python main.py --tasks watch-ad-video  # 只跑「刷广告视频赚金币」
+    python main.py --tasks watch-ad-video  # 只跑「刷广告视频赚金币」（旧 X/50）
+    python main.py --tasks watch-continuous-ad  # 只跑「连续刷广告得金币」
     python main.py --tasks claim-chest # 只跑「领取宝箱」
     python main.py --tasks watch-video # 只跑「看视频任务」
     python main.py --open-only         # 只打开并停在去赚钱页

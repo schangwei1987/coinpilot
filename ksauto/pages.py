@@ -8,32 +8,40 @@ import logging
 import random
 import re
 import time
+from dataclasses import dataclass
 
-from . import config, vision
+from . import config, timing, vision
+from .screen import parse_nodes
 
 log = logging.getLogger(__name__)
 
 
+@dataclass
+class FeedState:
+    """「连续刷广告得金币」页的状态（一次 dump 解析）。"""
+
+    in_activity: bool = False
+    on_page: bool = False
+    seconds: int | None = None
+    coins: int | None = None
+    claimed: bool = False
+    can_continue: bool = False
+    finished: bool = False
+
+
 def _iter_nodes(xml: str):
-    """把 uiautomator dump 解析成节点字典列表（一次遍历，避免多次 dump）。
+    """兼容层：把统一解析结果转成节点字典。
 
-    每项: {text, desc, rid, clickable, bounds}。
+    Phase 0 保留旧调用方签名；Phase 3 页面对象拆到 modules/ 后删除。
     """
-    for m in re.finditer(r"<node\b[^>]*>", xml):
-        tag = m.group(0)
-
-        def attr(name, tag=tag):
-            mm = re.search(name + r'="([^"]*)"', tag)
-            return mm.group(1) if mm else ""
-
-        b = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", attr("bounds"))
+    for n in parse_nodes(xml):
         yield {
-            "text": attr("text"),
-            "desc": attr("content-desc"),
-            "rid": attr("resource-id"),
-            "cls": attr("class"),
-            "clickable": attr("clickable") == "true",
-            "bounds": tuple(map(int, b.groups())) if b else None,
+            "text": n.text,
+            "desc": n.desc,
+            "rid": n.rid,
+            "cls": n.cls,
+            "clickable": n.clickable,
+            "bounds": n.bounds,
         }
 
 
@@ -250,12 +258,11 @@ class StartPage:
 
             log.info("检测到「任务完成奖励」弹窗，点击「继续赚钱」@ %s", pos)
             self.device.tap(*pos)
-            feed_deadline = time.time() + config.FEED_TIMEOUT
-            while time.time() < feed_deadline:
-                time.sleep(config.POST_TAP_WAIT)
-                if self.is_watch_feed():
-                    log.info("已进入看视频页")
-                    return True
+            if timing.wait_until(self.is_watch_feed, config.FEED_TIMEOUT,
+                                 interval=config.POST_TAP_WAIT,
+                                 desc="进入看视频页"):
+                log.info("已进入看视频页")
+                return True
             return False
         return False
 
@@ -321,12 +328,8 @@ class WatchFeed:
         return self.device.has_desc(config.RED_PACKET_DESC)
 
     def wait_widget(self, timeout: float = config.WIDGET_WAIT) -> bool:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.has_widget():
-                return True
-            time.sleep(0.5)
-        return False
+        return timing.wait_until(self.has_widget, timeout, interval=0.5,
+                                 desc="等待红包挂件渲染")
 
     def ring_bounds(self):
         """红包挂件的 bounds；取不到时用实机标定的默认值。"""
@@ -357,12 +360,8 @@ class AdPage:
 
     def wait_visible(self, timeout: float = None) -> bool:
         timeout = config.AD_ENTER_TIMEOUT if timeout is None else timeout
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.is_visible():
-                return True
-            time.sleep(0.5)
-        return False
+        return timing.wait_until(self.is_visible, timeout, interval=0.5,
+                                 desc="等待广告页出现")
 
     def countdown_text(self) -> str:
         """左上角倒计时/领取结果文案（已去空白）；读不到返回 ""。"""
@@ -381,28 +380,31 @@ class AdPage:
         """
         timeout = config.AD_PROBE_TIMEOUT if timeout is None else timeout
         interval = config.AD_PROBE_INTERVAL if interval is None else interval
-        deadline = time.time() + timeout
         last = None
-        while time.time() < deadline:
+
+        def step():
+            nonlocal last
             if not self.is_visible():
                 log.info("  广告页已不可见")
-                return ""
+                return ""          # 空串作为「提前结束」的返回值
             text = self.countdown_text()
             if text and text != last:
                 log.info("  广告状态: %s", text)
                 last = text
             if self.is_valid_ad_text(text):
                 return text
-            time.sleep(interval)
-        return ""
+            return None
+
+        return timing.poll(step, timeout, interval, desc="抓取广告倒计时") or ""
 
     def wait_claimed(self, timeout: float = None, interval: float = None) -> bool:
         """每 interval 秒读一次倒计时文案，直到出现「已成功领取」。"""
         timeout = config.AD_MAX_WAIT if timeout is None else timeout
         interval = config.AD_SAMPLE_INTERVAL if interval is None else interval
-        deadline = time.time() + timeout
         last = None
-        while time.time() < deadline:
+
+        def step():
+            nonlocal last
             if not self.is_visible():
                 log.warning("  广告页已不可见，停止等待")
                 return False
@@ -413,22 +415,24 @@ class AdPage:
             if text.startswith(config.AD_CLAIMED_PREFIX):
                 log.info("  已成功领取")
                 return True
-            time.sleep(interval)
-        return False
+            return None
+
+        return bool(timing.poll(step, timeout, interval, desc="等待广告领取完成"))
 
     def close_popup(self, timeout: float = None) -> bool:
         """点击「再看1个」弹窗右上角的 X（content-desc=close_view）。"""
         timeout = config.AD_POPUP_TIMEOUT if timeout is None else timeout
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+
+        def step():
             bounds = self.device.find_bounds(config.AD_CLOSE_DESC)
-            if bounds:
-                self.device.click_bounds(bounds)
-                log.info("  点击弹窗 X @ %s", bounds)
-                time.sleep(1.0)
-                return True
-            time.sleep(0.5)
-        return False
+            if not bounds:
+                return None
+            self.device.click_bounds(bounds)
+            log.info("  点击弹窗 X @ %s", bounds)
+            time.sleep(1.0)
+            return True
+
+        return bool(timing.poll(step, timeout, interval=0.5, desc="关闭弹窗"))
 
     # ---------- 直播形式广告 ----------
     def is_live_form(self) -> bool:
@@ -498,8 +502,7 @@ class AdPage:
         interval = config.AD_PROBE_INTERVAL if interval is None else interval
         log.info("  疑似直播形式广告，等待 %.0fs 后关闭", wait)
 
-        deadline = time.time() + wait
-        while time.time() < deadline:
+        def wait_step():
             text = self.countdown_text()
             if self.is_valid_ad_text(text):
                 log.info("  出现常规倒计时: %s", text)
@@ -508,11 +511,16 @@ class AdPage:
             if pkg != config.APP_PACKAGE or config.TASK_CENTER_HINT in self.device.dump():
                 log.info("  已离开直播广告")
                 return "gone"
-            time.sleep(interval)
+            return None
 
-        close_deadline = time.time() + config.AD_LIVE_CLOSE_TIMEOUT
+        result = timing.poll(wait_step, wait, interval, desc="等待直播广告")
+        if result:
+            return result
+
         clicks = 0  # 最多点 2 次，避免在别的页面反复误触右上角
-        while time.time() < close_deadline:
+
+        def close_step():
+            nonlocal clicks
             text = self.countdown_text()
             if self.is_valid_ad_text(text):
                 log.info("  出现常规倒计时: %s", text)
@@ -532,9 +540,14 @@ class AdPage:
                 log.info("  点击直播广告关闭按钮 @ %s", bounds)
                 clicks += 1
                 time.sleep(1.5)
-                continue
+                return None
             time.sleep(0.5)
+            return None
 
+        result = timing.poll(close_step, config.AD_LIVE_CLOSE_TIMEOUT,
+                             interval=0, desc="关闭直播广告")
+        if result:
+            return result
         if clicks:
             log.info("  已点击关闭按钮")
             return "closed"
@@ -661,12 +674,8 @@ class ChestPage:
 
     def wait_reward(self, timeout: float = None) -> bool:
         timeout = config.CHEST_REWARD_TIMEOUT if timeout is None else timeout
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.reward_visible():
-                return True
-            time.sleep(0.5)
-        return False
+        return timing.wait_until(self.reward_visible, timeout, interval=0.5,
+                                 desc="等待宝箱奖励弹窗")
 
     def _find_close_button(self):
         """弹窗右上角的小 X：匿名 Image、可点击、位于屏幕右上角。"""
@@ -695,20 +704,22 @@ class ChestPage:
     def close_reward(self, timeout: float = None) -> bool:
         """点 X 关闭奖励弹窗，直到标题消失。"""
         timeout = config.CHEST_CLOSE_TIMEOUT if timeout is None else timeout
-        deadline = time.time() + timeout
-        clicked = False
-        while time.time() < deadline:
-            if clicked and not self.reward_visible():
+        state = {"clicked": False}
+
+        def step():
+            if state["clicked"] and not self.reward_visible():
                 return True
-            if not clicked:
+            if not state["clicked"]:
                 bounds = self._find_close_button()
                 if bounds:
                     self.device.click_bounds(bounds)
                     log.info("  点击宝箱弹窗 X @ %s", bounds)
-                    clicked = True
+                    state["clicked"] = True
                     time.sleep(1.0)
-                    continue
-            time.sleep(0.5)
+            return None
+
+        if timing.poll(step, timeout, interval=0.5, desc="关闭宝箱奖励弹窗"):
+            return True
         return not self.reward_visible()
 
 
@@ -744,19 +755,116 @@ class AdVideoPage:
                     done, total = int(m.group(1)), int(m.group(2))
         return bounds, done, total
 
-    def is_visible(self) -> bool:
+    def feed_state(self) -> FeedState:
+        """「连续刷广告得金币」页状态：倒计时/金币/领取/可继续/已结束。
+
+        倒计时文案被拆成多个 TextView（「观看」「23」「秒后 可得」「19金币」），
+        所以拼接所有 text 后用正则解析。
+        """
+        screen = self.device.snapshot()
+        in_activity = (
+            screen.pkg == config.APP_PACKAGE
+            and config.AD_VIDEO_ACTIVITY_HINT in screen.activity
+        )
+        joined = screen.joined_text()
+        m = re.search(config.AD_VIDEO_FEED_COUNTDOWN_RE, joined)
+        claimed = any(h in joined for h in config.AD_VIDEO_FEED_CLAIMED_HINTS)
+        can_continue = any(h in joined
+                           for h in config.AD_VIDEO_FEED_CONTINUE_HINTS)
+        finished = any(h in joined for h in config.AD_VIDEO_FEED_END_HINTS)
+
+        # 领取 toast 出现的瞬间播放器控件会短暂消失，所以把
+        # 关闭按钮 / 领取提示 / 继续提示也算作「还在广告页」的证据。
+        has_anchor = (
+            screen.find_rid(config.AD_VIDEO_FEED_ROOT_RID) is not None
+            or screen.find_rid(config.AD_VIDEO_FEED_PLAYER_RID) is not None
+            or screen.find_rid(config.AD_VIDEO_FEED_CLOSE_RID) is not None
+            or m is not None
+            or claimed
+            or can_continue
+        )
+        return FeedState(
+            in_activity=in_activity,
+            on_page=in_activity and has_anchor,
+            seconds=int(m.group(1)) if m else None,
+            coins=int(m.group(2)) if m else None,
+            claimed=claimed,
+            can_continue=can_continue,
+            finished=finished,
+        )
+
+    def form(self) -> str:
+        """一次判断页面形态："feed"（连续刷广告）/ "legacy"（X/50）/ "none"。"""
         if not self.in_activity():
-            return False
-        return self.state()[0] is not None
+            return "none"
+        if self.feed_state().on_page:
+            return "feed"
+        screen = self.device.snapshot()
+        if (screen.find_rid(config.AD_VIDEO_WIDGET_RID) is not None
+                or screen.find_rid(config.AD_VIDEO_COUNTER_RID) is not None):
+            return "legacy"
+        return "none"
+
+    def is_visible(self) -> bool:
+        return self.form() != "none"
+
+    def close_view(self, timeout: float = None) -> bool:
+        """点弹窗的 close_view（挽留框 / 「再看1个」）。"""
+        timeout = config.AD_POPUP_TIMEOUT if timeout is None else timeout
+
+        def step():
+            bounds = self.device.find_bounds(config.AD_CLOSE_DESC)
+            if not bounds:
+                return None
+            self.device.click_bounds(bounds)
+            log.info("  点击弹窗 X @ %s", bounds)
+            time.sleep(1.0)
+            return True
+
+        return bool(timing.poll(step, timeout, interval=0.5,
+                                desc="关闭广告视频弹窗"))
+
+    def close_feed(self, timeout: float = None) -> bool:
+        """退出「连续刷广告得金币」页。
+
+        点左上角 video_close_icon → 弹「别走！上滑1个」挽留框 →
+        点它的 close_view 会连同广告页一起退出回任务中心。
+        """
+        timeout = config.AD_POPUP_TIMEOUT if timeout is None else timeout
+
+        # 领取 toast（「恭喜～金币已到手」）期间整个顶栏会消失约 2 秒，
+        # 关闭按钮稍后才恢复，所以先等一会儿再判定找不到。
+        bounds = timing.poll(
+            lambda: self.device.find_bounds_by_resource_id(
+                config.AD_VIDEO_FEED_CLOSE_RID),
+            config.AD_VIDEO_FEED_CLOSE_WAIT, interval=0.5,
+            desc="等待广告视频关闭按钮")
+
+        if bounds is not None:
+            self.device.click_bounds(bounds)
+            log.info("  点击广告视频页关闭按钮 @ %s", bounds)
+            time.sleep(1.5)
+        else:
+            # 广告刚结束/控件异常时，按返回键同样会弹「别走」挽留框
+            log.info("  未找到关闭按钮，按返回键唤起退出确认")
+            self.device.press_back()
+            time.sleep(1.5)
+
+        if self.close_view(timeout):
+            log.info("  已关闭挽留弹窗")
+            time.sleep(1.0)
+            return True
+
+        # 有些版本点关闭/返回会直接退出，没有挽留框
+        if not self.feed_state().in_activity:
+            log.info("  广告视频页已直接退出")
+            return True
+        return False
 
     def wait_visible(self, timeout: float = None) -> bool:
         timeout = config.AD_VIDEO_ENTER_TIMEOUT if timeout is None else timeout
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.is_visible():
-                return True
-            time.sleep(0.5)
-        return False
+        return timing.wait_until(self.is_visible, timeout, interval=0.5,
+                                 desc="等待广告视频页出现")
 
     def progress(self, bounds=None):
         """当前广告视频的观看进度（圆弧角度）；读不到返回 None。"""

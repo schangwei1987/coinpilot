@@ -1,0 +1,39 @@
+# -*- coding: utf-8 -*-
+"""基础模块注册表。
+
+每个模块只依赖 Screen，不操作设备；新增页面类型时在这里注册即可。
+"""
+from __future__ import annotations
+
+from .activity_page import ActivityPageModule
+from .ad_video import AdVideoModule
+from .ad_video_feed import AdVideoFeedModule
+from .base import BaseModule, ModuleId, ModuleMatch
+from .live import LiveModule
+from .other import OtherModule
+from .short_drama import ShortDramaModule
+from .surprise_activity import SurpriseActivityModule
+from .task_center import TaskCenterModule
+from .video_feed import VideoFeedModule
+
+__all__ = [
+    "BaseModule",
+    "ModuleId",
+    "ModuleMatch",
+    "build_modules",
+]
+
+
+def build_modules() -> list[BaseModule]:
+    """按注册顺序构建模块列表（识别时按得分选最高，顺序只用于同分兜底）。"""
+    return [
+        TaskCenterModule(),
+        VideoFeedModule(),
+        AdVideoModule(),
+        LiveModule(),
+        AdVideoFeedModule(),
+        SurpriseActivityModule(),
+        ActivityPageModule(),
+        ShortDramaModule(),
+        OtherModule(),
+    ]

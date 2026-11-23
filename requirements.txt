@@ -1,6 +1,8 @@
-# 运行环境: Python 3.13（已在 .venv 中配置）
+# 运行环境: Python 3.13+（当前 .venv 为 3.14，已实测可用）
 # 安装: pip install -r requirements.txt
-# 中文 Windows 上请先 `set PYTHONUTF8=1`，否则安装 weditor 会因 GBK 解码失败。
+# 中文 Windows 上请先设置 PYTHONUTF8=1（Git Bash: `PYTHONUTF8=1 pip install ...`；
+# cmd: `set PYTHONUTF8=1`），否则安装 weditor 会因 GBK 解码失败。
+# 注意使用 .venv 内的 pip，而不是全局 pip。
 
 # --- 自动化核心 ---
 adbutils==2.12.0

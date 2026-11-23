@@ -3,15 +3,19 @@
 import argparse
 import logging
 import sys
+import time
 
 from . import config
 from .device import Device, DeviceError
+from .modules import build_modules
 from .pages import AdPage, AdVideoPage, ChestPage, StartPage, WatchFeed
+from .recognizer import Recognizer
 from .runner import TaskRunner
 from .tasks.base import TaskContext
 from .tasks.claim_chest import ClaimChestTask
 from .tasks.watch_ad import WatchAdTask
 from .tasks.watch_ad_video import WatchAdVideoTask
+from .tasks.watch_continuous_ad import WatchContinuousAdTask
 from .tasks.watch_video import WatchVideoTask
 
 # 任务键 → 名称；--tasks 接受逗号分隔的键或中文名
@@ -19,6 +23,7 @@ TASK_LABELS = {
     "watch-video": "看视频任务",
     "watch-ad": "看广告得金币",
     "watch-ad-video": "刷广告视频赚金币",
+    "watch-continuous-ad": "连续刷广告得金币",
     "claim-chest": "领取宝箱",
 }
 TASK_ALIASES = {
@@ -37,6 +42,11 @@ TASK_ALIASES = {
     "ad-video": "watch-ad-video",
     "刷广告视频": "watch-ad-video",
     "刷广告视频赚金币": "watch-ad-video",
+    "watch-continuous-ad": "watch-continuous-ad",
+    "watch_continuous_ad": "watch-continuous-ad",
+    "continuous-ad": "watch-continuous-ad",
+    "连续刷广告": "watch-continuous-ad",
+    "连续刷广告得金币": "watch-continuous-ad",
     "claim-chest": "claim-chest",
     "claim_chest": "claim-chest",
     "chest": "claim-chest",
@@ -83,7 +93,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--open-only", action="store_true",
                    help="只打开应用并停在「去赚钱」页，不执行任务")
     p.add_argument("--tasks", default="all", metavar="LIST",
-                   help="要执行的任务，逗号分隔：watch-video, watch-ad, all；"
+                   help="要执行的任务，逗号分隔：watch-video, watch-ad, "
+                        "watch-ad-video, watch-continuous-ad, claim-chest, all；"
                         "也接受中文名（默认 all）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
     p.add_argument("--max-videos", type=int, default=0,
@@ -136,6 +147,10 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--max-ad-videos", type=int, default=0,
                    help="调试用：最多看 N 个广告视频后结束（0 = 按结束条件）")
 
+    p.add_argument("--inspect", action="store_true",
+                   help="打印当前界面的模块识别结果后退出（调试用）")
+    p.add_argument("--watch", action="store_true",
+                   help="配合 --inspect 使用：每 2 秒刷新一次识别结果")
     p.add_argument("--dump-ui", metavar="DIR",
                    help="把当前界面的截图和控件树保存到 DIR 后退出（调试定位用）")
     p.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
@@ -155,8 +170,8 @@ def main(argv=None) -> int:
     if args.list_tasks:
         print("可用任务：")
         for key, label in TASK_LABELS.items():
-            print(f"  {key:<15} {label}")
-        print("  all             全部任务")
+            print(f"  {key:<20} {label}")
+        print(f"  {'all':<20} 全部任务")
         return 0
 
     try:
@@ -170,6 +185,21 @@ def main(argv=None) -> int:
     except DeviceError as e:
         print(f"设备连接失败: {e}", file=sys.stderr)
         return 2
+
+    if args.inspect:
+        recognizer = Recognizer(device, build_modules())
+        while True:
+            match = recognizer.identify()
+            pkg, activity = device.app_current()
+            print(f"module={match.module.value} score={match.score} "
+                  f"pkg={pkg} activity={activity}")
+            print(f"signals={match.signals}")
+            print(f"overlays={sorted(match.overlays)}")
+            if not args.watch:
+                break
+            print("-" * 48)
+            time.sleep(2.0)
+        return 0
 
     if args.dump_ui:
         import os
@@ -238,6 +268,12 @@ def main(argv=None) -> int:
                 like_prob=like_prob,
                 comment_prob=comment_prob,
                 favorite_prob=favorite_prob,
+                swipe_delay_min=args.swipe_delay_min,
+                swipe_delay_max=args.swipe_delay_max,
+            ))
+        elif key == "watch-continuous-ad":
+            tasks.append(WatchContinuousAdTask(
+                max_videos=args.max_ad_videos,
                 swipe_delay_min=args.swipe_delay_min,
                 swipe_delay_max=args.swipe_delay_max,
             ))

@@ -24,10 +24,9 @@
     入口消失（当日次数用尽）或连续 AD_MAX_FAILURES 次没抓到有效广告。
 """
 import logging
-import random
 import time
 
-from .. import config
+from .. import config, timing
 from .base import BaseTask
 
 log = logging.getLogger(__name__)
@@ -85,9 +84,12 @@ class WatchAdTask(BaseTask):
     def can_start(self, ctx) -> bool:
         if ctx.ad_page.is_visible():
             return True
-        if not ctx.start_page.ensure():
+        if not ctx.start_page.is_task_center():
             return False
-        return ctx.start_page.find_ad_entry() is not None
+        if ctx.start_page.find_ad_entry() is not None:
+            return True
+        log.info("任务中心未找到「%s」入口，跳过", config.AD_TASK_TITLE)
+        return False
 
     def start(self, ctx) -> bool:
         """点击「领福利」进入广告页；点不进去时继续重试。
@@ -192,9 +194,8 @@ class WatchAdTask(BaseTask):
 
                 # 广告看完后不立刻关闭，随机停留 1~5 秒，模拟真实观看节奏
                 if claimed:
-                    delay = random.uniform(self.back_delay_min, self.back_delay_max)
-                    log.info("  %.1fs 后返回", delay)
-                    time.sleep(delay)
+                    timing.pause(self.back_delay_min, self.back_delay_max,
+                                 "  %.1fs 后返回")
                 else:
                     log.warning("本轮未确认领取成功")
             else:
@@ -239,9 +240,8 @@ class WatchAdTask(BaseTask):
                 log.info("达到调试上限 %d 个广告，结束「%s」", self.max_rounds, self.name)
                 return
 
-            delay = random.uniform(self.round_delay_min, self.round_delay_max)
-            log.info("  %.1fs 后开始下一个广告", delay)
-            time.sleep(delay)
+            timing.pause(self.round_delay_min, self.round_delay_max,
+                         "  %.1fs 后开始下一个广告")
 
     # ---------- 工具 ----------
     def _open_entry(self, ctx) -> bool:
@@ -314,19 +314,23 @@ class WatchAdTask(BaseTask):
         return True
 
     def _back_on_task_center(self, ctx, press_back: bool = True) -> bool:
-        deadline = time.time() + config.AD_BACK_TIMEOUT
-        while time.time() < deadline:
+        def step():
             if ctx.start_page.is_task_center():
                 return True
             if ctx.ad_page.is_visible():
                 if ctx.ad_page.close_popup(2.0):
-                    continue
+                    return None
                 if press_back:
                     ctx.device.press_back()
                 time.sleep(1.2)
-                continue
+                return None
             # 直播广告页 / 「再看1个」弹窗不在 is_visible() 里，也要尝试点 X
             if ctx.ad_page.close_popup(1.5):
-                continue
+                return None
             time.sleep(0.8)
+            return None
+
+        if timing.poll(step, config.AD_BACK_TIMEOUT, interval=0,
+                       desc="回到任务中心"):
+            return True
         return ctx.start_page.is_task_center()

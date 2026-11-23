@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
-"""小任务四：刷广告视频赚金币。
+"""小任务：刷广告视频赚金币（旧 X/50 形态）。
 
-开始条件（任务中心「日常任务」第二行）：
-    「刷广告视频赚金币」行右侧的「领福利」按钮可点击；点击进入
-    PhotoDetailActivity 广告视频流。
+开始条件（任务中心「日常任务」）：
+    「刷广告视频赚金币」行右侧的「领福利」按钮存在；点击进入
+    PhotoDetailActivity 广告视频流（左上角进度环 + X/Y 计数）。
+
+注意：它与「连续刷广告得金币」是**两个独立任务**，入口文案不同：
+    刷广告视频赚金币：标题「刷广告视频赚金币」+ 按钮「领福利」→ 本任务
+    连续刷广告得金币：标题「连续刷广告得金币」+ 按钮「领金币」→
+                      tasks/watch_continuous_ad.py
 
 进度判定：
     左上角 icon_container 是进度环，award_shopping_count_text_view 显示
@@ -18,10 +23,10 @@
     与看视频任务共用 VideoInteractor（点赞 / 收藏 / 评论），三者独立随机。
 """
 import logging
-import random
 import time
 
-from .. import config
+from .. import config, timing
+from ..sampler import FeedSampler, Probe
 from .base import VideoTaskBase
 
 log = logging.getLogger(__name__)
@@ -61,18 +66,26 @@ class WatchAdVideoTask(VideoTaskBase):
         if self.swipe_delay_min > self.swipe_delay_max:
             self.swipe_delay_min, self.swipe_delay_max = (
                 self.swipe_delay_max, self.swipe_delay_min)
+        self.sampler = FeedSampler(
+            interval=self.sample_interval,
+            epsilon=self.epsilon,
+            max_watch=self.max_watch_per_video,
+        )
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        if ctx.ad_video_page.is_visible():
+        if ctx.ad_video_page.form() == "legacy":
             return True
-        if not ctx.start_page.ensure():
+        if not ctx.start_page.is_task_center():
             return False
-        return ctx.start_page.find_daily_task_action(
-            config.AD_VIDEO_TASK_TITLE, config.AD_CLAIM_TEXT) is not None
+        if ctx.start_page.find_daily_task_action(
+                config.AD_VIDEO_TASK_TITLE, config.AD_CLAIM_TEXT) is not None:
+            return True
+        log.info("任务中心未找到「%s」入口，跳过", config.AD_VIDEO_TASK_TITLE)
+        return False
 
     def start(self, ctx) -> bool:
-        if ctx.ad_video_page.is_visible():
+        if ctx.ad_video_page.form() == "legacy":
             return True
         if not ctx.start_page.ensure():
             return False
@@ -87,13 +100,21 @@ class WatchAdVideoTask(VideoTaskBase):
         log.info("点击「%s」的「%s」@ %s",
                  config.AD_VIDEO_TASK_TITLE, config.AD_CLAIM_TEXT, bounds)
         ctx.device.click_bounds(bounds)
-        if ctx.ad_video_page.wait_visible():
+        if timing.wait_until(lambda: ctx.ad_video_page.form() == "legacy",
+                             config.AD_VIDEO_ENTER_TIMEOUT, interval=0.5,
+                             desc="进入旧版广告视频页"):
             log.info("已进入广告视频页")
             return True
-        log.warning("点击后未进入广告视频页")
+        log.warning("点击后未进入旧版广告视频页")
         return False
 
     def run(self, ctx) -> None:
+        if ctx.ad_video_page.form() != "legacy":
+            log.warning("当前不是旧版广告视频页，结束「%s」", self.name)
+            return
+        self._run_legacy(ctx)
+
+    def _run_legacy(self, ctx) -> None:
         page = ctx.ad_video_page
 
         videos = 0
@@ -135,45 +156,32 @@ class WatchAdVideoTask(VideoTaskBase):
                     p0 = 0
                 log.info("  初始进度: %d°", p0)
 
-                watch_start = time.time()
-                while True:
-                    time.sleep(self.sample_interval)
-                    if time.time() - watch_start >= self.max_watch_per_video:
-                        log.info("  达到单视频最长观看时间 %.0fs，切换下一个",
-                                 self.max_watch_per_video)
-                        break
+                latest = {"bounds": bounds, "done": done, "total": total}
 
-                    bounds, done, total = page.state()
-                    if self._finished(done, total):
-                        log.info("已达到总数 %d/%d，任务已完成", done, total)
-                        return
-                    if bounds is None:
+                def probe():
+                    b, d, t = page.state()
+                    latest.update(bounds=b, done=d, total=t)
+                    if self._finished(d, t):
+                        return Probe(stop="finished")
+                    if b is None:
                         if not page.in_activity():
-                            log.warning("  已离开广告视频页，结束「%s」", self.name)
-                            return
-                        log.warning("  进度条消失，按无进度处理")
-                        break
+                            return Probe(ring_visible=False, stop="left_page")
+                        return Probe(angle=None, ring_visible=False)
+                    return Probe(angle=page.progress(b), ring_visible=True)
 
-                    p1 = page.progress(bounds)
-                    if p1 is None:
-                        p1 = 0
-                    delta = p1 - p0
-                    log.info("  进度: %d° (Δ%+d°)", p1, delta)
+                result = self.sampler.sample(
+                    p0, probe,
+                    on_tick=lambda p1, delta, prev: self._log_tick(p1, delta, prev))
+                productive = result.productive
+                done, total = latest["done"], latest["total"]
 
-                    if delta < -90:
-                        # 视频切换导致进度环重置；接近满格算有产出
-                        if p0 >= 300:
-                            productive = True
-                        log.info("  进度重置 %d° → %d°，重新计时", p0, p1)
-                        p0 = p1
-                        continue
-
-                    if delta >= self.epsilon:
-                        productive = True
-                        p0 = p1
-                    else:
-                        log.info("  两次采样进度差小于 %.0f°，刷下一个", self.epsilon)
-                        break
+                if result.reason == "finished":
+                    log.info("已达到总数 %d/%d，任务已完成", done, total)
+                    return
+                if result.reason == "left_page":
+                    log.warning("  已离开广告视频页，结束「%s」", self.name)
+                    return
+                self._log_result(result)
 
             if self.max_videos and videos >= self.max_videos:
                 log.info("达到调试上限 %d 个广告视频，结束", self.max_videos)
@@ -189,9 +197,8 @@ class WatchAdVideoTask(VideoTaskBase):
                              self.max_dead, self.name)
                     return
 
-            delay = random.uniform(self.swipe_delay_min, self.swipe_delay_max)
-            log.info("  %.1fs 后刷下一个", delay)
-            time.sleep(delay)
+            timing.pause(self.swipe_delay_min, self.swipe_delay_max,
+                         "  %.1fs 后刷下一个")
 
             if not self._swipe_next(ctx):
                 log.info("滑动后不在广告视频页，任务结束「%s」", self.name)
@@ -201,6 +208,21 @@ class WatchAdVideoTask(VideoTaskBase):
     @staticmethod
     def _finished(done, total) -> bool:
         return done is not None and total is not None and total > 0 and done >= total
+
+    @staticmethod
+    def _log_tick(p1: int, delta: int, p0: int) -> None:
+        log.info("  进度: %d° (Δ%+d°)", p1, delta)
+        if delta < -90:
+            log.info("  进度重置 %d° → %d°，重新计时", p0, p1)
+
+    def _log_result(self, result) -> None:
+        if result.reason == "timeout":
+            log.info("  达到单视频最长观看时间 %.0fs，切换下一个",
+                     self.max_watch_per_video)
+        elif result.reason == "no_ring":
+            log.warning("  进度条消失，按无进度处理")
+        elif result.reason == "stalled":
+            log.info("  两次采样进度差小于 %.0f°，刷下一个", self.epsilon)
 
     def _swipe_next(self, ctx) -> bool:
         page = ctx.ad_video_page
