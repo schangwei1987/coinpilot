@@ -1,0 +1,29 @@
+# -*- coding: utf-8 -*-
+"""入口：打开快手极速版，在「去赚钱」页执行任务。
+
+实际逻辑在 ksauto 包：
+    ksauto/device.py   设备层（uiautomator2 / adb）
+    ksauto/pages.py    起点页、看视频页
+    ksauto/tasks/      任务实现
+    ksauto/runner.py   调度
+    👉 完整设计见 docs/ARCHITECTURE.md
+
+常用命令：
+    python main.py                     # 打开 → 去赚钱 → 依次执行全部任务
+    python main.py --tasks watch-ad    # 只跑「看广告得金币」
+    python main.py --tasks watch-ad-video  # 只跑「刷广告视频赚金币」
+    python main.py --tasks claim-chest # 只跑「领取宝箱」
+    python main.py --tasks watch-video # 只跑「看视频任务」
+    python main.py --open-only         # 只打开并停在去赚钱页
+    python main.py --list-tasks        # 列出可用任务
+    python main.py --max-videos 3      # 调试：最多看 3 个视频
+    python main.py --max-ads 1         # 调试：最多看 1 个广告
+    python main.py --max-ad-videos 3   # 调试：最多看 3 个广告视频
+    python main.py -s 192.168.1.5:5555 # 指定无线设备
+"""
+import sys
+
+from ksauto.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())

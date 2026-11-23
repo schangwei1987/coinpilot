@@ -1,0 +1,17 @@
+# 运行环境: Python 3.13（已在 .venv 中配置）
+# 安装: pip install -r requirements.txt
+# 中文 Windows 上请先 `set PYTHONUTF8=1`，否则安装 weditor 会因 GBK 解码失败。
+
+# --- 自动化核心 ---
+adbutils==2.12.0
+uiautomator2==3.7.1
+Pillow==13.0.0
+
+# --- 可选: weditor UI 查看器 ---
+weditor==0.7.3
+
+# weditor 0.7.3 的兼容性约束，勿随意升级:
+# - weditor 仍在使用 pkg_resources，setuptools 81+ 已经移除
+setuptools<81
+# - tornado 6.6 把静态路径校验提前了，weditor 的 CDN 资源代理会全部 403
+tornado<6.6

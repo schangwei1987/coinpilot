@@ -1,0 +1,134 @@
+# -*- coding: utf-8 -*-
+"""全局常量与可调参数。
+
+所有"魔法数字"集中在这里：设备超时、起点页识别、看视频任务的采样与判定阈值。
+视觉颜色阈值放在 vision.py，因为它们和像素格式强相关。
+"""
+
+# ---- 应用 ----
+APP_PACKAGE = "com.kuaishou.nebula"
+APP_NAME = "快手极速版"
+
+# ---- 无障碍描述（能拿到的那部分控件）----
+START_TAB_DESC = "去赚钱"          # 底部「去赚钱」标签
+RED_PACKET_DESC = "tk_uge_red_packet"  # 看视频页左上角红包进度挂件
+
+# 视频流页面的特征控件。红包挂件偶尔不渲染，用这些兜底判断"在看视频页"
+FEED_HINTS = ("暂停视频", "未点赞", "评论", "分享", "音乐转盘", "作者头像")
+
+# ---- 超时（秒）----
+DEVICE_READY_TIMEOUT = 15.0
+APP_FRONT_TIMEOUT = 20.0
+START_PAGE_TIMEOUT = 25.0
+START_RESTART_ATTEMPTS = 2   # 导航多次失败后重启应用重试的次数
+FEED_TIMEOUT = 15.0
+POST_TAP_WAIT = 0.8
+
+# ---- 看视频任务 ----
+SAMPLE_INTERVAL = 5.0        # 每 5 秒采样一次红包进度
+PROGRESS_EPSILON = 1.0       # 两次进度差 < 1° → 判定当前视频无产出（尽量看完）
+MAX_DEAD_VIDEOS = 5          # 连续 5 个无进度视频 → 结束任务
+VIDEO_LOAD_WAIT = 3.0        # 滑动后等待新视频加载
+MAX_WATCH_PER_VIDEO = 120.0  # 单个视频最长观看时间（安全阀）
+WIDGET_WAIT = 8.0            # 进入看视频页后等待挂件渲染的最长时间
+RECOVER_ATTEMPTS = 3         # 进入视频页时挂件缺失，重启应用重试次数
+
+# ---- 滑动 ----
+SWIPE_DURATION = 0.25
+SWIPE_START_RATIO = 0.75
+SWIPE_END_RATIO = 0.28
+SWIPE_DELAY_MIN = 1.0        # 判定无产出到上滑之间的随机延时
+SWIPE_DELAY_MAX = 5.0
+
+# ---- 点击/滑动轨迹随机化（避免每次命中完全相同的像素）----
+TAP_JITTER_MAX_PX = 24       # 点击点相对控件中心的最大偏移像素
+SWIPE_X_JITTER_RATIO = 0.05  # 滑动起止点横向随机幅度（占屏宽比例）
+SWIPE_Y_JITTER_RATIO = 0.02  # 滑动起止点纵向随机幅度（占屏高比例）
+SWIPE_DURATION_MIN = 0.20    # 滑动时长随机范围（秒）
+SWIPE_DURATION_MAX = 0.35
+
+# ---- 随机互动 ----
+LIKE_PROBABILITY = 0.30      # 每个视频点赞的概率
+COMMENT_PROBABILITY = 0.05   # 每个视频评论的概率
+FAVORITE_PROBABILITY = 0.15  # 每个视频收藏的概率
+COMMENT_TEXTS = ("不错不错", "拍得真好", "支持一下", "学习了", "666")
+COMMENT_EDITOR_RID = "com.kuaishou.nebula:id/editor"
+COMMENT_SEND_RID = "com.kuaishou.nebula:id/finish_button"
+
+# ---- 看广告得金币任务 ----
+# 任务中心「日常任务」里，每行是「标题 + 右侧按钮」，两者在无障碍树里都可读。
+TASK_CENTER_HINT = "日常任务"        # 任务中心页面锚点文案
+AD_TASK_TITLE = "看广告得金币"      # 任务行标题
+AD_CLAIM_TEXT = "领福利"            # 该行右侧按钮文案
+AD_ACTIVITY_HINT = "AwardVideoPlayActivity"  # 奖励视频页 Activity
+AD_COUNTDOWN_RID = "com.kuaishou.nebula.commercial_neo:id/video_countdown"
+AD_CLAIMED_PREFIX = "已成功领取"    # 倒计时结束后文案前缀
+AD_CLOSE_DESC = "close_view"        # 回退后「再看1个」弹窗的关闭 X
+AD_SAMPLE_INTERVAL = 5.0            # 每次读取倒计时文案的间隔（秒）
+AD_MAX_WAIT = 180.0                 # 单次广告最长等待时间（安全阀）
+AD_ENTER_TIMEOUT = 12.0             # 点击领福利后等待广告页出现
+AD_PROBE_TIMEOUT = 10.0             # 进入广告页后抓取有效倒计时文案的等待时间
+AD_PROBE_INTERVAL = 1.0             # 抓取有效文案的轮询间隔
+AD_VALID_HINTS = ("后可领取", "已成功领取")  # 命中任一即认为抓到了有效广告
+AD_POPUP_TIMEOUT = 6.0              # 回退后等待关闭弹窗的 X
+AD_BACK_TIMEOUT = 12.0              # 关闭弹窗后等待回到任务中心
+AD_MAX_ROUNDS = 0                   # 调试用：最多执行 N 轮（含无效广告）；0 = 直到入口消失
+AD_MAX_FAILURES = 5                 # 连续 N 次没抓到有效广告 → 结束任务
+AD_BACK_DELAY_MIN = 1.0             # 领取完成后到按返回键之间的随机延时
+AD_BACK_DELAY_MAX = 5.0
+AD_ROUND_DELAY_MIN = 1.0            # 两轮广告之间的随机间隔
+AD_ROUND_DELAY_MAX = 4.0
+
+# 直播形式广告：偶尔点击「领福利」后广告以直播形式播放，没有 video_countdown，
+# 观看约 30s 后右上角才出现关闭按钮；按返回键通常退不出去。
+AD_LIVE_WAIT = 30.0                 # 进入直播广告后等待关闭按钮出现的秒数
+AD_LIVE_CLOSE_TIMEOUT = 12.0        # 等待/轮询关闭按钮的秒数（含「再看1个」弹窗）
+AD_LIVE_CLOSE_RIGHT_RATIO = 0.72    # 关闭按钮位于屏幕右侧（x1 占屏宽比例）
+AD_LIVE_CLOSE_TOP_RATIO = 0.22      # 关闭按钮位于屏幕顶部（y1 占屏高比例）
+AD_LIVE_CLOSE_MIN_PX = 30           # 关闭按钮尺寸范围（像素）
+AD_LIVE_CLOSE_MAX_PX = 150
+AD_LIVE_CLOSE_HINTS = ("close", "关闭")  # content-desc / text 命中即优先采用
+AD_LIVE_CLOSE_RIDS = (                    # 实测的直播关闭按钮 resource-id
+    "com.kuaishou.nebula.live_audience_plugin:id/live_close",
+)
+AD_LIVE_CLOSE_CLASSES = ("android.widget.Image",   # 匿名图标兜底
+                         "android.widget.ImageView",
+                         "android.widget.ImageButton")
+
+# 「惊喜活动 金币不停」：无倒计时的全屏活动页（实测仍是 AwardVideoPlayActivity）。
+# 右上角是「广告 | ✕」胶囊，点击后弹「完成全部任务 可领…」确认框，
+# 点确认框的 close_view 会连同活动页一起退出，回到任务中心。
+AD_SURPRISE_HINTS = ("完成全部任务可得", "金币会场", "到底啦！")
+AD_SURPRISE_CLOSE_TEXT = "广告"      # 胶囊里的文案，用于定位可点击容器
+AD_SURPRISE_CLOSE_TOP_RATIO = 0.20   # 胶囊位于屏幕上部
+AD_SURPRISE_CLOSE_TIMEOUT = 8.0      # 点击后等待 close_view 确认弹窗
+
+# ---- 刷广告视频赚金币任务 ----
+# 入口是日常任务第二行「刷广告视频赚金币」→「领福利」；
+# 进入 PhotoDetailActivity 广告视频流，左上角有进度环 + X/50 计数。
+AD_VIDEO_TASK_TITLE = "刷广告视频赚金币"
+AD_VIDEO_ACTIVITY_HINT = "PhotoDetailActivity"
+AD_VIDEO_WIDGET_RID = "com.kuaishou.nebula:id/icon_container"
+AD_VIDEO_COUNTER_RID = "com.kuaishou.nebula.commercial_neo:id/award_shopping_count_text_view"
+AD_VIDEO_SAMPLE_INTERVAL = 5.0      # 进度采样间隔
+AD_VIDEO_PROGRESS_EPSILON = 1.0     # 两次进度差小于该角度 → 无产出，刷下一个
+AD_VIDEO_MAX_WATCH = 120.0          # 单个广告视频最长观看时间（安全阀）
+AD_VIDEO_MAX_DEAD = 5               # 连续 N 个无进度视频 → 结束
+AD_VIDEO_ENTER_TIMEOUT = 15.0       # 点击领福利后等待页面出现
+
+# ---- 领取宝箱任务 ----
+# 宝箱挂件在任务中心右侧。可领取时文案「点击领176」且 clickable=true；
+# 倒计时中则是「19:55 领58」，此时开始条件不满足。
+CHEST_CLAIM_PREFIX = "点击领"       # 可领取状态文案前缀
+CHEST_REWARD_TITLE = "开宝箱奖励已到账"  # 领取成功弹窗标题
+CHEST_CLOSE_CLASS = "android.widget.Image"  # 弹窗右上角 X 的 class
+CHEST_REWARD_TIMEOUT = 8.0          # 点击后等待奖励弹窗
+CHEST_CLOSE_TIMEOUT = 6.0           # 等待关闭 X / 弹窗消失
+CHEST_CLOSE_RIGHT_RATIO = 0.80      # X 位于屏幕右侧
+CHEST_CLOSE_TOP_RATIO = 0.30        # X 位于屏幕上部
+CHEST_CLOSE_MIN_PX = 40             # X 按钮的尺寸范围（像素）
+CHEST_CLOSE_MAX_PX = 120
+
+# ---- 兜底 ----
+# 1080x2310 实测的红包挂件 bounds；无障碍取不到时使用
+DEFAULT_RED_PACKET_BOX = (60, 459, 210, 609)

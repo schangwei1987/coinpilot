@@ -1,0 +1,786 @@
+# 架构设计：快手极速系列任务框架
+
+## 1. 背景与约束
+
+### 1.1 业务目标
+
+把快手极速版「去赚钱」页作为**统一起点**：
+
+1. 所有任务从起点页开始；
+2. 每个小任务有**开始条件**和**结束条件**；
+3. 开始条件满足 → 执行小任务；结束条件满足 → 退出任务，回到起点页。
+
+第一个小任务：连续看视频。
+
+- **开始条件**：起点页找到「连续看视频 * 天 …」区块；若操作按钮是「领金币」，先领取；
+  领完后按钮变成「去看视频」，点击进入小任务页。
+- **消费判定**：小任务页左上角有红包进度环；每 5 秒采样一次角度，
+  相邻两次角度差小于阈值（默认 1°）→ 当前视频无产出 → 上滑下一个；
+  当前页面没有进度条时也直接记无产出并切下一个。
+- **结束条件**：连续 5 个视频都没有产生进度（不产生金币）→ 结束任务。
+
+第二个小任务：看广告得金币（任务中心「日常任务」列表）。
+
+- **开始条件**：任务中心找到「看广告得金币」行，点击右侧「领福利」，
+  进入奖励视频页（`AwardVideoPlayActivity`）。
+- **成功判定**：左上角 `video_countdown` 文案从「Xs后可领取XXX金币」
+  变成「已成功领取XXX金币」；每 5 秒读取一次。
+- **无效广告**：进入后抓不到有效倒计时（广告没加载出来）→ 立即退出，
+  有弹窗就点 X，回到任务中心继续领福利。
+- **收尾**：按返回键 → 「再看1个」弹窗点 X（`content-desc=close_view`）→ 回任务中心。
+- **结束条件**：「领福利」入口消失（当日次数用尽）或连续 5 次没抓到有效广告。
+
+第三个小任务：刷广告视频赚金币（日常任务第二行）。
+
+- **开始条件**：「刷广告视频赚金币」行的「领福利」可点击；点击进入
+  `PhotoDetailActivity` 广告视频流。
+- **消费判定**：左上角进度环，每 5 秒测一次圆弧角度；Δ 小于阈值（默认 1°）→
+  当前广告视频无进度 → 上滑下一个。页面没有进度条时同样记无进度并切下一个；
+  视频自动切换导致进度环重置时按负 Δ 处理。
+- **结束条件**：左上角 `X/Y` 计数达到总数（如 50/50，完成任务）；
+  连续 5 个视频无进度作为安全阀。
+
+第四个小任务：领取宝箱（任务中心右侧浮动挂件）。
+
+- **开始条件**：宝箱挂件文案为「点击领XXX」（可领取）；若为「19:55 领58」
+  这类倒计时或没有挂件 → 开始条件不满足，跳过。
+- **领取**：点击挂件，出现「开宝箱奖励已到账」弹窗即领取成功。
+- **结束条件**：点弹窗右上角 X 关闭弹窗即完成（不能用返回键，会退出任务中心）。
+
+### 1.2 关键约束：页面是自绘 WebView
+
+任务中心和看视频页的核心内容**不进入 Android 无障碍树**：
+
+- `uiautomator dump` 只能拿到底部导航（首页/朋友/去赚钱/我）和红包装饰的
+  `content-desc="tk_uge_red_packet"`；
+- 「连续看视频 7 天 14.13 元必到账」「领金币」「去看视频」等文字一律拿不到；
+- WebView 由快手自研内核 `com.kuaishou.webkit.WebView` 渲染，未开启远程调试端口。
+
+例外：任务中心下半部分的**「日常任务」列表**（`看广告得金币`、`刷广告视频赚金币`、
+`领福利` 等）实测会进入无障碍树，并且带可用的 `text` / `clickable` / `bounds`。
+因此看广告任务直接按文本定位，不需要视觉识别；只有顶部的「连续看视频」区块
+仍然是自绘的，需要颜色/几何识别。
+
+因此**不能靠控件文字定位**。本框架的取舍是：
+
+- **不引入 OCR**（模型体积大、每帧耗时高、需要额外安装）；
+- 用**截图 + 颜色/几何特征**定位三个关键目标：起点页操作按钮、奖励弹窗按钮、红包进度环；
+- 仅保留少量无障碍信息做**页面状态判断**（是否在看视频页、底部标签位置）。
+
+## 2. 总体架构
+
+```
+main.py
+      │
+      ▼
+ksauto/cli.py ────────── 解析参数、组装对象
+      │
+      ▼
+ksauto/runner.py ─────── 调度：起点页 → 任务列表 → 回到起点
+      │
+      ├──────────────► ksauto/pages.py
+      │                 StartPage   起点页（去赚钱）
+      │                 WatchFeed   看视频页
+      │                      │
+      │                      ▼
+      │                 ksauto/vision.py
+      │                 截图视觉识别（纯 Pillow）
+      │
+      ├──────────────► ksauto/tasks/
+      │                 base.py        BaseTask / TaskContext
+      │                 watch_video.py WatchVideoTask
+      │
+      └──────────────► ksauto/device.py
+                        uiautomator2 / adb 双后端
+                              │
+                              ▼
+                           Android 手机
+```
+
+### 2.1 模块职责
+
+| 模块 | 职责 | 不做什么 |
+|---|---|---|
+| `device.py` | 设备发现、连接、截图、点击、滑动、层级 dump、应用前后台 | 不包含任何快手业务逻辑 |
+| `vision.py` | 在截图上找按钮/弹窗/进度环 | 不操作设备、不读无障碍 |
+| `pages.py` | 页面状态判断与页面级动作（回起点、领金币、进任务、广告倒计时与弹窗、广告视频进度、宝箱弹窗） | 不实现具体任务算法 |
+| `interact.py` | 视频流内的随机互动（点赞/收藏/评论） | 不判断金币进度 |
+| `tasks/base.py` | 任务生命周期契约 | — |
+| `tasks/watch_video.py` | 看视频任务的开始/采样/判定/结束 | 不关心设备连接方式 |
+| `tasks/watch_ad.py` | 看广告任务的领福利/倒计时等待/关闭弹窗/循环 | 不关心设备连接方式 |
+| `tasks/watch_ad_video.py` | 刷广告视频的进度采样/切换/互动/完成判定 | 不关心设备连接方式 |
+| `tasks/claim_chest.py` | 领取宝箱的开始条件/点击/关闭奖励弹窗 | 不关心设备连接方式 |
+| `runner.py` | 按顺序执行任务，失败隔离，保证回到起点 | 不关心具体任务细节 |
+| `config.py` | 常量与可调参数 | — |
+
+## 3. 任务生命周期
+
+```python
+class BaseTask(ABC):
+    name: str
+
+    def can_start(self, ctx) -> bool:   # 开始条件：只检查，不改状态
+    def start(self, ctx) -> bool:       # 执行开始动作，确认进入任务页面
+    def run(self, ctx) -> None:         # 任务主体，内部按结束条件 return
+    def finish(self, ctx) -> None:      # 收尾，默认回到起点页
+```
+
+`TaskContext` 持有 `device`、`start_page`、`feed`、`ad_page`、`chest_page`、
+`ad_video_page` 六个依赖，任务通过它访问设备与页面。
+任务选择在 `cli.py` 完成：`--tasks` 接受 `watch-video` / `watch-ad` /
+`watch-ad-video` / `claim-chest` / `all`（也接受中文名），按给定顺序构造任务列表后
+交给 `TaskRunner`。
+
+Runner 的执行时序：
+
+```
+ensure(起点页)
+for task in tasks:
+    if not task.can_start(ctx):  跳过
+    if not task.start(ctx):      记录失败，回起点，继续下一个
+    try:
+        task.run(ctx)            结束条件满足后 return
+    finally:
+        task.finish(ctx)         无论成功/异常，都回到起点页
+```
+
+失败隔离：单个任务异常不会中断后续任务；`finish` 在 `finally` 中执行。
+
+## 4. 起点页状态机
+
+起点页有两种操作按钮，取决于「连续看视频」区块是否有待领取金币：
+
+| 当前状态 | 按钮 | 点击后的行为 |
+|---|---|---|
+| 有待领取金币 | `领金币` | 弹出「任务完成奖励」弹窗 |
+| 金币已领完 | `去看视频` | 直接进入看视频页 |
+
+`StartPage.enter_watch_task()` 用状态机处理两种情况，**不识别文字**：
+
+```
+循环最多 3 次：
+    若已出现红包挂件 → 成功（已在小任务页）
+    ensure() 回到起点页
+    找到区块操作按钮并点击
+    等待 8s：
+        出现红包挂件 → 成功
+        出现「任务完成奖励」弹窗 → 点击「继续赚钱」→ 等待进入小任务页
+        都没出现 → 重试
+```
+
+为什么点「继续赚钱」而不是关闭弹窗：实测点击「继续赚钱」会直接进入看视频页，
+少一次「回起点 → 再点去看视频」的往返；如果某天行为变化，重试逻辑会自动兜底。
+
+### 4.1 `ensure()`：把任意页面拉回起点
+
+```
+ensure(timeout=25s, restarts=2):
+    导航一次（超时 25s）：
+        若快手不在前台 → 启动应用
+        若视觉上找到区块操作按钮 → 已在起点页，返回
+        若在看视频页 → 点底部「去赚钱」；没有标签则返回键
+        若存在底部「去赚钱」标签 → 点击
+        否则 → 返回键（处理我的收益、金币商城等页面）
+        最后一次尝试：页面下拉回顶再找锚点
+    导航失败 → 重启应用（restart_app + 再导航），最多 restarts 次
+```
+
+页面导航和「重启应用」是两个基础函数，其他任务统一复用：
+
+| 基础函数 | 位置 | 作用 |
+|---|---|---|
+| `StartPage.ensure()` | pages.py | 任意页面 → 起点页；导航失败自动重启兜底 |
+| `StartPage.restart()` | pages.py | 强制重启应用 → 回到起点页（挂件缺失、直播广告退不出去时共用） |
+| `Device.swipe_up()` | device.py | 随机起点/时长的上滑，切换下一个视频 |
+| `VideoInteractor.like()/favorite()/comment()` | interact.py | 单项互动；`interact_if_needed()` 按概率组合调用 |
+| `VideoTaskBase.interact()` | tasks/base.py | 视频类任务共用的「按概率互动 + 异常忽略」入口 |
+
+## 5. 看视频任务
+
+### 5.1 小任务页的结构
+
+看视频页就是普通推荐流，区别是左上角有一个红包挂件：
+
+- 挂件在无障碍树里有 `content-desc="tk_uge_red_packet"`，bounds 为
+  `[60,459][210,609]`（1080×2310 实机）；
+- 挂件外圈是一个**环形进度条**：深灰圆底 + 黄色圆弧；
+- 圆弧从正上方（270°）开始顺时针增长；
+- **每个新视频进度环会重置**，随观看时长增长。
+
+### 5.2 进度测量
+
+```python
+measure_arc(img, bounds) -> int | None
+```
+
+1. 由挂件 bounds 求圆心 `(cx, cy)` 和半径 `R`；
+2. 对 0°~359° 每一度，在半径 `[0.80R, 0.98R]` 的环带内采样像素；
+3. 命中黄色（`R>195, G>145, B<115`）记为覆盖；
+4. 从 270° 顺时针统计连续覆盖长度，允许 3° 小缺口；
+5. 返回覆盖角度（0~360）；完全没有黄色返回 `None`。
+
+采样点避开挂件中间的红色信封和金色装饰，只取最外圈。
+
+### 5.3 单个视频的无产出判定
+
+```
+等待视频加载（VIDEO_LOAD_WAIT）
+若整个页面没有进度条（挂件不存在）：
+    记一次无产出 → 上滑下一个（不互动、不等待）
+否则：
+    p0 = 当前进度（圆弧未出现按 0）
+
+    循环：
+        等待 SAMPLE_INTERVAL
+        若超过单视频最长观看时间 → 切换下一个
+        p1 = 当前进度
+        若挂件还在但圆弧读不到 → 按 0 处理
+        若挂件消失 → 记无产出，切换下一个
+        Δ = p1 - p0
+        若 Δ < -90：
+            进度被重置
+            若 p0 ≥ 300（之前接近满格）→ 视为有产出
+            p0 = p1，继续
+        若 Δ ≥ EPSILON（默认 1°）：
+            有产出，p0 = p1，继续
+        否则：
+            判定当前视频无产出 → 上滑下一个
+```
+
+阈值默认 1°，只要进度环还在增长就继续看，避免过早切走导致完播率低；
+只有真正停滞（或页面没有进度条）才切换。
+
+几个设计点：
+
+- **满格后重置**：实测进度环满格后会归零。归零本身可能意味着刚领到红包，
+  所以 `p0 ≥ 300` 的重置计为有产出；否则只重新计时，避免把跨视频的残留读数算成产出。
+- **加载等待**：上滑后前 3~4 秒可能还读到上一个视频的满格进度，先等待再取基线。
+- **安全阀**：单视频最多看 120 秒，避免进度环卡死导致无限等待。
+
+### 5.4 结束条件
+
+对每个视频记录 `productive`（是否至少出现过一次进度增长）：
+
+- 有产出 → 连续无产出计数清零；
+- 无产出 → 计数 +1；
+- 计数达到 `MAX_DEAD_VIDEOS`（默认 5）→ 结束任务，回起点页。
+
+这是一个「连续」判据：中间只要出现一个正常视频，计数就重置。
+
+### 5.5 页面识别与挂件恢复
+
+红包挂件 `tk_uge_red_packet` 偶尔不会渲染（实测从任务中心点「继续赚钱」进入视频流后
+有一定概率出现），此时只看挂件会把"已进入看视频页"误判成"没进去"。
+
+`is_feed_visible()` 采用两级判断：
+
+1. 挂件存在 → 在看视频页；
+2. 挂件不存在时，若前台是 `HomeActivity` 且层级里出现视频流特征控件
+   （`暂停视频` / `未点赞` / `评论` / `分享` / `音乐转盘` / `作者头像`）→ 仍在看视频页。
+
+任务中心 WebView 的层级里不会出现上述特征控件（实测为 0），因此不会误判。
+
+确认在看视频页但挂件缺失时，`_recover_widget()` 执行：
+
+```
+最多 3 次：
+    am force-stop 快手
+    重新启动
+    ensure() 回到起点页
+    enter_watch_task() 重新进入小任务
+    等待挂件渲染（最多 8s）
+```
+
+实测重启 + 重进是唯一可靠的恢复方式（单纯返回/重进不会让挂件重新出现），
+但这只用于**刚进入视频页时**。任务运行中某个视频页面没有进度条时不再等待/重启，
+直接记一次无产出并上滑下一个；连续 `MAX_DEAD_VIDEOS` 个视频无进度后结束任务。
+
+其他异常：
+
+- 上滑后看视频页暂时不可见：最多等 4 秒，仍不可见则按一次返回键；
+- 返回后仍不在看视频页：结束当前任务，由 runner 收尾回起点；
+- `--max-videos` 提供调试上限，避免调参时无限刷。
+
+### 5.6 随机互动与切换延时
+
+每个视频加载完成后、开始计时前，`VideoInteractor` 用三次独立的随机判定
+决定三个动作，互不影响：可以三个都不做，也可以三个都做。点赞/收藏顺序随机，
+评论会打开面板所以固定最后执行：
+
+| 动作 | 概率参数 | 定位 | 细节 |
+|---|---|---|---|
+| 点赞 | `LIKE_PROBABILITY` 0.30 | desc 前缀 `未点赞` | 已点赞自动跳过 |
+| 收藏 | `FAVORITE_PROBABILITY` 0.15 | desc 前缀 `未收藏` | 已收藏自动跳过 |
+| 评论 | `COMMENT_PROBABILITY` 0.05 | desc 前缀 `评论` | 打开面板、输入随机短评、发送、关闭 |
+
+评论流程需要处理面板动画和输入框状态变化：
+
+```
+点击「评论」按钮
+轮询最多 ~5s：
+    出现 EditText（resource-id=.../editor）→ 已聚焦
+    或出现「发条有爱评论~」提示 → 点击它，再轮询 EditText
+输入随机文案（uiautomator2 ACTION_SET_TEXT，支持中文）
+轮询「发送」按钮（text=发送 / finish_button）
+点击发送 → 点击「关闭评论区」或返回键 → 确认回到视频流
+```
+
+互动完成后重新读取进度基线，避免评论期间视频暂停影响消费判定。
+
+切换视频的延时独立随机：`random.uniform(1.0, 5.0)` 秒，在判定当前视频无产出、
+确定还要继续之后再等待，然后上滑。可通过 `--swipe-delay-min/max` 调整。
+
+### 5.7 点击 / 滑动轨迹随机化
+
+目标是避免"每次操作都命中同一个像素、走同一条轨迹"这种机械特征。
+
+| 操作 | 随机化方式 |
+|---|---|
+| 无障碍控件的点击 | `jittered_point(bounds)`：控件中心 ±`TAP_JITTER_MAX_PX`（24px），并保留 20% 边缘安全区，保证落点在控件内 |
+| 视觉识别的按钮 | `vision._random_point(bbox)`：在按钮包围盒中央 60% 区域均匀取点 |
+| 上滑 | 横坐标 ±5% 屏宽、起止高度 ±2% 屏高，时长随机 0.20~0.35s |
+| 点赞/收藏顺序 | 随机打乱 |
+| 切换视频前 | 随机延时 1~5s |
+
+实现入口：
+
+- `Device.click_bounds(bounds)`：内部调用 `jittered_point()` 后 `tap`；
+- `vision.find_start_action()` / `find_modal_continue()`：返回包围盒内的随机点；
+- `WatchVideoTask._swipe_next()`：生成随机滑动参数。
+
+**边界说明**：轨迹随机化只减少"固定坐标/固定轨迹"这一项特征，
+不是绕过风控的保证；采样节奏、使用频率、账号行为等仍是主要因素。
+
+## 6. 视觉识别原理
+
+### 6.1 起点页操作按钮
+
+锚点是「连续看视频」区块底部的进度条：
+
+- 浅粉底轨：`R≥250, 230≤G≤239, 235≤B≤243`
+- 强粉填充：`R>235, G<185, B<195`
+- 同一行里同时出现两者，且总宽度 ≥ 220px → 认为命中进度条；
+- 操作按钮位于进度条右侧、垂直居中 ±70px 范围内，取强粉色像素的包围盒中心。
+
+优点：无论按钮文字是「领金币」还是「去看视频」，都能定位；进度条位置比按钮更稳定。
+
+### 6.2 奖励弹窗按钮
+
+「继续赚钱」按钮是橙→粉渐变大胶囊：
+
+- 橙色：`R>225, 110<G<215, B<150`
+- 粉色：`R>225, G<130, 70<B<190`
+- 同一行同时出现较宽的橙色区和粉色区，且整体跨度 > 屏幕宽度 33%；
+- 只保留**连续行**（高度 ≥ 80px）形成的区域，取其中面积最大的。
+
+连续行约束避免了把普通页面的橙色文字和粉色按钮误判为弹窗。
+
+### 6.3 红包进度环
+
+见 5.2。关键点是只采样最外圈环带，避开挂件内部的红色信封与金色装饰。
+
+### 6.4 Weditor 评估
+
+**结论：Weditor 能定位视频流按钮，但不能解决任务中心的兼容性问题，不建议作为运行时依赖。**
+
+Weditor 本质上是一个基于 `uiautomator2.dump_hierarchy()` 的 Web 界面检查器，
+看到的是和我们代码完全相同的无障碍树。
+
+| 目标 | 是否在无障碍树 | Weditor 能否定位 | 本框架如何做 |
+|---|---|---|---|
+| 点赞 / 评论 / 收藏 / 分享 | 是（desc + bounds + clickable） | 能 | 已用 desc 前缀定位 |
+| 评论输入框 / 发送按钮 | 是（resource-id / text） | 能 | 已用 resource-id / text 定位 |
+| 底部「去赚钱」标签 | 是 | 能 | 已用 desc 定位 |
+| 「连续看视频…」区块 /「领金币」/「去看视频」 | **否**（自绘 WebView） | **不能** | 截图颜色/几何识别 |
+| 红包进度环 | **否**（只有挂件的 desc，没有圆弧数据） | **不能** | 截图测量黄色圆弧角度 |
+
+因此：
+
+- 对视频流按钮，Weditor 能做的，`uiautomator2` 本身就能做，引入它没有运行时收益；
+- 对任务中心，Weditor 的层级面板同样是空的，OCR/视觉识别仍然不可替代；
+- Weditor 项目长期未更新，可能与当前 u2 版本产生依赖冲突，不适合装进生产环境。
+
+提升兼容性的正确做法是**定位优先级链**，已在代码中落地：
+
+1. `resource-id`（评论输入框、发送按钮）——最稳定；
+2. `content-desc` 前缀（`未点赞` / `评论` / `未收藏`）——文案里的数字变化不影响；
+3. `text` 精确匹配（`发送`）；
+4. 视觉/颜色兜底（起点页按钮、奖励弹窗、进度环）；
+5. 全部失败时记录日志并跳过该动作，不影响主流程。
+
+需要人工检查界面时，用内置的：
+
+```bash
+python main.py --dump-ui debug/
+```
+
+会在 `debug/` 下保存 `screen.png` 和 `ui.xml`，效果等价于 Weditor 的检查面板。
+
+当前环境已把 Weditor 作为**可选调试工具**装好（`requirements.txt` 中已固定
+`setuptools<81`、`tornado<6.6`），启动方式：
+
+```bash
+python -m weditor          # 浏览器打开 http://localhost:17310
+python -m weditor --quit   # 停止
+```
+
+它只用于人工查看层级和坐标；任务代码里不 import weditor，也不依赖它运行。
+
+### 6.5 为什么不用 OCR
+
+| 方案 | 问题 |
+|---|---|
+| PaddleOCR / RapidOCR | 需要安装约 50~100MB 依赖，首次加载慢，每帧 0.3~1s |
+| Windows OCR | 需要 PowerShell/WinRT 桥接，跨平台性差，异步 API 实现复杂 |
+| 模板匹配 | 需要为每个分辨率/主题准备模板，按钮文案变化即失效 |
+| **颜色/几何特征** | 零依赖、单帧 < 0.2s、对文案变化不敏感；代价是换机型后需重新标定 |
+
+## 7. 参数表
+
+| 参数 | 位置 | 默认值 | 说明 |
+|---|---|---|---|
+| `SAMPLE_INTERVAL` | config.py | 5.0s | 进度采样间隔 |
+| `PROGRESS_EPSILON` | config.py | 1.0° | 无产出判定阈值（越小看得越久） |
+| `MAX_DEAD_VIDEOS` | config.py | 5 | 连续无产出视频数 → 结束 |
+| `VIDEO_LOAD_WAIT` | config.py | 3.0s | 滑动后加载等待 |
+| `MAX_WATCH_PER_VIDEO` | config.py | 120s | 单视频安全阀 |
+| `SWIPE_DELAY_MIN/MAX` | config.py | 1~5s | 切换视频前的随机延时 |
+| `TAP_JITTER_MAX_PX` | config.py | 24px | 点击点相对控件中心的最大偏移 |
+| `SWIPE_X_JITTER_RATIO` | config.py | 0.05 | 滑动横向随机幅度（占屏宽） |
+| `SWIPE_Y_JITTER_RATIO` | config.py | 0.02 | 滑动纵向随机幅度（占屏高） |
+| `SWIPE_DURATION_MIN/MAX` | config.py | 0.20~0.35s | 滑动时长随机范围 |
+| `LIKE_PROBABILITY` | config.py | 0.30 | 每视频点赞概率 |
+| `FAVORITE_PROBABILITY` | config.py | 0.15 | 每视频收藏概率 |
+| `COMMENT_PROBABILITY` | config.py | 0.05 | 每视频评论概率 |
+| `COMMENT_TEXTS` | config.py | 5 条短评 | 评论文案池 |
+| `WIDGET_WAIT` | config.py | 8s | 进入看视频页后等待挂件渲染 |
+| `RECOVER_ATTEMPTS` | config.py | 3 | 挂件缺失时重启应用重试次数 |
+| `FEED_HINTS` | config.py | 见源码 | 无挂件时用于识别视频流的特征控件 |
+| `START_PAGE_TIMEOUT` | config.py | 25s | 回起点页超时 |
+| `START_RESTART_ATTEMPTS` | config.py | 2 | 导航失败后重启应用的次数 |
+| `DEFAULT_RED_PACKET_BOX` | config.py | (60,459,210,609) | 挂件兜底 bounds |
+| `AD_TASK_TITLE` | config.py | 看广告得金币 | 日常任务行标题（text 定位） |
+| `AD_CLAIM_TEXT` | config.py | 领福利 | 行右侧按钮文案 |
+| `AD_COUNTDOWN_RID` | config.py | …/video_countdown | 广告倒计时文案控件 |
+| `AD_CLAIMED_PREFIX` | config.py | 已成功领取 | 领取完成后的文案前缀 |
+| `AD_CLOSE_DESC` | config.py | close_view | 「再看1个」弹窗关闭 X |
+| `AD_SAMPLE_INTERVAL` | config.py | 5.0s | 倒计时读取间隔 |
+| `AD_MAX_WAIT` | config.py | 180s | 单次广告等待安全阀 |
+| `AD_ENTER_TIMEOUT` | config.py | 12s | 点击领福利后等广告页 |
+| `AD_PROBE_TIMEOUT` | config.py | 10s | 进入后抓有效倒计时的等待 |
+| `AD_PROBE_INTERVAL` | config.py | 1.0s | 抓有效倒计时的轮询间隔 |
+| `AD_VALID_HINTS` | config.py | 后可领取 / 已成功领取 | 有效广告文案判据 |
+| `AD_POPUP_TIMEOUT` | config.py | 6s | 等弹窗 X |
+| `AD_BACK_TIMEOUT` | config.py | 12s | 关弹窗后等回任务中心 |
+| `AD_MAX_ROUNDS` | config.py | 0 | 调试轮数上限（0=不限） |
+| `AD_MAX_FAILURES` | config.py | 5 | 连续无效广告 → 结束 |
+| `AD_BACK_DELAY_MIN/MAX` | config.py | 1~5s | 领取完成后到返回键的随机延时 |
+| `AD_ROUND_DELAY_MIN/MAX` | config.py | 1~4s | 轮间随机间隔 |
+| `AD_VIDEO_TASK_TITLE` | config.py | 刷广告视频赚金币 | 日常任务行标题 |
+| `AD_VIDEO_ACTIVITY_HINT` | config.py | PhotoDetailActivity | 广告视频页 Activity |
+| `AD_VIDEO_WIDGET_RID` | config.py | …/icon_container | 左上角进度环 bounds |
+| `AD_VIDEO_COUNTER_RID` | config.py | …/award_shopping_count_text_view | X/Y 计数 |
+| `AD_VIDEO_SAMPLE_INTERVAL` | config.py | 5.0s | 进度采样间隔 |
+| `AD_VIDEO_PROGRESS_EPSILON` | config.py | 1.0° | 无进度 → 切换下一个的阈值 |
+| `AD_VIDEO_MAX_WATCH` | config.py | 120s | 单视频安全阀 |
+| `AD_VIDEO_MAX_DEAD` | config.py | 5 | 连续无进度 → 结束 |
+| `AD_VIDEO_ENTER_TIMEOUT` | config.py | 15s | 点击领福利后等页面 |
+| `CHEST_CLAIM_PREFIX` | config.py | 点击领 | 可领取宝箱的文案前缀 |
+| `CHEST_REWARD_TITLE` | config.py | 开宝箱奖励已到账 | 领取成功弹窗标题 |
+| `CHEST_CLOSE_CLASS` | config.py | android.widget.Image | 弹窗 X 的 class |
+| `CHEST_REWARD_TIMEOUT` | config.py | 8s | 点击后等奖励弹窗 |
+| `CHEST_CLOSE_TIMEOUT` | config.py | 6s | 等 X / 弹窗消失 |
+| `CHEST_CLOSE_*_RATIO` | config.py | 0.8 / 0.3 | X 位于屏幕右上角 |
+| `CHEST_CLOSE_MIN/MAX_PX` | config.py | 40~120px | X 按钮尺寸范围 |
+
+颜色阈值集中在 `vision.py` 顶部，换机型时应优先调整这里。
+
+## 8. 扩展新任务
+
+1. 在 `ksauto/tasks/` 新建文件，继承 `BaseTask`；
+2. 实现 `can_start` / `start` / `run`，必要时覆写 `finish`；
+3. 页面级动作放到 `pages.py`，纯视觉识别放到 `vision.py`；
+4. 在 `cli.py` 的 `TASK_LABELS` / `TASK_ALIASES` 里注册，并在 `main()` 中按任务键构造实例。
+
+示例骨架（真实的看广告实现见 `tasks/watch_ad.py`）：
+
+```python
+from .base import BaseTask
+
+class ExampleTask(BaseTask):
+    name = "示例任务"
+
+    def can_start(self, ctx) -> bool:
+        return ctx.start_page.ensure() and ctx.start_page.action_point() is not None
+
+    def start(self, ctx) -> bool:
+        # 在起点页点击对应入口...
+        return True
+
+    def run(self, ctx) -> None:
+        # 任务主体：按结束条件 return
+        ...
+
+    def finish(self, ctx) -> None:
+        super().finish(ctx)  # 默认回起点
+```
+
+约定：
+
+- `can_start` 不得改动界面状态；
+- `run` 必须在结束条件满足时主动 `return`；
+- `finish` 必须保证界面回到起点页；
+- 新增视觉锚点时，颜色阈值写在 `vision.py`，参数放 `config.py`，不要散落在任务代码里。
+
+## 9. 标定与排障
+
+### 9.1 换机型/换主题后
+
+1. 手机停在起点页，`python main.py --open-only`；
+2. 抓一张截图，确认「连续看视频」进度条和按钮的位置；
+3. 用取色工具采样进度条底轨、填充、按钮的主色，更新 `vision.py` 的颜色阈值；
+4. 用 `--verbose` 跑 `--max-videos 1`，确认起点页按钮和弹窗按钮能被找到；
+5. 在看视频页采样挂件外圈黄色，确认 `measure_arc` 返回值随观看增长。
+
+### 9.2 常见问题
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| 一直提示「未找到起点页按钮」 | 页面不在顶部，或颜色阈值不匹配；先手动回顶、重新标定 |
+| 点击后没进入小任务页 | 重试逻辑会再回起点；检查弹窗按钮是否被识别 |
+| 看不到红包挂件 | 刚进入视频页时会自动重启应用重进；运行中按无进度切下一个，连续多个后结束 |
+| 进度始终 0 或 None | 挂件不可见，或黄色阈值偏严；确认 `tk_uge_red_packet` 存在 |
+| 每个视频都被判定无产出 | `epsilon` 大于实际每 5s 的进度增量，或页面确实没有进度条；看日志 Δ 值调参 |
+| 长时间停在同一个视频 | 进度环持续增长会被一直判定为有产出；`MAX_WATCH_PER_VIDEO` 是安全阀 |
+
+## 10. 看广告得金币任务
+
+### 10.1 页面与控件
+
+任务中心「日常任务」列表：
+
+| 控件 | 定位方式 | 实测值（PCT-AL10 1080×2310） |
+|---|---|---|
+| 行标题 | `text="看广告得金币"` | `[165,1338][435,1404]` |
+| 领福利按钮 | `text="领福利"` + `clickable=true` | `[849,1353][1041,1452]` |
+| 广告页 Activity | `AwardVideoPlayActivity` | 点击后进入 |
+| 倒计时文案 | `resource-id=…/video_countdown` | 「24s后可领取327金币」 |
+| 领取完成 | 同一控件文案前缀 `已成功领取` | 「已成功领取327金币」 |
+| 弹窗关闭 X | `content-desc="close_view"` | 回退后出现在 `[828,807][924,903]` |
+| 直播广告页 Activity | `PhotoDetailActivity`（`live_audience_plugin`） | 真机实测，**不是** `AwardVideoPlayActivity` |
+| 直播广告关闭 X | `resource-id=…live_audience_plugin:id/live_close` | `[978,141][1050,213]`，点击后弹「再看1个」 |
+| 直播广告兜底 X | `content-desc`/`text` 含 `close`、`关闭`；或右上角匿名图标 | 按 30~150px、右侧 72%/顶部 22% 兜底 |
+| 惊喜活动页 | `text="完成全部任务可得"`、`到底啦！` | 仍是 `AwardVideoPlayActivity`，无倒计时 |
+| 惊喜活动关闭 | 「广告」文本所在的最小可点击容器 | `[861,153][1038,225]`，点后弹确认框 |
+| 惊喜活动确认框 X | `content-desc="close_view"` | `[828,873][924,969]`，点后整个活动页退出 |
+
+**行与按钮配对**：同一列表里有多个「领福利」（刷广告视频等行也有），
+按钮和标题不在同一个节点里。`find_daily_task_action()` 用**垂直重叠度**配对：
+按钮 bounds 与标题 bounds 在 y 轴重叠最大的那一对，避免误点相邻行。
+
+### 10.2 单轮流程与失败处理
+
+```
+start():    ensure() → find_ad_entry() → 点击领福利 → wait_visible()
+            └─ 等不到标准 Activity 但已离开任务中心 → 视为直播形式广告
+run():      for each round:
+              if 不在广告页: _open_entry()（重新找入口并点击）
+              is_surprise_form()?  # 「惊喜活动 金币不停」，无倒计时
+                  是 → close_surprise_ad()：点「广告 | ✕」→ 点 close_view
+                       → 回任务中心（不重启）→ 连续无效 +1 → 继续
+              wait_countdown()     # 短轮询抓有效文案
+                  抓不到 → is_live_form()?
+                      是 → wait_live_ad()：等 30s → 点右上角 X → 按完成处理
+                           关不掉 → _restart_recover() → 连续无效 +1 → 继续
+                      否 → _leave_ad() → 连续无效 +1 → 回任务中心 → 继续领福利
+              wait_claimed()       # 每 AD_SAMPLE_INTERVAL 读一次 video_countdown
+              随机停留 1~5s
+              _leave_ad()          # 返回 → close_popup() 点 X → 回任务中心
+              入口消失 / 连续无效达到 AD_MAX_FAILURES → return
+```
+
+**有效广告判定**：`video_countdown` 文案包含「后可领取」或「已成功领取」
+（`AD_VALID_HINTS`）。进入广告页后最多等 `AD_PROBE_TIMEOUT`（默认 10s），
+每 `AD_PROBE_INTERVAL`（默认 1s）读一次；始终抓不到时分两种情况：
+
+```
+is_live_form()?   # 快手在前台 + 不在任务中心 + 读不到倒计时
+  是 → wait_live_ad()
+        前 AD_LIVE_WAIT 秒轮询：出现倒计时 → 转正常流程；离开页面 → "gone"
+        之后 AD_LIVE_CLOSE_TIMEOUT 秒内找右上角 X 并点击 → "closed"
+        始终没有 X → "" → _restart_recover() 强杀应用重进
+  否 → _leave_ad()      # 按返回，出现弹框就点 X
+       _recover_task_center()
+       continue         # 重新点领福利
+```
+
+直播形式广告的要点（真机实测 1080×2310）：
+
+- Activity 是 `PhotoDetailActivity`（`live_audience_plugin`），
+  `is_visible()` 为 False，必须靠 `is_live_form()` 识别；因此 `run()` 的
+  轮次入口用 `is_visible() or is_live_form()` 判断，否则 `_open_entry()`
+  会把已经打开的直播广告页导航走；
+- 没有 `video_countdown`，`is_live_form()` 只看「app 在前台、
+  `日常任务` 锚点消失、没有倒计时」；
+- 关闭按钮通常观看约 30s 后才出现（`AD_LIVE_WAIT`），先等再找；
+- `find_live_close()` 依次匹配：`AD_LIVE_CLOSE_RIDS`
+  （`…live_audience_plugin:id/live_close`）→ `content-desc`/`text` 含
+  `close`、`关闭` → 右上角匿名图标（30~150px、右侧 72%、顶部 22%）；
+- 点 `live_close` 后会浮出「再看1个」弹窗（`close_view`，实测
+  `[828,807][924,903]`），上一条的文本匹配会顺带把它点掉，随后
+  `日常任务` 锚点出现，`wait_live_ad()` 返回 `"closed"`；
+- 最多点 2 次，关掉后立即停手，避免在任务中心等页面误触右上角图标；
+- 直播广告按返回键通常退不出去，`_leave_ad()` / `_back_on_task_center()`
+  失败时统一走 `_restart_recover()`：`am force-stop` → 重新启动 → `ensure()`；
+- 关闭成功计入一次有效广告（无效计数清零），回到任务中心后入口
+  `领福利` 仍在则继续下一轮。
+
+**「惊喜活动 金币不停」页**（真机实测 `AwardVideoPlayActivity`，无倒计时）：
+
+- 识别：`is_surprise_form()` 在 dump 里找 `完成全部任务可得` /
+  `金币会场` / `到底啦！`，不依赖图片标题；
+- 它在进入后立刻可判定，`run()` 先做一次快速识别，命中就不等
+  `AD_PROBE_TIMEOUT`（默认 10s）；
+- 关闭：`find_surprise_close()` 用「广告」文本找到包含它的最小可点击
+  容器（实测 `[861,153][1038,225]`，是一个匿名 ViewGroup）；点击其右侧
+  （X 的位置）后弹出「完成全部任务 可领…」确认框，`close_view` 在
+  `[828,873][924,969]`；
+- `close_surprise_ad()` 点胶囊 → `close_popup()` 点 `close_view`，活动页
+  和确认框一起退出，回到任务中心，**不重启应用**；
+- 该页没有产生有效广告，按连续无效 +1 计数；关不掉时退回
+  `_leave_ad()`（返回键 → 重启兜底）。
+
+- 无效计数只在**抓不到有效广告**时累加；抓到任意有效倒计时即清零；
+- 连续 `AD_MAX_FAILURES`（默认 5）次无效 → 结束任务；
+- `wait_claimed()` 每次先确认广告页仍可见，避免页面被意外切走后空等；
+- 确认领取成功后**不立即关闭**，随机等待 `AD_BACK_DELAY_MIN~MAX`（默认 1~5s）
+  再按返回键，避免「到点秒退」的机械特征；
+- `_leave_ad()` 无论是否确认领取成功都会执行，保证不会卡在广告页；
+  不在广告页时不再按返回键（可能退出应用），但仍会检查并关闭残留弹框；
+- 第一次返回后弹窗的 X 立即出现；若某次没有弹窗，`_leave_ad()` 会再按一次返回；
+- `_back_on_task_center()` 以「日常任务」文案为锚点轮询，最多等 `AD_BACK_TIMEOUT`；
+- 每轮结束后重新查找「看广告得金币」行的「领福利」：找不到即认为当日入口
+  用完，主动结束任务；
+- `--max-ads N` 只用于调试：统计的是**尝试轮数**（含无效广告），
+  生产默认 `0`（直到入口消失）。
+
+### 10.3 与看视频任务的差异
+
+| 项目 | 看视频 | 看广告 |
+|---|---|---|
+| 入口定位 | 截图颜色/几何（自绘区块） | 无障碍 text（日常任务列表） |
+| 进度判定 | 红包圆弧角度视觉测量 | 倒计时控件文案 |
+| 结束条件 | 连续 5 个视频无产出 | 入口消失或连续 5 次抓不到有效广告 |
+| 收尾 | 回起点页 | 返回 + 关闭弹窗 + 回任务中心 |
+
+## 11. 领取宝箱任务
+
+### 11.1 控件与状态
+
+宝箱是任务中心右侧的浮动挂件，文案会随时间变化：
+
+| 状态 | text | clickable | 说明 |
+|---|---|---|---|
+| 可领取 | `点击领176` | true | 开始条件满足 |
+| 倒计时 | `19:55 领58` | true | 不满足 `点击领` 前缀，跳过 |
+| 无挂件 | — | — | 跳过 |
+
+`ChestPage.find_claim()` 在完整的 dump 里找 `text` 以 `点击领` 开头且带数字的
+可点击节点，返回 bounds；找不到返回 None。`ClaimChestTask.can_start()` 只用它判断
+开始条件，因此「没有可领取宝箱」时会自然跳过，不影响后续任务。
+
+### 11.2 领取与关闭弹窗
+
+```
+点击宝箱挂件
+      │
+      ▼
+「开宝箱奖励已到账」弹窗（此时金币已到账）
+      │
+      ├─ 找右上角的 X
+      │     class=android.widget.Image、clickable=true、无 text/desc/rid、
+      │     x≥0.8W、y≤0.3H、尺寸 40~120px
+      └─ 点击 X → 等标题消失 → 完成
+```
+
+**为什么不用返回键**：实测在奖励弹窗上按返回会直接退出任务中心回到首页，
+而不是只关弹窗，所以必须点 X。
+
+**弹窗遮挡起点页**：奖励弹窗带深色遮罩，会把「连续看视频」进度条压暗，
+导致 `ensure()` 的颜色识别失败。为此 `ensure()` 在找不到锚点时先检查
+`开宝箱奖励已到账` 是否在层级里，是则调用 `ChestPage.close_reward()` 关掉再继续。
+
+`ClaimChestTask.finish()` 也会兜底关闭残留弹窗；奖励在点击时已经到账，
+关弹窗失败不影响领取结果。
+
+## 12. 刷广告视频赚金币任务
+
+### 12.1 页面与控件
+
+入口：日常任务第二行「刷广告视频赚金币」→「领福利」，点击后进入
+`PhotoDetailActivity` 广告视频流。
+
+| 控件 | 定位 | 实测值（1080×2310） |
+|---|---|---|
+| 进度环 | `resource-id=com.kuaishou.nebula:id/icon_container` | `[33,585][183,735]` |
+| 进度计数 | `resource-id=…/award_shopping_count_text_view` | `3/50` |
+| 点赞 | desc 前缀 `未点赞` | `[771,1113][1080,1323]` |
+| 评论 | desc 前缀 `评论` | `[771,1323][1080,1533]` |
+| 收藏 | desc 前缀 `未收藏` | `[771,1533][1080,1743]` |
+| 评论输入框 | `…:id/editor`（点击提示后出现） | `[33,869][1047,1043]` |
+| 发送 | `text=发送` / `…:id/finish_button` | `[879,1061][1047,1157]` |
+| 关闭评论 | desc `关闭评论区` | `[942,855][1056,975]` |
+
+`AdVideoPage.state()` 一次 dump 同时取回进度环 bounds 和 `X/Y` 计数：
+
+```python
+icon_container                      -> bounds
+award_shopping_count_text_view      -> (done, total)
+```
+
+### 12.2 消费判定与结束条件
+
+```
+每次采样：
+    state() 读 bounds + X/Y
+    done >= total        → 完成任务，return
+    bounds 为空          → 仍在 Activity 内则记无进度并切下一个；已离开则结束
+    progress(bounds)     → measure_arc 角度
+    Δ < -90°             → 进度重置（视频自动切换），p0 = p1 继续
+    Δ >= 1°              → 继续看，p0 = p1
+    Δ < 1°               → 当前广告视频无进度，上滑下一个
+```
+
+要点：
+
+- 进度环直接复用红包挂件的 `measure_arc()`：只采样外圈 `0.80R~0.98R`，
+  避开中间金币图案；
+- 广告流会自动切换下一个视频，切换后进度环从 0 重新增长（实测
+  `360° → 33°`），按负 Δ 处理，不会误判成「无进度」；
+- 单次采样差值小于阈值（默认 1°）或页面没有进度条就主动上滑；
+  上滑后最多等 10s 页面恢复，期间若 Activity 已离开则结束任务；
+- `done >= total` 是主要结束条件（如 50/50）；连续 5 个视频无进度作为安全阀；
+- `--max-ad-videos N` 用于调试。
+
+### 12.3 随机互动
+
+点赞/收藏/评论直接复用 `VideoInteractor`。实测该 Activity 的评论面板与
+看视频页一致：点「评论」→「发条有爱评论~」→ `editor` → 输入 → 发送 →
+关闭评论区。概率参数与看视频任务共用 `--like-prob` / `--favorite-prob` /
+`--comment-prob` / `--no-interact`。
+
+## 13. 已知限制
+
+- **强依赖视觉标定**：颜色阈值基于 1080×2310 实机，换分辨率/深色模式可能失效；
+- **无法读取文字**：不做 OCR；看视频区块仍只能靠视觉特征判断，
+  看广告任务则依赖「日常任务」列表的可读控件（该部分会进无障碍树）；
+- **页面滚动**：起点页若被滚到很下方，`ensure()` 只会尝试一次回顶；
+- **评论会真实发布**：默认只有 5% 的视频会评论，文案为正向短评；
+  不希望发布时用 `--comment-prob 0` 或 `--no-interact`；
+- **风控与频率**：脚本按真实观看节奏（≥5 秒）操作，但仍建议控制使用频率；
+- **无线 adb 稳定性**：无线调试可能因 WiFi/省电策略断开，设备层会自动重连；
+  频繁掉线时建议改用 USB 数据线；
+- **单轮执行**：每次调用执行一轮任务列表；看广告任务在内部循环直到入口消失，
+  如需整轮长驻，可在 runner 外加循环；
+- **广告内容不可控**：奖励视频可能包含跳转按钮/倒计时结束图标，脚本不会点击
+  这些区域，只读取左上角文案并等待自然结束。
