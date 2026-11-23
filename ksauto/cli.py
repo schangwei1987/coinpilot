@@ -8,6 +8,7 @@ import time
 from . import config
 from .device import Device, DeviceError
 from .modules import build_modules
+from .navigator import Navigator
 from .pages import AdPage, AdVideoPage, ChestPage, StartPage, WatchFeed
 from .recognizer import Recognizer
 from .runner import TaskRunner
@@ -213,7 +214,10 @@ def main(argv=None) -> int:
         print(f"已保存: {xml}")
         return 0
 
-    start_page = StartPage(device)
+    nav = Navigator(device)
+    start_page = StartPage(device, nav)
+    nav.start_page = start_page
+
     if not start_page.ensure():
         print("无法进入「去赚钱」起点页", file=sys.stderr)
         return 1
@@ -230,6 +234,7 @@ def main(argv=None) -> int:
         device=device,
         start_page=start_page,
         feed=WatchFeed(device),
+        nav=nav,
         ad_page=AdPage(device),
         chest_page=ChestPage(device),
         ad_video_page=AdVideoPage(device),

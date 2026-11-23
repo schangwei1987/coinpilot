@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from .. import timing
 from ..interact import VideoInteractor
+from ..modules import ModuleId
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ class TaskContext:
     device: object              # Device
     start_page: object          # StartPage
     feed: object                # WatchFeed
+    nav: object = None          # Navigator（识别 + 退出 + 重启）
     ad_page: object = None      # AdPage
     chest_page: object = None   # ChestPage
     ad_video_page: object = None  # AdVideoPage
@@ -47,7 +49,10 @@ class BaseTask(ABC):
 
     def finish(self, ctx: TaskContext) -> None:
         """默认收尾：回到起点页。"""
-        ctx.start_page.ensure()
+        if ctx.nav is not None:
+            ctx.nav.ensure(ModuleId.TASK_CENTER)
+        else:
+            ctx.start_page.ensure()
 
 
 class VideoTaskBase(BaseTask):

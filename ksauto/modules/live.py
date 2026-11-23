@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import time
+
 from .. import config
 from ..screen import Screen
 from .base import BaseModule, ModuleId, ModuleMatch
@@ -30,3 +32,17 @@ class LiveModule(BaseModule):
         if not signals:
             return None
         return ModuleMatch(self.id, 80, signals)
+
+    def leave_step(self, nav) -> bool:
+        """退出直播广告：只点右上角 X，绝不按返回（返回键退不出去）。
+
+        关闭按钮通常要观看约 30s 后才出现；没出现就等下一轮。
+        """
+        cand = nav.overlays.close_button.find(
+            kinds=("close_view", "live_rid", "label", "anonymous"))
+        if cand is None:
+            time.sleep(1.0)
+            return False
+        nav.overlays.close_button.click(cand)
+        time.sleep(config.CLOSE_TAP_WAIT)
+        return True

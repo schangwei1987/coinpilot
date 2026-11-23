@@ -18,6 +18,7 @@ import logging
 import time
 
 from .. import config, timing
+from ..modules import ModuleId
 from ..sampler import FeedSampler, Probe
 from .base import VideoTaskBase
 
@@ -93,7 +94,9 @@ class WatchVideoTask(VideoTaskBase):
         for attempt in range(1, config.RECOVER_ATTEMPTS + 1):
             log.warning("红包进度挂件不可见，重启应用后重新进入（第 %d/%d 次）",
                         attempt, config.RECOVER_ATTEMPTS)
-            if not ctx.start_page.restart():
+            restarted = (ctx.nav.restart(ModuleId.TASK_CENTER)
+                         if ctx.nav is not None else ctx.start_page.restart())
+            if not restarted:
                 continue
             if not ctx.start_page.enter_watch_task():
                 continue
@@ -199,14 +202,15 @@ class WatchVideoTask(VideoTaskBase):
             if ctx.feed.is_visible():
                 return True
 
-        pkg, activity = ctx.device.app_current()
-        if pkg == config.APP_PACKAGE and "HomeActivity" in activity:
-            # 还在首页里，返回键可能直接退出应用；交给上层重新进入任务
-            log.warning("滑动后在首页内未识别到视频页")
+        if ctx.nav is None:
+            log.warning("没有 Navigator，无法自动恢复视频流")
             return False
 
-        # 弹了其他页面/广告：按一次返回
-        log.info("看视频页暂时不可见，按返回键尝试恢复")
-        ctx.device.press_back()
-        time.sleep(1.5)
-        return ctx.feed.is_visible()
+        # 弹了其他页面/广告：按模块策略退出回视频流；已经回到任务中心则直接失败，
+        # 由上层重新进入看视频任务（退出流程不负责「进入任务」）。
+        log.info("看视频页暂时不可见，按模块策略恢复")
+        ctx.nav.leave(ModuleId.VIDEO_FEED, timeout=5.0)
+        if ctx.feed.is_visible():
+            return True
+        log.warning("滑动后在首页内未识别到视频页")
+        return False

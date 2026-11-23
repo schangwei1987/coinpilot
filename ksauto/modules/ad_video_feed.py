@@ -8,8 +8,9 @@
 from __future__ import annotations
 
 import re
+import time
 
-from .. import config
+from .. import config, timing
 from ..screen import Screen
 from .base import BaseModule, ModuleId, ModuleMatch
 
@@ -50,3 +51,51 @@ class AdVideoFeedModule(BaseModule):
         if in_activity:
             signals.append(f"activity:{config.AD_VIDEO_ACTIVITY_HINT}")
         return ModuleMatch(self.id, 82 if in_activity else 76, signals)
+
+    def leave_step(self, nav) -> bool:
+        """退出广告视频流。
+
+        新形态：左上角 video_close_icon → 「别走」挽留框 → close_view；
+        旧形态：按返回 → 挽留框 → close_view。
+        领取 toast 期间顶栏会消失约 2 秒，所以等关闭按钮恢复再判定。
+        """
+        screen = nav.snapshot()
+        close = nav.overlays.close_button
+
+        # 1) 挽留框 / 「再看1个」弹窗
+        cand = close.find(screen=screen, kinds=("close_view",))
+        if cand is not None:
+            close.click(cand)
+            time.sleep(config.CLOSE_TAP_WAIT)
+            return True
+
+        # 2) 新形态：左上角 video_close_icon
+        is_feed = (screen.find_rid(config.AD_VIDEO_FEED_ROOT_RID) is not None
+                   or screen.find_rid(config.AD_VIDEO_FEED_PLAYER_RID) is not None)
+        if is_feed:
+            cand = close.find(screen=screen, kinds=("feed_rid",))
+            if cand is not None:
+                close.click(cand)
+                time.sleep(1.5)
+                return True
+            bounds = timing.poll(
+                lambda: nav.device.find_bounds_by_resource_id(
+                    config.AD_VIDEO_FEED_CLOSE_RID),
+                config.AD_VIDEO_FEED_CLOSE_WAIT, interval=0.5,
+                desc="等待广告视频关闭按钮")
+            if bounds is not None:
+                nav.device.click_bounds(bounds)
+                time.sleep(1.5)
+                return True
+
+        # 3) 旧形态，或关闭控件异常：返回键唤起挽留框，再轮询 close_view。
+        #    弹窗动画约 1~2 秒，不能连续按返回（会把挽留框按掉）。
+        nav.device.press_back()
+        time.sleep(1.0)
+        cand = timing.poll(lambda: close.find(kinds=("close_view",)),
+                           config.AD_POPUP_TIMEOUT, interval=0.5,
+                           desc="等待广告视频挽留弹窗")
+        if cand is not None:
+            close.click(cand)
+            time.sleep(config.CLOSE_TAP_WAIT)
+        return True

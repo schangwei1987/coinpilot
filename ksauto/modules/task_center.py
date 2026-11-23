@@ -25,3 +25,11 @@ class TaskCenterModule(BaseModule):
         if screen.find_text(config.AD_CLAIM_TEXT) is not None:
             match.add_signal(f"text:{config.AD_CLAIM_TEXT}")
         return match
+
+    def leave_step(self, nav) -> bool:
+        """任务中心是起点：不再退出（否则会退出应用或进入首页）。
+
+        上层如果要从任务中心去别的模块，必须走「进入任务」的动作，
+        而不是 leave()。
+        """
+        return False

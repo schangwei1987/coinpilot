@@ -5,12 +5,13 @@
 tk_uge_red_packet 这个 content-desc 快速识别。
 """
 import logging
-import random
 import re
 import time
 from dataclasses import dataclass
 
 from . import config, timing, vision
+from .modules import ModuleId
+from .overlays import CloseButtonOverlay, OverlayRegistry
 from .screen import parse_nodes
 
 log = logging.getLogger(__name__)
@@ -62,154 +63,59 @@ def is_feed_visible(device) -> bool:
 
 
 class StartPage:
-    """起点：底部「去赚钱」= 任务中心。所有任务从这里开始、结束后回到这里。"""
+    """起点：底部「去赚钱」= 任务中心。所有任务从这里开始、结束后回到这里。
 
-    def __init__(self, device):
+    导航与重启统一委托给 ``Navigator``；本类只保留起点页专用的读取能力
+    （视觉按钮、日常任务行、滚动）。
+    """
+
+    def __init__(self, device, nav=None):
         self.device = device
+        self.nav = nav
+        self.overlays = (nav.overlays if nav is not None
+                         else OverlayRegistry(device))
 
     # ---------- 识别 ----------
     def action_point(self):
         """找到「连续看视频」区块的操作按钮（领金币 / 去看视频）。"""
         return vision.find_start_action(self.device.screenshot())
 
+    def is_start_page(self) -> bool:
+        """起点页判定（视觉锚点）；Navigator 用它兜底任务中心文本锚点。"""
+        return self.action_point() is not None
+
     def is_watch_feed(self) -> bool:
         return is_feed_visible(self.device)
 
-    def _click_start_tab(self) -> bool:
-        """如果界面里有底部「去赚钱」标签就点它。"""
-        xml = self.device.dump()
-        for m in re.finditer(r"<node\b[^>]*>", xml):
-            tag = m.group(0)
-            desc = re.search(r'content-desc="([^"]*)"', tag)
-            text = re.search(r'text="([^"]*)"', tag)
-            label = ((desc.group(1) if desc else "") + " " + (text.group(1) if text else "")).strip()
-            if config.START_TAB_DESC not in label:
-                continue
-            if 'clickable="true"' not in tag:
-                continue
-            b = re.search(r'bounds="([^"]*)"', tag)
-            m2 = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b.group(1) if b else "")
-            if not m2:
-                continue
-            bounds = tuple(map(int, m2.groups()))
-            self.device.click_bounds(bounds)
-            return True
-        return False
-
-    def _scroll_down_once(self) -> None:
+    def scroll_to_top(self) -> None:
         """手指下拉 = 页面回到顶部；只在找不到锚点时用一次，避免触发刷新。"""
         w, h = self.device.window_size()
         self.device.swipe(w // 2, int(h * 0.35), w // 2, int(h * 0.75), duration=0.4)
         time.sleep(1.0)
 
-    def _dismiss_blocking_popup(self) -> bool:
-        """关闭会遮挡起点页的弹窗（目前主要是宝箱奖励弹窗）。"""
-        if config.CHEST_REWARD_TITLE not in self.device.dump():
-            return False
-        log.info("检测到宝箱奖励弹窗，点 X 关闭")
-        ChestPage(self.device).close_reward()
-        time.sleep(0.5)
-        return True
-
     # ---------- 对齐到起点 ----------
     def ensure(self, timeout: float = config.START_PAGE_TIMEOUT,
                restarts: int = config.START_RESTART_ATTEMPTS) -> bool:
-        """无论当前在哪个页面，都把界面恢复到「去赚钱」并确认锚点可见。
+        """无论当前在哪个页面，都把界面恢复到「去赚钱」并确认锚点可见。"""
+        if self.nav is not None:
+            return self.nav.ensure(ModuleId.TASK_CENTER, timeout=timeout,
+                                   restarts=restarts)
 
-        先靠点标签/返回键导航；超时仍未回到起点时**重启应用**兜底
-        （force-stop → 重新启动 → 再导航），最多重试 restarts 次。
-        restarts=0 表示只导航、不再重启（供 restart() 自己调用，避免递归）。
-        """
-        if self._navigate_to_start(timeout):
+        # 没有 Navigator 时的退化路径（测试/嵌入式使用）：只做锚点检查
+        if self.is_start_page():
             return True
-
-        for attempt in range(1, restarts + 1):
-            log.warning("多次导航后仍未回到起点页，重启应用（第 %d/%d 次）",
-                        attempt, restarts)
-            if self.restart(timeout=timeout):
-                log.info("重启应用后已回到起点页")
-                return True
-
-        if restarts:
-            log.error("重启应用 %d 次后仍未回到起点页", restarts)
-        else:
-            log.warning("未能恢复到起点页")
-        return False
+        self.scroll_to_top()
+        return self.is_start_page()
 
     def restart(self, timeout: float = None) -> bool:
-        """基础函数：重启应用并回到起点页。
-
-        所有需要「强杀应用再恢复」的地方都走这里，不要各自写
-        restart_app + ensure 的重复代码。
-        """
+        """基础函数：重启应用并回到起点页。"""
+        if self.nav is not None:
+            return self.nav.restart(ModuleId.TASK_CENTER, timeout=timeout)
         if not self.device.restart_app():
             return False
-        return self._navigate_to_start(
-            config.START_PAGE_TIMEOUT if timeout is None else timeout)
-
-    def _navigate_to_start(self, timeout: float) -> bool:
-        """只做页面导航（不重启），超时返回 False。"""
-        deadline = time.time() + timeout
-        launched = False
-        while time.time() < deadline:
-            if not self.device.is_foreground():
-                if not launched:
-                    log.info("启动 %s ...", config.APP_NAME)
-                    self.device.launch()
-                    launched = True
-                time.sleep(1.0)
-                continue
-
-            if self.action_point() is not None:
-                log.info("已在起点页（去赚钱）")
-                return True
-
-            # 宝箱奖励弹窗会盖住任务中心，导致上面的按钮颜色被压暗、识别失败
-            if self._dismiss_blocking_popup():
-                continue
-
-            pkg, activity = self.device.app_current()
-            in_home = pkg == config.APP_PACKAGE and "HomeActivity" in activity
-
-            if self.is_watch_feed():
-                log.info("当前在看视频页，切换到「去赚钱」")
-                if self._click_start_tab():
-                    time.sleep(2.0)
-                    continue
-                if in_home:
-                    # 转场/广告期间短暂识别不到底栏，等界面稳定，避免返回键退出应用
-                    time.sleep(2.0)
-                    continue
-                self.device.press_back()
-                time.sleep(1.5)
-                continue
-
-            if self._click_start_tab():
-                time.sleep(2.0)
-                continue
-
-            if in_home:
-                log.info("当前在快手首页但未识别到锚点，等待界面稳定 ...")
-                time.sleep(2.5)
-                continue
-
-            # 可能是别的页面（我的收益、金币商城等），后退
-            log.info("当前不在起点页，按返回键")
-            self.device.press_back()
-            time.sleep(1.5)
-
-            # 在 WebView 任务中心里后退可能直接退出，下一次循环会重新拉起
-            # 偶尔页面有滚动，尝试回顶
-            if self.action_point() is not None:
-                return True
-
-        # 最后再试一次回顶 + 锚点
-        self._scroll_down_once()
-        if self.action_point() is not None:
-            log.info("已在起点页（去赚钱）")
-            return True
-        log.info("导航超时，暂未找到起点页锚点")
-        return False
+        return timing.wait_until(self.is_start_page,
+                                 config.START_PAGE_TIMEOUT if timeout is None else timeout,
+                                 interval=1.0, desc="等待起点页")
 
     # ---------- 开始条件：领金币 → 去看视频 ----------
     def enter_watch_task(self, max_attempts: int = 3) -> bool:
@@ -229,7 +135,7 @@ class StartPage:
 
             pos = self.action_point()
             if pos is None:
-                self._scroll_down_once()
+                self.scroll_to_top()
                 pos = self.action_point()
             if pos is None:
                 log.warning("未找到起点页的「领金币/去看视频」按钮")
@@ -245,8 +151,7 @@ class StartPage:
         return False
 
     def _wait_feed_or_modal(self, timeout: float) -> bool:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        def step():
             time.sleep(config.POST_TAP_WAIT)
             if self.is_watch_feed():
                 log.info("已进入看视频页")
@@ -254,17 +159,19 @@ class StartPage:
 
             pos = vision.find_modal_continue(self.device.screenshot())
             if pos is None:
-                continue
+                return None
 
             log.info("检测到「任务完成奖励」弹窗，点击「继续赚钱」@ %s", pos)
             self.device.tap(*pos)
-            if timing.wait_until(self.is_watch_feed, config.FEED_TIMEOUT,
-                                 interval=config.POST_TAP_WAIT,
-                                 desc="进入看视频页"):
+            ok = timing.wait_until(self.is_watch_feed, config.FEED_TIMEOUT,
+                                   interval=config.POST_TAP_WAIT,
+                                   desc="进入看视频页")
+            if ok:
                 log.info("已进入看视频页")
-                return True
-            return False
-        return False
+            return ok
+
+        return bool(timing.poll(step, timeout, interval=0,
+                                desc="进入看视频页"))
 
     # ---------- 日常任务（看广告得金币等） ----------
     def is_task_center(self) -> bool:
@@ -272,30 +179,8 @@ class StartPage:
         return config.TASK_CENTER_HINT in self.device.dump()
 
     def find_daily_task_action(self, title: str, button_text: str):
-        """在任务中心找指定日常任务行右侧的按钮。
-
-        每行是「标题 TextView + 右侧按钮」，两者在垂直方向重叠。
-        按垂直重叠度配对，返回按钮 bounds；找不到返回 None。不滚动。
-        """
-        rows = list(_iter_nodes(self.device.dump()))
-        title_node = next((n for n in rows if n["text"].strip() == title), None)
-        if title_node is None:
-            title_node = next((n for n in rows if title and title in n["text"]), None)
-        if title_node is None or title_node["bounds"] is None:
-            return None
-
-        ty1, ty2 = title_node["bounds"][1], title_node["bounds"][3]
-        best = None
-        for n in rows:
-            if not n["clickable"] or n["bounds"] is None:
-                continue
-            if n["text"].strip() != button_text:
-                continue
-            y1, y2 = n["bounds"][1], n["bounds"][3]
-            overlap = min(ty2, y2) - max(ty1, y1)
-            if overlap > 0 and (best is None or overlap > best[0]):
-                best = (overlap, n["bounds"])
-        return best[1] if best else None
+        """在任务中心找指定日常任务行右侧的按钮（不滚动）。"""
+        return self.overlays.daily_task_entry.find(title, button_text)
 
     def find_ad_entry(self, scrolls: int = 3):
         """找「看广告得金币」行的「领福利」按钮；找不到时上滑页面继续找。"""
@@ -351,6 +236,7 @@ class AdPage:
 
     def __init__(self, device):
         self.device = device
+        self.close_button = CloseButtonOverlay(device)
 
     def is_visible(self) -> bool:
         pkg, activity = self.device.app_current()
@@ -422,17 +308,7 @@ class AdPage:
     def close_popup(self, timeout: float = None) -> bool:
         """点击「再看1个」弹窗右上角的 X（content-desc=close_view）。"""
         timeout = config.AD_POPUP_TIMEOUT if timeout is None else timeout
-
-        def step():
-            bounds = self.device.find_bounds(config.AD_CLOSE_DESC)
-            if not bounds:
-                return None
-            self.device.click_bounds(bounds)
-            log.info("  点击弹窗 X @ %s", bounds)
-            time.sleep(1.0)
-            return True
-
-        return bool(timing.poll(step, timeout, interval=0.5, desc="关闭弹窗"))
+        return self.close_button.dismiss(timeout, kinds=("close_view",))
 
     # ---------- 直播形式广告 ----------
     def is_live_form(self) -> bool:
@@ -450,44 +326,10 @@ class AdPage:
         return not self.countdown_text().strip()
 
     def find_live_close(self):
-        """直播形式广告右上角的关闭按钮。
-
-        先按 resource-id（实测 live_audience_plugin:id/live_close）或
-        content-desc / text 含 close、关闭 匹配；找不到再按
-        「右上角、可点击、匿名图标、尺寸 AD_LIVE_CLOSE_MIN~MAX_PX」兜底。
-        多个候选时取最靠右的一个。找不到返回 None。
-        """
-        w, h = self.device.window_size()
-        named = anonymous = None
-        for n in _iter_nodes(self.device.dump()):
-            if not n["clickable"] or n["bounds"] is None:
-                continue
-            x1, y1, x2, y2 = n["bounds"]
-
-            label = (n["desc"] + " " + n["text"]).strip().lower()
-            if n["rid"] in config.AD_LIVE_CLOSE_RIDS or any(
-                    hint in label for hint in config.AD_LIVE_CLOSE_HINTS):
-                if named is None or x1 > named[0]:
-                    named = n["bounds"]
-                continue
-
-            if x1 < w * config.AD_LIVE_CLOSE_RIGHT_RATIO:
-                continue
-            if y1 > h * config.AD_LIVE_CLOSE_TOP_RATIO:
-                continue
-
-            if n["text"] or n["desc"]:
-                continue
-            if n["cls"] not in config.AD_LIVE_CLOSE_CLASSES:
-                continue
-            bw, bh = x2 - x1, y2 - y1
-            if not (config.AD_LIVE_CLOSE_MIN_PX <= bw <= config.AD_LIVE_CLOSE_MAX_PX):
-                continue
-            if not (config.AD_LIVE_CLOSE_MIN_PX <= bh <= config.AD_LIVE_CLOSE_MAX_PX):
-                continue
-            if anonymous is None or x1 > anonymous[0]:
-                anonymous = n["bounds"]
-        return named or anonymous
+        """直播形式广告右上角的关闭按钮（统一候选链）。"""
+        cand = self.close_button.find(
+            kinds=("close_view", "live_rid", "label", "anonymous"))
+        return cand.bounds if cand is not None else None
 
     def wait_live_ad(self, wait: float = None, interval: float = None) -> str:
         """处理直播形式广告：没有倒计时，观看约 wait 秒后点右上角关闭。
@@ -568,34 +410,9 @@ class AdPage:
         return any(hint in xml for hint in config.AD_SURPRISE_HINTS)
 
     def find_surprise_close(self):
-        """活动页右上角「广告 | ✕」胶囊的 bounds；找不到返回 None。
-
-        胶囊是一个可点击 ViewGroup，内部只有「广告」「|」两个 TextView，
-        所以用「广告」文本找到包含它的最小可点击容器。
-        """
-        h = self.device.window_size()[1]
-        nodes = list(_iter_nodes(self.device.dump()))
-        label = next((n for n in nodes
-                      if n["text"].strip() == config.AD_SURPRISE_CLOSE_TEXT
-                      and n["bounds"]), None)
-        if label is None:
-            return None
-        lx = (label["bounds"][0] + label["bounds"][2]) // 2
-        ly = (label["bounds"][1] + label["bounds"][3]) // 2
-
-        best = None
-        for n in nodes:
-            if not n["clickable"] or n["bounds"] is None:
-                continue
-            x1, y1, x2, y2 = n["bounds"]
-            if not (x1 <= lx <= x2 and y1 <= ly <= y2):
-                continue
-            if y1 > h * config.AD_SURPRISE_CLOSE_TOP_RATIO:
-                continue
-            area = (x2 - x1) * (y2 - y1)
-            if best is None or area < best[0]:
-                best = (area, n["bounds"])
-        return best[1] if best else None
+        """活动页右上角「广告 | ✕」胶囊的 bounds；找不到返回 None。"""
+        cand = self.close_button.find(kinds=("surprise",))
+        return cand.bounds if cand is not None else None
 
     def close_surprise_ad(self, timeout: float = None) -> bool:
         """关闭「惊喜活动 金币不停」页，不重启应用。
@@ -604,19 +421,13 @@ class AdPage:
         点其 close_view，确认框和活动页一起退出、回到任务中心。
         返回 True 表示已点掉关闭流程（是否回到任务中心由上层再确认）。
         """
-        bounds = self.find_surprise_close()
-        if bounds is None:
+        cand = self.close_button.find(kinds=("surprise",))
+        if cand is None:
             log.warning("  未找到活动页右上角「%s | ✕」按钮",
                         config.AD_SURPRISE_CLOSE_TEXT)
             return False
 
-        x1, y1, x2, y2 = bounds
-        # X 在胶囊最右侧；避开左侧「广告」文字，避免打开广告说明
-        x = int(x2 - (x2 - x1) * 0.12)
-        y = (y1 + y2) // 2
-        self.device.tap(x + random.randint(-6, 6), y + random.randint(-6, 6))
-        log.info("  点击活动页「%s | ✕」@ (%d, %d)",
-                 config.AD_SURPRISE_CLOSE_TEXT, x, y)
+        self.close_button.click(cand)
         time.sleep(1.5)
 
         timeout = config.AD_SURPRISE_CLOSE_TIMEOUT if timeout is None else timeout
@@ -644,6 +455,7 @@ class ChestPage:
 
     def __init__(self, device):
         self.device = device
+        self.close_button = CloseButtonOverlay(device)
 
     def find_claim(self):
         """找「点击领XXX」的宝箱按钮；没有可领取宝箱返回 None。"""
@@ -678,28 +490,9 @@ class ChestPage:
                                  desc="等待宝箱奖励弹窗")
 
     def _find_close_button(self):
-        """弹窗右上角的小 X：匿名 Image、可点击、位于屏幕右上角。"""
-        w, h = self.device.window_size()
-        for n in _iter_nodes(self.device.dump()):
-            if n["cls"] != config.CHEST_CLOSE_CLASS or not n["clickable"]:
-                continue
-            if n["text"] or n["desc"] or n["rid"]:
-                continue
-            b = n["bounds"]
-            if not b:
-                continue
-            x1, y1, x2, y2 = b
-            bw, bh = x2 - x1, y2 - y1
-            if x1 < w * config.CHEST_CLOSE_RIGHT_RATIO:
-                continue
-            if y1 > h * config.CHEST_CLOSE_TOP_RATIO:
-                continue
-            if not (config.CHEST_CLOSE_MIN_PX <= bw <= config.CHEST_CLOSE_MAX_PX):
-                continue
-            if not (config.CHEST_CLOSE_MIN_PX <= bh <= config.CHEST_CLOSE_MAX_PX):
-                continue
-            return b
-        return None
+        """弹窗右上角的小 X（统一匿名候选链）。"""
+        cand = self.close_button.find(kinds=("anonymous",))
+        return cand.bounds if cand is not None else None
 
     def close_reward(self, timeout: float = None) -> bool:
         """点 X 关闭奖励弹窗，直到标题消失。"""
@@ -807,59 +600,6 @@ class AdVideoPage:
 
     def is_visible(self) -> bool:
         return self.form() != "none"
-
-    def close_view(self, timeout: float = None) -> bool:
-        """点弹窗的 close_view（挽留框 / 「再看1个」）。"""
-        timeout = config.AD_POPUP_TIMEOUT if timeout is None else timeout
-
-        def step():
-            bounds = self.device.find_bounds(config.AD_CLOSE_DESC)
-            if not bounds:
-                return None
-            self.device.click_bounds(bounds)
-            log.info("  点击弹窗 X @ %s", bounds)
-            time.sleep(1.0)
-            return True
-
-        return bool(timing.poll(step, timeout, interval=0.5,
-                                desc="关闭广告视频弹窗"))
-
-    def close_feed(self, timeout: float = None) -> bool:
-        """退出「连续刷广告得金币」页。
-
-        点左上角 video_close_icon → 弹「别走！上滑1个」挽留框 →
-        点它的 close_view 会连同广告页一起退出回任务中心。
-        """
-        timeout = config.AD_POPUP_TIMEOUT if timeout is None else timeout
-
-        # 领取 toast（「恭喜～金币已到手」）期间整个顶栏会消失约 2 秒，
-        # 关闭按钮稍后才恢复，所以先等一会儿再判定找不到。
-        bounds = timing.poll(
-            lambda: self.device.find_bounds_by_resource_id(
-                config.AD_VIDEO_FEED_CLOSE_RID),
-            config.AD_VIDEO_FEED_CLOSE_WAIT, interval=0.5,
-            desc="等待广告视频关闭按钮")
-
-        if bounds is not None:
-            self.device.click_bounds(bounds)
-            log.info("  点击广告视频页关闭按钮 @ %s", bounds)
-            time.sleep(1.5)
-        else:
-            # 广告刚结束/控件异常时，按返回键同样会弹「别走」挽留框
-            log.info("  未找到关闭按钮，按返回键唤起退出确认")
-            self.device.press_back()
-            time.sleep(1.5)
-
-        if self.close_view(timeout):
-            log.info("  已关闭挽留弹窗")
-            time.sleep(1.0)
-            return True
-
-        # 有些版本点关闭/返回会直接退出，没有挽留框
-        if not self.feed_state().in_activity:
-            log.info("  广告视频页已直接退出")
-            return True
-        return False
 
     def wait_visible(self, timeout: float = None) -> bool:
         timeout = config.AD_VIDEO_ENTER_TIMEOUT if timeout is None else timeout

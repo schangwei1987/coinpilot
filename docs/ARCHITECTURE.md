@@ -4,6 +4,10 @@
 > （任务键 `watch-continuous-ad`），与本文的「刷广告视频赚金币」是两个不同的任务。
 > 新形态、入口条件、关闭流程与真机实测见
 > [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md) §14。
+>
+> Phase 2 已完成：页面退出统一由 `Navigator` + 各模块 `leave_step()` 负责，
+> 关闭按钮收敛为 `overlays/close_button.py` 的候选链；任务层不再直接按返回键。
+> 详见同文档 §9 Phase 2 与 §14.4。
 
 ## 1. 背景与约束
 

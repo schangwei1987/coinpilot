@@ -72,6 +72,7 @@ AD_PROBE_INTERVAL = 1.0             # 抓取有效文案的轮询间隔
 AD_VALID_HINTS = ("后可领取", "已成功领取")  # 命中任一即认为抓到了有效广告
 AD_POPUP_TIMEOUT = 6.0              # 回退后等待关闭弹窗的 X
 AD_BACK_TIMEOUT = 12.0              # 关闭弹窗后等待回到任务中心
+NAV_LEAVE_TIMEOUT = 25.0            # Navigator.leave 的默认超时（含关闭弹窗 + 等目标页）
 AD_MAX_ROUNDS = 0                   # 调试用：最多执行 N 轮（含无效广告）；0 = 直到入口消失
 AD_MAX_FAILURES = 5                 # 连续 N 次没抓到有效广告 → 结束任务
 AD_BACK_DELAY_MIN = 1.0             # 领取完成后到按返回键之间的随机延时
@@ -83,17 +84,21 @@ AD_ROUND_DELAY_MAX = 4.0
 # 观看约 30s 后右上角才出现关闭按钮；按返回键通常退不出去。
 AD_LIVE_WAIT = 30.0                 # 进入直播广告后等待关闭按钮出现的秒数
 AD_LIVE_CLOSE_TIMEOUT = 12.0        # 等待/轮询关闭按钮的秒数（含「再看1个」弹窗）
-AD_LIVE_CLOSE_RIGHT_RATIO = 0.72    # 关闭按钮位于屏幕右侧（x1 占屏宽比例）
-AD_LIVE_CLOSE_TOP_RATIO = 0.22      # 关闭按钮位于屏幕顶部（y1 占屏高比例）
-AD_LIVE_CLOSE_MIN_PX = 30           # 关闭按钮尺寸范围（像素）
-AD_LIVE_CLOSE_MAX_PX = 150
-AD_LIVE_CLOSE_HINTS = ("close", "关闭")  # content-desc / text 命中即优先采用
 AD_LIVE_CLOSE_RIDS = (                    # 实测的直播关闭按钮 resource-id
     "com.kuaishou.nebula.live_audience_plugin:id/live_close",
 )
-AD_LIVE_CLOSE_CLASSES = ("android.widget.Image",   # 匿名图标兜底
-                         "android.widget.ImageView",
-                         "android.widget.ImageButton")
+
+# 统一关闭按钮候选链（CloseButtonOverlay）：上面几档是具名候选，
+# 这一档是「右上角匿名图标」兜底，合并了直播广告和宝箱弹窗两套阈值。
+CLOSE_LABEL_HINTS = ("close", "关闭")       # content-desc / text 命中即视为关闭
+CLOSE_TOP_RIGHT_RATIO = 0.72                # 候选位于屏幕右侧（x1 占屏宽比例）
+CLOSE_TOP_RATIO = 0.22                      # 候选位于屏幕顶部（y1 占屏高比例）
+CLOSE_MIN_PX = 30                           # 匿名候选尺寸范围（像素）
+CLOSE_MAX_PX = 150
+CLOSE_CLASSES = ("android.widget.Image",
+                 "android.widget.ImageView",
+                 "android.widget.ImageButton")
+CLOSE_TAP_WAIT = 1.0                        # 点击关闭控件后等待界面反应
 
 # 「惊喜活动 金币不停」：无倒计时的全屏活动页（实测仍是 AwardVideoPlayActivity）。
 # 右上角是「广告 | ✕」胶囊，点击后弹「完成全部任务 可领…」确认框，
@@ -149,13 +154,8 @@ AD_VIDEO_FEED_SAFETY_MAX = 50         # 单次运行的硬上限（没有计数�
 # 倒计时中则是「19:55 领58」，此时开始条件不满足。
 CHEST_CLAIM_PREFIX = "点击领"       # 可领取状态文案前缀
 CHEST_REWARD_TITLE = "开宝箱奖励已到账"  # 领取成功弹窗标题
-CHEST_CLOSE_CLASS = "android.widget.Image"  # 弹窗右上角 X 的 class
 CHEST_REWARD_TIMEOUT = 8.0          # 点击后等待奖励弹窗
 CHEST_CLOSE_TIMEOUT = 6.0           # 等待关闭 X / 弹窗消失
-CHEST_CLOSE_RIGHT_RATIO = 0.80      # X 位于屏幕右侧
-CHEST_CLOSE_TOP_RATIO = 0.30        # X 位于屏幕上部
-CHEST_CLOSE_MIN_PX = 40             # X 按钮的尺寸范围（像素）
-CHEST_CLOSE_MAX_PX = 120
 
 # ---- 兜底 ----
 # 1080x2310 实测的红包挂件 bounds；无障碍取不到时使用

@@ -18,6 +18,7 @@ import logging
 import time
 
 from .. import config, timing
+from ..modules import ModuleId
 from .base import BaseTask
 
 log = logging.getLogger(__name__)
@@ -125,21 +126,23 @@ class WatchContinuousAdTask(BaseTask):
                 return
 
     def finish(self, ctx) -> None:
-        page = ctx.ad_video_page
         try:
-            if page.in_activity():
-                log.info("收尾：退出连续刷广告页")
-                if not page.close_feed():
-                    log.info("未找到广告关闭按钮，交给通用导航")
+            if ctx.ad_video_page.in_activity():
+                log.info("收尾：按模块策略退出连续刷广告页")
+                if ctx.nav is not None:
+                    if not ctx.nav.leave(ModuleId.TASK_CENTER):
+                        log.info("未能自动退出广告视频页，交给通用导航")
+                else:
+                    log.info("没有 Navigator，交给通用导航")
         finally:
             super().finish(ctx)
 
     # ---------- 单条广告 ----------
     def _watch_one(self, page) -> str:
         """等当前这条广告看完（出现「金币已到手」或「继续上滑」）。"""
-        deadline = time.time() + config.AD_VIDEO_FEED_MAX_WATCH
-        last = None
-        while time.time() < deadline:
+        last = [None]
+
+        def step():
             st = page.feed_state()
             # 领取 toast 的瞬时锚点缺失不算离开；只有 Activity 变了才退出
             if not st.in_activity:
@@ -149,28 +152,35 @@ class WatchContinuousAdTask(BaseTask):
             if st.claimed or st.can_continue:
                 log.info("  本条广告已完成")
                 return "claimed"
-            if st.seconds is not None and st.seconds != last:
+            if st.seconds is not None and st.seconds != last[0]:
                 log.info("  还剩 %ds（可得 %s 金币）", st.seconds,
                          st.coins if st.coins is not None else "?")
-                last = st.seconds
-            time.sleep(config.AD_VIDEO_FEED_SAMPLE_INTERVAL)
-        log.warning("  等待 %.0fs 仍未确认领取", config.AD_VIDEO_FEED_MAX_WATCH)
-        return "timeout"
+                last[0] = st.seconds
+            return None
+
+        status = timing.poll(step, config.AD_VIDEO_FEED_MAX_WATCH,
+                             interval=config.AD_VIDEO_FEED_SAMPLE_INTERVAL,
+                             desc="等待本条广告完成")
+        if status is None:
+            log.warning("  等待 %.0fs 仍未确认领取", config.AD_VIDEO_FEED_MAX_WATCH)
+            return "timeout"
+        return status
 
     def _wait_settled(self, page) -> bool:
         """等领取 toast 结束、页面恢复出「继续上滑」或新倒计时。
 
         toast 期间直接上滑会被动画吞掉，所以先等页面稳定。
         """
-        deadline = time.time() + config.AD_VIDEO_FEED_CLOSE_WAIT
-        while time.time() < deadline:
+        def step():
             st = page.feed_state()
             if not st.in_activity:
                 return False
             if st.can_continue or st.seconds is not None:
                 return True
-            time.sleep(0.5)
-        return False
+            return None
+
+        return bool(timing.poll(step, config.AD_VIDEO_FEED_CLOSE_WAIT,
+                                interval=0.5, desc="等待广告页稳定"))
 
     def _next_ad(self, ctx, page) -> bool:
         if not self._wait_settled(page):
@@ -180,8 +190,7 @@ class WatchContinuousAdTask(BaseTask):
         ctx.device.swipe_up()
         time.sleep(2.0)
 
-        deadline = time.time() + config.AD_VIDEO_FEED_NEXT_TIMEOUT
-        while time.time() < deadline:
+        def step():
             st = page.feed_state()
             if not st.in_activity or st.finished:
                 return False
@@ -189,6 +198,10 @@ class WatchContinuousAdTask(BaseTask):
                 log.info("  下一条广告开始：%ds，可得 %s 金币", st.seconds,
                          st.coins if st.coins is not None else "?")
                 return True
-            time.sleep(1.0)
-        log.warning("  上滑后未出现新广告倒计时")
-        return False
+            return None
+
+        result = timing.poll(step, config.AD_VIDEO_FEED_NEXT_TIMEOUT,
+                             interval=1.0, desc="等待下一条广告")
+        if result is None:
+            log.warning("  上滑后未出现新广告倒计时")
+        return bool(result)

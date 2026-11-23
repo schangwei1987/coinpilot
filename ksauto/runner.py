@@ -6,6 +6,8 @@
 """
 import logging
 
+from .modules import ModuleId
+
 log = logging.getLogger(__name__)
 
 
@@ -14,8 +16,13 @@ class TaskRunner:
         self.ctx = ctx
         self.tasks = list(tasks)
 
+    def _ensure_start(self) -> bool:
+        if self.ctx.nav is not None:
+            return self.ctx.nav.ensure(ModuleId.TASK_CENTER)
+        return self.ctx.start_page.ensure()
+
     def run(self) -> bool:
-        if not self.ctx.start_page.ensure():
+        if not self._ensure_start():
             log.error("无法回到起点页，任务终止")
             return False
 
@@ -29,7 +36,7 @@ class TaskRunner:
             log.info("开始条件满足，执行：%s", task.name)
             if not task.start(self.ctx):
                 log.warning("任务启动失败：%s", task.name)
-                self.ctx.start_page.ensure()
+                self._ensure_start()
                 continue
 
             try:

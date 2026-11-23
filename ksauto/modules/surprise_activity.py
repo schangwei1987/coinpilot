@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import time
+
 from .. import config
 from ..screen import Screen
 from .base import BaseModule, ModuleId, ModuleMatch
@@ -30,3 +32,23 @@ class SurpriseActivityModule(BaseModule):
         if not hits:
             return None
         return ModuleMatch(self.id, 82, [f"text:{h}" for h in hits])
+
+    def leave_step(self, nav) -> bool:
+        """退出惊喜活动页：确认框 close_view → 「广告 | ✕」胶囊 → 返回。"""
+        close = nav.overlays.close_button
+
+        cand = close.find(kinds=("close_view",))
+        if cand is not None:
+            close.click(cand)
+            time.sleep(config.CLOSE_TAP_WAIT)
+            return True
+
+        cand = close.find(kinds=("surprise",))
+        if cand is not None:
+            close.click(cand)
+            time.sleep(1.5)
+            return True
+
+        nav.device.press_back()
+        time.sleep(1.5)
+        return True

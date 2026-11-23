@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
@@ -50,5 +51,11 @@ class BaseModule(ABC):
         """只读判断：命中返回 ModuleMatch，否则 None。不得操作设备。"""
 
     def leave_step(self, nav) -> bool:
-        """退出/关闭的一步动作（Phase 2 实现）。返回是否有进展。"""
-        return False
+        """退出/关闭的一步动作。返回是否有进展。
+
+        默认兜底是「按一次返回」；不可靠的模块（直播、任务中心、广告视频流）
+        必须覆盖，改用点击关闭按钮或等待。
+        """
+        nav.device.press_back()
+        time.sleep(1.5)
+        return True

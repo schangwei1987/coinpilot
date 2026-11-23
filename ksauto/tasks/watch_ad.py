@@ -24,9 +24,9 @@
     入口消失（当日次数用尽）或连续 AD_MAX_FAILURES 次没抓到有效广告。
 """
 import logging
-import time
 
 from .. import config, timing
+from ..modules import ModuleId
 from .base import BaseTask
 
 log = logging.getLogger(__name__)
@@ -38,7 +38,6 @@ class WatchAdTask(BaseTask):
     def __init__(self, sample_interval: float = None, max_wait: float = None,
                  max_rounds: int = None, max_failures: int = None,
                  probe_timeout: float = None, probe_interval: float = None,
-                 popup_timeout: float = None,
                  back_delay_min: float = None, back_delay_max: float = None,
                  round_delay_min: float = None, round_delay_max: float = None,
                  live_wait: float = None):
@@ -49,8 +48,7 @@ class WatchAdTask(BaseTask):
         max_failures: 连续多少次没抓到有效广告后结束任务
         probe_timeout: 进入广告页后等待有效倒计时文案的时间
         probe_interval: 抓取有效文案的轮询间隔
-        popup_timeout: 回退后等待关闭弹窗 X 的秒数
-        back_delay_min / back_delay_max: 领取完成后到按返回键的随机延时
+        back_delay_min / back_delay_max: 领取完成后到退出广告页的随机延时
         round_delay_min / round_delay_max: 两轮之间的随机间隔
         live_wait: 直播形式广告（无倒计时）等待关闭按钮出现的秒数
         """
@@ -63,7 +61,6 @@ class WatchAdTask(BaseTask):
                               else probe_timeout)
         self.probe_interval = (config.AD_PROBE_INTERVAL if probe_interval is None
                                else probe_interval)
-        self.popup_timeout = config.AD_POPUP_TIMEOUT if popup_timeout is None else popup_timeout
         self.live_wait = config.AD_LIVE_WAIT if live_wait is None else live_wait
         self.back_delay_min = (config.AD_BACK_DELAY_MIN if back_delay_min is None
                                else back_delay_min)
@@ -218,15 +215,10 @@ class WatchAdTask(BaseTask):
                 self._recover_task_center(ctx)
                 continue
 
-            # 无论是否确认成功，都回退 + 关闭弹窗，避免卡在广告页。
-            # 直播 / 惊喜活动页的返回键不可靠，只确认是否已回任务中心，
+            # 无论是否确认成功，都按识别到的模块退出，避免卡在广告页。
+            # 直播 / 惊喜活动页的退出策略由各自模块定义（不按返回），
             # 退不出去再重启应用兜底。
-            if (entered_live and live_result in ("closed", "gone")) or surprise_skipped:
-                back_ok = self._back_on_task_center(ctx, press_back=False)
-                if not back_ok:
-                    back_ok = self._restart_recover(ctx)
-            else:
-                back_ok = self._leave_ad(ctx)
+            back_ok = self._leave_ad(ctx)
             if not back_ok:
                 log.warning("未能回到任务中心，结束「%s」", self.name)
                 return
@@ -263,74 +255,40 @@ class WatchAdTask(BaseTask):
         return False
 
     def _leave_ad(self, ctx) -> bool:
-        """退出广告页：按返回 + 关闭弹窗（如果有），回到任务中心。
+        """按当前识别到的模块退出广告页，直到回到任务中心。
 
-        在任务中心**不要**再按返回键（可能退出应用），但仍然要检查
-        是否有弹框（例如广告加载失败提示 / 「再看1个」），有就点 X。
-        返回键也退不出去时（直播形式广告常见），强制退出应用重进兜底。
+        退出动作由模块的 ``leave_step()`` 定义：普通广告点 close_view/返回、
+        直播只点右上角 X、惊喜活动点「广告 | ✕」。退不出去时重启应用兜底。
         """
-        if ctx.ad_page.is_visible():
-            log.info("  返回并关闭弹窗 ...")
-            ctx.device.press_back()
-            time.sleep(1.5)
-            if ctx.ad_page.close_popup(self.popup_timeout):
-                log.info("  已点 X 关闭弹窗")
-            elif ctx.ad_page.is_visible():
-                log.info("  未检测到弹窗，再按一次返回")
-                ctx.device.press_back()
-                time.sleep(1.5)
-                ctx.ad_page.close_popup(3.0)
-            if self._back_on_task_center(ctx):
+        if ctx.nav is not None:
+            if ctx.ad_page.is_visible() or ctx.ad_page.is_live_form():
+                log.info("  按模块策略退出广告页 ...")
+            if ctx.nav.leave(ModuleId.TASK_CENTER):
                 return True
             return self._restart_recover(ctx)
 
-        # 不在广告页：可能已自行退出，或弹了提示框
-        if ctx.ad_page.close_popup(2.0):
-            log.info("  已关闭弹窗")
-            time.sleep(0.8)
-        if ctx.start_page.is_task_center():
-            return True
-        if self._recover_task_center(ctx):
-            return True
-        return self._restart_recover(ctx)
+        # 没有 Navigator 的退化路径：交给起点页导航（无弹窗处理）
+        log.info("  回到任务中心 ...")
+        return ctx.start_page.ensure()
 
     def _recover_task_center(self, ctx) -> bool:
         """失败一轮后确保回到任务中心，再继续领取福利。"""
         if ctx.start_page.is_task_center():
             return True
         log.info("  回到任务中心 ...")
+        if ctx.nav is not None:
+            return ctx.nav.ensure(ModuleId.TASK_CENTER)
         return ctx.start_page.ensure()
 
     def _restart_recover(self, ctx) -> bool:
         """兜底：重启应用并回到任务中心。
 
-        直播形式广告无法用返回键退出时使用。重启+恢复统一走
-        StartPage.restart()，不在这里重复写 restart_app + ensure。
+        直播形式广告无法用返回键退出时使用；重启+恢复统一走
+        Navigator.restart()，不在这里重复写 restart_app + ensure。
         """
         log.warning("  无法退出广告页，重启应用兜底")
-        if not ctx.start_page.restart():
+        ok = (ctx.nav.restart(ModuleId.TASK_CENTER)
+              if ctx.nav is not None else ctx.start_page.restart())
+        if not ok:
             log.warning("  重启后未能回到任务中心")
-            return False
-        return True
-
-    def _back_on_task_center(self, ctx, press_back: bool = True) -> bool:
-        def step():
-            if ctx.start_page.is_task_center():
-                return True
-            if ctx.ad_page.is_visible():
-                if ctx.ad_page.close_popup(2.0):
-                    return None
-                if press_back:
-                    ctx.device.press_back()
-                time.sleep(1.2)
-                return None
-            # 直播广告页 / 「再看1个」弹窗不在 is_visible() 里，也要尝试点 X
-            if ctx.ad_page.close_popup(1.5):
-                return None
-            time.sleep(0.8)
-            return None
-
-        if timing.poll(step, config.AD_BACK_TIMEOUT, interval=0,
-                       desc="回到任务中心"):
-            return True
-        return ctx.start_page.is_task_center()
+        return ok

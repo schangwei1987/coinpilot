@@ -7,6 +7,8 @@ Phase 2 里它的退出策略是「先找右上角关闭，再按返回」。
 """
 from __future__ import annotations
 
+import time
+
 from .. import config
 from ..screen import Screen
 from .base import BaseModule, ModuleId, ModuleMatch
@@ -20,3 +22,15 @@ class ActivityPageModule(BaseModule):
         if screen.pkg != config.APP_PACKAGE:
             return None
         return ModuleMatch(self.id, 30, ["app_foreground"])
+
+    def leave_step(self, nav) -> bool:
+        """退出 H5 / 活动页：先找 close_view 或具名关闭，再按返回。"""
+        close = nav.overlays.close_button
+        cand = close.find(kinds=("close_view", "label"))
+        if cand is not None:
+            close.click(cand)
+            time.sleep(config.CLOSE_TAP_WAIT)
+            return True
+        nav.device.press_back()
+        time.sleep(1.5)
+        return True

@@ -426,7 +426,7 @@ FeedSampler.watch_one(should_stop=None, still_here=None) -> SampleResult
    `Device.snapshot()`。
 2. 新增 `timing.py`：`wait_until` / `poll` / `pause`，把 17 处 `deadline` 轮询和
    7 处 `random.uniform + sleep` 收敛到同一实现（参数原样传入，节奏不变）。
-   设备连接与页面导航内部保留 4 处，Phase 2 随 `Navigator` 一起删除。
+   设备连接内部保留 2 处；页面导航部分已随 Phase 2 的 `Navigator` 收敛为 1 处。
 3. 新增 `sampler.py`：`FeedSampler`，把 `watch_video.run` 与 `watch_ad_video.run`
    里的 Δ 判定、进度重置、安全阀、连续无产出抽成一份，两个任务先接上（行为等价）。
 4. 新增 `recognizer.py` + `modules/base.py` + `ModuleId`，**只做识别**，不接任务。
@@ -441,7 +441,7 @@ FeedSampler.watch_one(should_stop=None, still_here=None) -> SampleResult
 2. 保留旧方法签名，内部改实现，任务代码零改动。
    - 验收：全部任务全量回归，日志与重构前一致；`--inspect` 结果稳定。
 
-### Phase 2：统一退出与关闭
+### Phase 2：统一退出与关闭（已完成）
 1. 新增 `navigator.py`，按模块实现 `leave_step()`；`restart(target)` 统一
    「重启后恢复到哪个模块」，替换 `StartPage.restart` / `_restart_recover` /
    `_recover_widget` 三处各自编排。
@@ -454,6 +454,22 @@ FeedSampler.watch_one(should_stop=None, still_here=None) -> SampleResult
    - 验收：看视频、看广告（含直播/惊喜页）、广告视频流、宝箱四条路径都能回到任务中心；
      断网/无线抖动时重启兜底仍生效；`grep "press_back()" ksauto` 只剩
      `modules/*.leave_step` 与评论面板关闭。
+
+落地结果（2026-11-23 真机回归）：
+
+| 新增/修改 | 说明 |
+|---|---|
+| `navigator.py` | `identify / wait_module / at / ensure / leave / restart`；`_navigate` 每轮「弹窗优先 → 识别 → 模块 `leave_step`」 |
+| `overlays/close_button.py` | 6 档候选链：`close_view` → `video_close_icon` → `live_close` → 含 close/关闭 → 「广告\|✕」胶囊 → 右上角匿名图标 |
+| `overlays/reward_modal.py` | 宝箱奖励弹窗统一由 Navigator 前置关闭，`StartPage` 不再特判 |
+| `overlays/daily_task_entry.py` | 「标题 + 同排按钮」配对从 `StartPage` 下沉 |
+| `modules/*.leave_step` | 每个模块只实现一步退出；直播只点 X、任务中心不退出、视频流点「去赚钱」 |
+| `StartPage` | 删除 `_navigate_to_start`，`ensure/restart` 委托 Navigator；保留视觉起点判定 |
+| 任务层 | `watch_ad` 删除 `_back_on_task_center`；`watch_video`/`watch_continuous_ad` 不再直接按返回 |
+
+验收数据：`grep -rn "press_back()" ksauto/tasks ksauto/pages.py` 为 0；
+`deadline = time.time()` 只剩设备连接 2 处 + `Navigator._navigate` 1 处；
+任务层 `random.uniform` 为 0；关闭候选链只有 `overlays/close_button.py` 一份。
 
 ### Phase 3：任务组合化
 1. 重写 `TaskContext` 为 `device + nav + center + interactor`。
@@ -857,8 +873,7 @@ class FeedSampler:
 # 轮询只剩统一入口（timing.py 自身除外）
 grep -rn "deadline = time.time()" ksauto --include=*.py \
   | grep -v timing.py | wc -l                            # 期望 <= 4
-# 当前留下的 4 处：设备连接 2 处、StartPage 导航/转场 2 处，
-# 都是 Phase 2 会随 Navigator 删除的内部循环。
+# Phase 2 后只剩 3 处：设备连接 2 处 + Navigator._navigate 1 处。
 
 # 任务层不再直接退出页面
 grep -rn "press_back()" ksauto/tasks ksauto/pages.py       # 期望 0（评论面板除外）
@@ -927,8 +942,9 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 
 - `AdVideoFeedModule` 增加新形态识别（得分 86），旧 X/50 形态保留兜底；
 - `AdVideoPage.feed_state()` 一次 dump 解析倒计时/领取/继续/结束；
-- `AdVideoPage.close_feed()` 先等关闭按钮（`AD_VIDEO_FEED_CLOSE_WAIT`），
-  找不到再按返回唤起挽留框；
+- 退出流程已从 `AdVideoPage.close_feed()` 搬到 `AdVideoFeedModule.leave_step()`
+  （Phase 2）：先等 `video_close_icon`（`AD_VIDEO_FEED_CLOSE_WAIT`），
+  再轮询挽留框的 `close_view`，找不到才按返回；
 - `WatchContinuousAdTask._wait_settled()` 在领取 toast 后、上滑前等页面恢复
   （出现「继续上滑」或新倒计时），否则滑动会被 toast 动画吞掉；
 - 新增独立任务 `WatchContinuousAdTask`（`watch-continuous-ad`）负责新流程；
@@ -947,13 +963,41 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 | 看视频 | `--tasks watch-video --max-videos 1` | 进度环 110°→135°，Δ0 判定无产出，正常回起点 |
 | 宝箱倒计时/可领取 | `--tasks claim-chest` | 倒计时中正确跳过；变为「点击领36」后领取并关弹窗 |
 | 全任务串联 | `--tasks all --max-videos 1 --max-ads 1 --max-ad-videos 1` | 看视频 / 看广告 / 连续刷广告 / 宝箱执行；旧「刷广告视频赚金币」入口缺失跳过 |
-| 单元测试 | `python -m unittest discover -s tests` | 44 项通过 |
+| 单元测试 | `python -m unittest discover -s tests` | 61 项通过 |
 
-### 14.4 尚未做的部分
+### 14.4 Phase 2 真机补充（2026-11-23）
 
-- `Navigator` / `Module.leave_step` 还没落地；新广告页的退出仍由
-  `WatchContinuousAdTask.finish()` + `AdVideoPage.close_feed()` 承担，
-  Phase 2 要把它搬进 `AdVideoFeedModule.leave_step()`；
-- `CloseButtonOverlay` 还没抽取，当前有 `AdPage.close_popup` 与
-  `AdVideoPage.close_view` 两份 `close_view` 实现；
+- **任务中心 Activity 是 `HomeActivity`**（与视频流相同），所以不能用 Activity
+  区分「首页/任务中心」；仍以「日常任务」文本 + 起点页视觉按钮为准。
+  `Navigator` 对 `HomeActivity` 里识别为 `OTHER/ACTIVITY_PAGE` 的转场状态只等待、
+  不按返回，避免退出应用。
+- **「再看1个」挽留框有 1~2 秒入场动画**：按完返回键必须轮询 `close_view`，
+  不能连续按返回——连续按会把刚弹出的挽留框按掉，导致 10 秒以上退不出去。
+  `AdVideoModule.leave_step` 与 `AdVideoFeedModule.leave_step` 都已改成
+  「按一次返回 + 轮询 6s」。
+- **广告页不跑起点页视觉识别**：`Activity` 是 `AwardVideoPlayActivity` /
+  `PhotoDetailActivity` 时跳过 `find_start_action`，减少每轮截图和误判。
+- **退出超时从 12s 提高到 25s**（`NAV_LEAVE_TIMEOUT`）：关闭弹窗 + 等任务中心
+  渲染需要更长时间，避免刚点完 X 就判定失败并重启。
+- 宝箱奖励弹窗现在由 `Navigator._navigate` 的「弹窗优先」统一关闭，
+  不再由 `StartPage` 特判；`watch-video` 进入任务时第一次点击被弹窗挡住，
+  就是靠这一层自动关掉后重试成功的。
+
+真机回归（`--tasks all --max-videos 1 --max-ads 1 --max-ad-videos 1 --max-watch 12 --no-interact`）：
+
+| 任务 | 结果 |
+|---|---|
+| 看视频任务 | 进入视频流 → 采样 → 收尾点「去赚钱」回任务中心 |
+| 看广告得金币 | 惊喜活动页 → 胶囊 → `close_view` → 任务中心 |
+| 刷广告视频赚金币 | 入口缺失，正确跳过 |
+| 连续刷广告得金币 | 倒计时 → 领取 → `video_close_icon` → `close_view` → 任务中心 |
+| 领取宝箱 | 倒计时中，正确跳过 |
+| 普通广告退出 | 领取完成 → 返回 → 轮询到 `close_view` → 任务中心（无重启） |
+
+### 14.5 尚未做的部分
+
+- Phase 3：任务组合化（`TaskContext` 改为 `device + nav + center + interactor`），
+  `pages.py` 拆分后删除；
+- Phase 1 遗留：`pages` 的 `is_*` 仍是各自实现，尚未全部委托 `Recognizer`
+  （建议并入 Phase 3，与页面对象拆分一起做）；
 - 短剧模块仍是占位，待标定。

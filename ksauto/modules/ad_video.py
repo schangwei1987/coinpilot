@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
-from .. import config
+import time
+
+from .. import config, timing
 from ..screen import Screen
 from .base import BaseModule, ModuleId, ModuleMatch
 
@@ -31,3 +33,28 @@ class AdVideoModule(BaseModule):
             return ModuleMatch(self.id, 55,
                                [f"activity:{config.AD_ACTIVITY_HINT}"])
         return None
+
+    def leave_step(self, nav) -> bool:
+        """退出奖励视频页：点挽留框 close_view，没有就按一次返回再轮询。
+
+        按返回会弹出「再看1个」挽留框，弹窗动画约 1~2 秒，所以按完必须
+        轮询 close_view 而不是继续按返回——连续按返回会把刚弹出的挽留框
+        按掉，导致一直退不出去。
+        """
+        close = nav.overlays.close_button
+
+        cand = close.find(kinds=("close_view",))
+        if cand is not None:
+            close.click(cand)
+            time.sleep(config.CLOSE_TAP_WAIT)
+            return True
+
+        nav.device.press_back()
+        time.sleep(1.0)
+        cand = timing.poll(lambda: close.find(kinds=("close_view",)),
+                           config.AD_POPUP_TIMEOUT, interval=0.5,
+                           desc="等待广告挽留弹窗")
+        if cand is not None:
+            close.click(cand)
+            time.sleep(config.CLOSE_TAP_WAIT)
+        return True

@@ -401,7 +401,9 @@ ksauto/
   timing.py             统一轮询与随机停顿
   sampler.py            进度环采样判定（两个视频任务共用）
   recognizer.py         模块识别 + 叠加控件探测
+  navigator.py          识别 → 按模块分发退出策略 → 重启兜底
   modules/              基础模块：任务中心/视频流/广告/直播/广告视频流/短剧…
+  overlays/             叠加控件：关闭按钮候选链/奖励弹窗/日常任务入口
   interact.py           随机互动：点赞 / 收藏 / 评论
   pages.py              页面对象（Phase 3 将拆到 modules/overlays/）
   tasks/
