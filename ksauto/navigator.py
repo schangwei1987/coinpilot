@@ -10,7 +10,8 @@ import logging
 import time
 
 from . import config, timing
-from .modules import BaseModule, ModuleId, build_modules
+from .modules import (AdVideoFeedView, AdVideoView, BaseModule, ModuleId,
+                      TaskCenter, VideoFeedView, build_modules)
 from .overlays import OverlayRegistry
 from .recognizer import Recognizer
 from .screen import Screen
@@ -20,16 +21,22 @@ log = logging.getLogger(__name__)
 
 class Navigator:
     def __init__(self, device, recognizer: Recognizer = None,
-                 modules: list[BaseModule] = None, overlays=None,
-                 start_page=None):
+                 modules: list[BaseModule] = None, overlays=None):
         self.device = device
         self.modules = list(modules) if modules is not None else build_modules()
         self.recognizer = (recognizer if recognizer is not None
                            else Recognizer(device, self.modules))
         self.overlays = overlays if overlays is not None else OverlayRegistry(device)
-        # 起点页用视觉识别「连续看视频」按钮，作为任务中心识别的兜底
-        self.start_page = start_page
         self._by_id = {m.id: m for m in self.modules}
+
+        # 页面门面：任务只依赖 nav / center / view / overlay
+        self.center = TaskCenter(device, self, self.overlays)
+        self._views = {
+            ModuleId.TASK_CENTER: self.center,
+            ModuleId.VIDEO_FEED: VideoFeedView(device, self),
+            ModuleId.AD_VIDEO: AdVideoView(device, self.overlays),
+            ModuleId.AD_VIDEO_FEED: AdVideoFeedView(device),
+        }
 
     # ---------- 识别 ----------
     def identify(self, image: bool = False):
@@ -45,6 +52,10 @@ class Navigator:
         """按 key 取叠加控件（countdown / close_button / reward_modal / ...）。"""
         return self.overlays[key]
 
+    def view(self, module_id: ModuleId):
+        """按模块取页面门面（任务中心/视频流/广告/广告视频流）。"""
+        return self._views.get(module_id)
+
     def at(self, target: ModuleId, screen: Screen = None, match=None) -> bool:
         """当前界面是否已经是目标模块。"""
         screen = screen or self.snapshot()
@@ -55,15 +66,13 @@ class Navigator:
         if (target is ModuleId.TASK_CENTER
                 and self._visual_start_ok(screen)):
             try:
-                return self.start_page.is_start_page()
+                return self.center.is_start_page()
             except Exception as e:  # 视觉识别失败按未到达处理
                 log.debug("起点页视觉识别失败（忽略）: %s", e)
         return False
 
     def _visual_start_ok(self, screen: Screen) -> bool:
         """广告页不跑起点页视觉识别：既没必要，也避免误把广告当任务中心。"""
-        if self.start_page is None:
-            return False
         if config.AD_ACTIVITY_HINT in screen.activity:
             return False
         if config.AD_VIDEO_ACTIVITY_HINT in screen.activity:
@@ -96,10 +105,10 @@ class Navigator:
 
         # 起点页可能被滚动到下方，锚点和「日常任务」都不在屏幕内：
         # 先尝试回到顶部再重试一次，仍失败才重启应用。
-        if target is ModuleId.TASK_CENTER and self.start_page is not None:
+        if target is ModuleId.TASK_CENTER:
             log.info("导航超时，尝试回到页面顶部后重试")
             try:
-                self.start_page.scroll_to_top()
+                self.center.scroll_to_top()
             except Exception as e:
                 log.debug("回到页面顶部失败（忽略）: %s", e)
             if self._navigate(target, min(timeout, 8.0)):

@@ -45,11 +45,12 @@ class WatchContinuousAdTask(BaseTask):
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        if ctx.ad_video_page.form() == "feed":
+        page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
+        if page.form() == "feed":
             return True
-        if not ctx.start_page.is_task_center():
+        if not ctx.center.is_task_center():
             return False
-        if ctx.start_page.find_daily_task_action(
+        if ctx.center.find_daily_task_action(
                 config.CONTINUOUS_AD_TASK_TITLE,
                 config.CONTINUOUS_AD_CLAIM_TEXT) is not None:
             return True
@@ -57,12 +58,13 @@ class WatchContinuousAdTask(BaseTask):
         return False
 
     def start(self, ctx) -> bool:
-        if ctx.ad_video_page.form() == "feed":
+        page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
+        if page.form() == "feed":
             return True
-        if not ctx.start_page.ensure():
+        if not ctx.center.ensure():
             return False
 
-        bounds = ctx.start_page.find_daily_task_action(
+        bounds = ctx.center.find_daily_task_action(
             config.CONTINUOUS_AD_TASK_TITLE, config.CONTINUOUS_AD_CLAIM_TEXT)
         if bounds is None:
             log.info("未找到「%s」的「%s」按钮",
@@ -74,7 +76,7 @@ class WatchContinuousAdTask(BaseTask):
                  config.CONTINUOUS_AD_CLAIM_TEXT, bounds)
         ctx.device.click_bounds(bounds)
 
-        if timing.wait_until(lambda: ctx.ad_video_page.form() == "feed",
+        if timing.wait_until(lambda: page.form() == "feed",
                              config.AD_VIDEO_ENTER_TIMEOUT, interval=0.5,
                              desc="进入连续刷广告页"):
             log.info("已进入连续刷广告页")
@@ -83,7 +85,7 @@ class WatchContinuousAdTask(BaseTask):
         return False
 
     def run(self, ctx) -> None:
-        page = ctx.ad_video_page
+        page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
         videos = 0
         failures = 0
 
@@ -127,7 +129,7 @@ class WatchContinuousAdTask(BaseTask):
 
     def finish(self, ctx) -> None:
         try:
-            if ctx.ad_video_page.in_activity():
+            if ctx.nav.view(ModuleId.AD_VIDEO_FEED).in_activity():
                 log.info("收尾：按模块策略退出连续刷广告页")
                 if ctx.nav is not None:
                     if not ctx.nav.leave(ModuleId.TASK_CENTER):

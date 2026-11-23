@@ -6,20 +6,25 @@
 from __future__ import annotations
 
 from .activity_page import ActivityPageModule
-from .ad_video import AdVideoModule
-from .ad_video_feed import AdVideoFeedModule
+from .ad_video import AdVideoModule, AdVideoView
+from .ad_video_feed import AdVideoFeedModule, AdVideoFeedView, FeedState
 from .base import BaseModule, ModuleId, ModuleMatch
 from .live import LiveModule
 from .other import OtherModule
 from .short_drama import ShortDramaModule
 from .surprise_activity import SurpriseActivityModule
-from .task_center import TaskCenterModule
-from .video_feed import VideoFeedModule
+from .task_center import TaskCenter, TaskCenterModule
+from .video_feed import VideoFeedModule, VideoFeedView
 
 __all__ = [
+    "AdVideoFeedView",
+    "AdVideoView",
     "BaseModule",
+    "FeedState",
     "ModuleId",
     "ModuleMatch",
+    "TaskCenter",
+    "VideoFeedView",
     "build_modules",
 ]
 

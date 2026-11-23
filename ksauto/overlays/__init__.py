@@ -1,25 +1,32 @@
 # -*- coding: utf-8 -*-
 """叠加控件注册表。
 
-所有页面共用同一份控件实例，保证「找 X」「找入口」只有一种实现。
+所有页面共用同一份控件实例，保证「找 X」「找入口」「读倒计时」只有一种实现。
 """
 from __future__ import annotations
 
 import logging
 
+from .. import config
 from .base import BaseOverlay
+from .chest import ChestOverlay
 from .close_button import CloseButtonOverlay, CloseCandidate
+from .countdown import CountdownOverlay
 from .daily_task_entry import DailyTaskEntryOverlay
+from .progress_ring import ProgressRingOverlay
 from .reward_modal import RewardModalOverlay
 
 log = logging.getLogger(__name__)
 
 __all__ = [
     "BaseOverlay",
+    "ChestOverlay",
     "CloseButtonOverlay",
     "CloseCandidate",
+    "CountdownOverlay",
     "DailyTaskEntryOverlay",
     "OverlayRegistry",
+    "ProgressRingOverlay",
     "RewardModalOverlay",
 ]
 
@@ -30,6 +37,11 @@ class OverlayRegistry:
         self.close_button = CloseButtonOverlay(device)
         self.reward_modal = RewardModalOverlay(device, self.close_button)
         self.daily_task_entry = DailyTaskEntryOverlay(device)
+        self.chest = ChestOverlay(device, self.reward_modal)
+        self.countdown = CountdownOverlay(device)
+        self.video_ring = ProgressRingOverlay(
+            device, desc=config.RED_PACKET_DESC,
+            default_bounds=config.DEFAULT_RED_PACKET_BOX)
 
     def __getitem__(self, key: str):
         for value in vars(self).values():

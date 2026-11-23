@@ -7,7 +7,9 @@
 >
 > Phase 2 已完成：页面退出统一由 `Navigator` + 各模块 `leave_step()` 负责，
 > 关闭按钮收敛为 `overlays/close_button.py` 的候选链；任务层不再直接按返回键。
-> 详见同文档 §9 Phase 2 与 §14.4。
+> Phase 3 已完成：`pages.py` 已拆分并删除，页面能力进 `modules/*View`、
+> 控件进 `overlays/`；`TaskContext` 只剩 `device + nav + center`。
+> 详见同文档 §9 Phase 2/3 与 §14.4/§14.5。
 
 ## 1. 背景与约束
 

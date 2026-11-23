@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import time
 
-from .. import config
+from .. import config, timing
 from ..screen import Screen
 from .base import BaseModule, ModuleId, ModuleMatch
 
@@ -56,3 +56,31 @@ class VideoFeedModule(BaseModule):
         nav.device.press_back()
         time.sleep(1.5)
         return True
+
+
+class VideoFeedView:
+    """看视频任务页：普通推荐流 + 左上角红包进度挂件。"""
+
+    def __init__(self, device, nav):
+        self.device = device
+        self.nav = nav
+        self.ring = nav.overlays.video_ring
+
+    def is_visible(self) -> bool:
+        return self.nav.identify().module is ModuleId.VIDEO_FEED
+
+    def has_widget(self) -> bool:
+        """红包进度挂件是否真的渲染出来了。"""
+        return self.ring.visible()
+
+    def wait_widget(self, timeout: float = config.WIDGET_WAIT) -> bool:
+        return timing.wait_until(self.has_widget, timeout, interval=0.5,
+                                 desc="等待红包挂件渲染")
+
+    def ring_bounds(self):
+        """红包挂件的 bounds；取不到时用实机标定的默认值。"""
+        return self.ring.bounds()
+
+    def progress(self, bounds=None):
+        """当前红包进度（圆弧角度 0~360）；进度环不可见返回 None。"""
+        return self.ring.measure(bounds)

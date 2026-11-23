@@ -120,24 +120,31 @@ class NavigatorTest(unittest.TestCase):
         device = FakeDevice("<hierarchy></hierarchy>", activity="WebViewActivity")
         nav = Navigator(device)
 
-        class FakeStartPage:
+        class FakeCenter:
             def is_start_page(self):
                 return True
 
-        nav.start_page = FakeStartPage()
+        nav.center = FakeCenter()
         with mock.patch("ksauto.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=1.0))
         self.assertEqual(device.backs, 0)
+
+    def test_views_are_wired_to_navigator(self):
+        device, nav = self.make(AD_XML, activity=AWARD)
+        self.assertTrue(nav.view(ModuleId.AD_VIDEO).is_visible())
+        self.assertIsNotNone(nav.center)
+        self.assertIsNotNone(nav.view(ModuleId.VIDEO_FEED))
+        self.assertIsNotNone(nav.view(ModuleId.AD_VIDEO_FEED))
 
     def test_ad_activity_does_not_use_start_page_visual(self):
         device = FakeDevice(AD_XML, activity=AWARD)
         nav = Navigator(device)
 
-        class FakeStartPage:
+        class FakeCenter:
             def is_start_page(self):
                 return True
 
-        nav.start_page = FakeStartPage()
+        nav.center = FakeCenter()
         screen = nav.snapshot()
         match = nav.identify_screen(screen)
         self.assertFalse(nav.at(ModuleId.TASK_CENTER, screen, match))

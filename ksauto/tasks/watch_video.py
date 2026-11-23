@@ -63,24 +63,25 @@ class WatchVideoTask(VideoTaskBase):
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        if ctx.feed.is_visible():
+        if ctx.nav.view(ModuleId.VIDEO_FEED).is_visible():
             return True
-        if not ctx.start_page.is_task_center():
+        if not ctx.center.is_task_center():
             return False
-        if ctx.start_page.action_point() is not None:
+        if ctx.center.action_point() is not None:
             return True
         log.info("起点页未找到「连续看视频」操作按钮，跳过")
         return False
 
     def start(self, ctx) -> bool:
-        if ctx.feed.is_visible() and ctx.feed.has_widget():
+        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
+        if feed.is_visible() and feed.has_widget():
             return True
 
-        if not ctx.feed.is_visible():
-            if not ctx.start_page.enter_watch_task():
+        if not feed.is_visible():
+            if not ctx.center.enter_watch_task():
                 return False
 
-        if ctx.feed.has_widget():
+        if feed.has_widget():
             return True
         # 已经进入视频流，但红包挂件没渲染出来
         return self._recover_widget(ctx)
@@ -91,16 +92,17 @@ class WatchVideoTask(VideoTaskBase):
         只在任务开始阶段使用。运行中某个视频没有进度条时不重启，
         按无产出处理直接切下一个（见 run()）。
         """
+        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
         for attempt in range(1, config.RECOVER_ATTEMPTS + 1):
             log.warning("红包进度挂件不可见，重启应用后重新进入（第 %d/%d 次）",
                         attempt, config.RECOVER_ATTEMPTS)
             restarted = (ctx.nav.restart(ModuleId.TASK_CENTER)
-                         if ctx.nav is not None else ctx.start_page.restart())
+                         if ctx.nav is not None else ctx.center.restart())
             if not restarted:
                 continue
-            if not ctx.start_page.enter_watch_task():
+            if not ctx.center.enter_watch_task():
                 continue
-            if ctx.feed.wait_widget():
+            if feed.wait_widget():
                 log.info("红包挂件已恢复")
                 return True
             log.warning("重启后仍未看到红包挂件")
@@ -109,7 +111,7 @@ class WatchVideoTask(VideoTaskBase):
         return False
 
     def run(self, ctx) -> None:
-        feed = ctx.feed
+        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
         bounds = feed.ring_bounds()
         videos = 0
         dead_streak = 0
@@ -169,7 +171,7 @@ class WatchVideoTask(VideoTaskBase):
 
             if not self._swipe_next(ctx):
                 log.warning("滑动后未回到看视频页，尝试重新进入任务")
-                if not ctx.start_page.enter_watch_task():
+                if not ctx.center.enter_watch_task():
                     log.warning("重新进入失败，结束「%s」", self.name)
                     return
 
@@ -191,15 +193,16 @@ class WatchVideoTask(VideoTaskBase):
                      self.epsilon)
 
     def _swipe_next(self, ctx) -> bool:
+        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
         ctx.device.swipe_up()
         time.sleep(1.5)
-        if ctx.feed.is_visible():
+        if feed.is_visible():
             return True
 
         # 转场、广告、无线抖动都可能让页面短暂识别不到，先多等一会儿
         for _ in range(14):
             time.sleep(1.0)
-            if ctx.feed.is_visible():
+            if feed.is_visible():
                 return True
 
         if ctx.nav is None:
@@ -210,7 +213,7 @@ class WatchVideoTask(VideoTaskBase):
         # 由上层重新进入看视频任务（退出流程不负责「进入任务」）。
         log.info("看视频页暂时不可见，按模块策略恢复")
         ctx.nav.leave(ModuleId.VIDEO_FEED, timeout=5.0)
-        if ctx.feed.is_visible():
+        if feed.is_visible():
             return True
         log.warning("滑动后在首页内未识别到视频页")
         return False

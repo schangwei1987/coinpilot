@@ -9,7 +9,6 @@ from . import config
 from .device import Device, DeviceError
 from .modules import build_modules
 from .navigator import Navigator
-from .pages import AdPage, AdVideoPage, ChestPage, StartPage, WatchFeed
 from .recognizer import Recognizer
 from .runner import TaskRunner
 from .tasks.base import TaskContext
@@ -215,10 +214,8 @@ def main(argv=None) -> int:
         return 0
 
     nav = Navigator(device)
-    start_page = StartPage(device, nav)
-    nav.start_page = start_page
 
-    if not start_page.ensure():
+    if not nav.center.ensure():
         print("无法进入「去赚钱」起点页", file=sys.stderr)
         return 1
 
@@ -230,15 +227,7 @@ def main(argv=None) -> int:
     comment_prob = 0.0 if args.no_interact else args.comment_prob
     favorite_prob = 0.0 if args.no_interact else args.favorite_prob
 
-    ctx = TaskContext(
-        device=device,
-        start_page=start_page,
-        feed=WatchFeed(device),
-        nav=nav,
-        ad_page=AdPage(device),
-        chest_page=ChestPage(device),
-        ad_video_page=AdVideoPage(device),
-    )
+    ctx = TaskContext(device=device, nav=nav, center=nav.center)
 
     tasks = []
     for key in selected:

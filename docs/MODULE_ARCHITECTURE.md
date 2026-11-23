@@ -314,13 +314,15 @@ def find_candidates(screen) -> list[CloseCandidate]:
 @dataclass
 class TaskContext:
     device: Device
-    nav: Navigator                 # 识别 + 退出 + 导航 + 重启
-    center: TaskCenterModule       # 任务中心便捷方法
-    interactor: VideoInteractor    # 复用现有随机互动
+    nav: Navigator       # 识别 + 退出 + 重启 + 页面门面
+    center: TaskCenter   # 任务中心便捷方法（默认取 nav.center）
+
+# 随机互动仍在 VideoTaskBase 中懒加载：点赞/评论/收藏概率是任务级参数
 ```
 
-页面对象（`StartPage/WatchFeed/AdPage/ChestPage/AdVideoPage`）不再直接暴露给任务；
-任务只拿到 `nav` 和具体控件。
+页面对象（`StartPage/WatchFeed/AdPage/ChestPage/AdVideoPage`）已全部下沉：
+任务只通过 `ctx.center`、`ctx.nav.view(ModuleId)`、`ctx.nav.overlay(key)` 取能力，
+不再直接 `dump()`、判断 Activity 或按返回键。
 
 ### 7.2 组合式任务
 
@@ -374,15 +376,15 @@ ksauto/
   timing.py                 # 新增：wait_until / pause（统一轮询与随机等待）
   sampler.py                # 新增：FeedSampler（进度环采样判定）
   recognizer.py             # 新增：Recognizer / ModuleMatch / ModuleId
-  navigator.py              # 新增：Navigator（ensure/wait/leave/restart(target)/overlay）
+  navigator.py              # Navigator（识别/退出/重启 + 页面门面装配）
   modules/
-    __init__.py             # 注册表
-    base.py                 # BaseModule + 能力 Protocol
-    task_center.py
-    video_feed.py
-    ad_video.py
+    __init__.py             # 注册表 + 页面门面导出
+    base.py                 # BaseModule + leave_step
+    task_center.py          # TaskCenterModule + TaskCenter 门面
+    video_feed.py           # VideoFeedModule + VideoFeedView
+    ad_video.py             # AdVideoModule + AdVideoView
+    ad_video_feed.py        # AdVideoFeedModule + AdVideoFeedView/FeedState
     live.py
-    ad_video_feed.py
     surprise_activity.py
     activity_page.py
     short_drama.py          # 占位，标定后启用
@@ -392,12 +394,11 @@ ksauto/
     base.py
     countdown.py
     progress_ring.py
-    close_button.py         # 合并 4 套关闭逻辑
+    close_button.py         # 合并 5 套关闭逻辑
     reward_modal.py
     chest.py
     daily_task_entry.py
-    comment_panel.py        # 由 VideoInteractor 调用
-  tasks/                    # 只保留业务组合
+  tasks/                    # 只保留业务组合（device + nav + center）
   device.py                 # 增加 snapshot()
   vision.py                 # 不变
 ```
@@ -407,14 +408,16 @@ ksauto/
 ```python
 nav.identify(image=False) -> ModuleMatch
 nav.wait_module(*ModuleId, timeout=15.0) -> ModuleMatch | None
-nav.leave(target=ModuleId.TASK_CENTER) -> bool
-nav.restart(target=ModuleId.TASK_CENTER) -> bool   # 重启并恢复到指定模块
-nav.overlay(key) -> BaseOverlay
 nav.ensure(target=ModuleId.TASK_CENTER) -> bool
+nav.leave(target=ModuleId.TASK_CENTER) -> bool
+nav.restart(target=ModuleId.TASK_CENTER) -> bool
+nav.overlay(key) -> BaseOverlay
+nav.view(ModuleId) -> 页面门面
+nav.center -> TaskCenter
 
 wait_until(cond, timeout, interval=0.5, desc="") -> bool
 pause(min_seconds, max_seconds) -> None
-FeedSampler.watch_one(should_stop=None, still_here=None) -> SampleResult
+FeedSampler.sample(p0, probe, on_tick=None) -> SampleResult
 ```
 
 ---
@@ -471,11 +474,29 @@ FeedSampler.watch_one(should_stop=None, still_here=None) -> SampleResult
 `deadline = time.time()` 只剩设备连接 2 处 + `Navigator._navigate` 1 处；
 任务层 `random.uniform` 为 0；关闭候选链只有 `overlays/close_button.py` 一份。
 
-### Phase 3：任务组合化
-1. 重写 `TaskContext` 为 `device + nav + center + interactor`。
-2. 全部任务改为「入口 + 期望模块 + 控件 + 结束条件」。
-3. `pages.py` 拆分：页面能力进 `modules/`，控件进 `overlays/`，文件最终删除。
+### Phase 3：任务组合化（已完成）
+1. 重写 `TaskContext` 为 `device + nav + center`（随机互动仍在 `VideoTaskBase`，
+   因为点赞/评论/收藏概率是任务级参数）。
+2. 全部任务改为「入口 + 期望模块 + 控件 + 结束条件」；任务只通过
+   `ctx.center` / `ctx.nav.view(ModuleId)` / `ctx.nav.overlay(key)` 取能力。
+3. `pages.py` 拆分：页面能力进 `modules/`，控件进 `overlays/`，文件已删除。
    - 验收：命令行参数与输出保持兼容；`--max-*` 调试开关语义不变。
+
+落地结果（2026-11-23 真机回归）：
+
+| 原 `pages.py` | 新位置 |
+|---|---|
+| `StartPage` | `modules/task_center.py` → `TaskCenter`（识别仍是 `TaskCenterModule`） |
+| `WatchFeed` / `is_feed_visible` | `modules/video_feed.py` → `VideoFeedView`（识别改用 `Recognizer`） |
+| `AdPage` | `modules/ad_video.py` → `AdVideoView`（倒计时/关闭改用 overlay） |
+| `AdVideoPage` / `FeedState` | `modules/ad_video_feed.py` → `AdVideoFeedView` / `FeedState` |
+| `ChestPage` | `overlays/chest.py` → `ChestOverlay` |
+| `AdPage.wait_countdown/wait_claimed` | `overlays/countdown.py` → `CountdownOverlay` |
+| `WatchFeed.progress` | `overlays/progress_ring.py` → `ProgressRingOverlay` |
+
+`Navigator` 现在直接装配门面：`nav.center`、`nav.view(TASK_CENTER / VIDEO_FEED /
+AD_VIDEO / AD_VIDEO_FEED)`、`nav.overlay(key)`。任务层不再 import 任何页面对象，
+也不再出现 Activity 判断或 `dump()` 解析。
 
 ### Phase 4：新模块接入
 1. 标定短剧播放器：Activity、选集/标题/进度控件、返回行为。
@@ -520,7 +541,7 @@ python main.py --dump-ui debug/   # 保留现有截图 + 控件树导出
 
 1. 真机进入短剧页，`python main.py --dump-ui debug/short_drama/`；
 2. 记录 Activity、唯一控件（标题/选集/进度/返回按钮）、退出行为；
-3. 在 `modules/short_drama.py` 实现 `detect()`（返回证据与得分）+ `leave()`；
+3. 在 `modules/short_drama.py` 实现 `detect()`（返回证据与得分）+ `leave_step()`；
 4. 若退出依赖某个新按钮，在 `overlays/` 新增控件或在 `close_button` 候选链加一档；
 5. 在 `modules/__init__.py` 注册；
 6. `--inspect` 验证识别，跑一次「进入 → 识别 → 退出」冒烟；
@@ -537,27 +558,25 @@ python main.py --dump-ui debug/   # 保留现有截图 + 控件树导出
 
 ```python
 # cli.py
-device     = Device(serial)
-overlays   = OverlayRegistry(device)                 # 所有叠加控件
-modules    = build_modules(device)                   # [TaskCenter, VideoFeed, AdVideo, Live, ...]
-recognizer = Recognizer(device, modules, overlays)   # 一次快照 → ModuleMatch
-nav        = Navigator(device, recognizer, modules, overlays)
-center     = TaskCenter(device, nav, overlays)       # 任务中心的便捷方法
-interactor = VideoInteractor(device, like, comment, favorite)
+device = Device(serial)
+nav    = Navigator(device)     # 内部装配 overlays / recognizer / modules / views / center
 
-ctx = TaskContext(device=device, nav=nav, center=center, interactor=interactor)
+ctx = TaskContext(device=device, nav=nav, center=nav.center)
 TaskRunner(ctx, tasks).run()
 ```
+
+任务按需取能力：`ctx.center`（任务中心）、`ctx.nav.view(ModuleId)`（页面门面）、
+`ctx.nav.overlay(key)`（倒计时/关闭/宝箱…）。随机互动仍在 `VideoTaskBase` 里懒加载。
 
 依赖方向固定为单向：
 
 ```
-task → ctx(nav / center / interactor) → navigator → recognizer → screen → device
-                                             └──→ modules / overlays
+task → ctx(nav / center) → navigator → recognizer → screen → device
+                              └──→ modules / overlays
 ```
 
 任务**不允许**直接调 `device.dump()`、`device.press_back()` 或判断 Activity；
-这些都收进 Navigator 与模块，保证「怎么退」只有一份实现。
+这些都收进 Navigator、模块与控件，保证「怎么退」「怎么找」只有一份实现。
 
 ### 12.2 Runner 生命周期
 
@@ -963,7 +982,7 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 | 看视频 | `--tasks watch-video --max-videos 1` | 进度环 110°→135°，Δ0 判定无产出，正常回起点 |
 | 宝箱倒计时/可领取 | `--tasks claim-chest` | 倒计时中正确跳过；变为「点击领36」后领取并关弹窗 |
 | 全任务串联 | `--tasks all --max-videos 1 --max-ads 1 --max-ad-videos 1` | 看视频 / 看广告 / 连续刷广告 / 宝箱执行；旧「刷广告视频赚金币」入口缺失跳过 |
-| 单元测试 | `python -m unittest discover -s tests` | 61 项通过 |
+| 单元测试 | `python -m unittest discover -s tests` | 66 项通过 |
 
 ### 14.4 Phase 2 真机补充（2026-11-23）
 
@@ -994,10 +1013,24 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 | 领取宝箱 | 倒计时中，正确跳过 |
 | 普通广告退出 | 领取完成 → 返回 → 轮询到 `close_view` → 任务中心（无重启） |
 
-### 14.5 尚未做的部分
+### 14.5 Phase 3 真机回归与剩余项
 
-- Phase 3：任务组合化（`TaskContext` 改为 `device + nav + center + interactor`），
-  `pages.py` 拆分后删除；
-- Phase 1 遗留：`pages` 的 `is_*` 仍是各自实现，尚未全部委托 `Recognizer`
-  （建议并入 Phase 3，与页面对象拆分一起做）；
-- 短剧模块仍是占位，待标定。
+2026-11-23 已完成 `pages.py` 拆分并删除，`TaskContext` 收敛为
+`device + nav + center`。真机回归
+`--tasks all --max-videos 1 --max-ads 1 --max-ad-videos 1 --max-watch 8 --no-interact`：
+
+| 任务 | 结果 |
+|---|---|
+| 看视频任务 | 进入视频流 → 采样 → 收尾点「去赚钱」 |
+| 看广告得金币 | 普通广告倒计时 → 领取 → `close_view` → 任务中心 |
+| 刷广告视频赚金币 | 入口缺失，正确跳过 |
+| 连续刷广告得金币 | 倒计时 → 领取 → 关闭 → 任务中心 |
+| 领取宝箱 | 本次可领取「点击领38」→ 奖励弹窗 → 匿名 X 关闭 |
+| 单元测试 | 66 项通过 |
+
+剩余项：
+
+- 短剧模块仍是占位，待真机标定；
+- 两个视频任务的 `_swipe_next` 仍是两份近似实现，可抽成 `Swipeable`；
+- `VideoInteractor` 里的评论面板仍是独立实现，未下沉为 `comment_panel` 控件
+  （不影响当前功能）。

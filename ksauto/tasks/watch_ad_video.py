@@ -26,6 +26,7 @@ import logging
 import time
 
 from .. import config, timing
+from ..modules import ModuleId
 from ..sampler import FeedSampler, Probe
 from .base import VideoTaskBase
 
@@ -74,23 +75,25 @@ class WatchAdVideoTask(VideoTaskBase):
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        if ctx.ad_video_page.form() == "legacy":
+        page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
+        if page.form() == "legacy":
             return True
-        if not ctx.start_page.is_task_center():
+        if not ctx.center.is_task_center():
             return False
-        if ctx.start_page.find_daily_task_action(
+        if ctx.center.find_daily_task_action(
                 config.AD_VIDEO_TASK_TITLE, config.AD_CLAIM_TEXT) is not None:
             return True
         log.info("任务中心未找到「%s」入口，跳过", config.AD_VIDEO_TASK_TITLE)
         return False
 
     def start(self, ctx) -> bool:
-        if ctx.ad_video_page.form() == "legacy":
+        page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
+        if page.form() == "legacy":
             return True
-        if not ctx.start_page.ensure():
+        if not ctx.center.ensure():
             return False
 
-        bounds = ctx.start_page.find_daily_task_action(
+        bounds = ctx.center.find_daily_task_action(
             config.AD_VIDEO_TASK_TITLE, config.AD_CLAIM_TEXT)
         if bounds is None:
             log.info("未找到「%s」的「%s」按钮",
@@ -100,7 +103,7 @@ class WatchAdVideoTask(VideoTaskBase):
         log.info("点击「%s」的「%s」@ %s",
                  config.AD_VIDEO_TASK_TITLE, config.AD_CLAIM_TEXT, bounds)
         ctx.device.click_bounds(bounds)
-        if timing.wait_until(lambda: ctx.ad_video_page.form() == "legacy",
+        if timing.wait_until(lambda: page.form() == "legacy",
                              config.AD_VIDEO_ENTER_TIMEOUT, interval=0.5,
                              desc="进入旧版广告视频页"):
             log.info("已进入广告视频页")
@@ -109,13 +112,13 @@ class WatchAdVideoTask(VideoTaskBase):
         return False
 
     def run(self, ctx) -> None:
-        if ctx.ad_video_page.form() != "legacy":
+        if ctx.nav.view(ModuleId.AD_VIDEO_FEED).form() != "legacy":
             log.warning("当前不是旧版广告视频页，结束「%s」", self.name)
             return
         self._run_legacy(ctx)
 
     def _run_legacy(self, ctx) -> None:
-        page = ctx.ad_video_page
+        page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
 
         videos = 0
         dead_streak = 0
@@ -225,7 +228,7 @@ class WatchAdVideoTask(VideoTaskBase):
             log.info("  两次采样进度差小于 %.0f°，刷下一个", self.epsilon)
 
     def _swipe_next(self, ctx) -> bool:
-        page = ctx.ad_video_page
+        page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
         ctx.device.swipe_up()
 
         time.sleep(1.5)

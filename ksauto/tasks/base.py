@@ -24,12 +24,12 @@ log = logging.getLogger(__name__)
 @dataclass
 class TaskContext:
     device: object              # Device
-    start_page: object          # StartPage
-    feed: object                # WatchFeed
-    nav: object = None          # Navigator（识别 + 退出 + 重启）
-    ad_page: object = None      # AdPage
-    chest_page: object = None   # ChestPage
-    ad_video_page: object = None  # AdVideoPage
+    nav: object                 # Navigator（识别 + 退出 + 重启 + 页面门面）
+    center: object = None       # TaskCenter 操作门面（默认取 nav.center）
+
+    def __post_init__(self):
+        if self.center is None and self.nav is not None:
+            self.center = self.nav.center
 
 
 class BaseTask(ABC):
@@ -52,7 +52,7 @@ class BaseTask(ABC):
         if ctx.nav is not None:
             ctx.nav.ensure(ModuleId.TASK_CENTER)
         else:
-            ctx.start_page.ensure()
+            ctx.center.ensure()
 
 
 class VideoTaskBase(BaseTask):

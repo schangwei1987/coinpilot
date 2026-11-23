@@ -79,11 +79,12 @@ class WatchAdTask(BaseTask):
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        if ctx.ad_page.is_visible():
+        ad = ctx.nav.view(ModuleId.AD_VIDEO)
+        if ad.is_visible():
             return True
-        if not ctx.start_page.is_task_center():
+        if not ctx.center.is_task_center():
             return False
-        if ctx.start_page.find_ad_entry() is not None:
+        if ctx.center.find_ad_entry() is not None:
             return True
         log.info("任务中心未找到「%s」入口，跳过", config.AD_TASK_TITLE)
         return False
@@ -93,14 +94,15 @@ class WatchAdTask(BaseTask):
 
         连续 self.max_failures 次都没进入广告页才返回 False。
         """
+        ad = ctx.nav.view(ModuleId.AD_VIDEO)
         invalid = 0
         while invalid < self.max_failures:
-            if ctx.ad_page.is_visible():
+            if ad.is_visible():
                 return True
-            if not ctx.start_page.ensure():
+            if not ctx.center.ensure():
                 return False
 
-            bounds = ctx.start_page.find_ad_entry()
+            bounds = ctx.center.find_ad_entry()
             if bounds is None:
                 log.info("未找到「%s」的「%s」按钮",
                          config.AD_TASK_TITLE, config.AD_CLAIM_TEXT)
@@ -109,10 +111,10 @@ class WatchAdTask(BaseTask):
             log.info("点击「%s」的「%s」@ %s",
                      config.AD_TASK_TITLE, config.AD_CLAIM_TEXT, bounds)
             ctx.device.click_bounds(bounds)
-            if ctx.ad_page.wait_visible():
+            if ad.wait_visible():
                 log.info("已进入广告页")
                 return True
-            if ctx.ad_page.is_live_form():
+            if ad.is_live_form():
                 log.info("已进入直播形式广告")
                 return True
 
@@ -127,6 +129,7 @@ class WatchAdTask(BaseTask):
         return False
 
     def run(self, ctx) -> None:
+        ad = ctx.nav.view(ModuleId.AD_VIDEO)
         rounds = 0
         invalid = 0  # 连续没抓到有效广告的次数
 
@@ -143,7 +146,7 @@ class WatchAdTask(BaseTask):
             # 直播广告的 Activity 不是 AwardVideoPlayActivity，is_visible()
             # 为 False，但 is_live_form() 为 True——此时要直接消费当前广告，
             # 不能再调 _open_entry()（ensure() 会把直播广告页导航走）。
-            if not (ctx.ad_page.is_visible() or ctx.ad_page.is_live_form()) \
+            if not (ad.is_visible() or ad.is_live_form()) \
                     and not self._open_entry(ctx):
                 invalid += 1
                 log.warning("点击领福利后未进入广告页（连续未抓到有效广告 %d/%d）",
@@ -157,23 +160,22 @@ class WatchAdTask(BaseTask):
 
             # 先快速识别「惊喜活动 金币不停」页：同样没有倒计时，但右上角
             # 「广告 | ✕」直接关闭即可，不用等探测超时，也不用重启应用。
-            surprise = ctx.ad_page.is_surprise_form()
-            text = "" if surprise else ctx.ad_page.wait_countdown(
+            surprise = ad.is_surprise_form()
+            text = "" if surprise else ad.wait_countdown(
                 self.probe_timeout, self.probe_interval)
             if not text and not surprise:
-                surprise = ctx.ad_page.is_surprise_form()
+                surprise = ad.is_surprise_form()
 
             entered_live = False
             live_result = ""
             surprise_skipped = False
             if surprise:
                 log.info("检测到「惊喜活动」页面（无倒计时），直接关闭跳过")
-                surprise_skipped = ctx.ad_page.close_surprise_ad()
-            elif not text and ctx.ad_page.is_live_form():
+                surprise_skipped = ad.close_surprise_ad()
+            elif not text and ad.is_live_form():
                 # 直播形式广告：没有 video_countdown，观看约 30s 后右上角才出现 X
                 entered_live = True
-                live_result = ctx.ad_page.wait_live_ad(self.live_wait,
-                                                       self.probe_interval)
+                live_result = ad.wait_live_ad(self.live_wait, self.probe_interval)
 
             if live_result in ("closed", "gone"):
                 invalid = 0  # 直播广告已关闭，按完成处理
@@ -187,7 +189,7 @@ class WatchAdTask(BaseTask):
                     return
             elif text or live_result == "countdown":
                 invalid = 0  # 抓到有效广告，失败计数清零
-                claimed = ctx.ad_page.wait_claimed(self.max_wait, self.sample_interval)
+                claimed = ad.wait_claimed(self.max_wait, self.sample_interval)
 
                 # 广告看完后不立刻关闭，随机停留 1~5 秒，模拟真实观看节奏
                 if claimed:
@@ -223,7 +225,7 @@ class WatchAdTask(BaseTask):
                 log.warning("未能回到任务中心，结束「%s」", self.name)
                 return
 
-            if ctx.start_page.find_ad_entry() is None:
+            if ctx.center.find_ad_entry() is None:
                 log.info("「%s」入口已消失（可能已达当日上限），结束",
                          config.AD_TASK_TITLE)
                 return
@@ -237,19 +239,20 @@ class WatchAdTask(BaseTask):
 
     # ---------- 工具 ----------
     def _open_entry(self, ctx) -> bool:
-        if not ctx.start_page.ensure():
+        if not ctx.center.ensure():
             return False
-        bounds = ctx.start_page.find_ad_entry()
+        bounds = ctx.center.find_ad_entry()
         if bounds is None:
             return False
 
         log.info("点击「%s」的「%s」@ %s",
                  config.AD_TASK_TITLE, config.AD_CLAIM_TEXT, bounds)
         ctx.device.click_bounds(bounds)
-        if ctx.ad_page.wait_visible():
+        ad = ctx.nav.view(ModuleId.AD_VIDEO)
+        if ad.wait_visible():
             log.info("已进入广告页，开始等待领取")
             return True
-        if ctx.ad_page.is_live_form():
+        if ad.is_live_form():
             log.info("已进入直播形式广告，开始等待领取")
             return True
         return False
@@ -261,7 +264,8 @@ class WatchAdTask(BaseTask):
         直播只点右上角 X、惊喜活动点「广告 | ✕」。退不出去时重启应用兜底。
         """
         if ctx.nav is not None:
-            if ctx.ad_page.is_visible() or ctx.ad_page.is_live_form():
+            ad = ctx.nav.view(ModuleId.AD_VIDEO)
+            if ad.is_visible() or ad.is_live_form():
                 log.info("  按模块策略退出广告页 ...")
             if ctx.nav.leave(ModuleId.TASK_CENTER):
                 return True
@@ -269,16 +273,16 @@ class WatchAdTask(BaseTask):
 
         # 没有 Navigator 的退化路径：交给起点页导航（无弹窗处理）
         log.info("  回到任务中心 ...")
-        return ctx.start_page.ensure()
+        return ctx.center.ensure()
 
     def _recover_task_center(self, ctx) -> bool:
         """失败一轮后确保回到任务中心，再继续领取福利。"""
-        if ctx.start_page.is_task_center():
+        if ctx.center.is_task_center():
             return True
         log.info("  回到任务中心 ...")
         if ctx.nav is not None:
             return ctx.nav.ensure(ModuleId.TASK_CENTER)
-        return ctx.start_page.ensure()
+        return ctx.center.ensure()
 
     def _restart_recover(self, ctx) -> bool:
         """兜底：重启应用并回到任务中心。
@@ -288,7 +292,7 @@ class WatchAdTask(BaseTask):
         """
         log.warning("  无法退出广告页，重启应用兜底")
         ok = (ctx.nav.restart(ModuleId.TASK_CENTER)
-              if ctx.nav is not None else ctx.start_page.restart())
+              if ctx.nav is not None else ctx.center.restart())
         if not ok:
             log.warning("  重启后未能回到任务中心")
         return ok

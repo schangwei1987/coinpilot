@@ -19,7 +19,7 @@ class TaskRunner:
     def _ensure_start(self) -> bool:
         if self.ctx.nav is not None:
             return self.ctx.nav.ensure(ModuleId.TASK_CENTER)
-        return self.ctx.start_page.ensure()
+        return self.ctx.center.ensure()
 
     def run(self) -> bool:
         if not self._ensure_start():

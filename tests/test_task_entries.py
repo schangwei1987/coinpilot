@@ -3,6 +3,7 @@
 import unittest
 
 from ksauto import config
+from ksauto.modules import ModuleId
 from ksauto.tasks.claim_chest import ClaimChestTask
 from ksauto.tasks.watch_ad import WatchAdTask
 from ksauto.tasks.watch_ad_video import WatchAdVideoTask
@@ -38,7 +39,7 @@ class FakeChest(FakePage):
         return self._claim
 
 
-class FakeStartPage:
+class FakeCenter:
     def __init__(self, in_center=True, action=None, entries=None, ad_entry=None):
         self.in_center = in_center
         self.action = action
@@ -58,93 +59,108 @@ class FakeStartPage:
         return self.ad_entry
 
 
+class FakeNav:
+    def __init__(self, feed=None, ad_page=None, chest_page=None,
+                 ad_video_page=None):
+        self._views = {
+            ModuleId.VIDEO_FEED: feed or FakeFeed(),
+            ModuleId.AD_VIDEO: ad_page or FakePage(),
+            ModuleId.AD_VIDEO_FEED: ad_video_page or FakePage(),
+        }
+        self._overlays = {"chest": chest_page or FakeChest()}
+
+    def view(self, module_id):
+        return self._views.get(module_id) or FakePage()
+
+    def overlay(self, key):
+        return self._overlays[key]
+
+
 class FakeCtx:
-    def __init__(self, start_page, feed=None, ad_page=None,
+    def __init__(self, center, feed=None, ad_page=None,
                  chest_page=None, ad_video_page=None):
-        self.start_page = start_page
-        self.feed = feed or FakeFeed()
-        self.ad_page = ad_page or FakePage()
-        self.chest_page = chest_page or FakeChest()
-        self.ad_video_page = ad_video_page or FakePage()
+        self.center = center
+        self.nav = FakeNav(feed=feed, ad_page=ad_page, chest_page=chest_page,
+                           ad_video_page=ad_video_page)
         self.device = None
 
 
 class TaskEntryTest(unittest.TestCase):
     def test_watch_ad_video_skips_when_entry_missing(self):
         task = WatchAdVideoTask(max_videos=1)
-        ctx = FakeCtx(FakeStartPage(in_center=True))
+        ctx = FakeCtx(FakeCenter(in_center=True))
         self.assertFalse(task.can_start(ctx))
 
     def test_watch_ad_video_accepts_old_entry(self):
         task = WatchAdVideoTask(max_videos=1)
         entries = {(config.AD_VIDEO_TASK_TITLE,
                     config.AD_CLAIM_TEXT): (0, 0, 10, 10)}
-        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
         self.assertTrue(task.can_start(ctx))
 
     def test_watch_ad_video_rejects_continuous_entry(self):
         task = WatchAdVideoTask(max_videos=1)
         entries = {(config.CONTINUOUS_AD_TASK_TITLE,
                     config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
-        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
         self.assertFalse(task.can_start(ctx))
 
     def test_continuous_ad_accepts_new_entry(self):
         task = WatchContinuousAdTask(max_videos=1)
         entries = {(config.CONTINUOUS_AD_TASK_TITLE,
                     config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
-        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
         self.assertTrue(task.can_start(ctx))
 
     def test_continuous_ad_rejects_old_entry(self):
         task = WatchContinuousAdTask(max_videos=1)
         entries = {(config.AD_VIDEO_TASK_TITLE,
                     config.AD_CLAIM_TEXT): (0, 0, 10, 10)}
-        ctx = FakeCtx(FakeStartPage(in_center=True, entries=entries))
+        ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
         self.assertFalse(task.can_start(ctx))
 
     def test_continuous_ad_skips_when_not_task_center(self):
         task = WatchContinuousAdTask(max_videos=1)
         entries = {(config.CONTINUOUS_AD_TASK_TITLE,
                     config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
-        ctx = FakeCtx(FakeStartPage(in_center=False, entries=entries))
+        ctx = FakeCtx(FakeCenter(in_center=False, entries=entries))
         self.assertFalse(task.can_start(ctx))
 
     def test_continuous_ad_accepts_feed_page(self):
         task = WatchContinuousAdTask(max_videos=1)
-        ctx = FakeCtx(FakeStartPage(in_center=False),
+        ctx = FakeCtx(FakeCenter(in_center=False),
                       ad_video_page=FakePage(form="feed"))
         self.assertTrue(task.can_start(ctx))
 
     def test_watch_ad_skips_when_entry_missing(self):
         task = WatchAdTask(max_rounds=1)
-        ctx = FakeCtx(FakeStartPage(in_center=True, ad_entry=None))
+        ctx = FakeCtx(FakeCenter(in_center=True, ad_entry=None))
         self.assertFalse(task.can_start(ctx))
 
     def test_watch_ad_accepts_entry(self):
         task = WatchAdTask(max_rounds=1)
-        ctx = FakeCtx(FakeStartPage(in_center=True, ad_entry=(1, 2, 3, 4)))
+        ctx = FakeCtx(FakeCenter(in_center=True, ad_entry=(1, 2, 3, 4)))
         self.assertTrue(task.can_start(ctx))
 
     def test_claim_chest_skips_when_not_claimable(self):
         task = ClaimChestTask()
-        ctx = FakeCtx(FakeStartPage(in_center=True), chest_page=FakeChest(None))
+        ctx = FakeCtx(FakeCenter(in_center=True), chest_page=FakeChest(None))
         self.assertFalse(task.can_start(ctx))
 
     def test_claim_chest_accepts_claimable(self):
         task = ClaimChestTask()
-        ctx = FakeCtx(FakeStartPage(in_center=True),
+        ctx = FakeCtx(FakeCenter(in_center=True),
                       chest_page=FakeChest((1, 2, 3, 4)))
         self.assertTrue(task.can_start(ctx))
 
     def test_watch_video_skips_without_action_point(self):
         task = WatchVideoTask(max_videos=1)
-        ctx = FakeCtx(FakeStartPage(in_center=True, action=None))
+        ctx = FakeCtx(FakeCenter(in_center=True, action=None))
         self.assertFalse(task.can_start(ctx))
 
     def test_watch_video_accepts_action_point(self):
         task = WatchVideoTask(max_videos=1)
-        ctx = FakeCtx(FakeStartPage(in_center=True, action=(100, 200)))
+        ctx = FakeCtx(FakeCenter(in_center=True, action=(100, 200)))
         self.assertTrue(task.can_start(ctx))
 
 

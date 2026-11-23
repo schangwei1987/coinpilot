@@ -3,7 +3,7 @@
 
 实际逻辑在 ksauto 包：
     ksauto/device.py   设备层（uiautomator2 / adb）
-    ksauto/pages.py    起点页、看视频页
+    ksauto/navigator.py 识别 / 退出 / 重启 + 页面门面
     ksauto/tasks/      任务实现
     ksauto/runner.py   调度
     👉 完整设计见 docs/ARCHITECTURE.md
