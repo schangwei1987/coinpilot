@@ -17,6 +17,9 @@
     python main.py --tasks watch-video # 只跑「看视频任务」
     python main.py --open-only         # 只打开并停在去赚钱页
     python main.py --list-tasks        # 列出可用任务
+    python main.py --config configs/daily.toml          # 按配置逐项执行并循环
+    python main.py --config configs/daily.toml --dry-run # 只查看随机抽样结果
+    python main.py --config configs/daily.toml --rounds 1 # 临时只跑 1 轮
     python main.py --max-videos 3      # 调试：最多看 3 个视频
     python main.py --max-ads 1         # 调试：最多看 1 个广告
     python main.py --max-ad-videos 3   # 调试：最多看 3 个广告视频

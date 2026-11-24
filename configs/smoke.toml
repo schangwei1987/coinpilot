@@ -1,0 +1,29 @@
+# 真机冒烟测试：每类任务最多执行 1 次，1 轮结束，用于快速验证编排链路。
+#   python main.py --config configs/smoke.toml
+
+version = 1
+name = "冒烟测试"
+
+rounds = 1
+round_interval = 0
+task_interval = "random(2, 5)"
+
+[[tasks]]
+task = "watch-video"
+[tasks.params]
+max_videos = 1
+max_watch_per_video = 20
+
+[[tasks]]
+task = "watch-ad"
+[tasks.params]
+max_rounds = 1
+max_wait = 90
+
+[[tasks]]
+task = "watch-continuous-ad"
+[tasks.params]
+max_videos = 1
+
+[[tasks]]
+task = "claim-chest"

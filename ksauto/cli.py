@@ -9,70 +9,12 @@ from . import config
 from .device import Device, DeviceError
 from .modules import build_modules
 from .navigator import Navigator
+from .orchestrator import PlanRunner
+from .plan import PlanError, format_plan, load_plan
 from .recognizer import Recognizer
 from .runner import TaskRunner
 from .tasks.base import TaskContext
-from .tasks.claim_chest import ClaimChestTask
-from .tasks.watch_ad import WatchAdTask
-from .tasks.watch_ad_video import WatchAdVideoTask
-from .tasks.watch_continuous_ad import WatchContinuousAdTask
-from .tasks.watch_video import WatchVideoTask
-
-# 任务键 → 名称；--tasks 接受逗号分隔的键或中文名
-TASK_LABELS = {
-    "watch-video": "看视频任务",
-    "watch-ad": "看广告得金币",
-    "watch-ad-video": "刷广告视频赚金币",
-    "watch-continuous-ad": "连续刷广告得金币",
-    "claim-chest": "领取宝箱",
-}
-TASK_ALIASES = {
-    "watch-video": "watch-video",
-    "watch_video": "watch-video",
-    "video": "watch-video",
-    "看视频": "watch-video",
-    "看视频任务": "watch-video",
-    "watch-ad": "watch-ad",
-    "watch_ad": "watch-ad",
-    "ad": "watch-ad",
-    "看广告": "watch-ad",
-    "看广告得金币": "watch-ad",
-    "watch-ad-video": "watch-ad-video",
-    "watch_ad_video": "watch-ad-video",
-    "ad-video": "watch-ad-video",
-    "刷广告视频": "watch-ad-video",
-    "刷广告视频赚金币": "watch-ad-video",
-    "watch-continuous-ad": "watch-continuous-ad",
-    "watch_continuous_ad": "watch-continuous-ad",
-    "continuous-ad": "watch-continuous-ad",
-    "连续刷广告": "watch-continuous-ad",
-    "连续刷广告得金币": "watch-continuous-ad",
-    "claim-chest": "claim-chest",
-    "claim_chest": "claim-chest",
-    "chest": "claim-chest",
-    "宝箱": "claim-chest",
-    "领取宝箱": "claim-chest",
-}
-
-
-def parse_tasks(spec: str):
-    """解析 --tasks：返回按选择顺序排列的任务键列表。"""
-    spec = (spec or "").strip()
-    if not spec or spec.lower() == "all":
-        return list(TASK_LABELS)
-
-    selected = []
-    for part in spec.replace("，", ",").split(","):
-        key = part.strip()
-        if not key:
-            continue
-        norm = TASK_ALIASES.get(key.lower()) or TASK_ALIASES.get(key)
-        if norm is None:
-            raise ValueError(
-                f"未知任务: {key}\n可用任务: {', '.join(TASK_LABELS)}（或 all）")
-        if norm not in selected:
-            selected.append(norm)
-    return selected
+from .tasks.registry import TASK_SPECS, build_task, parse_task_list
 
 
 def _fix_console_encoding():
@@ -87,15 +29,22 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="main.py",
         description="连接 Android 手机，打开快手极速版，在「去赚钱」页执行任务"
-                    "（看视频 / 看广告得金币，可用 --tasks 选择）",
+                    "（--tasks 临时选择，或用 --config 按编排配置循环执行）",
     )
     p.add_argument("-s", "--serial", help="设备 serial，如 46HDU19105006732 或 192.168.110.97:5555")
     p.add_argument("--open-only", action="store_true",
                    help="只打开应用并停在「去赚钱」页，不执行任务")
-    p.add_argument("--tasks", default="all", metavar="LIST",
+    p.add_argument("-c", "--config", metavar="FILE",
+                   help="任务编排配置文件（.toml / .json），按配置逐项执行并循环；"
+                        "示例见 configs/daily.toml")
+    p.add_argument("--rounds", type=int, default=None, metavar="N",
+                   help="覆盖配置文件的循环轮数（0 = 无限循环）")
+    p.add_argument("--dry-run", action="store_true",
+                   help="只解析 --config 并打印每轮任务/参数（含随机抽样），不连接设备")
+    p.add_argument("--tasks", default=None, metavar="LIST",
                    help="要执行的任务，逗号分隔：watch-video, watch-ad, "
                         "watch-ad-video, watch-continuous-ad, claim-chest, all；"
-                        "也接受中文名（默认 all）")
+                        "也接受中文名（默认 all；与 --config 二选一）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
     p.add_argument("--max-videos", type=int, default=0,
                    help="调试用：最多看多少个视频后结束（0 = 按任务结束条件）")
@@ -169,16 +118,47 @@ def main(argv=None) -> int:
 
     if args.list_tasks:
         print("可用任务：")
-        for key, label in TASK_LABELS.items():
-            print(f"  {key:<20} {label}")
+        for key, spec in TASK_SPECS.items():
+            print(f"  {key:<20} {spec.label}")
+            params = ", ".join(spec.param_names())
+            if params:
+                print(f"  {'':<20} 参数: {params}")
         print(f"  {'all':<20} 全部任务")
+        print("\n批量/循环执行：python main.py --config configs/daily.toml")
         return 0
 
-    try:
-        selected = parse_tasks(args.tasks)
-    except ValueError as e:
-        print(e, file=sys.stderr)
-        return 2
+    plan = None
+    selected = None
+    if args.config:
+        if args.tasks is not None:
+            print("--config 与 --tasks 不能同时使用（配置里已指定任务列表）",
+                  file=sys.stderr)
+            return 2
+        try:
+            plan = load_plan(args.config)
+            if args.rounds is not None:
+                if args.rounds < 0:
+                    raise PlanError("--rounds 不能为负数")
+                plan.rounds = args.rounds
+        except PlanError as e:
+            print(f"配置文件错误: {e}", file=sys.stderr)
+            return 2
+
+        if args.dry_run:
+            print(format_plan(plan))
+            return 0
+    else:
+        if args.rounds is not None:
+            print("--rounds 只能与 --config 一起使用", file=sys.stderr)
+            return 2
+        if args.dry_run:
+            print("--dry-run 需要与 --config 一起使用", file=sys.stderr)
+            return 2
+        try:
+            selected = parse_task_list(args.tasks)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
 
     try:
         device = Device(args.serial)
@@ -229,50 +209,51 @@ def main(argv=None) -> int:
 
     ctx = TaskContext(device=device, nav=nav, center=nav.center)
 
-    tasks = []
-    for key in selected:
-        if key == "watch-video":
-            tasks.append(WatchVideoTask(
-                max_videos=args.max_videos,
-                sample_interval=args.sample_interval,
-                epsilon=args.epsilon,
-                max_dead=args.max_dead,
-                max_watch_per_video=args.max_watch,
-                like_prob=like_prob,
-                comment_prob=comment_prob,
-                favorite_prob=favorite_prob,
-                swipe_delay_min=args.swipe_delay_min,
-                swipe_delay_max=args.swipe_delay_max,
-            ))
-        elif key == "watch-ad":
-            tasks.append(WatchAdTask(
-                sample_interval=args.ad_interval,
-                max_wait=args.ad_max_wait,
-                max_rounds=args.max_ads,
-                max_failures=args.ad_max_failures,
-                probe_timeout=args.ad_probe_timeout,
-                probe_interval=args.ad_probe_interval,
-                back_delay_min=args.ad_back_delay_min,
-                back_delay_max=args.ad_back_delay_max,
-                live_wait=args.ad_live_wait,
-            ))
-        elif key == "watch-ad-video":
-            tasks.append(WatchAdVideoTask(
-                max_videos=args.max_ad_videos,
-                like_prob=like_prob,
-                comment_prob=comment_prob,
-                favorite_prob=favorite_prob,
-                swipe_delay_min=args.swipe_delay_min,
-                swipe_delay_max=args.swipe_delay_max,
-            ))
-        elif key == "watch-continuous-ad":
-            tasks.append(WatchContinuousAdTask(
-                max_videos=args.max_ad_videos,
-                swipe_delay_min=args.swipe_delay_min,
-                swipe_delay_max=args.swipe_delay_max,
-            ))
-        elif key == "claim-chest":
-            tasks.append(ClaimChestTask())
+    if plan is not None:
+        print(f"按配置文件执行：{plan.source}")
+        try:
+            ok = PlanRunner(ctx, plan).run()
+        except KeyboardInterrupt:
+            print("\n已停止。")
+            return 130
+        return 0 if ok else 1
+
+    video_common = dict(
+        like_prob=like_prob,
+        comment_prob=comment_prob,
+        favorite_prob=favorite_prob,
+        swipe_delay_min=args.swipe_delay_min,
+        swipe_delay_max=args.swipe_delay_max,
+    )
+    params_for = {
+        "watch-video": dict(
+            max_videos=args.max_videos,
+            sample_interval=args.sample_interval,
+            epsilon=args.epsilon,
+            max_dead=args.max_dead,
+            max_watch_per_video=args.max_watch,
+            **video_common,
+        ),
+        "watch-ad": dict(
+            sample_interval=args.ad_interval,
+            max_wait=args.ad_max_wait,
+            max_rounds=args.max_ads,
+            max_failures=args.ad_max_failures,
+            probe_timeout=args.ad_probe_timeout,
+            probe_interval=args.ad_probe_interval,
+            back_delay_min=args.ad_back_delay_min,
+            back_delay_max=args.ad_back_delay_max,
+            live_wait=args.ad_live_wait,
+        ),
+        "watch-ad-video": dict(max_videos=args.max_ad_videos, **video_common),
+        "watch-continuous-ad": dict(
+            max_videos=args.max_ad_videos,
+            swipe_delay_min=args.swipe_delay_min,
+            swipe_delay_max=args.swipe_delay_max,
+        ),
+        "claim-chest": {},
+    }
+    tasks = [build_task(key, params_for[key]) for key in selected]
 
     log_names = "、".join(t.name for t in tasks)
     print(f"本次执行任务：{log_names}")

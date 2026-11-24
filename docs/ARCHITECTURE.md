@@ -121,6 +121,9 @@ ksauto/runner.py ─────── 调度：起点页 → 任务列表 → �
 | `tasks/watch_ad.py` | 看广告任务的领福利/倒计时等待/关闭弹窗/循环 | 不关心设备连接方式 |
 | `tasks/watch_ad_video.py` | 刷广告视频的进度采样/切换/互动/完成判定 | 不关心设备连接方式 |
 | `tasks/claim_chest.py` | 领取宝箱的开始条件/点击/关闭奖励弹窗 | 不关心设备连接方式 |
+| `tasks/registry.py` | 任务键/别名/构造/参数白名单（CLI 与配置共用） | 不实现任务算法 |
+| `plan.py` | 编排配置加载（.toml/.json）、随机参数表达式、校验 | 不操作设备 |
+| `orchestrator.py` | 按配置逐项执行、多轮循环、轮次/任务随机间隔 | 不关心具体任务细节 |
 | `runner.py` | 按顺序执行任务，失败隔离，保证回到起点 | 不关心具体任务细节 |
 | `config.py` | 常量与可调参数 | — |
 
@@ -156,6 +159,31 @@ for task in tasks:
 ```
 
 失败隔离：单个任务异常不会中断后续任务；`finish` 在 `finally` 中执行。
+
+### 3.1 任务编排：`--config`
+
+命令行 `--tasks` 适合临时选择任务；需要「固定顺序 + 随机数量 + 多轮循环」时用
+`--config FILE`（`.toml` / `.json`）。两者二选一，配置示例见 `configs/daily.toml`。
+
+```
+cli.py
+  └─ plan.load_plan(path)          校验任务键/参数名/表达式
+       └─ PlanRunner(ctx, plan)    orchestrator.py
+            for 每轮:
+                重新解析参数（随机表达式重新抽样）→ build_task()
+                TaskRunner(..., between_tasks=随机任务间隔).run()
+                随机轮次间隔
+```
+
+要点：
+
+- **参数白名单**由 `tasks/registry.py` 从任务构造函数签名自动推导，
+  配置文件写错参数名在连接设备前就报错；
+- **随机表达式**（`random(10,20)` / `choice(...)` / `{random=[10,20]}`）
+  在每轮开始时重新抽样，因此每轮数量不同；实现集中在 `plan.resolve_value()`；
+- `rounds = 0` 表示无限循环；某轮未能回到起点页时停止后续轮次，避免空转；
+- `--dry-run` 只加载配置并打印抽样结果，不连接设备；
+- 新增任务只需实现任务类并在 `TASK_SPECS` 注册一行，配置即可使用其全部构造参数。
 
 ## 4. 起点页状态机
 

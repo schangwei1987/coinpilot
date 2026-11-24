@@ -66,6 +66,18 @@ python main.py --list-tasks
 # 只打开并停在「去赚钱」页
 python main.py --open-only
 
+# 按编排配置文件执行（逐项执行 + 多轮循环 + 随机数量）
+python main.py --config configs/daily.toml
+
+# 只解析配置，打印每轮随机抽样后的任务/参数（不连设备）
+python main.py --config configs/daily.toml --dry-run
+
+# 临时只跑 1 轮（覆盖配置里的 rounds）
+python main.py --config configs/daily.toml --rounds 1
+
+# 真机冒烟：每类任务最多执行 1 次、1 轮结束
+python main.py --config configs/smoke.toml
+
 # 调试：限制视频 / 广告 / 广告视频数量
 python main.py --max-videos 2
 python main.py --tasks watch-ad --max-ads 1
@@ -76,6 +88,81 @@ python main.py -s 192.168.110.97:5555
 ```
 
 无参数时会自动选择 adb 设备列表里唯一的设备；无线设备必须先 `adb connect <ip>:5555`，完整步骤见[无线调试](#无线调试每次使用前需要重新激活)。
+
+## 任务编排配置（--config）
+
+适合「每天按固定顺序跑一遍，但数量随机」的场景。配置文件支持 `.toml`（推荐，可写注释）
+和 `.json`；`--tasks` 与 `--config` 二选一。
+
+```bash
+# 示例：3 轮，看视频随机 10~20 个、看广告随机 20~30 轮、间隔也随机
+python main.py --config configs/daily.toml
+
+# 先看抽样结果，不连接设备
+$ python main.py --config configs/daily.toml --dry-run
+配置文件: configs\daily.toml
+方案名称: 每日日常
+循环轮数: 3
+轮次间隔: 'random(60, 180)' 秒
+任务间隔: 'random(5, 15)' 秒
+
+第 1/3 轮:
+  1. [watch-video] 看视频任务  max_videos=10, like_prob=0.22
+  2. [watch-ad] 看广告得金币  max_rounds=30
+  ...
+```
+
+配置结构（完整示例见 [configs/daily.toml](configs/daily.toml)）：
+
+```toml
+version = 1
+name = "每日日常"
+rounds = 3                              # 整个列表循环轮数；0 = 无限循环
+round_interval = "random(60, 180)"      # 每轮之间等待（秒）
+task_interval = "random(5, 15)"         # 同轮相邻任务之间等待（秒）
+
+[[tasks]]
+task = "watch-video"                    # 任务键，也接受中文名/别名
+[tasks.params]                          # 参数名 = 任务构造函数参数
+max_videos = "random(10, 20)"
+like_prob = "random(0.2, 0.4)"
+
+[[tasks]]
+task = "watch-ad"
+[tasks.params]
+max_rounds = "random(20, 30)"
+
+[[tasks]]
+task = "watch-ad-video"
+enabled = false                         # 临时禁用，无需删除
+
+[[tasks]]
+task = "claim-chest"
+```
+
+参数值支持以下随机表达式，**每轮执行时重新抽样**（所以每轮数量不同）：
+
+| 写法 | 含义 |
+|---|---|
+| `"random(10, 20)"` | 10~20 的随机整数（含端点）；含小数时按浮点均匀分布 |
+| `"random(10-20)"` | 同上，连字符写法 |
+| `"randint(10, 20)"` | 强制随机整数 |
+| `"uniform(1.5, 2.5)"` | 随机浮点数 |
+| `"choice(1, 2, 3)"` | 候选值随机选一个；也支持 `choice(不错, 拍得真好)` |
+| `{random = [10, 20]}` | 表达式对象写法，JSON/TOML 通用 |
+
+其它规则：
+
+- 未写的参数使用任务默认值；参数名由构造函数签名自动推导，写错会在**连接设备前**报错；
+- 加载时会校验任务键、参数名、表达式语法与区间；
+- 每轮都会重新构造任务实例并重新抽样参数；
+- 某一轮未能回到起点页时停止后续轮次（避免设备异常时空转）；
+- `enabled = false` 可临时跳过某一行；
+- 同一个任务可以配置多次（例如不同参数的两段看视频）。
+
+新增任务时，在 `ksauto/tasks/` 实现任务类并在
+[ksauto/tasks/registry.py](ksauto/tasks/registry.py) 的 `TASK_SPECS` 注册一行即可，
+配置文件无需改代码就能使用新任务及其全部构造参数。
 
 ## 无线调试（每次使用前需要重新激活）
 
@@ -121,8 +208,11 @@ python main.py -s 192.168.0.32:5555
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `-s, --serial` | 自动 | 设备 serial，如 `192.168.110.97:5555` |
-| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `claim-chest` / `all`，也接受中文名 |
-| `--list-tasks` | 关闭 | 列出可用任务后退出 |
+| `-c, --config FILE` | — | 任务编排配置文件（`.toml` / `.json`），按配置逐项执行并循环 |
+| `--rounds N` | 配置文件值 | 覆盖配置的循环轮数；`0` = 无限循环 |
+| `--dry-run` | 关闭 | 只解析 `--config` 并打印随机抽样后的任务/参数，不连接设备 |
+| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `claim-chest` / `all`，也接受中文名；与 `--config` 二选一 |
+| `--list-tasks` | 关闭 | 列出可用任务及其可配置参数后退出 |
 | `--open-only` | 关闭 | 只打开并进入「去赚钱」，不执行任务 |
 | `--max-videos` | `0` | 调试用：最多看 N 个视频后结束；0 表示按结束条件 |
 | `--sample-interval` | `5.0` | 红包进度采样间隔（秒） |
@@ -400,6 +490,8 @@ ksauto/
   screen.py             统一界面快照 / 控件树解析
   timing.py             统一轮询与随机停顿
   sampler.py            进度环采样判定（两个视频任务共用）
+  plan.py               任务编排配置加载 + 随机参数表达式
+  orchestrator.py       按编排配置循环执行任务列表
   recognizer.py         模块识别 + 叠加控件探测
   navigator.py          识别 → 按模块分发退出策略 → 重启兜底
   modules/              基础模块 + 页面门面：任务中心/视频流/广告/广告视频流…
@@ -407,14 +499,18 @@ ksauto/
   interact.py           随机互动：点赞 / 收藏 / 评论
   tasks/
     base.py             任务契约 BaseTask / TaskContext
+    registry.py         任务键/别名/构造/参数校验（CLI 与配置共用）
     watch_video.py      看视频任务
     watch_ad.py         看广告得金币任务
     watch_ad_video.py   刷广告视频赚金币任务（旧 X/50 形态）
     watch_continuous_ad.py  连续刷广告得金币任务（新形态）
     claim_chest.py      领取宝箱任务
-  runner.py             任务调度
+  runner.py             单项任务调度（可插入任务间隔回调）
   cli.py                命令行解析与装配
-tests/                  纯函数 / 识别快照 / 入口条件测试
+configs/
+  daily.toml            任务编排示例（随机数量 + 多轮循环）
+  smoke.toml            真机冒烟测试（每类任务最多 1 次）
+tests/                  纯函数 / 识别快照 / 入口条件 / 编排配置测试
 docs/
   ARCHITECTURE.md       架构、算法、标定与扩展指南
   MODULE_ARCHITECTURE.md  模块化重构方案与真机实测记录

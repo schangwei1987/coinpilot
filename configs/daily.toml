@@ -1,0 +1,58 @@
+# 快手极速版「去赚钱」日常任务编排示例
+#
+# 用法：
+#   python main.py --config configs/daily.toml            # 按配置执行 3 轮
+#   python main.py --config configs/daily.toml --rounds 1 # 临时只跑 1 轮
+#   python main.py --config configs/daily.toml --dry-run  # 只看抽样后的参数
+#
+# 参数值支持随机表达式（每轮重新抽样，见 ksauto/plan.py）：
+#   "random(10, 20)"   10~20 的随机整数（含端点）；含小数则为浮点
+#   "random(10-20)"    同上，连字符写法
+#   "randint(10, 20)"  强制随机整数
+#   "uniform(1.5, 2.5)" 随机浮点数
+#   "choice(1, 2, 3)"  从候选值里随机选一个
+#   {random = [10, 20]} 表达式对象写法（JSON/TOML 通用）
+#
+# 未写的参数使用任务默认值；参数名由任务构造函数签名决定，
+# 写错会在启动时（连接设备之前）报错。
+
+version = 1
+name = "每日日常"
+
+# 整个任务列表循环几轮；0 = 无限循环（Ctrl+C 停止）
+rounds = 3
+# 每轮之间随机等待（秒）
+round_interval = "random(60, 180)"
+# 同一轮内相邻任务之间随机等待（秒）
+task_interval = "random(5, 15)"
+
+# 看视频：随机看 10~20 个（是上限；任务自身判定无产出/当日上限会更早结束）
+[[tasks]]
+task = "watch-video"
+[tasks.params]
+max_videos = "random(10, 20)"
+like_prob = "random(0.2, 0.4)"
+
+# 看广告：随机执行 20~30 轮（含没抓到有效广告的轮次）
+[[tasks]]
+task = "watch-ad"
+[tasks.params]
+max_rounds = "random(20, 30)"
+
+# 连续刷广告：随机看 10~20 条
+[[tasks]]
+task = "watch-continuous-ad"
+[tasks.params]
+max_videos = "random(10, 20)"
+
+# 旧版「刷广告视频赚金币」入口经常不存在，默认禁用；
+# 需要时把 enabled 改成 true。
+[[tasks]]
+task = "watch-ad-video"
+enabled = false
+[tasks.params]
+max_videos = "random(10, 20)"
+
+# 领取宝箱：没有可领取状态时任务自身会跳过
+[[tasks]]
+task = "claim-chest"

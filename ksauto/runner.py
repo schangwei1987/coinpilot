@@ -12,9 +12,14 @@ log = logging.getLogger(__name__)
 
 
 class TaskRunner:
-    def __init__(self, ctx, tasks):
+    def __init__(self, ctx, tasks, between_tasks=None):
+        """
+        between_tasks: 可选回调，在相邻两项任务之间调用（用于编排配置里的
+        随机任务间隔）。第一项任务前不调用；被跳过的任务同样计入间隔。
+        """
         self.ctx = ctx
         self.tasks = list(tasks)
+        self.between_tasks = between_tasks
 
     def _ensure_start(self) -> bool:
         if self.ctx.nav is not None:
@@ -26,7 +31,9 @@ class TaskRunner:
             log.error("无法回到起点页，任务终止")
             return False
 
-        for task in self.tasks:
+        for index, task in enumerate(self.tasks):
+            if index and self.between_tasks is not None:
+                self.between_tasks()
             log.info("=" * 56)
             log.info("检查任务：%s", task.name)
             if not task.can_start(self.ctx):

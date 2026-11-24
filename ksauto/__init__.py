@@ -8,6 +8,8 @@
     screen.py     统一界面快照 / 控件树解析
     timing.py     统一轮询与随机停顿
     sampler.py    进度环采样判定（两个视频类任务共用）
+    plan.py       任务编排配置加载 + 随机参数表达式
+    orchestrator.py 按编排配置循环执行任务列表
     recognizer.py 模块识别 + 叠加控件探测
     navigator.py  识别 → 按模块分发退出策略 → 重启兜底
     modules/      基础模块 + 页面门面（任务中心/视频流/广告/广告视频流…）
