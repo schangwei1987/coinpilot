@@ -58,6 +58,7 @@ COMMENT_SEND_RID = "com.kuaishou.nebula:id/finish_button"
 # ---- 看广告得金币任务 ----
 # 任务中心「日常任务」里，每行是「标题 + 右侧按钮」，两者在无障碍树里都可读。
 TASK_CENTER_HINT = "日常任务"        # 任务中心页面锚点文案
+TASK_CENTER_TITLE = "任务中心"       # 任务中心标题（GrowthRnActivity 版没有「日常任务」）
 AD_TASK_TITLE = "看广告得金币"      # 任务行标题
 AD_CLAIM_TEXT = "领福利"            # 该行右侧按钮文案
 AD_ACTIVITY_HINT = "AwardVideoPlayActivity"  # 奖励视频页 Activity
@@ -148,6 +149,28 @@ AD_VIDEO_FEED_CLOSE_WAIT = 5.0        # 领取 toast 期间顶栏会消失，等
 AD_VIDEO_FEED_NEXT_TIMEOUT = 12.0     # 上滑后等待下一条广告出现
 AD_VIDEO_FEED_MAX_FAILURES = 3        # 连续 N 条未完成 → 结束
 AD_VIDEO_FEED_SAFETY_MAX = 50         # 单次运行的硬上限（没有计数控件时兜底）
+
+# ---- 看短剧领金币（2026-11 真机实测，1080×2340）----
+# 入口：任务中心「日常任务」行「看短剧领金币」+ 右侧「去领取」。
+# 点击进入短剧频道（可能落在 HomeActivity，也可能在 PhotoDetailActivity），
+# 左上角有「看短剧」红包控件；胶囊外圈黄色进度弧随当前剧集播放增长，
+# 每集结束/暂停时停滞，切集后归零。
+# 剧集结束还会在底部出现「观看完整短剧，继续领金币」按钮。
+# 从短剧页返回会弹「确定要离开吗」，点「狠心离开」才真正回到任务中心。
+SHORT_DRAMA_TASK_TITLE = "看短剧领金币"
+SHORT_DRAMA_CLAIM_TEXT = "去领取"
+SHORT_DRAMA_WIDGET_TEXT = "看短剧"           # 左上角控件文案（精确匹配）
+SHORT_DRAMA_CTA_HINT = "观看完整短剧"        # 剧集结束后的底部按钮
+SHORT_DRAMA_LEAVE_CONFIRM = "确定要离开吗"   # 返回时的挽留弹窗
+SHORT_DRAMA_LEAVE_TEXT = "狠心离开"          # 挽留弹窗的离开按钮
+SHORT_DRAMA_ENTER_TIMEOUT = 15.0             # 点击去领取后等待短剧页
+SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 进度环采样间隔（秒）
+SHORT_DRAMA_PROGRESS_EPSILON = 1.0           # 两次采样差 < 1° → 当前集无进展
+SHORT_DRAMA_VIDEO_LOAD_WAIT = 2.0            # 切集后等待播放器加载
+SHORT_DRAMA_MAX_WATCH_PER_EPISODE = 180.0    # 单集最长观看（安全阀）
+SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 切集后等待新一集出现
+SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有「看短剧」控件 → 结束
+SHORT_DRAMA_MAX_MINUTES = 150.0              # 累计观看时长上限（分钟，0 = 不限）
 
 # ---- 领取宝箱任务 ----
 # 宝箱挂件在任务中心右侧。可领取时文案「点击领176」且 clickable=true；

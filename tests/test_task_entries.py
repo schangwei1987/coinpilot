@@ -8,6 +8,7 @@ from ksauto.tasks.claim_chest import ClaimChestTask
 from ksauto.tasks.watch_ad import WatchAdTask
 from ksauto.tasks.watch_ad_video import WatchAdVideoTask
 from ksauto.tasks.watch_continuous_ad import WatchContinuousAdTask
+from ksauto.tasks.watch_short_drama import WatchShortDramaTask
 from ksauto.tasks.watch_video import WatchVideoTask
 
 
@@ -61,11 +62,12 @@ class FakeCenter:
 
 class FakeNav:
     def __init__(self, feed=None, ad_page=None, chest_page=None,
-                 ad_video_page=None):
+                 ad_video_page=None, short_drama_page=None):
         self._views = {
             ModuleId.VIDEO_FEED: feed or FakeFeed(),
             ModuleId.AD_VIDEO: ad_page or FakePage(),
             ModuleId.AD_VIDEO_FEED: ad_video_page or FakePage(),
+            ModuleId.SHORT_DRAMA: short_drama_page or FakePage(),
         }
         self._overlays = {"chest": chest_page or FakeChest()}
 
@@ -78,10 +80,11 @@ class FakeNav:
 
 class FakeCtx:
     def __init__(self, center, feed=None, ad_page=None,
-                 chest_page=None, ad_video_page=None):
+                 chest_page=None, ad_video_page=None, short_drama_page=None):
         self.center = center
         self.nav = FakeNav(feed=feed, ad_page=ad_page, chest_page=chest_page,
-                           ad_video_page=ad_video_page)
+                           ad_video_page=ad_video_page,
+                           short_drama_page=short_drama_page)
         self.device = None
 
 
@@ -162,6 +165,31 @@ class TaskEntryTest(unittest.TestCase):
         task = WatchVideoTask(max_videos=1)
         ctx = FakeCtx(FakeCenter(in_center=True, action=(100, 200)))
         self.assertTrue(task.can_start(ctx))
+
+    def test_short_drama_skips_when_entry_missing(self):
+        task = WatchShortDramaTask(max_minutes=1)
+        ctx = FakeCtx(FakeCenter(in_center=True))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_short_drama_accepts_entry(self):
+        task = WatchShortDramaTask(max_minutes=1)
+        entries = {(config.SHORT_DRAMA_TASK_TITLE,
+                    config.SHORT_DRAMA_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_short_drama_accepts_already_on_page(self):
+        task = WatchShortDramaTask(max_minutes=1)
+        ctx = FakeCtx(FakeCenter(in_center=False),
+                      short_drama_page=FakePage(visible=True))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_short_drama_skips_when_not_task_center(self):
+        task = WatchShortDramaTask(max_minutes=1)
+        entries = {(config.SHORT_DRAMA_TASK_TITLE,
+                    config.SHORT_DRAMA_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeCenter(in_center=False, entries=entries))
+        self.assertFalse(task.can_start(ctx))
 
 
 if __name__ == "__main__":

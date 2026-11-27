@@ -215,7 +215,7 @@ class Navigator:
 | 74 | `SURPRISE_ACTIVITY` | `AwardVideoPlayActivity` | 文案 `完成全部任务可得` / `金币会场` / `到底啦！`，且**无**有效倒计时 |
 | 60 | `TASK_CENTER` | 快手前台 | 文案 `日常任务`；宝箱 `点击领XXX`；`领福利` 行 |
 | 55 | `VIDEO_FEED` | `HomeActivity` | `content-desc=tk_uge_red_packet`；或 `暂停视频/未点赞/评论/分享/音乐转盘/作者头像` |
-| 50 | `SHORT_DRAMA` | 待标定（播放器 Activity） | 剧集标题/选集/进度控件（**需真机标定后再启用**） |
+| 70 | `SHORT_DRAMA` | `HomeActivity` / `PhotoDetailActivity` | 左上角 `text="看短剧"`；剧集结束时底部 `观看完整短剧`（62） |
 | 40 | `ACTIVITY_PAGE` | 快手前台 + 非以上 | WebView 占主导、无视频流/任务中心锚点 |
 | 0 | `OTHER` | 任意 | 兜底 |
 
@@ -255,7 +255,7 @@ class Interactable: def interact(self, nav) -> list[str]: ...
 | `AdVideoFeed` | 任务中心第二行「领福利」 | `swipe_next`、`interact`、`progress_ring` + 计数 | 返回键 → 关闭弹窗 → 等任务中心 → 失败重启 |
 | `SurpriseActivity` | 任务中心「领福利」后落到活动页 | `close_button` 控件 | 点「广告 \| ✕」胶囊 → `close_view` 确认框 → 不重启 |
 | `ActivityPage`（H5） | 任意跳转 | `close_button` 控件 | 先找右上角/`close_view` → 再返回键 → 失败重启 |
-| `ShortDrama`（占位） | 待标定 | `swipe_next` / 顺序播放 | 先按返回键；后续标定播放器返回/关闭行为 |
+| `ShortDrama` | 任务中心「看短剧领金币 → 去领取」 | `swipe_next` / 进度弧 / 结束 CTA | 顶部返回 → 「确定要离开吗」→ 点「狠心离开」 |
 | `Other` | — | 无 | 返回键直到 `TaskCenter`，失败重启 |
 
 统一原则：
@@ -1030,7 +1030,60 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 
 剩余项：
 
-- 短剧模块仍是占位，待真机标定；
 - 两个视频任务的 `_swipe_next` 仍是两份近似实现，可抽成 `Swipeable`；
 - `VideoInteractor` 里的评论面板仍是独立实现，未下沉为 `comment_panel` 控件
   （不影响当前功能）。
+
+## 15. 短剧模块真机标定（2026-11，JER-AN20 1080×2340）
+
+短剧频道已完成标定并作为基础模块启用，不再是占位。
+
+### 15.1 识别与退出
+
+| 项 | 实测 |
+|---|---|
+| Activity | `HomeActivity` 或 `PhotoDetailActivity`（不能只看 Activity） |
+| 主锚点 | 左上角 `text="看短剧"`（精确匹配），得分 70 |
+| 次锚点 | 底部 `text="观看完整短剧，继续领金币"`，得分 62 |
+| 冲突 | 短剧页同样有「暂停视频/未点赞/评论/分享」→ 必须压过 `VIDEO_FEED`(52) |
+| 退出 | 返回 → 弹「确定要离开吗」→ 点「狠心离开」→ 任务中心 |
+| 注意 | 短剧页没有底部「去赚钱」；直接返回只退到上一集/频道页 |
+| 任务中心 | 离开短剧后落到 `GrowthRnActivity`，锚点是标题「任务中心」 |
+
+代码落点：
+
+- `modules/short_drama.py`：`ShortDramaModule`（detect/leave_step）+
+  `ShortDramaView`（控件/进度/CTA 门面）；
+- `overlays/short_drama_ring.py`：`ShortDramaRingOverlay`，从「看短剧」
+  文本节点找最小胶囊容器并测量进度弧；
+- `vision.py`：`capsule_points()` / `measure_capsule_arc()`；
+- `modules/task_center.py`：额外接受「任务中心」标题锚点；
+- `overlays/daily_task_entry.py`：按钮文字不可点击时按文字 bounds 点击
+  （「去领取」是 WebView 文本，可点击的是整行）；
+- `tasks/watch_short_drama.py`：`watch-short-drama` 组合任务。
+
+### 15.2 进度弧语义（实测）
+
+- 胶囊外框 `[51,558][219,639]`，黄色弧从左上角顺时针；
+- 弧表示**当前剧集**的播放进度，约 60~70 秒填满，切集归零；
+- 暂停/剧集结束时不增长；示例采样（每 10s）：
+  `35% ×6 → 45% → 85% → 15%（切集）→ 52% → 92% → 13%（切集）…`；
+- 判定完全复用 `FeedSampler`（Δ<epsilon → 切集；Δ<-90° → 重置基线）。
+
+### 15.3 真机回归
+
+`python main.py -s <serial> --tasks watch-short-drama --short-drama-minutes 1
+--max-episodes 2`：
+
+```
+点击「看短剧领金币」的「去领取」
+已进入短剧频道
+▶ 第 1 集  初始进度 77° → Δ+0° → 暂停/播完
+点击「观看完整短剧」→ 第 2 集
+初始 115° → 145° → 181° → 221° → 260° → 297° → 329°
+累计观看 1.1 分钟，达到 1.0 分钟上限
+收尾：模块策略退出（挽留框「狠心离开」）→ 回到 GrowthRnActivity 任务中心
+```
+
+单元测试 121 项通过（含短剧识别、非点击按钮配对、胶囊进度测量、
+无控件连续计数与调试集数上限）。

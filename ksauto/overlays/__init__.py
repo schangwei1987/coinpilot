@@ -15,6 +15,7 @@ from .countdown import CountdownOverlay
 from .daily_task_entry import DailyTaskEntryOverlay
 from .progress_ring import ProgressRingOverlay
 from .reward_modal import RewardModalOverlay
+from .short_drama_ring import ShortDramaRingOverlay
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ __all__ = [
     "OverlayRegistry",
     "ProgressRingOverlay",
     "RewardModalOverlay",
+    "ShortDramaRingOverlay",
 ]
 
 
@@ -42,6 +44,7 @@ class OverlayRegistry:
         self.video_ring = ProgressRingOverlay(
             device, desc=config.RED_PACKET_DESC,
             default_bounds=config.DEFAULT_RED_PACKET_BOX)
+        self.drama_ring = ShortDramaRingOverlay(device)
 
     def __getitem__(self, key: str):
         for value in vars(self).values():

@@ -35,6 +35,9 @@ def detect_overlays(screen: Screen) -> set[str]:
         keys.add("close_button")
     if config.CHEST_REWARD_TITLE in screen.xml:
         keys.add("reward_modal")
+    if any(n.text.strip() == config.SHORT_DRAMA_WIDGET_TEXT
+           for n in screen.nodes):
+        keys.add("short_drama_ring")
     if screen.find_text(config.AD_CLAIM_TEXT) is not None:
         keys.add("daily_task_entry")
     for n in screen.nodes:

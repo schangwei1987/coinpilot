@@ -29,7 +29,9 @@ class DailyTaskEntryOverlay:
         ty1, ty2 = title_node.bounds[1], title_node.bounds[3]
         best = None
         for node in screen.nodes:
-            if not node.clickable or not node.bounds:
+            # 按钮文字本身不一定可点击（如「看短剧领金币」的「去领取」是
+            # WebView 文本，可点击的是整行容器）；按文字 bounds 点击即可。
+            if not node.bounds:
                 continue
             if node.text.strip() != button_text:
                 continue

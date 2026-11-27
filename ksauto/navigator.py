@@ -11,7 +11,7 @@ import time
 
 from . import config, timing
 from .modules import (AdVideoFeedView, AdVideoView, BaseModule, ModuleId,
-                      TaskCenter, VideoFeedView, build_modules)
+                      ShortDramaView, TaskCenter, VideoFeedView, build_modules)
 from .overlays import OverlayRegistry
 from .recognizer import Recognizer
 from .screen import Screen
@@ -36,6 +36,7 @@ class Navigator:
             ModuleId.VIDEO_FEED: VideoFeedView(device, self),
             ModuleId.AD_VIDEO: AdVideoView(device, self.overlays),
             ModuleId.AD_VIDEO_FEED: AdVideoFeedView(device),
+            ModuleId.SHORT_DRAMA: ShortDramaView(device, self),
         }
 
     # ---------- 识别 ----------

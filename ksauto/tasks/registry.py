@@ -20,6 +20,7 @@ from .claim_chest import ClaimChestTask
 from .watch_ad import WatchAdTask
 from .watch_ad_video import WatchAdVideoTask
 from .watch_continuous_ad import WatchContinuousAdTask
+from .watch_short_drama import WatchShortDramaTask
 from .watch_video import WatchVideoTask
 
 
@@ -62,6 +63,9 @@ TASK_SPECS: dict[str, TaskSpec] = {
         TaskSpec("watch-continuous-ad", "连续刷广告得金币", WatchContinuousAdTask,
                  aliases=("watch_continuous_ad", "continuous-ad", "连续刷广告",
                           "连续刷广告得金币")),
+        TaskSpec("watch-short-drama", "看短剧领金币", WatchShortDramaTask,
+                 aliases=("watch_short_drama", "short-drama", "短剧",
+                          "看短剧", "看短剧领金币")),
         TaskSpec("claim-chest", "领取宝箱", ClaimChestTask,
                  aliases=("claim_chest", "chest", "宝箱", "领取宝箱")),
     )

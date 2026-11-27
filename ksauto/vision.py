@@ -224,3 +224,73 @@ def measure_arc(img: Image.Image, bounds):
             if gap > 3:
                 break
     return filled
+
+
+def capsule_points(bounds, count: int = 360):
+    """圆角矩形（胶囊）轮廓上的采样点，从左上角开始顺时针。
+
+    bounds 是胶囊外框；圆角半径取高度的一半，即体育场形状。
+    返回 ``[(x, y), ...]``，点数 = count。
+    """
+    x1, y1, x2, y2 = bounds
+    r = max(1.0, (y2 - y1) / 2.0)
+    cy = (y1 + y2) / 2.0
+    xl = x1 + r
+    xr = x2 - r
+    top = max(0.0, xr - xl)
+    arc = math.pi * r
+    total = 2 * top + 2 * arc
+
+    points = []
+    for i in range(count):
+        d = total * i / count
+        if d < top:                                   # 上边：左 → 右
+            x, y = xl + d, y1
+        elif d < top + arc:                           # 右端半圆：上 → 下
+            a = -math.pi / 2 + (d - top) / r
+            x, y = xr + r * math.cos(a), cy + r * math.sin(a)
+        elif d < 2 * top + arc:                       # 下边：右 → 左
+            x, y = xr - (d - top - arc), y2
+        else:                                         # 左端半圆：下 → 上
+            a = math.pi / 2 + (d - 2 * top - arc) / r
+            x, y = xl + r * math.cos(a), cy + r * math.sin(a)
+        points.append((x, y))
+    return points
+
+
+def measure_capsule_arc(img: Image.Image, bounds, count: int = 360):
+    """测量短剧「看短剧」胶囊外圈黄色进度弧，返回 0~360 度。
+
+    进度弧从胶囊左上角（上边起点）开始顺时针填充，因此按同一条
+    胶囊轮廓顺时针采样，取最远的连续覆盖点。完全找不到黄色返回 None。
+    与 ``measure_arc`` 的区别：那个用于圆形挂件，这个用于体育场形胶囊。
+    """
+    img = img.convert("RGB")
+    W, H = img.size
+    px = img.load()
+
+    covered = []
+    for x, y in capsule_points(bounds, count):
+        hit = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                xi, yi = int(round(x + dx)), int(round(y + dy))
+                if 0 <= xi < W and 0 <= yi < H and _is_yellow(px[xi, yi]):
+                    hit = True
+                    break
+            if hit:
+                break
+        covered.append(hit)
+
+    if not any(covered):
+        return None
+
+    last, gap = -1, 0
+    for i, hit in enumerate(covered):
+        if hit:
+            last, gap = i, 0
+        else:
+            gap += 1
+            if gap > 3:                   # 允许 3° 的采样小缺口
+                break
+    return int(round((last + 1) / count * 360))

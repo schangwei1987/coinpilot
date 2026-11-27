@@ -6,6 +6,7 @@ from ksauto.tasks.claim_chest import ClaimChestTask
 from ksauto.tasks.registry import (TASK_SPECS, TaskRegistryError, build_task,
                                    parse_task_list, resolve_task_key)
 from ksauto.tasks.watch_ad import WatchAdTask
+from ksauto.tasks.watch_short_drama import WatchShortDramaTask
 from ksauto.tasks.watch_video import WatchVideoTask
 
 
@@ -14,7 +15,7 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(
             list(TASK_SPECS),
             ["watch-video", "watch-ad", "watch-ad-video",
-             "watch-continuous-ad", "claim-chest"])
+             "watch-continuous-ad", "watch-short-drama", "claim-chest"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(parse_task_list(None), list(TASK_SPECS))
@@ -54,6 +55,10 @@ class RegistryTest(unittest.TestCase):
         ad = build_task("watch-ad", {"max_rounds": 2})
         self.assertIsInstance(ad, WatchAdTask)
         self.assertEqual(ad.max_rounds, 2)
+
+        drama = build_task("watch-short-drama", {"max_minutes": 30})
+        self.assertIsInstance(drama, WatchShortDramaTask)
+        self.assertEqual(drama.max_minutes, 30)
 
         chest = build_task("claim-chest")
         self.assertIsInstance(chest, ClaimChestTask)

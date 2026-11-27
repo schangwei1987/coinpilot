@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
-"""叠加控件测试：关闭候选链、奖励弹窗、日常任务入口。"""
+"""叠加控件测试：关闭候选链、奖励弹窗、日常任务入口、短剧进度环。"""
 import unittest
 from unittest import mock
 
+from PIL import Image, ImageDraw
+
 from ksauto import config
+from ksauto import vision
 from ksauto.overlays import (ChestOverlay, CloseButtonOverlay,
                              CountdownOverlay, DailyTaskEntryOverlay,
-                             RewardModalOverlay)
+                             RewardModalOverlay, ShortDramaRingOverlay)
 from ksauto.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
@@ -142,6 +145,19 @@ class DailyTaskEntryTest(unittest.TestCase):
         self.assertEqual(overlay.find("看广告得金币", "领福利"),
                          (800, 510, 1000, 570))
 
+    def test_pairs_non_clickable_webview_button(self):
+        # 「看短剧领金币」的「去领取」是 WebView 文本，可点击的是整行容器
+        xml = ("<hierarchy>"
+               + node(text="看短剧领金币", bounds="[165,1708][429,1767]")
+               + node(text="去领取", clickable=False,
+                      bounds="[896,1746][995,1790]")
+               + node(text="去领取", clickable=False,
+                      bounds="[896,2222][995,2266]")
+               + "</hierarchy>")
+        overlay = DailyTaskEntryOverlay(FakeDevice(xml))
+        self.assertEqual(overlay.find("看短剧领金币", "去领取"),
+                         (896, 1746, 995, 1790))
+
     def test_missing_title_returns_none(self):
         xml = ("<hierarchy>"
                + node(text="领福利", clickable=True, bounds="[800,510][1000,570]")
@@ -190,6 +206,45 @@ class ChestTest(unittest.TestCase):
                + "</hierarchy>")
         chest = ChestOverlay(FakeDevice(xml))
         self.assertIsNone(chest.find_claim())
+
+
+class ShortDramaRingTest(unittest.TestCase):
+    def test_finds_capsule_container(self):
+        xml = ("<hierarchy>"
+               + node(bounds="[0,0][1080,2340]")
+               + node(text="看短剧", bounds="[90,578][180,619]")
+               + node(cls="android.view.ViewGroup", bounds="[51,558][219,639]")
+               + "</hierarchy>")
+        device = FakeDevice(xml, size=(1080, 2340))
+        overlay = ShortDramaRingOverlay(device)
+        self.assertEqual(overlay.find_bounds(screen(xml)), (51, 558, 219, 639))
+        self.assertTrue(overlay.visible(screen(xml)))
+
+    def test_widget_outside_top_left_is_ignored(self):
+        xml = ("<hierarchy>"
+               + node(bounds="[0,0][1080,2340]")
+               + node(text="看短剧", bounds="[500,1600][590,1640]")
+               + "</hierarchy>")
+        overlay = ShortDramaRingOverlay(FakeDevice(xml, size=(1080, 2340)))
+        self.assertIsNone(overlay.find_bounds(screen(xml)))
+
+
+class CapsuleArcTest(unittest.TestCase):
+    def test_measure_fraction(self):
+        bounds = (100, 100, 400, 250)
+        img = Image.new("RGB", (500, 400), (0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        points = vision.capsule_points(bounds, 360)
+        for x, y in points[:90]:          # 画满 25%
+            draw.ellipse([x - 1, y - 1, x + 1, y + 1], fill=(255, 200, 0))
+        angle = vision.measure_capsule_arc(img, bounds)
+        self.assertIsNotNone(angle)
+        self.assertAlmostEqual(angle / 360.0, 0.25, delta=0.05)
+
+    def test_no_yellow_returns_none(self):
+        img = Image.new("RGB", (500, 400), (0, 0, 0))
+        self.assertIsNone(
+            vision.measure_capsule_arc(img, (100, 100, 400, 250)))
 
 
 if __name__ == "__main__":

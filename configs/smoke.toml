@@ -26,4 +26,10 @@ task = "watch-continuous-ad"
 max_videos = 1
 
 [[tasks]]
+task = "watch-short-drama"
+[tasks.params]
+max_minutes = 0.5
+max_episodes = 1
+
+[[tasks]]
 task = "claim-chest"

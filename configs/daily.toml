@@ -45,6 +45,12 @@ task = "watch-continuous-ad"
 [tasks.params]
 max_videos = "random(10, 20)"
 
+# 看短剧：累计观看 90~150 分钟后结束（连续 5 次没有「看短剧」控件会更早结束）
+[[tasks]]
+task = "watch-short-drama"
+[tasks.params]
+max_minutes = "random(90, 150)"
+
 # 旧版「刷广告视频赚金币」入口经常不存在，默认禁用；
 # 需要时把 enabled 改成 true。
 [[tasks]]

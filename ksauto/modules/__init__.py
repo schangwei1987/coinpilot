@@ -11,7 +11,7 @@ from .ad_video_feed import AdVideoFeedModule, AdVideoFeedView, FeedState
 from .base import BaseModule, ModuleId, ModuleMatch
 from .live import LiveModule
 from .other import OtherModule
-from .short_drama import ShortDramaModule
+from .short_drama import ShortDramaModule, ShortDramaView
 from .surprise_activity import SurpriseActivityModule
 from .task_center import TaskCenter, TaskCenterModule
 from .video_feed import VideoFeedModule, VideoFeedView
@@ -23,6 +23,7 @@ __all__ = [
     "FeedState",
     "ModuleId",
     "ModuleMatch",
+    "ShortDramaView",
     "TaskCenter",
     "VideoFeedView",
     "build_modules",

@@ -91,6 +91,29 @@ class RecognizerTest(unittest.TestCase):
         self.assertIn("countdown", match.overlays)
         self.assertIn("close_button", match.overlays)
 
+    def test_short_drama_widget_beats_video_feed_hints(self):
+        match = self.identify(
+            node(text="看短剧", bounds="[90,578][180,619]"),
+            node(desc="暂停视频", clickable=True),
+            node(desc="未点赞", clickable=True))
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+        self.assertIn("text:看短剧", match.signals)
+        self.assertIn("short_drama_ring", match.overlays)
+
+    def test_short_drama_cta(self):
+        match = self.identify(
+            node(text="观看完整短剧，继续领金币",
+                 bounds="[119,2070][582,2180]"))
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+
+    def test_task_center_short_drama_entry_is_not_drama_page(self):
+        # 任务中心里的「看短剧领金币」入口不是短剧播放页
+        match = self.identify(
+            node(text="任务中心"),
+            node(text="看短剧领金币"),
+            node(text="去领取"))
+        self.assertIs(match.module, ModuleId.TASK_CENTER)
+
     def test_other_package(self):
         match = self.identify(node(text="桌面"), pkg="com.android.launcher")
         self.assertIs(match.module, ModuleId.OTHER)

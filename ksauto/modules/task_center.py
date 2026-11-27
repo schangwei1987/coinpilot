@@ -24,10 +24,17 @@ class TaskCenterModule(BaseModule):
     priority = 60
 
     def detect(self, screen: Screen) -> ModuleMatch | None:
-        if config.TASK_CENTER_HINT not in screen.xml:
+        # 「日常任务」是任务中心列表的锚点；GrowthRnActivity 版本的任务中心
+        # 顶部标题是「任务中心」，列表标题可能还没渲染出来，用标题兜底。
+        hints = [hint for hint in (config.TASK_CENTER_HINT,
+                                   config.TASK_CENTER_TITLE)
+                 if hint in screen.xml]
+        if not hints:
             return None
 
-        match = ModuleMatch(self.id, 60, [f"text:{config.TASK_CENTER_HINT}"])
+        score = (60 if config.TASK_CENTER_HINT in hints else 58)
+        match = ModuleMatch(self.id, score,
+                            [f"text:{hint}" for hint in hints])
 
         for n in screen.nodes:
             text = n.text.strip()

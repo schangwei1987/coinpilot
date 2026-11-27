@@ -43,7 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="只解析 --config 并打印每轮任务/参数（含随机抽样），不连接设备")
     p.add_argument("--tasks", default=None, metavar="LIST",
                    help="要执行的任务，逗号分隔：watch-video, watch-ad, "
-                        "watch-ad-video, watch-continuous-ad, claim-chest, all；"
+                        "watch-ad-video, watch-continuous-ad, "
+                        "watch-short-drama, claim-chest, all；"
                         "也接受中文名（默认 all；与 --config 二选一）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
     p.add_argument("--max-videos", type=int, default=0,
@@ -95,6 +96,26 @@ def build_parser() -> argparse.ArgumentParser:
     v = p.add_argument_group("刷广告视频赚金币")
     v.add_argument("--max-ad-videos", type=int, default=0,
                    help="调试用：最多看 N 个广告视频后结束（0 = 按结束条件）")
+
+    d = p.add_argument_group("看短剧领金币")
+    d.add_argument("--short-drama-minutes", type=float,
+                   default=config.SHORT_DRAMA_MAX_MINUTES,
+                   help=f"累计观看多少分钟后结束（0 = 不限），"
+                        f"默认 {config.SHORT_DRAMA_MAX_MINUTES:g}")
+    d.add_argument("--max-episodes", type=int, default=0,
+                   help="调试用：最多看 N 集后结束（0 = 按结束条件）")
+    d.add_argument("--drama-interval", type=float,
+                   default=config.SHORT_DRAMA_SAMPLE_INTERVAL,
+                   help=f"短剧进度采样间隔秒数，"
+                        f"默认 {config.SHORT_DRAMA_SAMPLE_INTERVAL:g}")
+    d.add_argument("--drama-epsilon", type=float,
+                   default=config.SHORT_DRAMA_PROGRESS_EPSILON,
+                   help=f"判定当前集无进展的进度差阈值（度），"
+                        f"默认 {config.SHORT_DRAMA_PROGRESS_EPSILON:g}")
+    d.add_argument("--drama-max-dead", type=int,
+                   default=config.SHORT_DRAMA_MAX_DEAD,
+                   help=f"连续多少次没有「看短剧」控件后结束，"
+                        f"默认 {config.SHORT_DRAMA_MAX_DEAD}")
 
     p.add_argument("--inspect", action="store_true",
                    help="打印当前界面的模块识别结果后退出（调试用）")
@@ -248,6 +269,15 @@ def main(argv=None) -> int:
         "watch-ad-video": dict(max_videos=args.max_ad_videos, **video_common),
         "watch-continuous-ad": dict(
             max_videos=args.max_ad_videos,
+            swipe_delay_min=args.swipe_delay_min,
+            swipe_delay_max=args.swipe_delay_max,
+        ),
+        "watch-short-drama": dict(
+            max_minutes=args.short_drama_minutes,
+            max_episodes=args.max_episodes,
+            sample_interval=args.drama_interval,
+            epsilon=args.drama_epsilon,
+            max_dead=args.drama_max_dead,
             swipe_delay_min=args.swipe_delay_min,
             swipe_delay_max=args.swipe_delay_max,
         ),
