@@ -1042,18 +1042,20 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 
 | 项 | 实测 |
 |---|---|
-| Activity | `HomeActivity` 或 `PhotoDetailActivity`（不能只看 Activity） |
-| 主锚点 | 左上角 `text="看短剧"`（精确匹配），得分 70 |
-| 次锚点 | 底部 `text="观看完整短剧，继续领金币"`，得分 62 |
+| Activity | `HomeActivity`（频道）/ `PhotoDetailActivity`（详情页），不能只看 Activity |
+| 主锚点 | 左上角 `text="看短剧"`（只有任务入口有），得分 70 |
+| 详情页锚点 | `nasa_detail_title_serial_info`，得分 68 |
+| 集数锚点 | `element_caption_label` 的「第N集」+ `nasa_continue_title`「全M集」，66 |
+| 浮层锚点 | 「查看完整短剧继续计时」/「观看完整短剧，继续领金币」，62 |
+| 信息流排除 | 底部「第N集」用 `tube_panel_episode_name` 排除，避免误判详情页 |
 | 冲突 | 短剧页同样有「暂停视频/未点赞/评论/分享」→ 必须压过 `VIDEO_FEED`(52) |
-| 退出 | 返回 → 弹「确定要离开吗」→ 点「狠心离开」→ 任务中心 |
-| 注意 | 短剧页没有底部「去赚钱」；直接返回只退到上一集/频道页 |
-| 任务中心 | 离开短剧后落到 `GrowthRnActivity`，锚点是标题「任务中心」 |
+| 退出 | 频道返回 → 「确定要离开吗」→「狠心离开」；详情页返回直接回信息流 |
+| 注意 | 短剧频道没有底部「去赚钱」；部分详情页禁止截屏（截图全黑） |
 
 代码落点：
 
 - `modules/short_drama.py`：`ShortDramaModule`（detect/leave_step）+
-  `ShortDramaView`（控件/进度/CTA 门面）；
+  `ShortDramaView`（控件/进度/集数/看全集门面）；
 - `overlays/short_drama_ring.py`：`ShortDramaRingOverlay`，从「看短剧」
   文本节点找最小胶囊容器并测量进度弧；
 - `vision.py`：`capsule_points()` / `measure_capsule_arc()`；
@@ -1065,25 +1067,29 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 ### 15.2 进度弧语义（实测）
 
 - 胶囊外框 `[51,558][219,639]`，黄色弧从左上角顺时针；
-- 弧表示**当前剧集**的播放进度，约 60~70 秒填满，切集归零；
-- 暂停/剧集结束时不增长；示例采样（每 10s）：
-  `35% ×6 → 45% → 85% → 15%（切集）→ 52% → 92% → 13%（切集）…`；
-- 判定完全复用 `FeedSampler`（Δ<epsilon → 切集；Δ<-90° → 重置基线）。
+- 弧表示**当前片段/奖励周期**的播放进度，约 60~70 秒填满，切集归零；
+- 归零后进度还会继续增长：`FeedSampler(reset_watch_on_reset=True)` 会重置
+  基线和安全阀继续看，**不切换视频**；连续 3 次无进展才算停滞；
+- 信息流/详情页底部有「第N集 / 全M集」：详情页用集数判断剧终；信息流的
+  `tube_panel_episode_name` 只是信息流字段，不能当成详情页。
 
 ### 15.3 真机回归
 
-`python main.py -s <serial> --tasks watch-short-drama --short-drama-minutes 1
---max-episodes 2`：
+`python main.py -s <serial> --tasks watch-short-drama --short-drama-minutes 2
+--drama-interval 3`：
 
 ```
 点击「看短剧领金币」的「去领取」
 已进入短剧频道
-▶ 第 1 集  初始进度 77° → Δ+0° → 暂停/播完
-点击「观看完整短剧」→ 第 2 集
-初始 115° → 145° → 181° → 221° → 260° → 297° → 329°
-累计观看 1.1 分钟，达到 1.0 分钟上限
-收尾：模块策略退出（挽留框「狠心离开」）→ 回到 GrowthRnActivity 任务中心
+左下角有「看全集」，进入当前短剧全集
+点击「看全集」@ (560, 2092, 695, 2158)
+▶ 第 1 部短剧（累计观看 0.0 分钟）
+  当前：三百万照见真心2 第1集
+  进度: 53° (+13°) → 68° (+15°) → … → 168° (+11°)
+  进度归零 230° → 122°：仍在同一部短剧里继续播放，不切换
+累计观看 1.6 分钟，达到 1.5 分钟上限
+收尾：按模块策略退出短剧页 → 回到 GrowthRnActivity 任务中心
 ```
 
-单元测试 121 项通过（含短剧识别、非点击按钮配对、胶囊进度测量、
-无控件连续计数与调试集数上限）。
+单元测试 137 项通过（含详情页集数识别、信息流排除、进度归零重置计时、
+全集入口→剧终退出→上滑下一部）。

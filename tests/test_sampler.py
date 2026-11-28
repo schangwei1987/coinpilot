@@ -1,8 +1,22 @@
 # -*- coding: utf-8 -*-
 """FeedSampler 判定逻辑测试（用假 probe，不需要设备）。"""
 import unittest
+from unittest import mock
 
 from ksauto.sampler import FeedSampler, Probe
+
+
+class FakeClock:
+    """可推进的 monotonic 时钟，配合 patch(time.sleep) 跑真实时间之外的采样。"""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
 
 
 class FeedSamplerTest(unittest.TestCase):
@@ -56,6 +70,34 @@ class FeedSamplerTest(unittest.TestCase):
         # 第一次 10→10 停滞；None 未走到
         self.assertEqual(result.reason, "stalled")
         self.assertFalse(result.productive)
+
+    def test_reset_restarts_watch_timer(self):
+        """进度归零后应重新计时，不能把仍在播放的新一段切走。"""
+        clock = FakeClock()
+        values = iter([20, 60, 60, 60])
+        sampler = FeedSampler(interval=5, epsilon=1, max_watch=20,
+                              reset_watch_on_reset=True, stall_confirm=2)
+        with mock.patch("ksauto.sampler.time.sleep",
+                        side_effect=clock.sleep):
+            result = sampler.sample(
+                350, lambda: Probe(angle=next(values)), clock=clock)
+        # t=5 归零 → 重新计时；t=10/15/20 两次停滞后返回 stalled，
+        # 而不是在 t=20 返回 timeout。
+        self.assertEqual(result.reason, "stalled")
+        self.assertEqual(result.resets, 1)
+        self.assertEqual(result.samples, 4)
+
+    def test_reset_does_not_restart_watch_timer_by_default(self):
+        clock = FakeClock()
+        values = iter([20, 60, 60, 60])
+        sampler = FeedSampler(interval=5, epsilon=1, max_watch=20,
+                              stall_confirm=2)
+        with mock.patch("ksauto.sampler.time.sleep",
+                        side_effect=clock.sleep):
+            result = sampler.sample(
+                350, lambda: Probe(angle=next(values)), clock=clock)
+        # 默认行为保持原样：整段采样共用一个 max_watch 计时
+        self.assertEqual(result.reason, "timeout")
 
 
 if __name__ == "__main__":

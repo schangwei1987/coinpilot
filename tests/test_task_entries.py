@@ -13,12 +13,19 @@ from ksauto.tasks.watch_video import WatchVideoTask
 
 
 class FakePage:
-    def __init__(self, visible=False, form="none"):
+    def __init__(self, visible=False, form="none", full_series=False):
         self._visible = visible
         self._form = form
+        self._full_series = full_series
 
     def is_visible(self):
         return self._visible
+
+    def is_drama_page(self):
+        return self._visible
+
+    def has_full_series(self):
+        return self._full_series
 
     def in_activity(self):
         return self._form != "none"
@@ -189,6 +196,21 @@ class TaskEntryTest(unittest.TestCase):
         entries = {(config.SHORT_DRAMA_TASK_TITLE,
                     config.SHORT_DRAMA_CLAIM_TEXT): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=False, entries=entries))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_short_drama_accepts_global_full_series_entry(self):
+        # 全局入口：信息流当前视频左下角有「看全集」，不需要任务中心
+        task = WatchShortDramaTask(max_minutes=1)
+        ctx = FakeCtx(FakeCenter(in_center=False),
+                      feed=FakeFeed(visible=True),
+                      short_drama_page=FakePage(full_series=True))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_short_drama_rejects_feed_without_full_series(self):
+        task = WatchShortDramaTask(max_minutes=1)
+        ctx = FakeCtx(FakeCenter(in_center=False),
+                      feed=FakeFeed(visible=True),
+                      short_drama_page=FakePage())
         self.assertFalse(task.can_start(ctx))
 
 

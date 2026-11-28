@@ -18,6 +18,9 @@ AD_COUNTER_RID = ("com.kuaishou.nebula.commercial_neo:id/"
 LIVE_CLOSE_RID = "com.kuaishou.nebula.live_audience_plugin:id/live_close"
 AD_FEED_ROOT_RID = "com.kuaishou.nebula.commercial_neo:id/award_video_root_view"
 AD_FEED_CLOSE_RID = "com.kuaishou.nebula.commercial_neo:id/video_close_icon"
+DRAMA_TITLE_RID = "com.kuaishou.nebula:id/nasa_detail_title_serial_info"
+DRAMA_CAPTION_RID = "com.kuaishou.nebula:id/element_caption_label"
+DRAMA_TOTAL_RID = "com.kuaishou.nebula:id/nasa_continue_title"
 
 
 def node(text="", desc="", rid="", cls="android.widget.TextView",
@@ -105,6 +108,56 @@ class RecognizerTest(unittest.TestCase):
             node(text="观看完整短剧，继续领金币",
                  bounds="[119,2070][582,2180]"))
         self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+
+    def test_short_drama_timer_cap_cta(self):
+        # 真机实测文案是「查看完整短剧继续计时」
+        match = self.identify(
+            node(text="查看完整短剧继续计时",
+                 rid="com.kuaishou.nebula:id/above_text"),
+            node(text="计时已达上限",
+                 rid="com.kuaishou.nebula:id/bottom_text"))
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+
+    def test_short_drama_detail_without_reward_widget(self):
+        # 信息流左下角「看全集」进入：没有「看短剧」领金币控件
+        match = self.identify(
+            node(text="除夕回村，婆婆劝我逃离", rid=DRAMA_TITLE_RID,
+                 bounds="[495,171][1023,236]"),
+            node(text="第1集｜除夕回村，婆婆劝我逃离", rid=DRAMA_CAPTION_RID,
+                 bounds="[33,2122][637,2171]"),
+            node(text="全40集", rid=DRAMA_TOTAL_RID, bounds="[0,0][0,0]"),
+            activity=PHOTO)
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+        self.assertIn("rid:" + DRAMA_TITLE_RID, match.signals)
+
+    def test_short_drama_episode_caption_without_title(self):
+        match = self.identify(
+            node(text="第3集｜挖断那根杆，全村求我别走",
+                 rid=DRAMA_CAPTION_RID),
+            node(text="全59集", rid=DRAMA_TOTAL_RID),
+            activity=PHOTO)
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+
+    def test_full_series_button_alone_is_not_drama_page(self):
+        # 信息流左下角「看全集」只是入口，页面本身仍是视频流
+        match = self.identify(
+            node(text="看全集", clickable=True,
+                 bounds="[560,2092][695,2158]"),
+            node(desc="暂停视频", clickable=True))
+        self.assertIsNot(match.module, ModuleId.SHORT_DRAMA)
+
+    def test_feed_episode_label_is_not_detail_page(self):
+        # 短剧频道信息流底部也有「第1集 / 全61集」，不能误判成详情页
+        match = self.identify(
+            node(text="第1集",
+                 rid="com.kuaishou.nebula:id/tube_panel_episode_name",
+                 bounds="[591,1918][712,1981]"),
+            node(text="第1集", bounds="[110,2070][203,2180]"),
+            node(text="全61集", bounds="[242,2070][356,2180]"),
+            node(text="看全集", clickable=True,
+                 bounds="[560,2092][695,2158]"),
+            node(desc="暂停视频", clickable=True))
+        self.assertIs(match.module, ModuleId.VIDEO_FEED)
 
     def test_task_center_short_drama_entry_is_not_drama_page(self):
         # 任务中心里的「看短剧领金币」入口不是短剧播放页

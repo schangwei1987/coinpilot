@@ -104,6 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
                         f"默认 {config.SHORT_DRAMA_MAX_MINUTES:g}")
     d.add_argument("--max-episodes", type=int, default=0,
                    help="调试用：最多看 N 集后结束（0 = 按结束条件）")
+    d.add_argument("--max-dramas", type=int, default=0,
+                   help="调试用：最多看 N 部短剧后结束（0 = 按结束条件）")
     d.add_argument("--drama-interval", type=float,
                    default=config.SHORT_DRAMA_SAMPLE_INTERVAL,
                    help=f"短剧进度采样间隔秒数，"
@@ -114,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
                         f"默认 {config.SHORT_DRAMA_PROGRESS_EPSILON:g}")
     d.add_argument("--drama-max-dead", type=int,
                    default=config.SHORT_DRAMA_MAX_DEAD,
-                   help=f"连续多少次没有「看短剧」控件后结束，"
+                   help=f"连续多少条信息流没有「看全集」入口后结束，"
                         f"默认 {config.SHORT_DRAMA_MAX_DEAD}")
 
     p.add_argument("--inspect", action="store_true",
@@ -278,6 +280,7 @@ def main(argv=None) -> int:
             sample_interval=args.drama_interval,
             epsilon=args.drama_epsilon,
             max_dead=args.drama_max_dead,
+            max_dramas=args.max_dramas,
             swipe_delay_min=args.swipe_delay_min,
             swipe_delay_max=args.swipe_delay_max,
         ),

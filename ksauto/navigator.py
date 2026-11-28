@@ -57,6 +57,17 @@ class Navigator:
         """按模块取页面门面（任务中心/视频流/广告/广告视频流）。"""
         return self._views.get(module_id)
 
+    def step_out(self, module_id: ModuleId) -> bool:
+        """对当前模块执行一步「退出/关闭」动作（复用模块的 leave_step）。
+
+        与 ``leave()`` 不同：只退一步、不等待目标模块。用于短剧详情页
+        这类「先退出详情、再决定下一步去哪」的场景。
+        """
+        module = self._by_id.get(module_id)
+        if module is None:
+            return False
+        return module.leave_step(self)
+
     def at(self, target: ModuleId, screen: Screen = None, match=None) -> bool:
         """当前界面是否已经是目标模块。"""
         screen = screen or self.snapshot()

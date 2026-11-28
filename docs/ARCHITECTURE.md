@@ -830,19 +830,24 @@ award_shopping_count_text_view      -> (done, total)
 
 | 项 | 实测值 |
 |---|---|
-| 入口 | 日常任务行 `text="看短剧领金币"` + 右侧 `text="去领取"` |
-| 按钮可点击性 | 按钮文字不可点击；可点击的是整行容器 `[41,1662][1039,1826]` |
-| 进入后 Activity | `HomeActivity` 或 `PhotoDetailActivity`（同一短剧频道） |
-| 页面锚点 | 左上角 `text="看短剧"` 控件；无底部「去赚钱」标签 |
-| 剧集结束按钮 | 底部 `text="观看完整短剧，继续领金币"` |
-| 退出拦阻 | 返回时弹「确定要离开吗」，点「狠心离开」才真正退出 |
+| 入口 1（任务） | 日常任务行 `text="看短剧领金币"` + 右侧 `text="去领取"` |
+| 入口 2（全局） | 任意信息流左下角 `text="看全集"` → `PhotoDetailActivity` |
+| 按钮可点击性 | 任务按钮文字不可点击；可点击的是整行容器 `[41,1662][1039,1826]` |
+| 进入后 Activity | `HomeActivity`（频道）或 `PhotoDetailActivity`（详情页） |
+| 频道锚点 | 左上角 `text="看短剧"` 控件（**只有任务入口有**） |
+| 详情页锚点 | `nasa_detail_title_serial_info` / `element_caption_label`「第N集」 |
+| 剧集结束按钮 | `text="查看完整短剧继续计时"`（旧版「观看完整短剧，继续领金币」） |
+| 退出拦阻 | 频道返回弹「确定要离开吗」，点「狠心离开」；详情页返回直接回信息流 |
 | 任务中心 Activity | 离开短剧后可能落到 `GrowthRnActivity`，标题是「任务中心」 |
 
 因此：
 
-- `ShortDramaModule` **不按 Activity 判定**，只认左上角「看短剧」精确文案；
-  剧集结束时的 CTA 作为低分兜底。得分 70/62，高于普通视频流（52），
-  因为短剧页同样有「暂停视频/未点赞/评论/分享」等视频流特征控件；
+- `ShortDramaModule` **不按 Activity 判定**：有「看短剧」控件（70）、详情页
+  标题（68）、「第N集」+「全M集」（66）、「…完整短剧…」浮层（62）都能
+  识别，高于普通视频流（52）；信息流底部同样有「第N集」，用
+  `tube_panel_episode_name` 排除；
+- 只有任务入口的频道/详情页有「看短剧」领金币控件；「看全集」进入的
+  详情页没有该控件，任务改用「第N集」变化计时；
 - `TaskCenterModule` 增加「任务中心」标题锚点（58 分），适配
   `GrowthRnActivity` 版本的任务中心（该页可能没有「日常任务」列表标题）；
 - `DailyTaskEntryOverlay` 不再要求按钮文字节点可点击，按文字 bounds 点击，
@@ -855,32 +860,39 @@ award_shopping_count_text_view      -> (done, total)
 - 文案 `text="看短剧"` 的最小无障碍容器就是胶囊外框（实测
   `[51,558][219,639]`）；
 - 黄色弧从胶囊**左上角**（上边起点）开始顺时针填充；
-- 实测当前集约 60~70 秒填满，切集后归零；播放暂停/剧集结束时弧停止增长；
+- 实测当前片段约 60~70 秒填满，切集/奖励周期结束后归零；归零后进度仍会
+  继续增长，**不能把归零当成「该切下一个视频」**；
 - `vision.measure_capsule_arc(img, bounds)` 按体育场形（stadium）轮廓采样
   360 个点，以 3×3 像素带检测黄色，取最远连续覆盖点，返回 0~360°；
-- 判定复用 `FeedSampler`：Δ≥`epsilon` 继续看；Δ<`epsilon` → 当前集暂停/
-  播完；Δ<-90° → 自动切集，重置基线；单集 180s 安全阀。
+- 判定复用 `FeedSampler`（`reset_watch_on_reset=True`）：Δ≥`epsilon` 继续
+  看；Δ<-90° 归零 → 重置基线和安全阀，继续看；连续
+  `SHORT_DRAMA_STALL_CONFIRM` 次无进展才算停滞；
+- **详情页部分剧集禁止截屏**（`screencap` 返回 0 字节 / 截图全黑），此时
+  进度弧读不到，自动退回「第N集/全M集」变化判断。
 
-### 14.3 任务流程
+### 14.3 任务流程（2026-11 更新：以「一部短剧」为单位）
 
 ```
 start:
-  already SHORT_DRAMA? → 直接执行
+  already SHORT_DRAMA / 详情页? → 直接执行
+  信息流当前视频有「看全集」? → 直接点进详情页
   ensure(TASK_CENTER) → 找「看短剧领金币 + 去领取」→ 点击
-  等待「看短剧」控件或「观看完整短剧」按钮（先出现按钮就点它）
+  等待领金币控件或短剧详情页（先出现「…完整短剧…」就点它）
   超时但已离开任务中心 → 认定为广告页，交给 run()
 
-run:
-  for 每个循环:
-    观看时长达到 max_minutes → return
-    没有「看短剧」控件:
-        连续无控件 +1；达到 max_dead → return
-        上滑下一条
-    有控件:
-        采样进度弧（5s/次，FeedSampler）
-        进度停滞/播完 → 点「观看完整短剧」或上滑下一集
-        控件中途消失 → 记一次无控件，切下一条
-    累计实际观看时长（只在控件存在时计时）
+run（每部短剧）:
+  观看时长达到 max_minutes → return
+  不在详情页:
+      有「看全集」→ 点击进入详情页
+      有「…完整短剧…」浮层 → 点击进入详情页
+      都没有 → 连续无入口 +1；上滑下一部；达到 max_dead → return
+  在详情页:
+      有「看短剧」控件且截图可用 → 采样进度弧（5s/次）
+          进度归零 → 不切视频，重新计时继续看
+          无进展 → 点浮层/视频中间恢复，连续多次才放弃本剧
+      无控件或截图全黑 → 按「第N集」变化计时
+      集数到达「全M集」→ 等最后一集播完 → 退出详情页
+  退出详情页 → 上滑下一部短剧 → 回到开头
 
 finish:
   nav.ensure(TASK_CENTER)
@@ -893,14 +905,21 @@ finish:
 |---|---|---|---|
 | `SHORT_DRAMA_TASK_TITLE` | config.py | 看短剧领金币 | 日常任务行标题 |
 | `SHORT_DRAMA_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮 |
-| `SHORT_DRAMA_WIDGET_TEXT` | config.py | 看短剧 | 左上角控件文案 |
-| `SHORT_DRAMA_CTA_HINT` | config.py | 观看完整短剧 | 剧集结束按钮 |
+| `SHORT_DRAMA_WIDGET_TEXT` | config.py | 看短剧 | 左上角领金币控件文案 |
+| `SHORT_DRAMA_CTA_HINT` | config.py | 完整短剧 | 「查看/观看完整短剧…」浮层 |
+| `SHORT_DRAMA_FULL_SERIES_TEXT` | config.py | 看全集 | 信息流左下角全集入口 |
+| `SHORT_DRAMA_DETAIL_TITLE_RID` | config.py | nasa_detail_title_serial_info | 详情页无控件时的锚点 |
+| `SHORT_DRAMA_CAPTION_RID` | config.py | element_caption_label | 详情页「第N集」 |
+| `SHORT_DRAMA_TOTAL_RID` | config.py | nasa_continue_title | 「全M集」 |
+| `SHORT_DRAMA_FEED_EPISODE_RID` | config.py | tube_panel_episode_name | 信息流「第N集」，用于排除 |
 | `SHORT_DRAMA_SAMPLE_INTERVAL` | config.py | 5.0s | 进度弧采样间隔 |
 | `SHORT_DRAMA_PROGRESS_EPSILON` | config.py | 1.0° | 无进展判定阈值 |
-| `SHORT_DRAMA_MAX_WATCH_PER_EPISODE` | config.py | 180s | 单集安全阀 |
-| `SHORT_DRAMA_MAX_DEAD` | config.py | 5 | 连续无控件 → 结束 |
+| `SHORT_DRAMA_STALL_CONFIRM` | config.py | 3 | 连续 N 次无进展才算停滞（避开读数抖动） |
+| `SHORT_DRAMA_END_WAIT` | config.py | 150s | 最后一集后的等待 |
+| `SHORT_DRAMA_MAX_DEAD` | config.py | 5 | 连续无「看全集」→ 结束 |
 | `SHORT_DRAMA_MAX_MINUTES` | config.py | 150 | 累计观看上限（分钟） |
-| `max_episodes` | 任务参数 | 0 | 调试：最多看 N 集 |
+| `max_episodes` / `max_dramas` | 任务参数 | 0 | 调试：最多看 N 集/N 部 |
 
-对应命令行：`--short-drama-minutes` / `--max-episodes` / `--drama-interval` /
-`--drama-epsilon` / `--drama-max-dead`；配置文件里直接写任务构造参数。
+对应命令行：`--short-drama-minutes` / `--max-episodes` / `--max-dramas` /
+`--drama-interval` / `--drama-epsilon` / `--drama-max-dead`；配置文件里
+直接写任务构造参数。

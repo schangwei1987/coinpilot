@@ -80,9 +80,14 @@ class ShortDramaRingOverlay(BaseOverlay):
         return self.find_bounds(screen)
 
     def measure(self, bounds: Bounds = None, screen: Screen = None):
-        """当前剧集进度弧角度（0~360°）；控件不可见返回 None。"""
+        """当前剧集进度弧角度（0~360°）；控件不可见返回 None。
+
+        传入 ``screen`` 时复用同一份快照的截图，避免一次判定里重复截图。
+        """
         if bounds is None:
             bounds = self.find_bounds(screen)
         if bounds is None:
             return None
-        return vision.measure_capsule_arc(self.device.screenshot(), bounds)
+        image = screen.ensure_image(self.device) if screen is not None \
+            else self.device.screenshot()
+        return vision.measure_capsule_arc(image, bounds)

@@ -151,25 +151,50 @@ AD_VIDEO_FEED_MAX_FAILURES = 3        # 连续 N 条未完成 → 结束
 AD_VIDEO_FEED_SAFETY_MAX = 50         # 单次运行的硬上限（没有计数控件时兜底）
 
 # ---- 看短剧领金币（2026-11 真机实测，1080×2340）----
-# 入口：任务中心「日常任务」行「看短剧领金币」+ 右侧「去领取」。
-# 点击进入短剧频道（可能落在 HomeActivity，也可能在 PhotoDetailActivity），
-# 左上角有「看短剧」红包控件；胶囊外圈黄色进度弧随当前剧集播放增长，
-# 每集结束/暂停时停滞，切集后归零。
-# 剧集结束还会在底部出现「观看完整短剧，继续领金币」按钮。
+# 入口：
+#   1. 任务中心「日常任务」行「看短剧领金币」+ 右侧「去领取」→ 短剧频道；
+#      只有这条入口的页面上才有左上角「看短剧」红包控件（进度弧/领金币）。
+#   2. 任意信息流左下角「看全集」→ 短剧详情页（PhotoDetailActivity）。
+#      这条入口没有「看短剧」控件，也就没有领金币按钮；任务仍可观看，
+#      用「第N集/全M集」判断进度。
+# 短剧频道/详情页左上角有「看短剧」红包控件时，胶囊外圈黄色进度弧随
+# 当前剧集播放增长，切集或奖励周期结束时归零；归零后进度仍会继续增长。
+# 单集/计时达到上限时会出现「查看完整短剧继续计时」（旧文案「观看完整
+# 短剧，继续领金币」），优先点左下角「看全集」。
 # 从短剧页返回会弹「确定要离开吗」，点「狠心离开」才真正回到任务中心。
 SHORT_DRAMA_TASK_TITLE = "看短剧领金币"
 SHORT_DRAMA_CLAIM_TEXT = "去领取"
 SHORT_DRAMA_WIDGET_TEXT = "看短剧"           # 左上角控件文案（精确匹配）
-SHORT_DRAMA_CTA_HINT = "观看完整短剧"        # 剧集结束后的底部按钮
+SHORT_DRAMA_CTA_HINT = "完整短剧"            # 兼容「查看/观看完整短剧…」
+SHORT_DRAMA_FULL_SERIES_TEXT = "看全集"      # 信息流左下角进入全集的按钮
+SHORT_DRAMA_DETAIL_TITLE_RID = (             # 详情页标题（没有红包控件时的锚点）
+    "com.kuaishou.nebula:id/nasa_detail_title_serial_info")
+SHORT_DRAMA_CAPTION_RID = (                  # 详情页「第N集｜…」
+    "com.kuaishou.nebula:id/element_caption_label")
+SHORT_DRAMA_FEED_EPISODE_RID = (             # 信息流「第N集」（不是详情页）
+    "com.kuaishou.nebula:id/tube_panel_episode_name")
+SHORT_DRAMA_TOTAL_RID = (                    # 「全M集」（可能 bounds 为 0）
+    "com.kuaishou.nebula:id/nasa_continue_title")
+SHORT_DRAMA_EPISODE_RE = r"第\s*(\d+)\s*集"
+SHORT_DRAMA_TOTAL_RE = r"全\s*(\d+)\s*集"
+SHORT_DRAMA_END_HINTS = ("已完结", "全剧终", "本剧终", "看下一部", "换一部")
+SHORT_DRAMA_TIMER_CAP_HINT = "计时已达上限"
 SHORT_DRAMA_LEAVE_CONFIRM = "确定要离开吗"   # 返回时的挽留弹窗
 SHORT_DRAMA_LEAVE_TEXT = "狠心离开"          # 挽留弹窗的离开按钮
 SHORT_DRAMA_ENTER_TIMEOUT = 15.0             # 点击去领取后等待短剧页
+SHORT_DRAMA_FULL_ENTER_TIMEOUT = 10.0        # 点击「看全集」后等待详情页
 SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 进度环采样间隔（秒）
 SHORT_DRAMA_PROGRESS_EPSILON = 1.0           # 两次采样差 < 1° → 当前集无进展
-SHORT_DRAMA_VIDEO_LOAD_WAIT = 2.0            # 切集后等待播放器加载
-SHORT_DRAMA_MAX_WATCH_PER_EPISODE = 180.0    # 单集最长观看（安全阀）
-SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 切集后等待新一集出现
-SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有「看短剧」控件 → 结束
+SHORT_DRAMA_STALL_CONFIRM = 3                # 连续 N 次无进展才算停滞（避开读数抖动）
+SHORT_DRAMA_VIDEO_LOAD_WAIT = 2.0            # 进入全集/切集后等待播放器加载
+SHORT_DRAMA_MAX_WATCH_PER_EPISODE = 180.0    # 进度弧连续增长的安全阀（秒）
+SHORT_DRAMA_WATCH_INTERVAL = 3.0             # 无进度控件时按集数轮询的间隔
+SHORT_DRAMA_EPISODE_MAX_WAIT = 240.0         # 单集超过该时长仍未切集 → 判定卡住
+SHORT_DRAMA_END_WAIT = 150.0                 # 进入最后一集后等待结束的时长
+SHORT_DRAMA_SERIES_MAX_WAIT = 7200.0         # 单个短剧最长观看（安全阀，秒）
+SHORT_DRAMA_MAX_STALL_ROUNDS = 3             # 单部短剧连续停滞轮数 → 放弃
+SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 切集/下一个短剧等待时间
+SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有可看的短剧 → 结束
 SHORT_DRAMA_MAX_MINUTES = 150.0              # 累计观看时长上限（分钟，0 = 不限）
 
 # ---- 领取宝箱任务 ----
