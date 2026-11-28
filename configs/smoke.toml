@@ -31,5 +31,11 @@ task = "watch-short-drama"
 max_minutes = 0.5
 max_episodes = 1
 
+# 连续打卡白拿新款手机：已完成的子任务会自动跳过
+[[tasks]]
+task = "checkin-phone"
+[tasks.params]
+max_rounds = 3
+
 [[tasks]]
 task = "claim-chest"

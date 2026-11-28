@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from .base import BaseTask
+from .checkin_phone import CheckinPhoneTask
 from .claim_chest import ClaimChestTask
 from .watch_ad import WatchAdTask
 from .watch_ad_video import WatchAdVideoTask
@@ -66,6 +67,10 @@ TASK_SPECS: dict[str, TaskSpec] = {
         TaskSpec("watch-short-drama", "看短剧领金币", WatchShortDramaTask,
                  aliases=("watch_short_drama", "short-drama", "短剧",
                           "看短剧", "看短剧领金币")),
+        TaskSpec("checkin-phone", "连续打卡白拿新款手机", CheckinPhoneTask,
+                 aliases=("checkin_phone", "checkin", "打卡",
+                          "连续打卡", "打卡白拿新款手机",
+                          "连续打卡白拿新款手机")),
         TaskSpec("claim-chest", "领取宝箱", ClaimChestTask,
                  aliases=("claim_chest", "chest", "宝箱", "领取宝箱")),
     )

@@ -10,8 +10,9 @@ import logging
 import time
 
 from . import config, timing
-from .modules import (AdVideoFeedView, AdVideoView, BaseModule, ModuleId,
-                      ShortDramaView, TaskCenter, VideoFeedView, build_modules)
+from .modules import (AdVideoFeedView, AdVideoView, BaseModule, CheckinView,
+                      ModuleId, ShortDramaView, TaskCenter, VideoFeedView,
+                      build_modules)
 from .overlays import OverlayRegistry
 from .recognizer import Recognizer
 from .screen import Screen
@@ -37,6 +38,7 @@ class Navigator:
             ModuleId.AD_VIDEO: AdVideoView(device, self.overlays),
             ModuleId.AD_VIDEO_FEED: AdVideoFeedView(device),
             ModuleId.SHORT_DRAMA: ShortDramaView(device, self),
+            ModuleId.CHECKIN: CheckinView(device, self),
         }
 
     # ---------- 识别 ----------
@@ -84,10 +86,12 @@ class Navigator:
         return False
 
     def _visual_start_ok(self, screen: Screen) -> bool:
-        """广告页不跑起点页视觉识别：既没必要，也避免误把广告当任务中心。"""
+        """广告页 / 打卡活动页不跑起点页视觉识别：既没必要，也避免误判。"""
         if config.AD_ACTIVITY_HINT in screen.activity:
             return False
         if config.AD_VIDEO_ACTIVITY_HINT in screen.activity:
+            return False
+        if config.CHECKIN_ACTIVITY_HINT in screen.activity:
             return False
         return True
 

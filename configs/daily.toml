@@ -62,3 +62,8 @@ max_videos = "random(10, 20)"
 # 领取宝箱：没有可领取状态时任务自身会跳过
 [[tasks]]
 task = "claim-chest"
+
+# 连续打卡白拿新款手机：任务中心 → 去领取 → 完成「今日打卡任务」；
+# 今日子任务全部「已完成」（X/Y 达到 Y）后结束，已完成的会自动跳过。
+[[tasks]]
+task = "checkin-phone"

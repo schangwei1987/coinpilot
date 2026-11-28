@@ -5,6 +5,10 @@
 > 新形态、入口条件、关闭流程与真机实测见
 > [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md) §14。
 >
+> 新增组合任务「连续打卡白拿新款手机」（任务键 `checkin-phone`）：
+> 任务中心 →「去领取」→ 打卡 H5 活动页，当前实现「每日签到」子任务，
+> 见本文 §16。
+>
 > Phase 2 已完成：页面退出统一由 `Navigator` + 各模块 `leave_step()` 负责，
 > 关闭按钮收敛为 `overlays/close_button.py` 的候选链；任务层不再直接按返回键。
 > Phase 3 已完成：`pages.py` 已拆分并删除，页面能力进 `modules/*View`、
@@ -523,6 +527,14 @@ python -m weditor --quit   # 停止
 | `CHEST_CLOSE_TIMEOUT` | config.py | 6s | 等 X / 弹窗消失 |
 | `CHEST_CLOSE_*_RATIO` | config.py | 0.8 / 0.3 | X 位于屏幕右上角 |
 | `CHEST_CLOSE_MIN/MAX_PX` | config.py | 40~120px | X 按钮尺寸范围 |
+| `CHECKIN_TASK_TITLE` | config.py | 连续打卡白拿新款手机 | 任务中心行标题 |
+| `CHECKIN_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮文案（content-desc） |
+| `CHECKIN_PAGE_HINT` | config.py | 今日打卡任务 | 打卡活动页锚点 |
+| `CHECKIN_PENDING_PREFIX` | config.py | 去 | 子任务待完成按钮前缀 |
+| `CHECKIN_DONE_TEXT` | config.py | 已完成 | 子任务完成后的按钮文案 |
+| `CHECKIN_ENTRY_SCROLLS` | config.py | 30 | 任务中心入口最多下滑查找屏数 |
+| `CHECKIN_ACTION_TIMEOUT` | config.py | 15s | 点击子任务后等「已完成」 |
+| `CHECKIN_MAX_ROUNDS` | config.py | 20 | 单次运行子任务点击上限 |
 
 颜色阈值集中在 `vision.py` 顶部，换机型时应优先调整这里。
 
@@ -922,3 +934,70 @@ finish:
 对应命令行：`--short-drama-minutes` / `--max-episodes` / `--max-dramas` /
 `--drama-interval` / `--drama-epsilon` / `--drama-max-dead`；配置文件里
 直接写任务构造参数。
+
+## 16. 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）
+
+### 16.1 入口与页面
+
+| 项 | 实测值 |
+|---|---|
+| 任务中心入口 | 行标题 `text="连续打卡白拿新款手机"` + 右侧 `content-desc="去领取"`（`text` 为空） |
+| 入口位置 | 任务中心列表很长且懒加载，实测同一版本有时在第 1 屏、有时在列表底部 |
+| 进入后 Activity | `com.yxcorp.gifshow.webview.KwaiYodaWebViewActivity` |
+| 页面标题 | `完成365天打卡任务 白拿好礼`（H5 TextView） |
+| 今日进度 | `今日打卡任务` + `X/Y`（两个 TextView，同一行） |
+| 子任务行 | 标题 `每日签到`；右侧 `android.widget.Button`，待完成 `text="去签到"` → 完成 `text="已完成"` |
+| 完成态 | `X == Y`（实测签到后 `0/1` → `1/1`）；按钮变灰但仍 `clickable=true` |
+
+与任务中心顶部的自绘 WebView 不同，这个 H5 的文案**会进入无障碍树**，
+不需要 OCR / 颜色标定。首帧可能只有 `webview` 骨架、H5 尚未渲染，因此
+`CheckinView.wait_visible()` 需要轮询到 `今日打卡任务` 出现。
+
+### 16.2 模块与任务
+
+- `modules/checkin.py`：
+  - `CheckinModule.detect()`：`今日打卡任务`（66）→ `完成365天打卡任务`
+    （64，H5 渲染中兜底）；有 `去` 开头的 Button 时附加 `checkin_pending`；
+  - `CheckinModule.leave_step()`：按一次返回即回任务中心；
+  - `CheckinView`：`progress()` / `pending()` / `tap()` / `wait_action_done()`；
+  - 识别只认 `android.widget.Button`，避免把「更多」「更换好礼」「查看」
+    等可点击文字当成子任务按钮。
+- `overlays/daily_task_entry.py`：按钮匹配从「只读 `text`」扩展为
+  `text` 或 `content-desc`，覆盖新入口 `desc="去领取"`、`text` 为空的形态。
+- `modules/task_center.py`：新增 `find_task_entry(title, button, scrolls)`，
+  就地找不到时回顶再逐屏下滑；入口位置随版本/账号变化，不能只回顶查找。
+- `tasks/checkin_phone.py`（任务键 `checkin-phone`）：
+  `can_start` → 已在活动页则检查是否已完成；在任务中心则交给 `start()`
+  深滚动找入口 → 点击「去领取」→ `run()` 循环点击待完成子任务 →
+  `X == Y` 时结束 → `finish()` 由 `CheckinModule.leave_step()` 返回任务中心。
+
+### 16.3 参数
+
+| 参数 | 位置 | 默认值 | 说明 |
+|---|---|---|---|
+| `CHECKIN_TASK_TITLE` | config.py | 连续打卡白拿新款手机 | 任务中心行标题 |
+| `CHECKIN_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮文案（在 content-desc） |
+| `CHECKIN_PAGE_HINT` | config.py | 今日打卡任务 | 活动页锚点（主） |
+| `CHECKIN_PAGE_TITLE_HINT` | config.py | 完成365天打卡任务 | H5 渲染中兜底锚点 |
+| `CHECKIN_PROGRESS_RE` | config.py | `(\d+)\s*/\s*(\d+)` | 今日进度 X/Y |
+| `CHECKIN_BUTTON_CLASS` | config.py | android.widget.Button | 子任务按钮 class |
+| `CHECKIN_PENDING_PREFIX` | config.py | 去 | 待完成按钮文案前缀 |
+| `CHECKIN_DONE_TEXT` | config.py | 已完成 | 子任务完成后的按钮文案 |
+| `CHECKIN_ACTIVITY_HINT` | config.py | KwaiYodaWebViewActivity | 活动页 Activity（跳过起点视觉识别） |
+| `CHECKIN_ENTER_TIMEOUT` | config.py | 15s | 点击去领取后等 H5 渲染 |
+| `CHECKIN_ENTRY_SCROLLS` | config.py | 30 | 任务中心最多下滑查找多少屏 |
+| `CHECKIN_ACTION_TIMEOUT` | config.py | 15s | 点击子任务后等按钮变「已完成」 |
+| `CHECKIN_ROUND_DELAY_MIN/MAX` | config.py | 1~3s | 子任务之间的随机间隔 |
+| `CHECKIN_MAX_ROUNDS` | config.py | 20 | 单次运行点击子任务次数上限（安全阀） |
+| `CHECKIN_MAX_ATTEMPTS` | config.py | 2 | 同一子任务点击仍未完成 → 放弃 |
+| `max_rounds` / `action_timeout` / `max_attempts` | 任务参数 | 同上 | 配置文件和 `--max-checkin` 可覆盖 |
+
+### 16.4 扩展子任务
+
+组合任务后续增加「看广告」「看视频」等子任务时：
+
+1. 子任务如果只是「点一下按钮就完成」，现有循环无需修改；
+2. 需要跳转到其它页面的（如看广告），在
+   `CheckinPhoneTask._run_pending()` 里按 `node.text` 增加分支，
+   页面识别/退出仍复用对应模块与 Navigator；
+3. 结束条件保持 `今日打卡任务 X/Y` 的 `X == Y`，不随子任务增加而改变。

@@ -27,6 +27,7 @@ class ModuleId(str, Enum):
     SURPRISE_ACTIVITY = "surprise_activity"
     ACTIVITY_PAGE = "activity_page"
     SHORT_DRAMA = "short_drama"
+    CHECKIN = "checkin"
     OTHER = "other"
 
 

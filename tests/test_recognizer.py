@@ -116,6 +116,23 @@ class RecognizerTest(unittest.TestCase):
                  bounds="[119,2070][582,2180]"))
         self.assertIs(match.module, ModuleId.SHORT_DRAMA)
 
+    def test_checkin_page_with_pending_task(self):
+        match = self.identify(
+            node(text="今日打卡任务"),
+            node(text="每日签到"),
+            node(text="去签到", cls="android.widget.Button", clickable=True,
+                 bounds="[819,1131][1038,1236]"),
+            activity="com.kuaishou.nebula.webview.KwaiYodaWebViewActivity")
+        self.assertIs(match.module, ModuleId.CHECKIN)
+        self.assertIn("text:今日打卡任务", match.signals)
+        self.assertIn("checkin_pending", match.overlays)
+
+    def test_checkin_page_title_fallback(self):
+        # H5 还在渲染、子任务区没出来：标题锚点兜底
+        match = self.identify(node(text="完成365天打卡任务 白拿好礼"),
+                              activity="com.kuaishou.nebula.webview.KwaiYodaWebViewActivity")
+        self.assertIs(match.module, ModuleId.CHECKIN)
+
     def test_short_drama_timer_cap_cta(self):
         # 真机实测文案是「查看完整短剧继续计时」
         match = self.identify(

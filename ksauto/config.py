@@ -199,6 +199,33 @@ SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 切集/下一个短剧等待时�
 SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有可看的短剧 → 结束
 SHORT_DRAMA_MAX_MINUTES = 150.0              # 累计观看时长上限（分钟，0 = 不限）
 
+# ---- 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）----
+# 入口：任务中心列表「连续打卡白拿新款手机」+ 右侧「去领取」。
+# 点击进入 H5 打卡活动页（KwaiYodaWebViewActivity，标题
+# 「完成365天打卡任务 白拿好礼」）。与任务中心顶部自绘区块不同，这个
+# 页面的 H5 文案会进入无障碍树，可以直接按文本定位：
+#   - 进度：「今日打卡任务」+「X/Y」；
+#   - 子任务行按钮：class=android.widget.Button，待完成时 text 以「去」开头
+#     （实测「去签到」），完成后变成「已完成」。
+# 组合任务：每日签到 / 看广告 / 看视频等子任务按需逐步补齐；
+# 当 X==Y（今日子任务全部完成）时结束任务。
+CHECKIN_TASK_TITLE = "连续打卡白拿新款手机"
+CHECKIN_CLAIM_TEXT = "去领取"
+CHECKIN_PAGE_HINT = "今日打卡任务"             # 活动页锚点（主）
+CHECKIN_PAGE_TITLE_HINT = "完成365天打卡任务"   # 顶部标题（兜底锚点）
+CHECKIN_PROGRESS_RE = r"(\d+)\s*/\s*(\d+)"
+CHECKIN_BUTTON_CLASS = "android.widget.Button"
+CHECKIN_PENDING_PREFIX = "去"                  # 待完成按钮文案前缀
+CHECKIN_DONE_TEXT = "已完成"                   # 子任务完成后的按钮文案
+CHECKIN_ACTIVITY_HINT = "KwaiYodaWebViewActivity"  # H5 活动页 Activity
+CHECKIN_ENTER_TIMEOUT = 15.0                   # 点击去领取后等待活动页渲染
+CHECKIN_ENTRY_SCROLLS = 30                     # 任务中心列表很长且懒加载，最多下滑查找多少屏
+CHECKIN_ACTION_TIMEOUT = 15.0                  # 点击子任务后等待状态变化
+CHECKIN_ROUND_DELAY_MIN = 1.0                  # 两个子任务之间的随机间隔
+CHECKIN_ROUND_DELAY_MAX = 3.0
+CHECKIN_MAX_ROUNDS = 20                        # 单次运行点击子任务次数上限（安全阀）
+CHECKIN_MAX_ATTEMPTS = 2                       # 同一子任务点击仍未完成 → 放弃
+
 # ---- 领取宝箱任务 ----
 # 宝箱挂件在任务中心右侧。可领取时文案「点击领176」且 clickable=true；
 # 倒计时中则是「19:55 领58」，此时开始条件不满足。

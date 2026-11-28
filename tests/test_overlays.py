@@ -158,6 +158,17 @@ class DailyTaskEntryTest(unittest.TestCase):
         self.assertEqual(overlay.find("看短剧领金币", "去领取"),
                          (896, 1746, 995, 1790))
 
+    def test_pairs_desc_only_button(self):
+        # 「连续打卡白拿新款手机」的「去领取」文案在 content-desc，text 为空
+        xml = ("<hierarchy>"
+               + node(text="连续打卡白拿新款手机", bounds="[165,663][605,722]")
+               + node(desc="去领取", clickable=True,
+                      bounds="[852,676][1039,769]")
+               + "</hierarchy>")
+        overlay = DailyTaskEntryOverlay(FakeDevice(xml))
+        self.assertEqual(overlay.find("连续打卡白拿新款手机", "去领取"),
+                         (852, 676, 1039, 769))
+
     def test_missing_title_returns_none(self):
         xml = ("<hierarchy>"
                + node(text="领福利", clickable=True, bounds="[800,510][1000,570]")

@@ -38,6 +38,10 @@ def detect_overlays(screen: Screen) -> set[str]:
     if any(n.text.strip() == config.SHORT_DRAMA_WIDGET_TEXT
            for n in screen.nodes):
         keys.add("short_drama_ring")
+    if any(n.cls == config.CHECKIN_BUTTON_CLASS
+           and n.text.strip().startswith(config.CHECKIN_PENDING_PREFIX)
+           for n in screen.nodes):
+        keys.add("checkin_pending")
     if screen.find_text(config.AD_CLAIM_TEXT) is not None:
         keys.add("daily_task_entry")
     for n in screen.nodes:

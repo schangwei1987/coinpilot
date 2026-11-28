@@ -90,6 +90,29 @@ class TaskCenter:
         """在任务中心找指定日常任务行右侧的按钮（不滚动）。"""
         return self.overlays.daily_task_entry.find(title, button_text)
 
+    def find_task_entry(self, title: str, button_text: str, scrolls: int = 0):
+        """找任务行右侧按钮；就地找不到时回顶，再逐屏下滑查找。
+
+        任务中心列表很长且是懒加载，入口位置会随版本/账号变化
+        （实测「连续打卡白拿新款手机」有时在第 1 屏、有时在列表底部）。
+        ``scrolls`` 控制最多向下翻几屏。
+        """
+        bounds = self.find_daily_task_action(title, button_text)
+        if bounds is not None or scrolls <= 0:
+            return bounds
+        # 先快速回到顶部（列表可能很长），回顶途中也可能顺手找到
+        for _ in range(3):
+            self.scroll_to_top()
+            bounds = self.find_daily_task_action(title, button_text)
+            if bounds is not None:
+                return bounds
+        for _ in range(scrolls):
+            self.scroll_up_once()
+            bounds = self.find_daily_task_action(title, button_text)
+            if bounds is not None:
+                return bounds
+        return None
+
     def find_ad_entry(self, scrolls: int = 3):
         """找「看广告得金币」行的「领福利」按钮；找不到时上滑页面继续找。"""
         for i in range(scrolls + 1):
@@ -101,11 +124,17 @@ class TaskCenter:
                 self.scroll_up_once()
         return None
 
-    def scroll_to_top(self) -> None:
-        """手指下拉 = 页面回到顶部；只在找不到锚点时用一次，避免触发刷新。"""
+    def scroll_to_top(self, times: int = 1) -> None:
+        """手指下拉 = 页面回到顶部。
+
+        任务中心可能很长（实测连续打卡入口在列表底部），用短时快速滑动
+        （fling）一次跨多屏；``times`` 控制最多滑几次。
+        """
         w, h = self.device.window_size()
-        self.device.swipe(w // 2, int(h * 0.35), w // 2, int(h * 0.75), duration=0.4)
-        time.sleep(1.0)
+        for _ in range(max(1, times)):
+            self.device.swipe(w // 2, int(h * 0.30), w // 2, int(h * 0.82),
+                              duration=0.15)
+            time.sleep(1.0)
 
     def scroll_up_once(self) -> None:
         """手指上滑 = 内容向上，露出更下方的「日常任务」列表。"""

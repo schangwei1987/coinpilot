@@ -44,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tasks", default=None, metavar="LIST",
                    help="要执行的任务，逗号分隔：watch-video, watch-ad, "
                         "watch-ad-video, watch-continuous-ad, "
-                        "watch-short-drama, claim-chest, all；"
+                        "watch-short-drama, checkin-phone, claim-chest, all；"
                         "也接受中文名（默认 all；与 --config 二选一）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
     p.add_argument("--max-videos", type=int, default=0,
@@ -118,6 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
                    default=config.SHORT_DRAMA_MAX_DEAD,
                    help=f"连续多少条信息流没有「看全集」入口后结束，"
                         f"默认 {config.SHORT_DRAMA_MAX_DEAD}")
+
+    c = p.add_argument_group("连续打卡白拿新款手机")
+    c.add_argument("--max-checkin", type=int,
+                   default=config.CHECKIN_MAX_ROUNDS,
+                   help=f"调试用：最多点击多少次打卡子任务后结束，"
+                        f"默认 {config.CHECKIN_MAX_ROUNDS}")
 
     p.add_argument("--inspect", action="store_true",
                    help="打印当前界面的模块识别结果后退出（调试用）")
@@ -284,6 +290,7 @@ def main(argv=None) -> int:
             swipe_delay_min=args.swipe_delay_min,
             swipe_delay_max=args.swipe_delay_max,
         ),
+        "checkin-phone": dict(max_rounds=args.max_checkin),
         "claim-chest": {},
     }
     tasks = [build_task(key, params_for[key]) for key in selected]

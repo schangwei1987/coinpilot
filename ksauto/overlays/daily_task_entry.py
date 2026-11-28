@@ -31,9 +31,12 @@ class DailyTaskEntryOverlay:
         for node in screen.nodes:
             # 按钮文字本身不一定可点击（如「看短剧领金币」的「去领取」是
             # WebView 文本，可点击的是整行容器）；按文字 bounds 点击即可。
+            # 有的入口把文案放在 content-desc（如「连续打卡白拿新款手机」
+            # 的「去领取」），text 为空，所以两者都匹配。
             if not node.bounds:
                 continue
-            if node.text.strip() != button_text:
+            if (node.text.strip() != button_text
+                    and node.desc.strip() != button_text):
                 continue
             y1, y2 = node.bounds[1], node.bounds[3]
             overlap = min(ty2, y2) - max(ty1, y1)

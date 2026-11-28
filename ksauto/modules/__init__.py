@@ -9,6 +9,7 @@ from .activity_page import ActivityPageModule
 from .ad_video import AdVideoModule, AdVideoView
 from .ad_video_feed import AdVideoFeedModule, AdVideoFeedView, FeedState
 from .base import BaseModule, ModuleId, ModuleMatch
+from .checkin import CheckinModule, CheckinView
 from .live import LiveModule
 from .other import OtherModule
 from .short_drama import ShortDramaModule, ShortDramaView
@@ -20,6 +21,7 @@ __all__ = [
     "AdVideoFeedView",
     "AdVideoView",
     "BaseModule",
+    "CheckinView",
     "FeedState",
     "ModuleId",
     "ModuleMatch",
@@ -41,5 +43,6 @@ def build_modules() -> list[BaseModule]:
         SurpriseActivityModule(),
         ActivityPageModule(),
         ShortDramaModule(),
+        CheckinModule(),
         OtherModule(),
     ]
