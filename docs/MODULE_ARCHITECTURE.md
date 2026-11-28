@@ -249,7 +249,7 @@ class Interactable: def interact(self, nav) -> list[str]: ...
 | 模块 | 进入方式 | 统一交互 | 退出策略（`leave()`） |
 |---|---|---|---|
 | `TaskCenter` | 底部「去赚钱」标签 / `ensure()` | `find_daily_task`、`find_chest`、`find_start_action`（视觉） | 已在此页：先关遮罩弹窗，再返回 True |
-| `VideoFeed` | 起点页「领金币/去看视频」 | `swipe_next`、`interact`、`progress_ring` | 点底部「去赚钱」→ 无标签则返回键 → 首页内等待 → 失败重启 |
+| `VideoFeed` | 底部「首页」标签 | `swipe_next`、`interact`、`progress_ring` | 点底部「去赚钱」→ 无标签则返回键 → 首页内等待 → 失败重启 |
 | `AdVideo` | 任务中心「领福利」 | `countdown` 控件 | 返回键 → `close_view` 弹窗 → 等任务中心 → 失败重启 |
 | `Live` | 任务中心「领福利」后落到直播 | `close_button` 控件 | 找 `live_close`/右上角 X → 点击 → 等任务中心；**返回键不可靠** → 失败重启 |
 | `AdVideoFeed` | 任务中心第二行「领福利」 | `swipe_next`、`interact`、`progress_ring` + 计数 | 返回键 → 关闭弹窗 → 等任务中心 → 失败重启 |
@@ -358,7 +358,7 @@ class WatchAdTask(BaseTask):
 
 | 任务 | 入口 | 接受模块 | 驱动控件 | 结束条件（不变） |
 |---|---|---|---|---|
-| `watch-video` | 起点页视觉按钮 | `VIDEO_FEED` | `progress_ring`（红包）、`interact` | 连续 5 个无产出 |
+| `watch-video` | 底部「首页」标签 | `VIDEO_FEED` | `progress_ring`（红包）、`interact` | 连续 5 个无产出 |
 | `watch-ad` | 日常任务行 | `AD_VIDEO` / `LIVE` / `SURPRISE_ACTIVITY` | `countdown` / `close_button` | 入口消失 / 连续 5 次无效 |
 | `watch-ad-video` | 「刷广告视频赚金币」行 | `AD_VIDEO_FEED`(legacy) | `progress_ring`（广告）+ 计数、`interact` | `X/Y` 达标 / 连续 5 个无进度 |
 | `watch-continuous-ad` | 「连续刷广告得金币」行 | `AD_VIDEO_FEED`(feed) | `countdown` / `close_button` | 上滑无下一条 / 连续 3 条未完成 |
@@ -737,14 +737,12 @@ WatchAdTask.run
 
 ```
 can_start:
-  nav.ensure(TASK_CENTER)
-  center.has_start_action()                 # vision.find_start_action（自绘区块）
+  feed.is_visible()                         # 已在视频流
+  feed.home_tab_bounds()                    # 或底部有可点击的「首页」标签
 
 start:
-  center.enter_watch_task()                 # 点「领金币/去看视频」
-    ├─ 出现 VIDEO_FEED → 成功
-    ├─ 出现「继续赚钱」弹窗 → vision.find_modal_continue → 点击
-    └─ 进入后 progress_ring 未渲染 → nav.restart() 重进，最多 RECOVER_ATTEMPTS 次
+  feed.enter_from_home_tab()                # 点底部「首页」→ 等 VIDEO_FEED
+    └─ 进入后 progress_ring 未渲染 → nav.restart(VIDEO_FEED) 重进，最多 RECOVER_ATTEMPTS 次
 
 run（每个视频）:
   overlay("progress_ring").bounds()          # tk_uge_red_packet，无则用标定兜底
@@ -926,7 +924,7 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 
 | 任务 | 行标题 | 按钮 | 状态 |
 |---|---|---|---|
-| 看视频 | 「连续看视频 7 天…」区块（视觉识别） | 领金币 / 去看视频 | 可用 |
+| 看视频 | 底部「首页」标签 | （无按钮，直接进入视频流） | 可用 |
 | 看广告得金币 | `看广告得金币` | `领福利` | 可用 |
 | 刷广告视频赚金币 | `刷广告视频赚金币` | `领福利` | 独立任务；本次账号的任务中心未展示该行，入口缺失时正确跳过 |
 | 连续刷广告得金币 | `连续刷广告得金币` | `领金币` | 独立任务，可用 |

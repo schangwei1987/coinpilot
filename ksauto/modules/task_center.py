@@ -4,14 +4,14 @@
 包含两部分：
 
 - ``TaskCenterModule``：只读识别（供 Recognizer 使用）；
-- ``TaskCenter``：任务中心的操作门面（视觉起点按钮、日常任务行、进视频流）。
+- ``TaskCenter``：任务中心的操作门面（视觉起点按钮、日常任务行）。
 """
 from __future__ import annotations
 
 import logging
 import time
 
-from .. import config, timing, vision
+from .. import config, vision
 from ..overlays import OverlayRegistry
 from ..screen import Screen
 from .base import BaseModule, ModuleId, ModuleMatch
@@ -82,9 +82,6 @@ class TaskCenter:
         """起点页判定（视觉锚点）；Navigator 用它兜底任务中心文本锚点。"""
         return self.action_point() is not None
 
-    def is_watch_feed(self) -> bool:
-        return self.nav.identify().module is ModuleId.VIDEO_FEED
-
     def is_task_center(self) -> bool:
         return self.nav.identify().module is ModuleId.TASK_CENTER
 
@@ -115,59 +112,3 @@ class TaskCenter:
         w, h = self.device.window_size()
         self.device.swipe(w // 2, int(h * 0.72), w // 2, int(h * 0.34), duration=0.35)
         time.sleep(1.0)
-
-    # ---------- 开始条件：领金币 → 去看视频 ----------
-    def enter_watch_task(self, max_attempts: int = 3) -> bool:
-        """执行「领金币（如有）→ 去看视频」，进入看视频小任务页。
-
-        状态机：
-          - 按钮是「领金币」：点击后出现奖励弹窗，点「继续赚钱」会直接进入看视频页；
-          - 按钮是「去看视频」：点击后直接进入看视频页；
-          - 两种情况都用「是否出现红包挂件」来确认，不做文字识别。
-        """
-        for attempt in range(1, max_attempts + 1):
-            if self.is_watch_feed():
-                log.info("已进入看视频页")
-                return True
-            if not self.ensure():
-                return False
-
-            pos = self.action_point()
-            if pos is None:
-                self.scroll_to_top()
-                pos = self.action_point()
-            if pos is None:
-                log.warning("未找到起点页的「领金币/去看视频」按钮")
-                continue
-
-            log.info("点击起点页按钮（领金币或去看视频）@ %s", pos)
-            self.device.tap(*pos)
-            if self._wait_feed_or_modal(timeout=8.0):
-                return True
-            log.info("第 %d 次尝试未进入看视频页，重试", attempt)
-
-        log.warning("多次尝试后仍未进入看视频页")
-        return False
-
-    def _wait_feed_or_modal(self, timeout: float) -> bool:
-        def step():
-            time.sleep(config.POST_TAP_WAIT)
-            if self.is_watch_feed():
-                log.info("已进入看视频页")
-                return True
-
-            pos = vision.find_modal_continue(self.device.screenshot())
-            if pos is None:
-                return None
-
-            log.info("检测到「任务完成奖励」弹窗，点击「继续赚钱」@ %s", pos)
-            self.device.tap(*pos)
-            ok = timing.wait_until(self.is_watch_feed, config.FEED_TIMEOUT,
-                                   interval=config.POST_TAP_WAIT,
-                                   desc="进入看视频页")
-            if ok:
-                log.info("已进入看视频页")
-            return ok
-
-        return bool(timing.poll(step, timeout, interval=0,
-                                desc="进入看视频页"))

@@ -69,6 +69,35 @@ class VideoFeedView:
     def is_visible(self) -> bool:
         return self.nav.identify().module is ModuleId.VIDEO_FEED
 
+    def home_tab_bounds(self):
+        """底部「首页」标签的 bounds；当前页面没有底栏时返回 None。"""
+        screen = self.nav.snapshot()
+        if screen.pkg != config.APP_PACKAGE:
+            return None
+        for node in screen.nodes:
+            if (config.HOME_TAB_DESC in node.label
+                    and node.clickable and node.bounds):
+                return node.bounds
+        return None
+
+    def enter_from_home_tab(self) -> bool:
+        """点底部「首页」直接进入视频流；已在视频流直接返回 True。"""
+        if self.is_visible():
+            return True
+
+        bounds = self.home_tab_bounds()
+        if bounds is None:
+            log.warning("当前页面没有底部「首页」标签，无法直接进入视频流")
+            return False
+
+        log.info("点击底部「首页」进入视频流 @ %s", bounds)
+        self.device.click_bounds(bounds)
+        if timing.wait_until(self.is_visible, config.FEED_TIMEOUT,
+                             interval=0.5, desc="等待视频流"):
+            return True
+        log.warning("点击「首页」后未识别到视频流")
+        return False
+
     def has_widget(self) -> bool:
         """红包进度挂件是否真的渲染出来了。"""
         return self.ring.visible()

@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """小任务一：连续看视频。
 
-开始条件（在起点页）：
-    找到「连续看视频 * 天 ...」区块的操作按钮。
-    若按钮是「领金币」，点击并通过弹窗的「继续赚钱」进入看视频页；
-    若已被领空、按钮变成「去看视频」，直接点击进入。
+开始条件（任意有底部导航的页面）：
+    直接点击底部「首页」标签进入视频流，不再经过任务中心的
+    「领金币 / 去看视频」入口，减少进入步骤。
 
 结束条件（在看视频页）：
     连续 MAX_DEAD_VIDEOS 个视频都没有产生进度（不产生金币）。
@@ -63,31 +62,25 @@ class WatchVideoTask(VideoTaskBase):
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        if ctx.nav.view(ModuleId.VIDEO_FEED).is_visible():
+        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
+        if feed.is_visible():
             return True
-        if not ctx.center.is_task_center():
-            return False
-        if ctx.center.action_point() is not None:
+        if feed.home_tab_bounds() is not None:
             return True
-        log.info("起点页未找到「连续看视频」操作按钮，跳过")
+        log.info("未找到视频流或底部「首页」标签，跳过")
         return False
 
     def start(self, ctx) -> bool:
         feed = ctx.nav.view(ModuleId.VIDEO_FEED)
-        if feed.is_visible() and feed.has_widget():
-            return True
-
-        if not feed.is_visible():
-            if not ctx.center.enter_watch_task():
-                return False
-
+        if not feed.is_visible() and not feed.enter_from_home_tab():
+            return False
         if feed.has_widget():
             return True
         # 已经进入视频流，但红包挂件没渲染出来
         return self._recover_widget(ctx)
 
     def _recover_widget(self, ctx) -> bool:
-        """刚进入看视频页、挂件没渲染时：重启应用 → 回起点 → 重新进入小任务。
+        """刚进入看视频页、挂件没渲染时：重启应用 → 点「首页」重新进入。
 
         只在任务开始阶段使用。运行中某个视频没有进度条时不重启，
         按无产出处理直接切下一个（见 run()）。
@@ -96,11 +89,13 @@ class WatchVideoTask(VideoTaskBase):
         for attempt in range(1, config.RECOVER_ATTEMPTS + 1):
             log.warning("红包进度挂件不可见，重启应用后重新进入（第 %d/%d 次）",
                         attempt, config.RECOVER_ATTEMPTS)
-            restarted = (ctx.nav.restart(ModuleId.TASK_CENTER)
+            restarted = (ctx.nav.restart(ModuleId.VIDEO_FEED)
                          if ctx.nav is not None else ctx.center.restart())
             if not restarted:
-                continue
-            if not ctx.center.enter_watch_task():
+                # 应用可能恢复到任务中心等有底栏的页面，仍可点「首页」进入
+                log.warning("重启后未直接识别到视频流，尝试点底部「首页」")
+            if not feed.enter_from_home_tab():
+                log.warning("重启后未能进入视频流")
                 continue
             if feed.wait_widget():
                 log.info("红包挂件已恢复")
@@ -170,8 +165,8 @@ class WatchVideoTask(VideoTaskBase):
                          "  %.1fs 后切换到下一个视频")
 
             if not self._swipe_next(ctx):
-                log.warning("滑动后未回到看视频页，尝试重新进入任务")
-                if not ctx.center.enter_watch_task():
+                log.warning("滑动后未回到看视频页，尝试点击底部「首页」重新进入")
+                if not feed.enter_from_home_tab():
                     log.warning("重新进入失败，结束「%s」", self.name)
                     return
 

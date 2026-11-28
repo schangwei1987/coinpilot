@@ -40,7 +40,27 @@ class FakePage:
 
 
 class FakeFeed(FakePage):
-    pass
+    def __init__(self, visible=False, home_tab=None, widget=False):
+        super().__init__(visible=visible)
+        self.home_tab = home_tab
+        self.widget = widget
+
+    def home_tab_bounds(self):
+        return self.home_tab
+
+    def enter_from_home_tab(self):
+        if self._visible:
+            return True
+        if self.home_tab is None:
+            return False
+        self._visible = True
+        return True
+
+    def has_widget(self):
+        return self.widget
+
+    def wait_widget(self, timeout=None):
+        return self.widget
 
 
 class FakeChest(FakePage):
@@ -168,15 +188,28 @@ class TaskEntryTest(unittest.TestCase):
                       chest_page=FakeChest((1, 2, 3, 4)))
         self.assertTrue(task.can_start(ctx))
 
-    def test_watch_video_skips_without_action_point(self):
-        task = WatchVideoTask(max_videos=1)
-        ctx = FakeCtx(FakeCenter(in_center=True, action=None))
-        self.assertFalse(task.can_start(ctx))
-
-    def test_watch_video_accepts_action_point(self):
+    def test_watch_video_skips_without_home_tab(self):
         task = WatchVideoTask(max_videos=1)
         ctx = FakeCtx(FakeCenter(in_center=True, action=(100, 200)))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_watch_video_accepts_home_tab(self):
+        task = WatchVideoTask(max_videos=1)
+        ctx = FakeCtx(FakeCenter(in_center=True),
+                      feed=FakeFeed(home_tab=(0, 2200, 108, 2310)))
         self.assertTrue(task.can_start(ctx))
+
+    def test_watch_video_accepts_already_on_feed(self):
+        task = WatchVideoTask(max_videos=1)
+        ctx = FakeCtx(FakeCenter(in_center=False),
+                      feed=FakeFeed(visible=True))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_watch_video_start_enters_from_home_tab(self):
+        task = WatchVideoTask(max_videos=1)
+        ctx = FakeCtx(FakeCenter(in_center=True),
+                      feed=FakeFeed(home_tab=(0, 2200, 108, 2310), widget=True))
+        self.assertTrue(task.start(ctx))
 
     def test_short_drama_skips_when_entry_missing(self):
         task = WatchShortDramaTask(max_minutes=1)
