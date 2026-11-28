@@ -860,10 +860,15 @@ award_shopping_count_text_view      -> (done, total)
 - 文案 `text="看短剧"` 的最小无障碍容器就是胶囊外框（实测
   `[51,558][219,639]`）；
 - 黄色弧从胶囊**左上角**（上边起点）开始顺时针填充；
-- 实测当前片段约 60~70 秒填满，切集/奖励周期结束后归零；归零后进度仍会
-  继续增长，**不能把归零当成「该切下一个视频」**；
+- 胶囊外框实测 `[51,558][219,639]`，是**圆角矩形 + 上下直线段**（不是
+  纯椭圆）；无障碍树里同时还有红包袋图片容器（`[27,399][243,615]`，高约
+  文字的 5 倍），不能把它当成胶囊；
+- 只有胶囊容器缺失时才用几何兜底：文字 `[90,578][180,619]`（th=41）→
+  `[49,558][221,639]`。**兜底的上边必须上移 th/2**，否则采样路径落在
+  进度弧下方，会读到恒 0；
 - `vision.measure_capsule_arc(img, bounds)` 按体育场形（stadium）轮廓采样
-  360 个点，以 3×3 像素带检测黄色，取最远连续覆盖点，返回 0~360°；
+  360 个点，每个点允许 ±3px 邻域找黄色（直线段/圆角处的 bounds 偏差），
+  起点附近允许 12 个采样点的缺口，取最远连续覆盖点，返回 0~360°；
 - 判定复用 `FeedSampler`（`reset_watch_on_reset=True`）：Δ≥`epsilon` 继续
   看；Δ<-90° 归零 → 重置基线和安全阀，继续看；连续
   `SHORT_DRAMA_STALL_CONFIRM` 次无进展才算停滞；
@@ -881,6 +886,7 @@ start:
   超时但已离开任务中心 → 认定为广告页，交给 run()
 
 run（每部短剧）:
+  左上角红包控件变成「查看收益」→ 任务已完成，return
   观看时长达到 max_minutes → return
   不在详情页:
       有「看全集」→ 点击进入详情页
@@ -906,6 +912,7 @@ finish:
 | `SHORT_DRAMA_TASK_TITLE` | config.py | 看短剧领金币 | 日常任务行标题 |
 | `SHORT_DRAMA_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮 |
 | `SHORT_DRAMA_WIDGET_TEXT` | config.py | 看短剧 | 左上角领金币控件文案 |
+| `SHORT_DRAMA_EARNINGS_TEXT` | config.py | 查看收益 | 红包变成该文案 → 任务完成，结束 |
 | `SHORT_DRAMA_CTA_HINT` | config.py | 完整短剧 | 「查看/观看完整短剧…」浮层 |
 | `SHORT_DRAMA_FULL_SERIES_TEXT` | config.py | 看全集 | 信息流左下角全集入口 |
 | `SHORT_DRAMA_DETAIL_TITLE_RID` | config.py | nasa_detail_title_serial_info | 详情页无控件时的锚点 |

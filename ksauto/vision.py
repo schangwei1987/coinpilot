@@ -258,22 +258,31 @@ def capsule_points(bounds, count: int = 360):
     return points
 
 
-def measure_capsule_arc(img: Image.Image, bounds, count: int = 360):
+def measure_capsule_arc(img: Image.Image, bounds, count: int = 360,
+                        tol: int = 3, lead_gap: int = 12):
     """测量短剧「看短剧」胶囊外圈黄色进度弧，返回 0~360 度。
 
     进度弧从胶囊左上角（上边起点）开始顺时针填充，因此按同一条
     胶囊轮廓顺时针采样，取最远的连续覆盖点。完全找不到黄色返回 None。
+
+    - ``tol``：每个采样点允许在 ±tol 像素内找黄色。胶囊是「圆角矩形 +
+      直线段」，无障碍树给的 bounds 可能有 1~2px 偏差，3×3 采样会在
+      角落/直线段漏检，导致进度偏小甚至恒为 0；
+    - ``lead_gap``：允许起点附近最多这么多个采样点没命中（起点被
+      圆角/描边偏移压到时，不要直接判定为 0）。
+
     与 ``measure_arc`` 的区别：那个用于圆形挂件，这个用于体育场形胶囊。
     """
     img = img.convert("RGB")
     W, H = img.size
     px = img.load()
+    tol = max(1, tol)
 
     covered = []
     for x, y in capsule_points(bounds, count):
         hit = False
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
+        for dx in range(-tol, tol + 1):
+            for dy in range(-tol, tol + 1):
                 xi, yi = int(round(x + dx)), int(round(y + dy))
                 if 0 <= xi < W and 0 <= yi < H and _is_yellow(px[xi, yi]):
                     hit = True
@@ -286,9 +295,13 @@ def measure_capsule_arc(img: Image.Image, bounds, count: int = 360):
         return None
 
     last, gap = -1, 0
+    started = False
     for i, hit in enumerate(covered):
         if hit:
             last, gap = i, 0
+            started = True
+        elif not started and i < lead_gap:
+            continue
         else:
             gap += 1
             if gap > 3:                   # 允许 3° 的采样小缺口

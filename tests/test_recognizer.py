@@ -103,6 +103,13 @@ class RecognizerTest(unittest.TestCase):
         self.assertIn("text:看短剧", match.signals)
         self.assertIn("short_drama_ring", match.overlays)
 
+    def test_short_drama_view_earnings_state(self):
+        # 任务完成：左上角红包变成「查看收益」
+        match = self.identify(
+            node(text="查看收益", bounds="[75,578][195,619]"))
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+        self.assertIn("text:查看收益", match.signals)
+
     def test_short_drama_cta(self):
         match = self.identify(
             node(text="观看完整短剧，继续领金币",

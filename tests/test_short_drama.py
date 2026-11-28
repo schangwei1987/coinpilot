@@ -63,6 +63,13 @@ class ShortDramaParsingTest(unittest.TestCase):
             node("全59集", rid=config.SHORT_DRAMA_TOTAL_RID))
         self.assertTrue(self.view().in_detail(screen))
 
+    def test_view_earnings_widget_marks_task_finished(self):
+        view = self.view()
+        earnings = make_screen(node("查看收益", bounds="[75,578][195,619]"))
+        playing = make_screen(node("看短剧", bounds="[90,578][180,619]"))
+        self.assertTrue(view.reward_finished(earnings))
+        self.assertFalse(view.reward_finished(playing))
+
 
 class FakeDevice:
     def __init__(self):
@@ -96,7 +103,8 @@ class FakePage:
 
     def __init__(self, visible=False, detail=False, full_series=False,
                  ring=False, title="测试短剧", episodes=((1, 2),),
-                 progress_values=None, end_after_progress=None):
+                 progress_values=None, end_after_progress=None,
+                 reward_done=False, reward_after_progress=None):
         self.visible = visible
         self.detail = detail
         self.full_series = full_series
@@ -108,6 +116,8 @@ class FakePage:
         self._progress_calls = 0
         self.end_after_progress = end_after_progress
         self.end = False
+        self.reward_done = reward_done
+        self.reward_after_progress = reward_after_progress
         self.timer_cap = False
         self.cta = False
         self.enter_calls = 0
@@ -144,6 +154,9 @@ class FakePage:
     def timer_capped(self, screen=None):
         return self.timer_cap
 
+    def reward_finished(self, screen=None):
+        return self.reward_done
+
     # 进度
     def bounds(self, screen=None):
         return (0, 0, 100, 100) if self.ring else None
@@ -153,6 +166,9 @@ class FakePage:
         if (self.end_after_progress is not None
                 and self._progress_calls >= self.end_after_progress):
             self.end = True
+        if (self.reward_after_progress is not None
+                and self._progress_calls >= self.reward_after_progress):
+            self.reward_done = True
         if not self._progress_values:
             return 0
         if len(self._progress_values) == 1:
@@ -312,6 +328,32 @@ class WatchShortDramaRunTest(unittest.TestCase):
         # 只有剧终退出详情页后的那次上滑，没有因归零而切换
         self.assertEqual(ctx.device.swipes, 1)
         self.assertEqual(ctx.nav.step_out_calls, 1)
+
+    def test_stops_when_widget_shows_view_earnings(self):
+        # 红包控件已经是「查看收益」：任务直接结束，不再进详情/上滑
+        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
+                                   swipe_delay_min=0, swipe_delay_max=0)
+        page = FakePage(detail=True, reward_done=True)
+        ctx = FakeCtx(page)
+
+        self.run_task(task, ctx)
+
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertEqual(ctx.nav.step_out_calls, 0)
+
+    def test_stops_mid_drama_when_widget_becomes_view_earnings(self):
+        # 观看中途红包变成「查看收益」：立即结束，不退出/不切下一部
+        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
+                                   swipe_delay_min=0, swipe_delay_max=0)
+        page = FakePage(detail=True, ring=True, episodes=((1, 2),),
+                        progress_values=[300, 10, 50, 90, 130],
+                        reward_after_progress=3)
+        ctx = FakeCtx(page)
+
+        self.run_task(task, ctx)
+
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertEqual(ctx.nav.step_out_calls, 0)
 
     def test_timer_cap_clicks_cta_without_switching(self):
         task = WatchShortDramaTask(max_minutes=0, max_dramas=1,

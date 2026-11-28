@@ -25,9 +25,10 @@
       只用于避免无限等待，不主动切下一个视频）。
 
 结束条件
-    1. 累计观看时长达到 ``max_minutes``（默认 150 分钟，0 = 不限）；
-    2. 连续 ``max_dead``（默认 5）部视频都没有「看全集」入口；
-    3. 调试参数 ``max_dramas`` / ``max_episodes`` 达到上限。
+    1. **左上角红包控件从「看短剧」变成「查看收益」→ 任务已完成**，立即结束；
+    2. 累计观看时长达到 ``max_minutes``（默认 150 分钟，0 = 不限）；
+    3. 连续 ``max_dead``（默认 5）部视频都没有「看全集」入口；
+    4. 调试参数 ``max_dramas`` / ``max_episodes`` 达到上限。
 """
 import logging
 import time
@@ -106,6 +107,10 @@ class WatchShortDramaTask(BaseTask):
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
+        if page.reward_finished():
+            log.info("红包已变成「%s」，今日短剧任务已完成，跳过「%s」",
+                     config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
+            return False
         if page.is_drama_page():
             return True
         # 全局入口兼容：信息流当前视频左下角有「看全集」
@@ -122,6 +127,10 @@ class WatchShortDramaTask(BaseTask):
 
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
+        if page.reward_finished():
+            log.info("红包已变成「%s」，今日短剧任务已完成，跳过「%s」",
+                     config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
+            return False
         if page.is_drama_page():
             return True
 
@@ -181,6 +190,12 @@ class WatchShortDramaTask(BaseTask):
             if self.max_episodes and episodes >= self.max_episodes:
                 log.info("达到调试上限 %d 集，结束「%s」",
                          self.max_episodes, self.name)
+                return
+
+            # 红包控件变成「查看收益」= 任务已完成，不再进入下一部短剧
+            if page.reward_finished():
+                log.info("红包已变成「%s」，今日短剧任务完成，结束「%s」",
+                         config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
                 return
 
             # ---- 当前短剧还没有进入详情页：优先点左下角「看全集」 ----
@@ -246,6 +261,10 @@ class WatchShortDramaTask(BaseTask):
             if outcome == "limit":
                 log.info("累计观看 %.1f 分钟，达到 %.1f 分钟上限，结束「%s」",
                          watched / 60.0, self.max_minutes, self.name)
+                return
+            if outcome == "reward_done":
+                log.info("红包已变成「%s」，今日短剧任务完成，结束「%s」",
+                         config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
                 return
 
             # 剧集看完/卡住/自动离开：退出详情页，上滑到下一部短剧
@@ -326,6 +345,8 @@ class WatchShortDramaTask(BaseTask):
                 return "left_detail", watched, state.episodes
             if stop == "limit":
                 return "limit", watched, state.episodes
+            if stop == "reward_done":
+                return "reward_done", watched, state.episodes
             if stop == "cta":
                 log.info("  计时已达上限，点击「%s」继续计时",
                          config.SHORT_DRAMA_CTA_HINT)
@@ -354,6 +375,8 @@ class WatchShortDramaTask(BaseTask):
                     return "left_detail", watched, state.episodes
                 if stop == "limit":
                     return "limit", watched, state.episodes
+                if stop == "reward_done":
+                    return "reward_done", watched, state.episodes
                 if stop == "cta":
                     page.tap_cta(screen)
                     stalls = 0
@@ -390,6 +413,8 @@ class WatchShortDramaTask(BaseTask):
                     return Probe(stop="left_page")
                 if reason == "cta":
                     return Probe(stop="cta")
+                if reason == "reward_done":
+                    return Probe(stop="reward_done")
                 if reason == "limit":
                     return Probe(stop="watched")
                 angle = page.progress(bounds, scr)
@@ -407,6 +432,8 @@ class WatchShortDramaTask(BaseTask):
                 return "finished", watched, state.episodes
             if result.reason == "left_page":
                 return "left_detail", watched, state.episodes
+            if result.reason == "reward_done":
+                return "reward_done", watched, state.episodes
             if result.reason == "cta":
                 page.tap_cta()
                 stalls = 0
@@ -474,6 +501,9 @@ class WatchShortDramaTask(BaseTask):
 
     def _check(self, page, screen, state) -> str | None:
         """检查页面状态；命中结束/继续计时条件返回原因，否则 None。"""
+        # 红包控件从「看短剧」变成「查看收益」= 任务完成，立即结束
+        if page.reward_finished(screen):
+            return "reward_done"
         if not page.in_detail(screen):
             return "left_page"
 

@@ -164,7 +164,8 @@ AD_VIDEO_FEED_SAFETY_MAX = 50         # 单次运行的硬上限（没有计数�
 # 从短剧页返回会弹「确定要离开吗」，点「狠心离开」才真正回到任务中心。
 SHORT_DRAMA_TASK_TITLE = "看短剧领金币"
 SHORT_DRAMA_CLAIM_TEXT = "去领取"
-SHORT_DRAMA_WIDGET_TEXT = "看短剧"           # 左上角控件文案（精确匹配）
+SHORT_DRAMA_WIDGET_TEXT = "看短剧"           # 左上角领金币控件文案（精确匹配）
+SHORT_DRAMA_EARNINGS_TEXT = "查看收益"       # 红包变成该文案 → 任务已完成，结束
 SHORT_DRAMA_CTA_HINT = "完整短剧"            # 兼容「查看/观看完整短剧…」
 SHORT_DRAMA_FULL_SERIES_TEXT = "看全集"      # 信息流左下角进入全集的按钮
 SHORT_DRAMA_DETAIL_TITLE_RID = (             # 详情页标题（没有红包控件时的锚点）

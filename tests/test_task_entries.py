@@ -13,10 +13,12 @@ from ksauto.tasks.watch_video import WatchVideoTask
 
 
 class FakePage:
-    def __init__(self, visible=False, form="none", full_series=False):
+    def __init__(self, visible=False, form="none", full_series=False,
+                 earnings=False):
         self._visible = visible
         self._form = form
         self._full_series = full_series
+        self._earnings = earnings
 
     def is_visible(self):
         return self._visible
@@ -26,6 +28,9 @@ class FakePage:
 
     def has_full_series(self):
         return self._full_series
+
+    def reward_finished(self):
+        return self._earnings
 
     def in_activity(self):
         return self._form != "none"
@@ -211,6 +216,15 @@ class TaskEntryTest(unittest.TestCase):
         ctx = FakeCtx(FakeCenter(in_center=False),
                       feed=FakeFeed(visible=True),
                       short_drama_page=FakePage())
+        self.assertFalse(task.can_start(ctx))
+
+    def test_short_drama_skips_when_reward_becomes_view_earnings(self):
+        # 红包控件变成「查看收益」= 今日任务已完成，不再开始
+        task = WatchShortDramaTask(max_minutes=1)
+        entries = {(config.SHORT_DRAMA_TASK_TITLE,
+                    config.SHORT_DRAMA_CLAIM_TEXT): (0, 0, 10, 10)}
+        ctx = FakeCtx(FakeCenter(in_center=True, entries=entries),
+                      short_drama_page=FakePage(visible=True, earnings=True))
         self.assertFalse(task.can_start(ctx))
 
 

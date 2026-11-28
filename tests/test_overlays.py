@@ -228,6 +228,31 @@ class ShortDramaRingTest(unittest.TestCase):
         overlay = ShortDramaRingOverlay(FakeDevice(xml, size=(1080, 2340)))
         self.assertIsNone(overlay.find_bounds(screen(xml)))
 
+    def test_bag_container_is_ignored_and_fallback_covers_arc(self):
+        # 无障碍树只有红包袋图片容器（高约文字的 5 倍）时，不能把它当胶囊，
+        # 否则量的是图片的椭圆区域，进度恒为 0；应使用文字几何兜底，且
+        # 兜底矩形上边要包含进度弧（实测胶囊 [51,558][219,639]）。
+        xml = ("<hierarchy>"
+               + node(bounds="[0,0][1080,2340]")
+               + node(text="看短剧", bounds="[90,578][180,619]")
+               + node(cls="android.widget.ImageView", bounds="[27,399][243,615]")
+               + "</hierarchy>")
+        device = FakeDevice(xml, size=(1080, 2340))
+        overlay = ShortDramaRingOverlay(device)
+        bounds = overlay.find_bounds(screen(xml))
+        self.assertEqual(bounds, (49, 558, 221, 639))
+
+        # 用真实胶囊位置画 50% 黄色弧，验证兜底 bounds 能读到进度
+        img = Image.new("RGB", (1080, 2340), (0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        for x, y in vision.capsule_points((51, 558, 219, 639), 360)[:180]:
+            draw.ellipse([x - 3, y - 3, x + 3, y + 3], fill=(255, 200, 0))
+        angle = vision.measure_capsule_arc(img, bounds)
+        self.assertGreater(angle, 100)
+        # 旧兜底 y1 没有上移，起点落在弧下方，恒为 0
+        self.assertEqual(
+            vision.measure_capsule_arc(img, (49, 578, 221, 639)), 0)
+
 
 class CapsuleArcTest(unittest.TestCase):
     def test_measure_fraction(self):

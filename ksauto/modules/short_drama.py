@@ -17,6 +17,11 @@
     - ``element_caption_label`` 的「第N集」（66 分）；
     - 底部/浮层「…完整短剧…继续…」按钮（62 分兜底）。
 
+完成
+    左上角红包控件文案从「看短剧」变成「查看收益」时，说明今日短剧任务
+    已完成；``find_earnings_widget`` / ``ShortDramaView.reward_finished``
+    负责识别，任务据此立即结束，不再切换下一部短剧。
+
 退出
     短剧频道没有底部「去赚钱」标签。返回时会出现「确定要离开吗」挽留弹窗，
     必须点「狠心离开」才真正回到任务中心；详情页按一次返回则回到信息流。
@@ -51,16 +56,29 @@ def _screen_size(screen: Screen):
     return (w if w >= 720 else 1080), (h if h >= 1280 else 2340)
 
 
-def find_drama_widget(screen: Screen):
-    """左上角「看短剧」控件节点；没有返回 None。"""
+def _find_top_left_text(screen: Screen, text: str):
     w, h = _screen_size(screen)
     for node in screen.nodes:
-        if node.text.strip() != config.SHORT_DRAMA_WIDGET_TEXT or not node.bounds:
+        if node.text.strip() != text or not node.bounds:
             continue
         x1, y1, x2, y2 = node.bounds
         if x1 < w * _WIDGET_X_RATIO and y2 < h * _WIDGET_Y_RATIO:
             return node
     return None
+
+
+def find_drama_widget(screen: Screen):
+    """左上角「看短剧」领金币控件节点；没有返回 None。"""
+    return _find_top_left_text(screen, config.SHORT_DRAMA_WIDGET_TEXT)
+
+
+def find_earnings_widget(screen: Screen):
+    """左上角红包控件变成「查看收益」时的节点；没有返回 None。
+
+    这是短剧任务的**完成状态**：红包不再显示「看短剧」和进度弧，而是
+    「查看收益」，此时应结束任务。
+    """
+    return _find_top_left_text(screen, config.SHORT_DRAMA_EARNINGS_TEXT)
 
 
 def find_drama_cta(screen: Screen):
@@ -169,6 +187,12 @@ class ShortDramaModule(BaseModule):
             return ModuleMatch(self.id, 70,
                                [f"text:{config.SHORT_DRAMA_WIDGET_TEXT}"])
 
+        # 任务已完成：红包控件变成「查看收益」，页面上仍有短剧内容
+        earnings = find_earnings_widget(screen)
+        if earnings is not None:
+            return ModuleMatch(self.id, 70,
+                               [f"text:{config.SHORT_DRAMA_EARNINGS_TEXT}"])
+
         # 没有红包控件（信息流「看全集」进入）时，用详情页标题/集数识别
         title = find_drama_title(screen)
         if title is not None:
@@ -246,6 +270,10 @@ class ShortDramaView:
     def has_widget(self, screen: Screen = None) -> bool:
         """当前页是否有「看短剧」领金币控件（只有任务入口才有）。"""
         return self.ring.visible(screen)
+
+    def reward_finished(self, screen: Screen = None) -> bool:
+        """红包控件是否已变成「查看收益」——短剧任务完成，应结束。"""
+        return find_earnings_widget(screen or self.snapshot()) is not None
 
     def in_detail(self, screen: Screen = None) -> bool:
         """是否在短剧详情页（有标题/集数锚点）。"""
