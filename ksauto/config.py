@@ -158,8 +158,10 @@ AD_VIDEO_FEED_SAFETY_MAX = 50         # 单次运行的硬上限（没有计数�
 #   2. 任意信息流左下角「看全集」→ 短剧详情页（PhotoDetailActivity）。
 #      这条入口没有「看短剧」控件，也就没有领金币按钮；任务仍可观看，
 #      用「第N集/全M集」判断进度。
-# 短剧频道/详情页左上角有「看短剧」红包控件时，胶囊外圈黄色进度弧随
-# 当前剧集播放增长，切集或奖励周期结束时归零；归零后进度仍会继续增长。
+# 短剧频道/详情页左上角有「看短剧」红包控件时，胶囊外圈黄色进度弧量的是
+# 领金币奖励周期（约 60~70 秒一圈，切集/奖励周期结束归零），不是本集播放
+# 进度。任务当前不看进度弧：每集自然播完后 App 自动进入下一集，任务按
+# 「第N集」变化判断进度，不做点按干预。
 # 单集/计时达到上限时会出现「查看完整短剧继续计时」（旧文案「观看完整
 # 短剧，继续领金币」），优先点左下角「看全集」。
 # 从短剧页返回会弹「确定要离开吗」，点「狠心离开」才真正回到任务中心。
@@ -185,16 +187,18 @@ SHORT_DRAMA_LEAVE_CONFIRM = "确定要离开吗"   # 返回时的挽留弹窗
 SHORT_DRAMA_LEAVE_TEXT = "狠心离开"          # 挽留弹窗的离开按钮
 SHORT_DRAMA_ENTER_TIMEOUT = 15.0             # 点击去领取后等待短剧页
 SHORT_DRAMA_FULL_ENTER_TIMEOUT = 10.0        # 点击「看全集」后等待详情页
-SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 进度环采样间隔（秒）
-SHORT_DRAMA_PROGRESS_EPSILON = 1.0           # 两次采样差 < 1° → 当前集无进展
-SHORT_DRAMA_STALL_CONFIRM = 3                # 连续 N 次无进展才算停滞（避开读数抖动）
-SHORT_DRAMA_VIDEO_LOAD_WAIT = 2.0            # 进入全集/切集后等待播放器加载
-SHORT_DRAMA_MAX_WATCH_PER_EPISODE = 180.0    # 进度弧连续增长的安全阀（秒）
-SHORT_DRAMA_WATCH_INTERVAL = 3.0             # 无进度控件时按集数轮询的间隔
-SHORT_DRAMA_EPISODE_MAX_WAIT = 240.0         # 单集超过该时长仍未切集 → 判定卡住
+SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 按「第N集」轮询的间隔（秒）
+# 以下为进度弧旧参数：ShortDramaView 仍能测量进度弧，但当前任务不读进度弧、只按
+# 集数判断，这些参数暂不参与切换（保留以便后续再启用）。
+SHORT_DRAMA_PROGRESS_EPSILON = 1.0
+SHORT_DRAMA_STALL_CONFIRM = 3
+SHORT_DRAMA_VIDEO_LOAD_WAIT = 2.0
+SHORT_DRAMA_MAX_WATCH_PER_EPISODE = 180.0
+SHORT_DRAMA_WATCH_INTERVAL = 3.0
+SHORT_DRAMA_EPISODE_MAX_WAIT = 240.0
+SHORT_DRAMA_MAX_STALL_ROUNDS = 3
 SHORT_DRAMA_END_WAIT = 150.0                 # 进入最后一集后等待结束的时长
 SHORT_DRAMA_SERIES_MAX_WAIT = 7200.0         # 单个短剧最长观看（安全阀，秒）
-SHORT_DRAMA_MAX_STALL_ROUNDS = 3             # 单部短剧连续停滞轮数 → 放弃
 SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 切集/下一个短剧等待时间
 SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有可看的短剧 → 结束
 SHORT_DRAMA_MAX_MINUTES = 150.0              # 累计观看时长上限（分钟，0 = 不限）

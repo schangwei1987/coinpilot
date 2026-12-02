@@ -13,16 +13,11 @@
     - 全局入口：任意信息流左下角「看全集」。没有领金币控件，本任务用
       「第N集」变化判断播放进度，仍然可以正常观看。
 
-进度弧判定（有「看短剧」控件时）
-    每 ``sample_interval``（默认 5s）测一次胶囊外圈角度：
-
-    - Δ ≥ 阈值 → 正在播放，继续看；
-    - Δ < -90° → 进度归零（切集/奖励周期结束），**不切换视频**：
-      归零后进度还会继续增长，重置基线并重新计算安全阀；
-    - 连续 ``stall_confirm`` 次无进展 → 当前片段卡住：先点「完整短剧」
-      浮层，再点视频中间尝试恢复；仍无进展才放弃本剧；
-    - 单段进度弧连续增长超过 ``max_watch_per_episode`` → 继续看（安全阀
-      只用于避免无限等待，不主动切下一个视频）。
+观看方式（按集数，不读进度条）
+    进入详情页后让当前集**自然播完**，App 会自动进入下一集；任务每
+    ``sample_interval`` 秒轮询一次「第N集」，只根据集数变化确认播放进度，
+    不点按视频、不按左上角进度弧做任何干预。进度弧量的是领金币奖励周期，
+    不是本集播放进度，因此不参与切换判断。
 
 结束条件
     1. **左上角红包控件从「看短剧」变成「查看收益」→ 任务已完成**，立即结束；
@@ -35,24 +30,21 @@ import time
 
 from .. import config, timing
 from ..modules import ModuleId
-from ..sampler import FeedSampler, Probe
 from .base import BaseTask
 
 log = logging.getLogger(__name__)
 
 
 class _DramaState:
-    """一部短剧的观看状态：标题/集数/最后切换时间。"""
+    """一部短剧的观看状态：标题/集数/最后一集开始时间。"""
 
     def __init__(self, title=None, current=None, total=None):
         self.title = title
         self.current = current
         self.total = total
         self.episodes = 0
-        self.last_change = time.monotonic()
         self.last_episode_since = None
         self.last_cta = 0.0
-        self.no_screenshot = False
 
 
 class WatchShortDramaTask(BaseTask):
@@ -69,10 +61,10 @@ class WatchShortDramaTask(BaseTask):
         max_minutes: 累计观看多少分钟后结束（0 = 不限）
         max_episodes: 调试用，最多看多少集后结束（0 = 按结束条件）
         max_dramas: 调试用，最多看多少部短剧后结束（0 = 按结束条件）
-        sample_interval: 进度环采样间隔（秒）
-        epsilon: 两次进度差小于该角度即判定当前片段无进展
+        sample_interval: 按「第N集」轮询的间隔（秒）
+        epsilon: 兼容旧参数，已不参与判断（不再读进度弧）
         max_dead: 连续多少条信息流没有「看全集」后结束
-        max_watch_per_episode: 单段进度弧最长观看时间（安全阀，秒）
+        max_watch_per_episode: 兼容旧参数，已不参与判断（不再读进度弧）
         swipe_delay_min / swipe_delay_max: 上滑下一部短剧前的随机延时
         """
         self.max_minutes = (config.SHORT_DRAMA_MAX_MINUTES
@@ -81,13 +73,8 @@ class WatchShortDramaTask(BaseTask):
         self.max_dramas = max_dramas
         self.sample_interval = (config.SHORT_DRAMA_SAMPLE_INTERVAL
                                 if sample_interval is None else sample_interval)
-        self.epsilon = (config.SHORT_DRAMA_PROGRESS_EPSILON
-                        if epsilon is None else epsilon)
         self.max_dead = (config.SHORT_DRAMA_MAX_DEAD
                          if max_dead is None else max_dead)
-        self.max_watch_per_episode = (
-            config.SHORT_DRAMA_MAX_WATCH_PER_EPISODE
-            if max_watch_per_episode is None else max_watch_per_episode)
         self.swipe_delay_min = (config.SWIPE_DELAY_MIN
                                 if swipe_delay_min is None else swipe_delay_min)
         self.swipe_delay_max = (config.SWIPE_DELAY_MAX
@@ -95,14 +82,6 @@ class WatchShortDramaTask(BaseTask):
         if self.swipe_delay_min > self.swipe_delay_max:
             self.swipe_delay_min, self.swipe_delay_max = (
                 self.swipe_delay_max, self.swipe_delay_min)
-
-        self.sampler = FeedSampler(
-            interval=self.sample_interval,
-            epsilon=self.epsilon,
-            max_watch=self.max_watch_per_episode,
-            reset_watch_on_reset=True,
-            stall_confirm=config.SHORT_DRAMA_STALL_CONFIRM,
-        )
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
@@ -309,10 +288,12 @@ class WatchShortDramaTask(BaseTask):
         return result == "page"
 
     def _watch_drama(self, ctx, page, remaining: float, total_hint=None):
-        """观看当前短剧直到剧终/卡住/到达时长上限。
+        """观看当前短剧直到剧终/离开/到达时长上限。
 
-        返回 ``(outcome, watched_seconds, episodes_seen)``；outcome 为
-        ``finished`` / ``limit`` / ``stalled`` / ``left_detail`` /
+        只按「第N集」轮询：当前集自然播完后 App 自动进入下一集，任务
+        不读进度弧、不点按视频、不主动切集。返回
+        ``(outcome, watched_seconds, episodes_seen)``；outcome 为
+        ``finished`` / ``limit`` / ``left_detail`` / ``reward_done`` /
         ``series_timeout``。
         """
         watch_start = time.monotonic()
@@ -325,8 +306,6 @@ class WatchShortDramaTask(BaseTask):
                  f" 第{state.current}/{state.total}集"
                  if state.current else "")
 
-        stalls = 0
-
         while True:
             if remaining and watched >= remaining:
                 return "limit", watched, state.episodes
@@ -337,6 +316,9 @@ class WatchShortDramaTask(BaseTask):
                             config.SHORT_DRAMA_SERIES_MAX_WAIT / 60.0)
                 return "series_timeout", watched, state.episodes
 
+            # 只等这一集播完，App 会自动进入下一集；不读进度弧、不点按
+            time.sleep(self.sample_interval)
+            watched += self.sample_interval
             screen = page.snapshot()
             stop = self._check(page, screen, state)
             if stop == "finished":
@@ -351,153 +333,12 @@ class WatchShortDramaTask(BaseTask):
                 log.info("  计时已达上限，点击「%s」继续计时",
                          config.SHORT_DRAMA_CTA_HINT)
                 page.tap_cta(screen)
-                stalls = 0
-                continue
-
-            bounds = page.bounds(screen)
-            p0 = (page.progress(bounds, screen)
-                  if bounds is not None and not state.no_screenshot else None)
-            if p0 is None:
-                # 两种走集数判断的情况：
-                # 1) 全局入口：本来就没有领金币控件；
-                # 2) 详情页禁止截屏（实测 PhotoDetailActivity 截图全黑），
-                #    控件在但进度弧读不到。
-                if bounds is not None and not state.no_screenshot:
-                    log.info("  详情页截图不可用，改为按「第N集」判断进度")
-                    state.no_screenshot = True
-                time.sleep(config.SHORT_DRAMA_WATCH_INTERVAL)
-                watched += config.SHORT_DRAMA_WATCH_INTERVAL
-                screen = page.snapshot()
-                stop = self._check(page, screen, state)
-                if stop == "finished":
-                    return "finished", watched, state.episodes
-                if stop == "left_page":
-                    return "left_detail", watched, state.episodes
-                if stop == "limit":
-                    return "limit", watched, state.episodes
-                if stop == "reward_done":
-                    return "reward_done", watched, state.episodes
-                if stop == "cta":
-                    page.tap_cta(screen)
-                    stalls = 0
-                    continue
-                if self._episode_stuck(state):
-                    stalls += 1
-                    if stalls >= config.SHORT_DRAMA_MAX_STALL_ROUNDS:
-                        log.warning("  连续 %d 次点按仍无新集，放弃本剧",
-                                    stalls)
-                        return "stalled", watched, state.episodes
-                    log.info("  单集超过 %.0fs 未切换，点按视频中间尝试恢复",
-                             config.SHORT_DRAMA_EPISODE_MAX_WAIT)
-                    page.tap_center()
-                    state.last_change = time.monotonic()
-                continue
-
-            sample_start = time.monotonic()
-
-            def on_tick(p1, delta, prev):
-                self._log_tick(p1, delta, prev)
-                if delta < -90:
-                    # 归零说明进入了新的片段/奖励周期，给播放器加载时间
-                    state.last_change = time.monotonic()
-
-            def probe():
-                if (remaining and
-                        watched + (time.monotonic() - sample_start) >= remaining):
-                    return Probe(stop="watched")
-                scr = page.snapshot()
-                reason = self._check(page, scr, state)
-                if reason == "finished":
-                    return Probe(stop="finished")
-                if reason == "left_page":
-                    return Probe(stop="left_page")
-                if reason == "cta":
-                    return Probe(stop="cta")
-                if reason == "reward_done":
-                    return Probe(stop="reward_done")
-                if reason == "limit":
-                    return Probe(stop="watched")
-                angle = page.progress(bounds, scr)
-                if angle is None:
-                    # 截图中途不可用（部分详情页会禁止截屏）
-                    return Probe(stop="no_vision")
-                return Probe(angle=angle, ring_visible=page.has_widget(scr))
-
-            result = self.sampler.sample(p0, probe, on_tick=on_tick)
-            watched += time.monotonic() - sample_start
-
-            if result.reason == "watched":
-                return "limit", watched, state.episodes
-            if result.reason == "finished":
-                return "finished", watched, state.episodes
-            if result.reason == "left_page":
-                return "left_detail", watched, state.episodes
-            if result.reason == "reward_done":
-                return "reward_done", watched, state.episodes
-            if result.reason == "cta":
-                page.tap_cta()
-                stalls = 0
-                continue
-            if result.reason == "stalled":
-                # 进度停滞不等于要切视频：先看是否有「完整短剧」浮层，
-                # 再点视频中间尝试恢复；连续多次才放弃本剧。
-                if (time.monotonic() - state.last_change
-                        < self.sample_interval
-                        + config.SHORT_DRAMA_VIDEO_LOAD_WAIT):
-                    log.info("  刚切集/进度归零，继续等待新片段播放")
-                    stalls = 0
-                    continue
-                if page.has_cta():
-                    page.tap_cta()
-                    stalls = 0
-                    continue
-                stalls += 1
-                if stalls >= config.SHORT_DRAMA_MAX_STALL_ROUNDS:
-                    log.warning("  连续 %d 次无进度，放弃本剧", stalls)
-                    return "stalled", watched, state.episodes
-                log.info("  进度停滞，点按视频中间尝试恢复播放（%d/%d）",
-                         stalls, config.SHORT_DRAMA_MAX_STALL_ROUNDS)
-                page.tap_center()
-                state.last_change = time.monotonic()
-                continue
-            if result.reason == "no_vision":
-                # 截图被系统拦截：下一轮改用「第N集」判断，不切视频
-                state.no_screenshot = True
-                log.info("  进度弧截图不可用，改为按「第N集」判断进度")
-                stalls = 0
-                continue
-            if result.reason == "no_ring":
-                # 控件可能被弹层/换肤短暂遮挡；确认页面还在就继续
-                if not page.in_detail():
-                    return "left_detail", watched, state.episodes
-                stalls += 1
-                if stalls >= config.SHORT_DRAMA_MAX_STALL_ROUNDS:
-                    log.warning("  领金币控件多次消失，放弃本剧")
-                    return "stalled", watched, state.episodes
-                time.sleep(1.0)
-                continue
-            if result.reason == "timeout":
-                # 进度弧一直在增长但还没归零：当前片段仍在播放，继续看，
-                # 不切换下一个视频。
-                log.info("  当前片段仍在播放（进度持续增长），继续观看")
-                stalls = 0
-                continue
-            # 未知原因：保守继续
-            stalls = 0
 
     # ---------- 状态判定 ----------
     @staticmethod
     def _is_last_episode(state) -> bool:
         return (state.total is not None and state.current is not None
                 and state.current >= state.total)
-
-    def _episode_stuck(self, state) -> bool:
-        idle = time.monotonic() - state.last_change
-        if state.current is None:
-            # 连集数都读不到（换肤/弹层）：超过单集等待时间也按卡住处理
-            return idle >= config.SHORT_DRAMA_EPISODE_MAX_WAIT
-        return (not self._is_last_episode(state)
-                and idle >= config.SHORT_DRAMA_EPISODE_MAX_WAIT)
 
     def _check(self, page, screen, state) -> str | None:
         """检查页面状态；命中结束/继续计时条件返回原因，否则 None。"""
@@ -516,12 +357,10 @@ class WatchShortDramaTask(BaseTask):
         if current is not None:
             if state.current is None:
                 state.current = current
-                state.last_change = time.monotonic()
             elif current != state.current:
                 state.episodes += 1
                 log.info("  ▶ 第 %d 集", current)
                 state.current = current
-                state.last_change = time.monotonic()
                 state.last_episode_since = None
         if total is not None:
             state.total = total
@@ -580,21 +419,3 @@ class WatchShortDramaTask(BaseTask):
             lambda: page.is_drama_page() or page.has_full_series(),
             config.SHORT_DRAMA_NEXT_TIMEOUT, interval=0.5,
             desc="等待下一部短剧")
-
-    # ---------- 日志 ----------
-    @staticmethod
-    def _log_tick(p1: int, delta: int, p0: int) -> None:
-        log.info("  进度: %d° (Δ%+d°)", p1, delta)
-        if delta < -90:
-            log.info("  进度归零 %d° → %d°：仍在同一部短剧里继续播放，不切换",
-                     p0, p1)
-
-    def _log_result(self, result) -> None:
-        if result.reason == "timeout":
-            log.info("  进度弧持续增长 %.0fs，仍在观看同一片段",
-                     self.max_watch_per_episode)
-        elif result.reason == "no_ring":
-            log.warning("  进度控件消失")
-        elif result.reason == "stalled":
-            log.info("  连续 %d 次采样无进度，尝试恢复播放",
-                     config.SHORT_DRAMA_STALL_CONFIRM)

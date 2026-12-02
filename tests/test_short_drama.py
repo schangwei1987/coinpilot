@@ -104,7 +104,8 @@ class FakePage:
     def __init__(self, visible=False, detail=False, full_series=False,
                  ring=False, title="测试短剧", episodes=((1, 2),),
                  progress_values=None, end_after_progress=None,
-                 reward_done=False, reward_after_progress=None):
+                 end_after_snapshots=None, reward_done=False,
+                 reward_after_progress=None, reward_after_snapshots=None):
         self.visible = visible
         self.detail = detail
         self.full_series = full_series
@@ -114,10 +115,13 @@ class FakePage:
         self._episode_calls = 0
         self._progress_values = list(progress_values or [])
         self._progress_calls = 0
+        self._snapshots = 0
         self.end_after_progress = end_after_progress
+        self.end_after_snapshots = end_after_snapshots
         self.end = False
         self.reward_done = reward_done
         self.reward_after_progress = reward_after_progress
+        self.reward_after_snapshots = reward_after_snapshots
         self.timer_cap = False
         self.cta = False
         self.enter_calls = 0
@@ -126,6 +130,13 @@ class FakePage:
 
     # 快照与识别
     def snapshot(self):
+        self._snapshots += 1
+        if (self.end_after_snapshots is not None
+                and self._snapshots >= self.end_after_snapshots):
+            self.end = True
+        if (self.reward_after_snapshots is not None
+                and self._snapshots >= self.reward_after_snapshots):
+            self.reward_done = True
         return self
 
     def is_visible(self, screen=None):
@@ -313,19 +324,19 @@ class WatchShortDramaRunTest(unittest.TestCase):
         # 剧终退出详情页后上滑一次，接着由 max_dramas 结束
         self.assertEqual(ctx.device.swipes, 1)
 
-    def test_progress_reset_does_not_switch_video(self):
-        # 进度弧 300° → 10°（归零）→ 继续增长；期间不能上滑切视频。
+    def test_follows_episodes_and_ignores_progress_ring(self):
+        # 不读进度弧：只等「第N集」自然推进，最后在最后一集播完后退出。
         task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
                                    swipe_delay_min=0, swipe_delay_max=0)
-        page = FakePage(detail=True, ring=True, episodes=((1, 2),),
-                        progress_values=[300, 10, 50, 90, 130, 170, 210],
-                        end_after_progress=6)
+        page = FakePage(detail=True, ring=True,
+                        episodes=((1, 3), (2, 3), (3, 3)))
         ctx = FakeCtx(page)
 
         self.run_task(task, ctx)
 
         self.assertEqual(page.enter_calls, 0)
-        # 只有剧终退出详情页后的那次上滑，没有因归零而切换
+        self.assertEqual(page._progress_calls, 0)
+        # 只有剧终退出详情页后的那次上滑
         self.assertEqual(ctx.device.swipes, 1)
         self.assertEqual(ctx.nav.step_out_calls, 1)
 
@@ -345,9 +356,8 @@ class WatchShortDramaRunTest(unittest.TestCase):
         # 观看中途红包变成「查看收益」：立即结束，不退出/不切下一部
         task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
                                    swipe_delay_min=0, swipe_delay_max=0)
-        page = FakePage(detail=True, ring=True, episodes=((1, 2),),
-                        progress_values=[300, 10, 50, 90, 130],
-                        reward_after_progress=3)
+        page = FakePage(detail=True, episodes=((1, 5),),
+                        reward_after_snapshots=3)
         ctx = FakeCtx(page)
 
         self.run_task(task, ctx)
@@ -358,9 +368,7 @@ class WatchShortDramaRunTest(unittest.TestCase):
     def test_timer_cap_clicks_cta_without_switching(self):
         task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
                                    swipe_delay_min=0, swipe_delay_max=0)
-        page = FakePage(detail=True, ring=True, episodes=((1, 2),),
-                        progress_values=[300, 60, 90, 120],
-                        end_after_progress=4)
+        page = FakePage(detail=True, episodes=((1, 2), (2, 2)))
         page.timer_cap = True
         ctx = FakeCtx(page)
 

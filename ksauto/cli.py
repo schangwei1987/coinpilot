@@ -108,12 +108,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="调试用：最多看 N 部短剧后结束（0 = 按结束条件）")
     d.add_argument("--drama-interval", type=float,
                    default=config.SHORT_DRAMA_SAMPLE_INTERVAL,
-                   help=f"短剧进度采样间隔秒数，"
+                   help=f"按「第N集」轮询的间隔秒数，"
                         f"默认 {config.SHORT_DRAMA_SAMPLE_INTERVAL:g}")
     d.add_argument("--drama-epsilon", type=float,
                    default=config.SHORT_DRAMA_PROGRESS_EPSILON,
-                   help=f"判定当前集无进展的进度差阈值（度），"
-                        f"默认 {config.SHORT_DRAMA_PROGRESS_EPSILON:g}")
+                   help="兼容旧参数：任务已不读进度弧，该值暂不参与判断")
     d.add_argument("--drama-max-dead", type=int,
                    default=config.SHORT_DRAMA_MAX_DEAD,
                    help=f"连续多少条信息流没有「看全集」入口后结束，"

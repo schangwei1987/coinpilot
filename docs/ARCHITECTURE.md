@@ -873,11 +873,11 @@ award_shopping_count_text_view      -> (done, total)
 - `vision.measure_capsule_arc(img, bounds)` 按体育场形（stadium）轮廓采样
   360 个点，每个点允许 ±3px 邻域找黄色（直线段/圆角处的 bounds 偏差），
   起点附近允许 12 个采样点的缺口，取最远连续覆盖点，返回 0~360°；
-- 判定复用 `FeedSampler`（`reset_watch_on_reset=True`）：Δ≥`epsilon` 继续
-  看；Δ<-90° 归零 → 重置基线和安全阀，继续看；连续
-  `SHORT_DRAMA_STALL_CONFIRM` 次无进展才算停滞；
-- **详情页部分剧集禁止截屏**（`screencap` 返回 0 字节 / 截图全黑），此时
-  进度弧读不到，自动退回「第N集/全M集」变化判断。
+- 进度弧量的是**领金币奖励周期**（约 60~70 秒一圈，切集/奖励周期结束
+  归零），不是本集播放进度；当前任务**不读进度弧**，只按「第N集」轮询，
+  让每集自然播完后由 App 自动进入下一集（进度弧测量代码保留备用）；
+- **详情页部分剧集禁止截屏**（`screencap` 返回 0 字节 / 截图全黑），
+  这也是任务改为只按集数判断的原因之一。
 
 ### 14.3 任务流程（2026-11 更新：以「一部短剧」为单位）
 
@@ -897,10 +897,8 @@ run（每部短剧）:
       有「…完整短剧…」浮层 → 点击进入详情页
       都没有 → 连续无入口 +1；上滑下一部；达到 max_dead → return
   在详情页:
-      有「看短剧」控件且截图可用 → 采样进度弧（5s/次）
-          进度归零 → 不切视频，重新计时继续看
-          无进展 → 点浮层/视频中间恢复，连续多次才放弃本剧
-      无控件或截图全黑 → 按「第N集」变化计时
+      每 5s 轮询「第N集/全M集」，不读进度弧、不点按视频
+      当前集自然播完 → App 自动进入下一集（集数变化）
       集数到达「全M集」→ 等最后一集播完 → 退出详情页
   退出详情页 → 上滑下一部短剧 → 回到开头
 
@@ -923,17 +921,19 @@ finish:
 | `SHORT_DRAMA_CAPTION_RID` | config.py | element_caption_label | 详情页「第N集」 |
 | `SHORT_DRAMA_TOTAL_RID` | config.py | nasa_continue_title | 「全M集」 |
 | `SHORT_DRAMA_FEED_EPISODE_RID` | config.py | tube_panel_episode_name | 信息流「第N集」，用于排除 |
-| `SHORT_DRAMA_SAMPLE_INTERVAL` | config.py | 5.0s | 进度弧采样间隔 |
-| `SHORT_DRAMA_PROGRESS_EPSILON` | config.py | 1.0° | 无进展判定阈值 |
-| `SHORT_DRAMA_STALL_CONFIRM` | config.py | 3 | 连续 N 次无进展才算停滞（避开读数抖动） |
+| `SHORT_DRAMA_SAMPLE_INTERVAL` | config.py | 5.0s | 按「第N集」轮询的间隔 |
 | `SHORT_DRAMA_END_WAIT` | config.py | 150s | 最后一集后的等待 |
 | `SHORT_DRAMA_MAX_DEAD` | config.py | 5 | 连续无「看全集」→ 结束 |
 | `SHORT_DRAMA_MAX_MINUTES` | config.py | 150 | 累计观看上限（分钟） |
 | `max_episodes` / `max_dramas` | 任务参数 | 0 | 调试：最多看 N 集/N 部 |
 
+`SHORT_DRAMA_PROGRESS_EPSILON` / `SHORT_DRAMA_STALL_CONFIRM` /
+`SHORT_DRAMA_MAX_WATCH_PER_EPISODE` / `SHORT_DRAMA_MAX_STALL_ROUNDS` 等
+进度弧参数保留在 config 中，但当前任务不读进度弧，暂不参与判断。
+
 对应命令行：`--short-drama-minutes` / `--max-episodes` / `--max-dramas` /
-`--drama-interval` / `--drama-epsilon` / `--drama-max-dead`；配置文件里
-直接写任务构造参数。
+`--drama-interval`（集数轮询间隔）/ `--drama-max-dead`；`--drama-epsilon`
+保留兼容但暂不生效。配置文件里直接写任务构造参数。
 
 ## 16. 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）
 
