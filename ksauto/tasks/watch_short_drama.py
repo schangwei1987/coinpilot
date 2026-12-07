@@ -19,6 +19,13 @@
     不点按视频、不按左上角进度弧做任何干预。进度弧量的是领金币奖励周期，
     不是本集播放进度，因此不参与切换判断。
 
+    一集播完后 App 有时先切到广告/推荐视频（仍是 PhotoDetailActivity，
+    底部提示「上滑继续观看短剧」），详情页锚点会消失；这不是本剧结束，
+    任务连续 ``SHORT_DRAMA_LEFT_CONFIRM`` 次确认后上滑，回到同一部短剧的
+    下一集继续看。点击/上滑都走 adb（``input tap`` / ``input swipe``）：
+    u2 的注入式手势在播放页会变成长按并弹出「分享给朋友」浮层，连
+    「看全集」点击都会弹浮层（见 ``Device.tap`` / ``Device.swipe``）。
+
 结束条件
     1. **左上角红包控件从「看短剧」变成「查看收益」→ 任务已完成**，立即结束；
     2. 累计观看时长达到 ``max_minutes``（默认 150 分钟，0 = 不限）；
@@ -45,6 +52,8 @@ class _DramaState:
         self.episodes = 0
         self.last_episode_since = None
         self.last_cta = 0.0
+        # 连续读不到详情页锚点的次数：转场/浮层造成的瞬时缺失不算离开
+        self.left_marks = 0
 
 
 class WatchShortDramaTask(BaseTask):
@@ -155,6 +164,7 @@ class WatchShortDramaTask(BaseTask):
         dramas = 0
         dead = 0
         total_hint = None
+        current_title = None
         limit = self.max_minutes * 60.0 if self.max_minutes else 0.0
 
         while True:
@@ -223,19 +233,38 @@ class WatchShortDramaTask(BaseTask):
                     continue
 
             dead = 0
-            dramas += 1
-            log.info("▶ 第 %d 部短剧（累计观看 %.1f 分钟）",
-                     dramas, watched / 60.0)
+            # 同一部短剧一集播完后 App 会切到广告/推荐视频，再进入详情页时
+            # 标题不变：按标题区分「续看」和「下一部」，避免重复计数。
+            screen = page.snapshot()
+            title = page.title(screen)
+            if title is not None and title != current_title:
+                dramas += 1
+                current_title = title
+                log.info("▶ 第 %d 部短剧（累计观看 %.1f 分钟）",
+                         dramas, watched / 60.0)
+            elif title is not None:
+                log.info("▶ 续看「%s」（累计观看 %.1f 分钟）",
+                         title, watched / 60.0)
+            else:
+                # 标题暂未渲染：沿用上一部，避免重复计数
+                log.info("▶ 继续观看（累计观看 %.1f 分钟）", watched / 60.0)
 
             outcome, seconds, episodes_seen = self._watch_drama(
                 ctx, page, limit - watched if limit else 0.0,
-                total_hint=total_hint)
+                total_hint=total_hint, screen=screen)
             total_hint = None
             watched += seconds
             episodes += episodes_seen
-            log.info("本剧结束（%s），观看 %.1f 分钟，累计 %.1f 分钟%s",
-                     outcome, seconds / 60.0, watched / 60.0,
-                     f"，共 {episodes_seen} 集" if episodes_seen else "")
+
+            if outcome == "left_detail":
+                # 只是一集播完后落到广告/推荐视频，短剧并没有结束；
+                # 底部通常提示「上滑继续观看短剧」，上滑即可回到下一集。
+                log.info("本集播完，上滑继续观看（本段 %.1f 分钟，累计 %.1f 分钟）",
+                         seconds / 60.0, watched / 60.0)
+            else:
+                log.info("本剧结束（%s），观看 %.1f 分钟，累计 %.1f 分钟%s",
+                         outcome, seconds / 60.0, watched / 60.0,
+                         f"，共 {episodes_seen} 集" if episodes_seen else "")
 
             if outcome == "limit":
                 log.info("累计观看 %.1f 分钟，达到 %.1f 分钟上限，结束「%s」",
@@ -246,7 +275,7 @@ class WatchShortDramaTask(BaseTask):
                          config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
                 return
 
-            # 剧集看完/卡住/自动离开：退出详情页，上滑到下一部短剧
+            # 剧集看完/本集播完：退出详情页（若还在），上滑到下一条视频
             if not self._leave_detail(ctx, page):
                 dead += 1
                 log.warning("退出短剧详情页失败（连续 %d/%d）",
@@ -287,7 +316,8 @@ class WatchShortDramaTask(BaseTask):
                                      interval=0.5, desc="等待短剧页")
         return result == "page"
 
-    def _watch_drama(self, ctx, page, remaining: float, total_hint=None):
+    def _watch_drama(self, ctx, page, remaining: float, total_hint=None,
+                     screen=None):
         """观看当前短剧直到剧终/离开/到达时长上限。
 
         只按「第N集」轮询：当前集自然播完后 App 自动进入下一集，任务
@@ -298,7 +328,7 @@ class WatchShortDramaTask(BaseTask):
         """
         watch_start = time.monotonic()
         watched = 0.0
-        screen = page.snapshot()
+        screen = screen or page.snapshot()
         state = _DramaState(page.title(screen), *page.episode(screen))
         if state.total is None and total_hint:
             state.total = total_hint
@@ -345,8 +375,21 @@ class WatchShortDramaTask(BaseTask):
         # 红包控件从「看短剧」变成「查看收益」= 任务完成，立即结束
         if page.reward_finished(screen):
             return "reward_done"
+
+        # 长按/注入式滑动可能弹出「分享给朋友」浮层：它盖住了详情页锚点，
+        # 但不是离开详情页。关掉浮层继续看，不能当成本集播完。
+        if page.has_share_panel(screen):
+            page.dismiss_share_panel()
+            return None
+
         if not page.in_detail(screen):
+            # 转场、切集、浮层都可能让锚点短暂消失；连续 N 次读不到
+            # 才认定本集播完/页面已切换，避免把正常播放误判成离开。
+            state.left_marks += 1
+            if state.left_marks < config.SHORT_DRAMA_LEFT_CONFIRM:
+                return None
             return "left_page"
+        state.left_marks = 0
 
         title = page.title(screen)
         if title and state.title and title != state.title:
@@ -409,8 +452,11 @@ class WatchShortDramaTask(BaseTask):
         return page.wait_left_detail(config.SHORT_DRAMA_NEXT_TIMEOUT)
 
     def _next_drama(self, ctx) -> bool:
-        """上滑到下一部短剧，等待「看全集」或短剧频道出现。"""
+        """上滑到下一条视频（下一集/下一部短剧），等待短剧页出现。"""
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
+        # 详情页上的分享浮层会吃掉上滑手势，先关掉再滑。
+        if page.has_share_panel():
+            page.dismiss_share_panel()
         timing.pause(self.swipe_delay_min, self.swipe_delay_max,
                      "  %.1fs 后上滑下一个视频")
         ctx.device.swipe_up()

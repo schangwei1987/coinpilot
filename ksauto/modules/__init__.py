@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from .activity_page import ActivityPageModule
-from .ad_video import AdVideoModule, AdVideoView
+from .ad_video import AdSession, AdVideoModule, AdVideoView, AdWatchResult
 from .ad_video_feed import AdVideoFeedModule, AdVideoFeedView, FeedState
 from .base import BaseModule, ModuleId, ModuleMatch
 from .checkin import CheckinModule, CheckinView
@@ -18,8 +18,10 @@ from .task_center import TaskCenter, TaskCenterModule
 from .video_feed import VideoFeedModule, VideoFeedView
 
 __all__ = [
+    "AdSession",
     "AdVideoFeedView",
     "AdVideoView",
+    "AdWatchResult",
     "BaseModule",
     "CheckinView",
     "FeedState",

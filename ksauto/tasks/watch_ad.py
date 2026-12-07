@@ -26,7 +26,7 @@
 import logging
 
 from .. import config, timing
-from ..modules import ModuleId
+from ..modules import AdSession, ModuleId
 from .base import BaseTask
 
 log = logging.getLogger(__name__)
@@ -130,6 +130,14 @@ class WatchAdTask(BaseTask):
 
     def run(self, ctx) -> None:
         ad = ctx.nav.view(ModuleId.AD_VIDEO)
+        session = AdSession(
+            ad,
+            sample_interval=self.sample_interval,
+            max_wait=self.max_wait,
+            probe_timeout=self.probe_timeout,
+            probe_interval=self.probe_interval,
+            live_wait=self.live_wait,
+        )
         rounds = 0
         invalid = 0  # 连续没抓到有效广告的次数
 
@@ -151,63 +159,53 @@ class WatchAdTask(BaseTask):
                 invalid += 1
                 log.warning("点击领福利后未进入广告页（连续未抓到有效广告 %d/%d）",
                             invalid, self.max_failures)
-                self._leave_ad(ctx)
+                self._leave_ad(ctx, session)
                 if invalid >= self.max_failures:
                     log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
                     return
                 self._recover_task_center(ctx)
                 continue
 
-            # 先快速识别「惊喜活动 金币不停」页：同样没有倒计时，但右上角
-            # 「广告 | ✕」直接关闭即可，不用等探测超时，也不用重启应用。
-            surprise = ad.is_surprise_form()
-            text = "" if surprise else ad.wait_countdown(
-                self.probe_timeout, self.probe_interval)
-            if not text and not surprise:
-                surprise = ad.is_surprise_form()
+            # 读广告形态、等待领取的公共流程在 AdSession 里，打卡子任务共用。
+            result = session.watch_one()
 
-            entered_live = False
-            live_result = ""
-            surprise_skipped = False
-            if surprise:
-                log.info("检测到「惊喜活动」页面（无倒计时），直接关闭跳过")
-                surprise_skipped = ad.close_surprise_ad()
-            elif not text and ad.is_live_form():
-                # 直播形式广告：没有 video_countdown，观看约 30s 后右上角才出现 X
-                entered_live = True
-                live_result = ad.wait_live_ad(self.live_wait, self.probe_interval)
-
-            if live_result in ("closed", "gone"):
+            if result.kind == "claimed":
+                invalid = 0  # 抓到有效广告，失败计数清零
+                # 广告看完后不立刻关闭，随机停留 1~5 秒，模拟真实观看节奏
+                timing.pause(self.back_delay_min, self.back_delay_max,
+                             "  %.1fs 后返回")
+            elif result.kind == "unclaimed":
+                invalid = 0
+                log.warning("本轮未确认领取成功")
+            elif result.kind == "live_closed":
                 invalid = 0  # 直播广告已关闭，按完成处理
                 log.info("直播形式广告已关闭，视为完成本轮")
-            elif surprise_skipped:
+            elif result.kind == "surprise":
                 invalid += 1  # 跳过了活动页，本轮没有看到有效广告
-                log.info("已跳过「惊喜活动」页面（连续未抓到有效广告 %d/%d）",
-                         invalid, self.max_failures)
+                log.info("检测到「惊喜活动」页面（无倒计时），直接关闭跳过"
+                         "（连续未抓到有效广告 %d/%d）", invalid, self.max_failures)
                 if invalid >= self.max_failures:
                     log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
                     return
-            elif text or live_result == "countdown":
-                invalid = 0  # 抓到有效广告，失败计数清零
-                claimed = ad.wait_claimed(self.max_wait, self.sample_interval)
-
-                # 广告看完后不立刻关闭，随机停留 1~5 秒，模拟真实观看节奏
-                if claimed:
-                    timing.pause(self.back_delay_min, self.back_delay_max,
-                                 "  %.1fs 后返回")
-                else:
-                    log.warning("本轮未确认领取成功")
-            else:
+            elif result.kind == "live_failed":
                 invalid += 1
-                if entered_live:
-                    # 直播广告按返回键通常退不出去，直接退出应用重进兜底
-                    log.warning("直播形式广告未能关闭（连续未抓到有效广告 %d/%d），"
-                                "重启应用兜底", invalid, self.max_failures)
-                    ok = self._restart_recover(ctx)
-                else:
-                    log.warning("未抓到有效广告倒计时（连续未抓到有效广告 %d/%d），退出",
-                                invalid, self.max_failures)
-                    ok = self._leave_ad(ctx)
+                # 直播广告按返回键通常退不出去，直接退出应用重进兜底
+                log.warning("直播形式广告未能关闭（连续未抓到有效广告 %d/%d），"
+                            "重启应用兜底", invalid, self.max_failures)
+                ok = self._restart_recover(ctx)
+                if not ok:
+                    log.warning("未能回到任务中心，结束「%s」", self.name)
+                    return
+                if invalid >= self.max_failures:
+                    log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
+                    return
+                self._recover_task_center(ctx)
+                continue
+            else:  # no_ad
+                invalid += 1
+                log.warning("未抓到有效广告倒计时（连续未抓到有效广告 %d/%d），退出",
+                            invalid, self.max_failures)
+                ok = self._leave_ad(ctx, session)
                 if not ok:
                     log.warning("未能回到任务中心，结束「%s」", self.name)
                     return
@@ -220,7 +218,7 @@ class WatchAdTask(BaseTask):
             # 无论是否确认成功，都按识别到的模块退出，避免卡在广告页。
             # 直播 / 惊喜活动页的退出策略由各自模块定义（不按返回），
             # 退不出去再重启应用兜底。
-            back_ok = self._leave_ad(ctx)
+            back_ok = self._leave_ad(ctx, session)
             if not back_ok:
                 log.warning("未能回到任务中心，结束「%s」", self.name)
                 return
@@ -257,7 +255,7 @@ class WatchAdTask(BaseTask):
             return True
         return False
 
-    def _leave_ad(self, ctx) -> bool:
+    def _leave_ad(self, ctx, session=None) -> bool:
         """按当前识别到的模块退出广告页，直到回到任务中心。
 
         退出动作由模块的 ``leave_step()`` 定义：普通广告点 close_view/返回、
@@ -267,7 +265,10 @@ class WatchAdTask(BaseTask):
             ad = ctx.nav.view(ModuleId.AD_VIDEO)
             if ad.is_visible() or ad.is_live_form():
                 log.info("  按模块策略退出广告页 ...")
-            if ctx.nav.leave(ModuleId.TASK_CENTER):
+            if session is not None:
+                if session.leave_to(ctx.nav, ModuleId.TASK_CENTER):
+                    return True
+            elif ctx.nav.leave(ModuleId.TASK_CENTER):
                 return True
             return self._restart_recover(ctx)
 

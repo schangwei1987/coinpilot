@@ -17,6 +17,15 @@
     - ``element_caption_label`` 的「第N集」（66 分）；
     - 底部/浮层「…完整短剧…继续…」按钮（62 分兜底）。
 
+切集与分享浮层
+    当前集播完时 App 可能先切到广告/推荐视频（仍是 ``PhotoDetailActivity``，
+    底部提示「上滑继续观看短剧」），详情页锚点会消失；上滑即可回到下一集，
+    这不是本剧结束。该页面上的点击/上滑**必须**走 adb（``input tap`` /
+    ``input swipe``）：uiautomator2 的注入式手势会被识别成长按，弹出
+    「分享给朋友」浮层（分享到微信/不感兴趣/举报/倍速），浮层会盖住
+    标题和集数锚点，「看全集」等点击也会被吃掉（见 ``Device.tap`` /
+    ``Device.swipe``）。
+
 完成
     左上角红包控件文案从「看短剧」变成「查看收益」时，说明今日短剧任务
     已完成；``find_earnings_widget`` / ``ShortDramaView.reward_finished``
@@ -87,6 +96,21 @@ def find_drama_cta(screen: Screen):
         label = node.text + " " + node.desc
         if config.SHORT_DRAMA_CTA_HINT in label and node.bounds:
             return node
+    return None
+
+
+def find_share_panel(screen: Screen):
+    """详情页「分享给朋友」浮层节点；没有返回 None。
+
+    浮层由长按视频/注入式 swipe 触发，会盖住标题和集数锚点。它不是
+    「离开详情页」，关掉后应继续观看。
+    """
+    node = screen.find_rid(config.SHORT_DRAMA_SHARE_PANEL_RID)
+    if node is not None:
+        return node
+    for n in screen.nodes:
+        if n.text.strip() == config.SHORT_DRAMA_SHARE_PANEL_TEXT:
+            return n
     return None
 
 
@@ -274,6 +298,22 @@ class ShortDramaView:
     def reward_finished(self, screen: Screen = None) -> bool:
         """红包控件是否已变成「查看收益」——短剧任务完成，应结束。"""
         return find_earnings_widget(screen or self.snapshot()) is not None
+
+    def share_panel(self, screen: Screen = None):
+        return find_share_panel(screen or self.snapshot())
+
+    def has_share_panel(self, screen: Screen = None) -> bool:
+        return self.share_panel(screen) is not None
+
+    def dismiss_share_panel(self) -> bool:
+        """按返回关闭「分享给朋友」浮层；没有浮层返回 False。"""
+        if not self.has_share_panel():
+            return False
+        log.info("出现「%s」浮层，按返回关闭后继续观看",
+                 config.SHORT_DRAMA_SHARE_PANEL_TEXT)
+        self.device.press_back()
+        time.sleep(1.2)
+        return True
 
     def in_detail(self, screen: Screen = None) -> bool:
         """是否在短剧详情页（有标题/集数锚点）。"""

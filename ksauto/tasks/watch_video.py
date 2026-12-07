@@ -188,27 +188,5 @@ class WatchVideoTask(VideoTaskBase):
                      self.epsilon)
 
     def _swipe_next(self, ctx) -> bool:
-        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
-        ctx.device.swipe_up()
-        time.sleep(1.5)
-        if feed.is_visible():
-            return True
-
-        # 转场、广告、无线抖动都可能让页面短暂识别不到，先多等一会儿
-        for _ in range(14):
-            time.sleep(1.0)
-            if feed.is_visible():
-                return True
-
-        if ctx.nav is None:
-            log.warning("没有 Navigator，无法自动恢复视频流")
-            return False
-
-        # 弹了其他页面/广告：按模块策略退出回视频流；已经回到任务中心则直接失败，
-        # 由上层重新进入看视频任务（退出流程不负责「进入任务」）。
-        log.info("看视频页暂时不可见，按模块策略恢复")
-        ctx.nav.leave(ModuleId.VIDEO_FEED, timeout=5.0)
-        if feed.is_visible():
-            return True
-        log.warning("滑动后在首页内未识别到视频页")
-        return False
+        # 上滑与恢复逻辑收敛在 VideoFeedView（打卡视频子任务也共用）。
+        return ctx.nav.view(ModuleId.VIDEO_FEED).swipe_next()

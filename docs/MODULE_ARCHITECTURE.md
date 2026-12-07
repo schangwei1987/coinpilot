@@ -1049,6 +1049,8 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 | 信息流排除 | 底部「第N集」用 `tube_panel_episode_name` 排除，避免误判详情页 |
 | 冲突 | 短剧页同样有「暂停视频/未点赞/评论/分享」→ 必须压过 `VIDEO_FEED`(52) |
 | 退出 | 频道返回 → 「确定要离开吗」→「狠心离开」；详情页返回直接回信息流 |
+| 分享浮层 | `text="分享给朋友"` / `share_to_layout`：长按或 u2 注入式上滑触发，按返回关闭后继续看 |
+| 手势注入 | 播放页必须走 adb：u2 注入式 `swipe`/`click` 会长按弹分享浮层（`Device.swipe`/`tap` 已改为 adb 优先） |
 | 注意 | 短剧频道没有底部「去赚钱」；部分详情页禁止截屏（截图全黑） |
 
 代码落点：
@@ -1076,7 +1078,12 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
   「第N集」轮询，不点按视频、不因进度停滞放弃本剧。进度弧测量代码
   （`ShortDramaRingOverlay` / `FeedSampler` 相关参数）保留备用；
 - 信息流/详情页底部有「第N集 / 全M集」：详情页用集数判断剧终；信息流的
-  `tube_panel_episode_name` 只是信息流字段，不能当成详情页。
+  `tube_panel_episode_name` 只是信息流字段，不能当成详情页；
+- 一集播完 App 常先切到广告/推荐视频（仍是 `PhotoDetailActivity`，底部
+  「上滑继续观看短剧」），标题/集数锚点消失但**不是剧终**：任务连续
+  `SHORT_DRAMA_LEFT_CONFIRM`（3）次确认后上滑回下一集，日志写「本集播完」；
+- 分享浮层（`分享给朋友` / `share_to_layout`）会盖住同样的锚点，先按返回
+  关闭再继续，不能被当成离开详情页。
 
 ### 15.3 真机回归
 

@@ -879,6 +879,23 @@ award_shopping_count_text_view      -> (done, total)
 - **详情页部分剧集禁止截屏**（`screencap` 返回 0 字节 / 截图全黑），
   这也是任务改为只按集数判断的原因之一。
 
+### 14.2.1 上滑手势与分享浮层（2026-12 实测）
+
+- 在短剧播放页/详情页用 uiautomator2 的注入式 `swipe` 上滑，会被快手
+  识别成**长按**，弹出「分享给朋友」浮层（好友列表 + 分享到微信 /
+  不感兴趣 / 举报 / 倍速），不会切视频；同一坐标改用
+  `adb shell input swipe` 则能正常上滑。u2 的注入式 `click` 同样会在
+  信息流「看全集」上触发长按分享浮层，`adb shell input tap` 正常进入
+  详情页。`Device.swipe()` / `Device.tap()` 因此改为**优先 adb、u2 兜底**；
+- 浮层会盖住详情页标题和「第N集」锚点，但它**不是**离开详情页：任务
+  用 `SHORT_DRAMA_SHARE_PANEL_TEXT`/`SHORT_DRAMA_SHARE_PANEL_RID` 识别后
+  按返回关闭，继续观看，不计入「本集播完」；
+- 一集自然播完后 App 常先切到广告/推荐视频（仍是 `PhotoDetailActivity`，
+  底部提示「上滑继续观看短剧」），详情页锚点会消失，但**短剧没有结束**：
+  连续 `SHORT_DRAMA_LEFT_CONFIRM`（3）次读不到锚点才认定本集播完，随后
+  上滑回到同一部短剧的下一集。日志因此区分「本集播完，上滑继续观看」和
+  「本剧结束」。
+
 ### 14.3 任务流程（2026-11 更新：以「一部短剧」为单位）
 
 ```
@@ -898,9 +915,11 @@ run（每部短剧）:
       都没有 → 连续无入口 +1；上滑下一部；达到 max_dead → return
   在详情页:
       每 5s 轮询「第N集/全M集」，不读进度弧、不点按视频
+      出现「分享给朋友」浮层 → 按返回关闭，继续看（不算离开）
       当前集自然播完 → App 自动进入下一集（集数变化）
+      播完先落到广告/推荐视频 → 连续 3 次读不到锚点 → 上滑回下一集
       集数到达「全M集」→ 等最后一集播完 → 退出详情页
-  退出详情页 → 上滑下一部短剧 → 回到开头
+  退出详情页 → 上滑下一条视频（下一集/下一部）→ 回到开头
 
 finish:
   nav.ensure(TASK_CENTER)
@@ -921,6 +940,9 @@ finish:
 | `SHORT_DRAMA_CAPTION_RID` | config.py | element_caption_label | 详情页「第N集」 |
 | `SHORT_DRAMA_TOTAL_RID` | config.py | nasa_continue_title | 「全M集」 |
 | `SHORT_DRAMA_FEED_EPISODE_RID` | config.py | tube_panel_episode_name | 信息流「第N集」，用于排除 |
+| `SHORT_DRAMA_SHARE_PANEL_TEXT` | config.py | 分享给朋友 | 详情页分享浮层锚点（关闭后继续） |
+| `SHORT_DRAMA_SHARE_PANEL_RID` | config.py | share_to_layout | 分享浮层 rid |
+| `SHORT_DRAMA_LEFT_CONFIRM` | config.py | 3 | 连续 N 次读不到锚点才认定本集播完 |
 | `SHORT_DRAMA_SAMPLE_INTERVAL` | config.py | 5.0s | 按「第N集」轮询的间隔 |
 | `SHORT_DRAMA_END_WAIT` | config.py | 150s | 最后一集后的等待 |
 | `SHORT_DRAMA_MAX_DEAD` | config.py | 5 | 连续无「看全集」→ 结束 |
@@ -945,9 +967,15 @@ finish:
 | 入口位置 | 任务中心列表很长且懒加载，实测同一版本有时在第 1 屏、有时在列表底部 |
 | 进入后 Activity | `com.yxcorp.gifshow.webview.KwaiYodaWebViewActivity` |
 | 页面标题 | `完成365天打卡任务 白拿好礼`（H5 TextView） |
-| 今日进度 | `今日打卡任务` + `X/Y`（两个 TextView，同一行） |
-| 子任务行 | 标题 `每日签到`；右侧 `android.widget.Button`，待完成 `text="去签到"` → 完成 `text="已完成"` |
+| 今日进度 | `今日打卡任务` + `X/Y`（两个 TextView，同一行）；实测三子任务时为 `0/3` |
+| 子任务行 | `观看精彩视频`（`看5分钟完成打卡`）/ `每日签到`（`点击签到按钮`）/ `观看广告（n/10）`（`观看10个广告完成打卡`）；右侧 `android.widget.Button` |
+| 子任务按钮 | 视频/广告都是 `text="去观看"`；签到 `text="去签到"`；完成后 `text="已完成"`；只能靠同一行标题区分 |
+| 子任务弹窗 | 底部抽屉，`text="可任选一方式完成任务"`；底部按钮 `Button "去看视频" / "去看广告"`，bounds `[198,1965][882,2154]`；右上角 X 是匿名 `android.view.View`（`[963,942][1041,1020]`），现有 `CloseButtonOverlay` 的 anonymous 链路找不到 |
+| 视频子任务 | 弹窗「去看视频」→ HomeActivity 视频流；左上角挂件 `resource-id=com.kuaishou.nebula:id/pendant_task_status`，`text="倒计时 mm:ss"`；视频播完停「点击重播」，上滑后倒计时继续 |
+| 广告子任务 | 弹窗「去看广告」→ `AwardVideoPlayActivity`；倒计时结束「已成功领取奖励」后按一次返回回到打卡 H5，行标题 `观看广告（n/10）` 递增；弹窗保持/重新打开 |
+| 弹窗第二项 | `跳过今日任务 / 快速通`，消耗 800（视频）或 9000（广告）金币，**自动化不能点** |
 | 完成态 | `X == Y`（实测签到后 `0/1` → `1/1`）；按钮变灰但仍 `clickable=true` |
+| 快速通图标 | 每行右上角 `Image "快速通"` 与按钮顶部重叠；`click_bounds` 的 ±24px 抖动可能误触，子任务点击固定取按钮下部中心 |
 
 与任务中心顶部的自绘 WebView 不同，这个 H5 的文案**会进入无障碍树**，
 不需要 OCR / 颜色标定。首帧可能只有 `webview` 骨架、H5 尚未渲染，因此
@@ -959,17 +987,36 @@ finish:
   - `CheckinModule.detect()`：`今日打卡任务`（66）→ `完成365天打卡任务`
     （64，H5 渲染中兜底）；有 `去` 开头的 Button 时附加 `checkin_pending`；
   - `CheckinModule.leave_step()`：按一次返回即回任务中心；
-  - `CheckinView`：`progress()` / `pending()` / `tap()` / `wait_action_done()`；
+  - `Subtask(title, hint, button, progress)`：把同一行的标题和按钮配对；
+    `key` 去掉 `（n/m）`，作为重试计数的稳定 key；
+  - `find_pending_subtasks()`：只返回**左侧有同一行标题**的 Button，
+    两个「去观看」靠标题区分，弹窗底部「去看视频/去看广告」不会混入；
+  - `CheckinView`：`progress()` / `pending_subtasks()` / `subtask()` /
+    `tap_subtask()`（点按钮下部中心）/ `wait_subtask_done()` /
+    `wait_subtask_progress()` / 弹窗 `popup_open()/tap_popup_action()/
+    close_popup()` / 视频 `video_countdown_seconds()`；
   - 识别只认 `android.widget.Button`，避免把「更多」「更换好礼」「查看」
     等可点击文字当成子任务按钮。
+- `modules/ad_video.py`：新增 `AdSession.watch_one()` / `leave_to()`，
+  把「普通/直播/惊喜活动广告的识别与领取」和「退出广告页到目标模块」
+  从 `WatchAdTask` 抽出来；`WatchAdTask` 与打卡广告子任务共用。
+- `modules/video_feed.py`：新增 `VideoFeedView.swipe_next()`，
+  把「上滑 + 转场/误入其它页面后的视频流恢复」从 `WatchVideoTask` 抽出来；
+  打卡视频子任务共用。
 - `overlays/daily_task_entry.py`：按钮匹配从「只读 `text`」扩展为
   `text` 或 `content-desc`，覆盖新入口 `desc="去领取"`、`text` 为空的形态。
 - `modules/task_center.py`：新增 `find_task_entry(title, button, scrolls)`，
   就地找不到时回顶再逐屏下滑；入口位置随版本/账号变化，不能只回顶查找。
 - `tasks/checkin_phone.py`（任务键 `checkin-phone`）：
   `can_start` → 已在活动页则检查是否已完成；在任务中心则交给 `start()`
-  深滚动找入口 → 点击「去领取」→ `run()` 循环点击待完成子任务 →
-  `X == Y` 时结束 → `finish()` 由 `CheckinModule.leave_step()` 返回任务中心。
+  深滚动找入口 → 点击「去领取」→ `run()` 循环处理待完成子任务 →
+  `_run_pending()` 按行标题分流：
+  - 观看精彩视频：弹窗「去看视频」→ 等待挂件倒计时 → 停滞上滑 →
+    归零/消失后回任务中心再重进 H5 校验；
+  - 每日签到：点按钮 → 等这一行「已完成」；
+  - 观看广告：弹窗「去看广告」→ `AdSession` 看完一个 → 回 H5 →
+    `观看广告（n/10）` 递增 → 循环到该行完成；
+  → `X == Y` 时结束 → `finish()` 由 `CheckinModule.leave_step()` 返回任务中心。
 
 ### 16.3 参数
 
@@ -988,16 +1035,35 @@ finish:
 | `CHECKIN_ENTRY_SCROLLS` | config.py | 30 | 任务中心最多下滑查找多少屏 |
 | `CHECKIN_ACTION_TIMEOUT` | config.py | 15s | 点击子任务后等按钮变「已完成」 |
 | `CHECKIN_ROUND_DELAY_MIN/MAX` | config.py | 1~3s | 子任务之间的随机间隔 |
-| `CHECKIN_MAX_ROUNDS` | config.py | 20 | 单次运行点击子任务次数上限（安全阀） |
-| `CHECKIN_MAX_ATTEMPTS` | config.py | 2 | 同一子任务点击仍未完成 → 放弃 |
+| `CHECKIN_MAX_ROUNDS` | config.py | 20 | 单次运行处理子任务次数上限（安全阀） |
+| `CHECKIN_MAX_ATTEMPTS` | config.py | 2 | 普通子任务（签到等）尝试上限 |
+| `CHECKIN_NAV_MAX_ATTEMPTS` | config.py | 3 | 视频/广告子任务尝试上限 |
+| `CHECKIN_SUBTASK_PROGRESS_RE` | config.py | `[（(](\d+)/(\d+)[）)]` | 行标题里的子任务进度 |
+| `CHECKIN_SUBTASK_TAP_Y_RATIO` | config.py | 0.75 | 点按钮下部中心，避开「快速通」 |
+| `CHECKIN_AD_MAX_ADS` | config.py | 15 | 广告子任务单次安全上限 |
+| `CHECKIN_AD_MAX_FAILURES` | config.py | 3 | 连续广告失败 → 放弃广告子任务 |
+| `CHECKIN_AD_PROGRESS_TIMEOUT` | config.py | 10s | 回 H5 后等行内进度增加 |
+| `CHECKIN_POPUP_HINT` | config.py | 可任选一方式完成任务 | 子任务弹窗锚点 |
+| `CHECKIN_POPUP_ACTION_VIDEO/AD` | config.py | 去看视频 / 去看广告 | 弹窗底部按钮 |
+| `CHECKIN_POPUP_BUTTON_Y_RATIO` | config.py | 0.89 | 弹窗按钮不在无障碍树时的兜底点 |
+| `CHECKIN_VIDEO_COUNTDOWN_RID` | config.py | `...:id/pendant_task_status` | 视频倒计时挂件 |
+| `CHECKIN_VIDEO_COUNTDOWN_RE` | config.py | `倒计时\s*(\d+):(\d+)` | 倒计时解析 |
+| `CHECKIN_VIDEO_STALL_POLLS` | config.py | 2 | 倒计时连续不变 → 上滑 |
+| `CHECKIN_VIDEO_POLL_INTERVAL` | config.py | 3s | 倒计时采样间隔 |
+| `CHECKIN_VIDEO_MAX_SECONDS` | config.py | 420s | 单次视频子任务安全上限 |
 | `max_rounds` / `action_timeout` / `max_attempts` | 任务参数 | 同上 | 配置文件和 `--max-checkin` 可覆盖 |
+| `nav_max_attempts` / `ad_max_ads` / `ad_max_failures` / `video_*` | 任务参数 | 同上 | 配置文件可直接覆盖 |
 
 ### 16.4 扩展子任务
 
-组合任务后续增加「看广告」「看视频」等子任务时：
+组合任务后续增加新的今日打卡子任务时：
 
-1. 子任务如果只是「点一下按钮就完成」，现有循环无需修改；
-2. 需要跳转到其它页面的（如看广告），在
-   `CheckinPhoneTask._run_pending()` 里按 `node.text` 增加分支，
-   页面识别/退出仍复用对应模块与 Navigator；
-3. 结束条件保持 `今日打卡任务 X/Y` 的 `X == Y`，不随子任务增加而改变。
+1. 子任务如果只是「点一下按钮就完成」，`_run_pending()` 的默认分支
+   会自动处理（按行标题等待「已完成」）；
+2. 需要跳转页面的，在 `_run_pending()` 里按**行标题关键字**增加一个
+   handler（不要再按按钮文案，两个跳转子任务都叫「去观看」）；
+   页面识别/退出复用对应模块与 Navigator；
+3. 子任务自己的进度如果写在标题里（如 `（n/10）`），用
+   `Subtask.progress` 读取；时间型（如看 5 分钟）优先读页面上的倒计时，
+   不要把分钟数写死在任务里；
+4. 结束条件保持 `今日打卡任务 X/Y` 的 `X == Y`，不随子任务增加而改变。

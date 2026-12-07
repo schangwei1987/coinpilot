@@ -4,10 +4,12 @@ import unittest
 from unittest import mock
 
 from ksauto import config
+from ksauto.device import Device
 from ksauto.modules import ModuleId
-from ksauto.modules.short_drama import ShortDramaView, find_episode
+from ksauto.modules.short_drama import (ShortDramaView, find_episode,
+                                        find_share_panel)
 from ksauto.screen import Screen, parse_nodes
-from ksauto.tasks.watch_short_drama import WatchShortDramaTask
+from ksauto.tasks.watch_short_drama import _DramaState, WatchShortDramaTask
 
 
 def make_screen(*nodes):
@@ -70,6 +72,12 @@ class ShortDramaParsingTest(unittest.TestCase):
         self.assertTrue(view.reward_finished(earnings))
         self.assertFalse(view.reward_finished(playing))
 
+    def test_share_panel_detected(self):
+        panel = make_screen(node("分享给朋友",
+                                 rid=config.SHORT_DRAMA_SHARE_PANEL_RID))
+        self.assertIsNotNone(find_share_panel(panel))
+        self.assertIsNone(find_share_panel(make_screen(node("普通视频"))))
+
 
 class FakeDevice:
     def __init__(self):
@@ -127,6 +135,8 @@ class FakePage:
         self.enter_calls = 0
         self.tap_cta_calls = 0
         self.tap_center_calls = 0
+        self.share_panel = False
+        self.dismiss_calls = 0
 
     # 快照与识别
     def snapshot(self):
@@ -167,6 +177,15 @@ class FakePage:
 
     def reward_finished(self, screen=None):
         return self.reward_done
+
+    # 分享浮层
+    def has_share_panel(self, screen=None):
+        return self.share_panel
+
+    def dismiss_share_panel(self):
+        self.dismiss_calls += 1
+        self.share_panel = False
+        return True
 
     # 进度
     def bounds(self, screen=None):
@@ -279,6 +298,10 @@ class TwoDramaPage(FakePage):
                          episodes=((1, 1),))
         self.enter_calls = 0
 
+    def title(self, screen=None):
+        # 每部短剧标题不同：任务按标题区分「续看」和「下一部」
+        return f"测试短剧{max(1, self.enter_calls)}"
+
     def enter_full_series(self, screen=None):
         self._episode_calls = 0
         self.enter_calls += 1
@@ -389,6 +412,27 @@ class WatchShortDramaRunTest(unittest.TestCase):
         self.assertEqual(page.enter_calls, 2)
         self.assertEqual(ctx.device.swipes, 2)
 
+    def test_share_panel_is_dismissed_not_left(self):
+        # 分享浮层盖住了详情页锚点，但不是离开详情页：点掉后继续看
+        task = WatchShortDramaTask(max_minutes=0)
+        page = FakePage(detail=False)
+        page.share_panel = True
+        state = _DramaState("测试短剧", 1, 10)
+
+        self.assertIsNone(task._check(page, page, state))
+        self.assertEqual(page.dismiss_calls, 1)
+        self.assertEqual(state.left_marks, 0)
+
+    def test_left_page_needs_consecutive_confirmation(self):
+        # 单次转场读不到锚点不算离开；连续 N 次才认定本集播完
+        task = WatchShortDramaTask(max_minutes=0)
+        page = FakePage(detail=False)
+        state = _DramaState("测试短剧", 1, 10)
+        confirm = config.SHORT_DRAMA_LEFT_CONFIRM
+
+        results = [task._check(page, page, state) for _ in range(confirm)]
+        self.assertEqual(results, [None] * (confirm - 1) + ["left_page"])
+
     def test_zero_minutes_means_unlimited(self):
         task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
                                    swipe_delay_min=0, swipe_delay_max=0)
@@ -399,6 +443,41 @@ class WatchShortDramaRunTest(unittest.TestCase):
         self.run_task(task, ctx)
 
         self.assertEqual(ctx.device.swipes, 1)
+
+
+class DeviceGestureTest(unittest.TestCase):
+    """点击/上滑必须走 adb：u2 注入的手势在快手播放页会变成长按/分享浮层。"""
+
+    def make_device(self, adb_side_effect=None):
+        device = Device.__new__(Device)
+        device._u2 = mock.Mock()
+        device._adb_shell = mock.Mock(return_value="",
+                                      side_effect=adb_side_effect)
+        return device
+
+    def test_swipe_prefers_adb_input_swipe(self):
+        device = self.make_device()
+        device.swipe(10, 20, 30, 40, duration=0.3)
+        device._adb_shell.assert_called_once_with(
+            ["input", "swipe", "10", "20", "30", "40", "300"])
+        device._u2.swipe.assert_not_called()
+
+    def test_swipe_falls_back_to_u2(self):
+        device = self.make_device(adb_side_effect=RuntimeError("adb down"))
+        device.swipe(10, 20, 30, 40, duration=0.3)
+        device._u2.swipe.assert_called_once_with(
+            10, 20, 30, 40, duration=0.3)
+
+    def test_tap_prefers_adb_input_tap(self):
+        device = self.make_device()
+        device.tap(10, 20)
+        device._adb_shell.assert_called_once_with(["input", "tap", "10", "20"])
+        device._u2.click.assert_not_called()
+
+    def test_tap_falls_back_to_u2(self):
+        device = self.make_device(adb_side_effect=RuntimeError("adb down"))
+        device.tap(10, 20)
+        device._u2.click.assert_called_once_with(10, 20)
 
 
 if __name__ == "__main__":

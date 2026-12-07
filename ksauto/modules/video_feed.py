@@ -113,3 +113,32 @@ class VideoFeedView:
     def progress(self, bounds=None):
         """当前红包进度（圆弧角度 0~360）；进度环不可见返回 None。"""
         return self.ring.measure(bounds)
+
+    def swipe_next(self) -> bool:
+        """上滑切换下一个视频，并在转场/误入其它页面后恢复视频流。
+
+        看视频任务和打卡视频子任务共用：上滑后页面可能短暂识别不到，
+        也可能弹出详情/广告；先多等一会儿，仍不在视频流再按模块策略退出
+        回视频流。退出流程不负责「进入任务」，失败由上层重新进入。
+        """
+        self.device.swipe_up()
+        time.sleep(1.5)
+        if self.is_visible():
+            return True
+
+        # 转场、广告、无线抖动都可能让页面短暂识别不到，先多等一会儿
+        for _ in range(14):
+            time.sleep(1.0)
+            if self.is_visible():
+                return True
+
+        if self.nav is None:
+            log.warning("没有 Navigator，无法自动恢复视频流")
+            return False
+
+        log.info("看视频页暂时不可见，按模块策略恢复")
+        self.nav.leave(ModuleId.VIDEO_FEED, timeout=5.0)
+        if self.is_visible():
+            return True
+        log.warning("滑动后在首页内未识别到视频页")
+        return False

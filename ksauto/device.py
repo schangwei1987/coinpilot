@@ -5,10 +5,14 @@
 - u2 不可用时自动退回 adb（screencap / input / uiautomator dump）；
 - 上层页面和任务只依赖这里的接口，不关心后端。
 """
+import base64
+import io
 import logging
 import os
 import random
 import re
+import subprocess
+import sys
 import tempfile
 import time
 
@@ -50,6 +54,7 @@ class Device:
         self._ensure_connected()
         self._adb_device = self.adb.device(self.serial)
         self._u2 = self._connect_u2()
+        self._last_dump_reset = 0.0
 
     # ---------- 连接 ----------
     def _pick_serial(self, want: str) -> str:
@@ -114,6 +119,36 @@ class Device:
             log.warning("uiautomator2 重连失败: %s", e)
             self._u2 = None
 
+    def _reset_dump_service(self) -> None:
+        """层级连续为空时重启 uiautomator instrumentation。
+
+        看广告/看视频后偶发 uiautomator 服务卡死：u2 和 adb 的 dump 都返回
+        空 XML。重启服务比重启应用轻，通常 3~5 秒恢复。
+
+        直接用 ``reset_uiautomator()`` 可能在服务卡死时一起挂住，所以放到
+        子进程里执行并加超时；超时就放弃本次重置，下次再试。
+        """
+        now = time.time()
+        if now - self._last_dump_reset < config.DUMP_RESET_COOLDOWN:
+            return
+        self._last_dump_reset = now
+        log.warning("uiautomator 层级连续为空，重置 uiautomator 服务 ...")
+        script = (
+            "import uiautomator2 as u2\n"
+            f"u2.connect({self.serial!r}).reset_uiautomator()\n"
+        )
+        try:
+            subprocess.run(
+                [sys.executable, "-c", script],
+                timeout=config.DUMP_RESET_TIMEOUT,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            time.sleep(1.0)
+        except Exception as e:
+            log.warning("重置 uiautomator 服务失败/超时: %s", e)
+
     def _reconnect_adb(self) -> bool:
         """无线调试断开后：断开重连、等设备回到 device 状态、恢复 u2。"""
         try:
@@ -139,30 +174,44 @@ class Device:
             log.warning("adb 重连失败: %s", e)
         return False
 
-    def _adb_shell(self, cmd):
-        """adb shell 失败时重连并重试一次（无线调试偶尔会断）。"""
+    def _adb_shell(self, cmd, timeout: float = None):
+        """adb shell 失败时重连并重试一次（无线调试偶尔会断）。
+
+        adb 默认超时 600s，uiautomator 服务卡住时会把任务挂死；统一用一个
+        更短的默认超时。需要更长的调用（如安装）可显式传 timeout。
+        """
+        timeout = config.ADB_SHELL_TIMEOUT if timeout is None else timeout
         last = None
         for attempt in range(2):
             try:
-                return self._adb_device.shell(cmd)
+                return self._adb_device.shell(cmd, timeout=timeout)
             except Exception as e:
                 last = e
                 if attempt == 0:
-                    log.warning("adb 命令失败，尝试重连: %s", e)
+                    log.warning("adb 命令失败/超时（%.0fs），尝试重连: %s",
+                                timeout, e)
                     self._reconnect_adb()
                     time.sleep(0.8)
         raise last
 
     # ---------- 基础操作 ----------
+    def _u2_screenshot(self):
+        """u2 截图，显式带短 HTTP 超时（默认 300s 会挂死任务）。"""
+        data = self._u2.jsonrpc.takeScreenshot(
+            1, 80, http_timeout=config.DUMP_HTTP_TIMEOUT)
+        if not data:
+            return None
+        return Image.open(io.BytesIO(base64.b64decode(data)))
+
     def screenshot(self) -> Image.Image:
         if self._u2 is not None:
             try:
-                img = self._u2.screenshot()
-                if isinstance(img, Image.Image):
+                img = self._u2_screenshot()
+                if img is not None:
                     return img.convert("RGB")
-                return Image.fromarray(img).convert("RGB")
+                raise RuntimeError("u2 截图返回空")
             except Exception as e:
-                log.warning("u2 截图失败，改用 adb: %s", e)
+                log.warning("u2 截图失败/超时，改用 adb: %s", e)
                 self._u2 = None
 
         remote = "/sdcard/_ksauto_screen.png"
@@ -171,29 +220,69 @@ class Device:
         self._adb_device.sync.pull(remote, local)
         return Image.open(local).convert("RGB")
 
+    @staticmethod
+    def _valid_dump(xml: str) -> bool:
+        return bool(xml) and "</hierarchy>" in xml and "<node" in xml
+
+    def _u2_dump_once(self) -> str:
+        if self._u2 is None:
+            return ""
+        return self._u2.jsonrpc.dumpWindowHierarchy(
+            False, self._u2.settings["max_depth"],
+            http_timeout=config.DUMP_HTTP_TIMEOUT) or ""
+
     def dump(self, retries: int = 3) -> str:
-        """获取控件树。空/截断结果会重试，避免转场或无线抖动导致误判。"""
+        """获取控件树。空/截断结果会重试，避免转场或无线抖动导致误判。
+
+        uiautomator2 的 HTTP 默认超时是 300s，视频流/直播页偶发卡住会把
+        任务挂死；这里显式传短超时，超时后本次及后续都回退 adb dump。
+        """
         last = ""
         for _ in range(retries):
             if self._u2 is not None:
                 try:
-                    last = self._u2.dump_hierarchy() or ""
+                    last = self._u2_dump_once()
                 except Exception as e:
-                    log.warning("u2 获取层级失败，改用 adb: %s", e)
+                    log.warning("u2 获取层级失败/超时（%.1fs），改用 adb: %s",
+                                config.DUMP_HTTP_TIMEOUT, e)
                     self._u2 = None
 
-            if "</hierarchy>" not in last:
+            if not self._valid_dump(last):
                 try:
-                    self._adb_shell("uiautomator dump /sdcard/_ksauto_ui.xml")
-                    last = self._adb_shell("cat /sdcard/_ksauto_ui.xml") or ""
+                    self._adb_shell(
+                        "uiautomator dump /sdcard/_ksauto_ui.xml",
+                        timeout=config.ADB_DUMP_TIMEOUT)
+                    last = self._adb_shell(
+                        "cat /sdcard/_ksauto_ui.xml",
+                        timeout=config.ADB_DUMP_TIMEOUT) or ""
                 except Exception as e:
-                    log.warning("adb 获取层级失败: %s", e)
+                    log.warning("adb 获取层级失败/超时: %s", e)
                     self._reconnect_adb()
+                    # uiautomator 服务卡住时不要连续重试（每次都要等超时）；
+                    # 返回已有结果，让上层按自己的节奏再采样。
+                    self._reset_dump_service()
+                    return self._retry_after_reset(last)
 
-            if "</hierarchy>" in last and "<node" in last:
+            if self._valid_dump(last):
                 return last
             time.sleep(0.8)
-        return last
+
+        # 两种后端都拿不到节点：多半是 uiautomator 服务卡死，重启它。
+        self._reset_dump_service()
+        return self._retry_after_reset(last)
+
+    def _retry_after_reset(self, last: str) -> str:
+        """重置 uiautomator 服务后立刻再抓一次，尽快恢复。"""
+        if self._u2 is None:
+            return last or ""
+        try:
+            retry = self._u2_dump_once()
+            if self._valid_dump(retry):
+                return retry
+        except Exception as e:
+            log.warning("重置后 u2 获取层级仍失败: %s", e)
+            self._u2 = None
+        return last or ""
 
     def snapshot(self, image: bool = False) -> Screen:
         """采集一次统一快照（包名/Activity/控件树，截图可选）。
@@ -273,14 +362,19 @@ class Device:
         self._adb_shell(["input", "text", text.replace(" ", "%s")])
 
     def tap(self, x: int, y: int) -> None:
+        """点击。
+
+        与 ``swipe`` 同理，优先走 adb ``input tap``：uiautomator2 注入的
+        点击在快手信息流的「看全集」等控件上会被识别成长按，弹出
+        「分享给朋友」浮层而不是进入短剧详情页。
+        """
+        try:
+            self._adb_shell(["input", "tap", str(x), str(y)])
+            return
+        except Exception as e:
+            log.warning("adb 点击失败，改用 u2: %s", e)
         if self._u2 is not None:
-            try:
-                self._u2.click(x, y)
-                return
-            except Exception as e:
-                log.warning("u2 点击失败，改用 adb: %s", e)
-                self._u2 = None
-        self._adb_shell(["input", "tap", str(x), str(y)])
+            self._u2.click(x, y)
 
     def click_bounds(self, bounds):
         """在控件内部随机取点点击，避免每次都命中同一个像素。"""
@@ -292,15 +386,22 @@ class Device:
         return point
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration: float = 0.25) -> None:
+        """滑动。
+
+        优先走 adb ``input swipe``：uiautomator2 的注入式 swipe 在快手
+        短视频/短剧播放页会被识别成长按，弹出「分享给朋友」浮层（分享到
+        微信/不感兴趣/举报/倍速菜单），导致上滑切视频失效。adb 的
+        ``input swipe`` 实测能正常切到下一个视频/下一集。
+        """
+        try:
+            self._adb_shell(
+                ["input", "swipe", str(x1), str(y1), str(x2), str(y2),
+                 str(int(duration * 1000))])
+            return
+        except Exception as e:
+            log.warning("adb 滑动失败，改用 u2: %s", e)
         if self._u2 is not None:
-            try:
-                self._u2.swipe(x1, y1, x2, y2, duration=duration)
-                return
-            except Exception as e:
-                log.warning("u2 滑动失败，改用 adb: %s", e)
-                self._u2 = None
-        self._adb_shell(
-            ["input", "swipe", str(x1), str(y1), str(x2), str(y2), str(int(duration * 1000))])
+            self._u2.swipe(x1, y1, x2, y2, duration=duration)
 
     def swipe_up(self) -> None:
         """基础函数：一次随机起点/时长的上滑（切换下一个视频）。

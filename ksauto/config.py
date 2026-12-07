@@ -24,6 +24,15 @@ START_PAGE_TIMEOUT = 25.0
 START_RESTART_ATTEMPTS = 2   # 导航多次失败后重启应用重试的次数
 FEED_TIMEOUT = 15.0
 POST_TAP_WAIT = 0.8
+# uiautomator2 的 dump_hierarchy 默认 HTTP 超时是 300s；视频流/直播页偶发
+# 卡住时会把整个任务挂死。这里用短超时，超时立即回退 adb dump。
+DUMP_HTTP_TIMEOUT = 8.0
+# adb shell（uiautomator dump / cat / dumpsys 等）的默认超时是 600s；
+# 同样收敛到 30s，避免 uiautomator 服务卡住时整个任务挂死。
+ADB_SHELL_TIMEOUT = 30.0
+ADB_DUMP_TIMEOUT = 10.0      # uiautomator dump / cat 的超时
+DUMP_RESET_COOLDOWN = 30.0   # 连续空 dump 时重置 uiautomator 服务的最小间隔
+DUMP_RESET_TIMEOUT = 30.0    # 子进程重置 uiautomator 的超时（防止重置本身挂住）
 
 # ---- 看视频任务 ----
 SAMPLE_INTERVAL = 5.0        # 每 5 秒采样一次红包进度
@@ -183,6 +192,13 @@ SHORT_DRAMA_EPISODE_RE = r"第\s*(\d+)\s*集"
 SHORT_DRAMA_TOTAL_RE = r"全\s*(\d+)\s*集"
 SHORT_DRAMA_END_HINTS = ("已完结", "全剧终", "本剧终", "看下一部", "换一部")
 SHORT_DRAMA_TIMER_CAP_HINT = "计时已达上限"
+# 详情页长按/误触会弹出「分享给朋友」浮层（内含分享到微信/不感兴趣/举报/
+# 倍速）。浮层会盖住标题和集数锚点，必须识别并按返回关闭，不能当成离开详情页。
+SHORT_DRAMA_SHARE_PANEL_TEXT = "分享给朋友"
+SHORT_DRAMA_SHARE_PANEL_RID = "com.kuaishou.nebula:id/share_to_layout"
+# 连续 N 次轮询都读不到详情页锚点才认定「本集播完/页面已切换」；
+# 单次转场或浮层造成的瞬时缺失不触发切集。
+SHORT_DRAMA_LEFT_CONFIRM = 3
 SHORT_DRAMA_LEAVE_CONFIRM = "确定要离开吗"   # 返回时的挽留弹窗
 SHORT_DRAMA_LEAVE_TEXT = "狠心离开"          # 挽留弹窗的离开按钮
 SHORT_DRAMA_ENTER_TIMEOUT = 15.0             # 点击去领取后等待短剧页
@@ -229,6 +245,44 @@ CHECKIN_ROUND_DELAY_MIN = 1.0                  # 两个子任务之间的随机�
 CHECKIN_ROUND_DELAY_MAX = 3.0
 CHECKIN_MAX_ROUNDS = 20                        # 单次运行点击子任务次数上限（安全阀）
 CHECKIN_MAX_ATTEMPTS = 2                       # 同一子任务点击仍未完成 → 放弃
+CHECKIN_NAV_MAX_ATTEMPTS = 3                   # 需跳转页面的子任务（视频/广告）重试上限
+
+# 打卡子任务行：标题 + 右侧 Button。两个「去观看」靠同一行标题区分；
+# 标题里的「（n/m）」是该子任务自己的进度（如观看广告 2/10）。
+CHECKIN_SUBTASK_PROGRESS_RE = r"[（(]\s*(\d+)\s*/\s*(\d+)\s*[）)]"
+CHECKIN_SUBTASK_TITLE_RE = r"[一-鿿]"  # 标题必须含中文，排除日历数字
+CHECKIN_SUBTASK_TAP_Y_RATIO = 0.75   # 点按钮下部中心，避开右上角「快速通」图标
+CHECKIN_VIDEO_TITLE_HINT = "观看精彩视频"
+CHECKIN_AD_TITLE_HINT = "观看广告"
+CHECKIN_AD_DEFAULT_TOTAL = 10        # 行标题读不到 n/m 时的默认广告数
+CHECKIN_AD_MAX_ADS = 15              # 单次进入广告子任务的安全上限
+CHECKIN_AD_MAX_FAILURES = 3          # 连续多个广告失败后放弃该子任务
+CHECKIN_AD_PROGRESS_TIMEOUT = 10.0   # 看完广告回到 H5 后等行内进度增加
+
+# 子任务弹窗（H5 底部抽屉）：「可任选一方式完成任务」+ 底部大按钮。
+# 默认选中「1.观看…完成任务」；第二项「跳过今日任务/快速通」会消耗金币，不能点。
+CHECKIN_POPUP_HINT = "可任选一方式完成任务"
+CHECKIN_POPUP_ACTION_VIDEO = "去看视频"
+CHECKIN_POPUP_ACTION_AD = "去看广告"
+CHECKIN_POPUP_OPEN_TIMEOUT = 6.0
+CHECKIN_POPUP_CLOSE_TIMEOUT = 5.0
+CHECKIN_POPUP_BUTTON_Y_RATIO = 0.89  # 底部「去看视频/去看广告」按钮中心（屏高比例）
+CHECKIN_POPUP_BUTTON_DARK_MAX = 70   # 无障碍树没暴露按钮时的像素兜底：中心亮度阈值
+CHECKIN_POPUP_CLOSE_X_RATIO = 0.928  # 抽屉右上角 X（屏宽比例）
+CHECKIN_POPUP_CLOSE_Y_RATIO = 0.425  # 抽屉右上角 X（屏高比例）
+CHECKIN_POPUP_CLOSE_MIN_PX = 40
+CHECKIN_POPUP_CLOSE_MAX_PX = 140
+
+# 观看精彩视频子任务：原生视频流左上角挂件「倒计时 mm:ss」。
+# 倒计时只在视频真正播放时走；视频播完会停在「点击重播」，需要上滑换一个。
+CHECKIN_VIDEO_COUNTDOWN_RID = "com.kuaishou.nebula:id/pendant_task_status"
+CHECKIN_VIDEO_COUNTDOWN_RE = r"倒计时\s*(\d+):(\d+)"
+CHECKIN_VIDEO_REPLAY_HINT = "点击重播"
+CHECKIN_VIDEO_ENTER_TIMEOUT = 15.0
+CHECKIN_VIDEO_POLL_INTERVAL = 3.0
+CHECKIN_VIDEO_STALL_POLLS = 2        # 连续几次读到的倒计时不变就上滑
+CHECKIN_VIDEO_MAX_SECONDS = 420.0    # 安全上限（正常 5 分钟 + 缓冲）
+CHECKIN_VIDEO_EXTRA_BUFFER = 60.0
 
 # ---- 领取宝箱任务 ----
 # 宝箱挂件在任务中心右侧。可领取时文案「点击领176」且 clickable=true；

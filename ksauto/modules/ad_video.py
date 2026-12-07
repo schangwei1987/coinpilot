@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 
 from .. import config, timing
 from ..overlays import OverlayRegistry
@@ -229,3 +230,123 @@ class AdVideoView:
             log.info("  活动页已直接关闭")
             return True
         return False
+
+
+@dataclass
+class AdWatchResult:
+    """看一个广告的结果（看广告任务 / 打卡子任务共用）。
+
+    kind:
+        claimed      常规/直播广告，已确认领取
+        unclaimed    抓到有效倒计时，但没确认领取
+        surprise     命中「惊喜活动」页，已关闭跳过
+        live_closed  直播形式广告已关闭（按完成处理）
+        live_failed  直播形式广告未能关闭
+        no_ad        没抓到有效广告倒计时
+    """
+
+    kind: str
+    text: str = ""
+    closed: bool = False
+
+
+class AdSession:
+    """一个广告的公共消费流程，供 ``WatchAdTask`` 和打卡子任务复用。
+
+    只负责「识别形态 → 等待领取」，不负责入口点击、重试计数和下一轮；
+    退出广告页统一走 ``leave_to()``，避免各任务重复写返回/弹窗逻辑。
+    """
+
+    def __init__(self, ad_view, sample_interval: float = None,
+                 max_wait: float = None, probe_timeout: float = None,
+                 probe_interval: float = None, live_wait: float = None):
+        self.ad_view = ad_view
+        self.sample_interval = (config.AD_SAMPLE_INTERVAL
+                                if sample_interval is None else sample_interval)
+        self.max_wait = config.AD_MAX_WAIT if max_wait is None else max_wait
+        self.probe_timeout = (config.AD_PROBE_TIMEOUT
+                              if probe_timeout is None else probe_timeout)
+        self.probe_interval = (config.AD_PROBE_INTERVAL
+                               if probe_interval is None else probe_interval)
+        self.live_wait = config.AD_LIVE_WAIT if live_wait is None else live_wait
+
+    def watch_one(self) -> AdWatchResult:
+        """看完当前广告页。调用前应确认已经进入广告页。"""
+        ad = self.ad_view
+
+        # 先快速识别「惊喜活动 金币不停」页：无倒计时，点胶囊关闭即可。
+        surprise = ad.is_surprise_form()
+        text = ("" if surprise
+                else ad.wait_countdown(self.probe_timeout, self.probe_interval))
+        if not text and not surprise:
+            surprise = ad.is_surprise_form()
+
+        if surprise:
+            closed = ad.close_surprise_ad()
+            return AdWatchResult("surprise", closed=closed)
+
+        if not text and ad.is_live_form():
+            live = ad.wait_live_ad(self.live_wait, self.probe_interval)
+            if live == "countdown":
+                text = ad.wait_countdown(self.probe_timeout,
+                                         self.probe_interval)
+                if not text:
+                    return AdWatchResult("no_ad")
+            elif live in ("closed", "gone"):
+                return AdWatchResult("live_closed", text=live)
+            else:
+                return AdWatchResult("live_failed")
+
+        if text:
+            claimed = ad.wait_claimed(self.max_wait, self.sample_interval)
+            return AdWatchResult("claimed" if claimed else "unclaimed",
+                                 text=text)
+        return AdWatchResult("no_ad")
+
+    def leave_to(self, nav, target, timeout: float = None) -> bool:
+        """退出广告页到目标模块。
+
+        先处理已经出现的 close_view 挽留框；没有就按一次返回，优先等目标
+        页面出现（打卡页是常见的快速路径）。退不出去再交给 Navigator 的
+        模块策略兜底。
+        """
+        if nav is None:
+            return False
+
+        # 广告可能自行关闭、惊喜活动页也可能直接回任务中心：先确认当前位置，
+        # 已经在目标页就不要多按一次返回（在任务中心按返回会退出应用）。
+        # 这里用严格模块识别，不走 nav.at() 的起点页视觉兜底，避免把
+        # 视频流误判成任务中心。
+        current = nav.identify().module
+        if current is target:
+            return True
+        if current is ModuleId.TASK_CENTER and target is not ModuleId.TASK_CENTER:
+            return False
+
+        close = nav.overlays.close_button
+        cand = close.find(kinds=("close_view",))
+        if cand is not None:
+            close.click(cand)
+            time.sleep(config.CLOSE_TAP_WAIT)
+        else:
+            nav.device.press_back()
+            time.sleep(1.0)
+            # 打卡/任务中心通常按一次返回就到；先快速判定，避免每次都等
+            # close_view 弹窗的轮询超时。
+            if nav.wait_target(target, timeout=3.0):
+                return True
+            cand = timing.poll(lambda: close.find(kinds=("close_view",)),
+                               2.0, interval=0.3,
+                               desc="等待广告挽留弹窗")
+            if cand is not None:
+                close.click(cand)
+                time.sleep(config.CLOSE_TAP_WAIT)
+
+        # 返回后可能直接落到任务中心（惊喜活动页常见）；到任务中心就不再
+        # 按返回，交给上层重新进入目标页面。
+        if (nav.identify().module is ModuleId.TASK_CENTER
+                and target is not ModuleId.TASK_CENTER):
+            return False
+        if nav.wait_target(target, timeout=timeout):
+            return True
+        return nav.leave(target, timeout=timeout)

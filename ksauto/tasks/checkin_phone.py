@@ -7,28 +7,37 @@
     白拿好礼」）。
 
 组合结构
-    这个任务由多个「今日打卡子任务」组成：每日签到、看广告、看视频……
-    本文件只实现**入口 + 今日子任务循环**，具体子任务的识别与点击交给
-    ``CheckinView``：
+    这个任务由多个「今日打卡子任务」组成：观看精彩视频、每日签到、
+    观看广告……本文件只实现**入口 + 今日子任务循环**，具体子任务的
+    识别与点击交给 ``CheckinView``：
 
     - 子任务进度：「今日打卡任务 X/Y」；
     - 子任务按钮：``android.widget.Button``，待完成时文案以「去」开头
-      （实测「去签到」），完成后变成「已完成」。
+      （实测两个跳转子任务都叫「去观看」），完成后变成「已完成」；
+    - 两个「去观看」靠**同一行的标题**区分（观看精彩视频 / 观看广告）。
 
-    新增子任务（看广告/看视频等）时，如果只是「点一下按钮即可完成」，
-    无需改这里；需要额外的驱动步骤时，在 ``_run_pending`` 里按按钮文案
-    增加分支即可。
+    子任务分流（``_run_pending``）：
+
+    - 每日签到等：点按钮 → 等这一行变「已完成」；
+    - 观看精彩视频：弹窗「去看视频」→ 原生视频流 + 倒计时挂件，
+      持续上滑保持播放，倒计时结束回 H5 校验；
+    - 观看广告：弹窗「去看广告」→ ``AwardVideoPlayActivity``，每看完
+      一个返回 H5，行内「（n/10）」递增，循环到该子任务完成。
+
+    未来新增子任务时：点一下就完成的自动走默认分支；需要跳转的再按
+    标题关键字加一个 handler。
 
 结束条件
     ``X == Y``：今日所有打卡任务都是「已完成」，任务结束并回到任务中心。
-    同一子任务连续点击 ``max_attempts`` 次仍未完成时放弃它（避免死循环），
-    其它子任务继续。
+    普通子任务连续 ``max_attempts`` 次仍未完成时放弃它；视频/广告这类
+    导航子任务用 ``nav_max_attempts``，单个子任务内部还有广告数/观看
+    时长的安全上限，避免死循环。
 """
 import logging
 import time
 
 from .. import config, timing
-from ..modules import ModuleId
+from ..modules import AdSession, ModuleId
 from .base import BaseTask
 
 log = logging.getLogger(__name__)
@@ -39,12 +48,25 @@ class CheckinPhoneTask(BaseTask):
 
     def __init__(self, max_rounds: int = None, action_timeout: float = None,
                  max_attempts: int = None,
+                 nav_max_attempts: int = None,
+                 ad_max_ads: int = None, ad_max_failures: int = None,
+                 ad_progress_timeout: float = None,
+                 video_poll_interval: float = None,
+                 video_stall_polls: int = None,
+                 video_max_seconds: float = None,
                  round_delay_min: float = None,
                  round_delay_max: float = None):
         """
-        max_rounds: 调试用，最多点击多少次子任务后结束（0 = 直到全部完成）
-        action_timeout: 点击子任务后等待「已完成」的秒数
-        max_attempts: 同一子任务最多点击几次仍未完成则放弃
+        max_rounds: 调试用，最多处理多少个子任务后结束（0 = 直到全部完成）
+        action_timeout: 点击「点一下就完成」的子任务后等待「已完成」的秒数
+        max_attempts: 普通子任务最多尝试几次仍未完成则放弃
+        nav_max_attempts: 需跳转页面的子任务（视频/广告）最多尝试几次
+        ad_max_ads: 广告子任务单次进入后的安全上限（正常按行内 n/10）
+        ad_max_failures: 连续多少个广告失败后放弃广告子任务
+        ad_progress_timeout: 看完广告回 H5 后等行内进度增加的秒数
+        video_poll_interval: 读取视频倒计时的间隔（秒）
+        video_stall_polls: 倒计时连续几次不变就上滑换视频
+        video_max_seconds: 单次视频子任务的安全上限（秒）
         round_delay_min / round_delay_max: 两个子任务之间的随机间隔
         """
         self.max_rounds = (config.CHECKIN_MAX_ROUNDS
@@ -53,6 +75,25 @@ class CheckinPhoneTask(BaseTask):
                                if action_timeout is None else action_timeout)
         self.max_attempts = (config.CHECKIN_MAX_ATTEMPTS
                              if max_attempts is None else max_attempts)
+        self.nav_max_attempts = (config.CHECKIN_NAV_MAX_ATTEMPTS
+                                 if nav_max_attempts is None
+                                 else nav_max_attempts)
+        self.ad_max_ads = (config.CHECKIN_AD_MAX_ADS
+                           if ad_max_ads is None else ad_max_ads)
+        self.ad_max_failures = (config.CHECKIN_AD_MAX_FAILURES
+                                if ad_max_failures is None else ad_max_failures)
+        self.ad_progress_timeout = (config.CHECKIN_AD_PROGRESS_TIMEOUT
+                                    if ad_progress_timeout is None
+                                    else ad_progress_timeout)
+        self.video_poll_interval = (config.CHECKIN_VIDEO_POLL_INTERVAL
+                                    if video_poll_interval is None
+                                    else video_poll_interval)
+        self.video_stall_polls = (config.CHECKIN_VIDEO_STALL_POLLS
+                                  if video_stall_polls is None
+                                  else video_stall_polls)
+        self.video_max_seconds = (config.CHECKIN_VIDEO_MAX_SECONDS
+                                  if video_max_seconds is None
+                                  else video_max_seconds)
         self.round_delay_min = (config.CHECKIN_ROUND_DELAY_MIN
                                 if round_delay_min is None else round_delay_min)
         self.round_delay_max = (config.CHECKIN_ROUND_DELAY_MAX
@@ -131,7 +172,7 @@ class CheckinPhoneTask(BaseTask):
                          done, total, self.name)
                 return
 
-            pending = page.pending(screen)
+            pending = page.pending_subtasks(screen)
             if not pending:
                 # 子任务区可能还在渲染（点击后动画约 1~2 秒；实测签到后
                 # 按钮先短暂隐藏再变成「已完成」），留 5 秒观察，避免把
@@ -144,18 +185,18 @@ class CheckinPhoneTask(BaseTask):
                 time.sleep(1.0)
                 continue
 
-            node = self._pick(pending, attempts)
-            if node is None:
-                log.warning("剩余打卡子任务多次点击仍未完成：%s，结束「%s」",
-                            "、".join(n.text for n in pending), self.name)
+            subtask = self._pick(pending, attempts)
+            if subtask is None:
+                log.warning("剩余打卡子任务多次尝试仍未完成：%s，结束「%s」",
+                            "、".join(s.title for s in pending), self.name)
                 return
 
-            label = node.text.strip()
-            attempts[label] = attempts.get(label, 0) + 1
+            limit = self._attempt_limit(subtask)
+            attempts[subtask.key] = attempts.get(subtask.key, 0) + 1
             rounds += 1
-            if not self._run_pending(ctx, page, node):
-                log.warning("点击「%s」后未检测到完成状态（%d/%d）",
-                            label, attempts[label], self.max_attempts)
+            if not self._run_pending(ctx, page, subtask):
+                log.warning("子任务「%s」本次未完成（%d/%d）",
+                            subtask.key, attempts[subtask.key], limit)
             timing.pause(self.round_delay_min, self.round_delay_max)
 
     def finish(self, ctx) -> None:
@@ -164,20 +205,310 @@ class CheckinPhoneTask(BaseTask):
             log.info("收尾：从打卡活动页返回任务中心")
         super().finish(ctx)
 
-    # ---------- 子任务 ----------
+    # ---------- 子任务调度 ----------
+    @staticmethod
+    def _is_video_subtask(subtask) -> bool:
+        return config.CHECKIN_VIDEO_TITLE_HINT in subtask.title
+
+    @staticmethod
+    def _is_ad_subtask(subtask) -> bool:
+        return config.CHECKIN_AD_TITLE_HINT in subtask.title
+
+    def _attempt_limit(self, subtask) -> int:
+        if self._is_video_subtask(subtask) or self._is_ad_subtask(subtask):
+            return self.nav_max_attempts
+        return self.max_attempts
+
     def _pick(self, pending, attempts):
         """选一个还允许重试的待完成子任务。"""
-        for node in pending:
-            if attempts.get(node.text.strip(), 0) < self.max_attempts:
-                return node
+        for subtask in pending:
+            if attempts.get(subtask.key, 0) < self._attempt_limit(subtask):
+                return subtask
         return None
 
-    def _run_pending(self, ctx, page, node) -> bool:
-        """完成一个待打卡子任务；目前「去签到」是点一下就完成。
+    def _run_pending(self, ctx, page, subtask) -> bool:
+        """按子任务行标题分流。
 
-        后续子任务（看广告 / 看视频）如果需要点击后跳转到别的页面，
-        在这里按 ``node.text`` 增加分支；不需要额外步骤的保持默认点击。
+        视频/广告需要跳到原生页面驱动；其它子任务（如每日签到）保持
+        「点一下按钮 → 等这一行变已完成」。未来出现新的子任务时，
+        如果只是点一下完成，会自动走默认分支；需要额外步骤再在这里加。
         """
-        if not page.tap(node):
+        if self._is_video_subtask(subtask):
+            return self._run_video_subtask(ctx, page, subtask)
+        if self._is_ad_subtask(subtask):
+            return self._run_ad_subtask(ctx, page, subtask)
+        return self._run_tap_subtask(page, subtask)
+
+    def _run_tap_subtask(self, page, subtask) -> bool:
+        if not page.tap_subtask(subtask):
             return False
-        return page.wait_action_done(node.bounds, self.action_timeout)
+        return page.wait_subtask_done(subtask.key, self.action_timeout)
+
+    # ---------- 观看广告 ----------
+    def _run_ad_subtask(self, ctx, page, subtask) -> bool:
+        ad = ctx.nav.view(ModuleId.AD_VIDEO)
+        session = AdSession(ad)
+        failures = 0
+        rounds = 0
+        limit = self._ad_round_limit(subtask)
+
+        while True:
+            state = page.subtask(config.CHECKIN_AD_TITLE_HINT)
+            if state is None:
+                log.warning("找不到「%s」子任务行", config.CHECKIN_AD_TITLE_HINT)
+                return False
+            if state.is_done or self._progress_done(state):
+                log.info("「%s」子任务已完成", config.CHECKIN_AD_TITLE_HINT)
+                page.close_popup()
+                return True
+            if rounds >= limit:
+                log.warning("广告子任务达到上限 %d 个仍未完成", limit)
+                page.close_popup()
+                return False
+
+            before = state.progress
+            if not self._ensure_popup(page, state,
+                                      config.CHECKIN_POPUP_ACTION_AD):
+                return False
+
+            log.info("▶ 第 %d 个广告（连续失败 %d/%d，行内进度 %s）",
+                     rounds + 1, failures, self.ad_max_failures,
+                     self._format_progress(before))
+            if not page.tap_popup_action():
+                return False
+            if not self._wait_ad_page(ctx, ad):
+                failures += 1
+                log.warning("点击「%s」后未进入广告页",
+                            config.CHECKIN_POPUP_ACTION_AD)
+                # 可能弹窗没打开/点到了别的页面：仍在 H5 就重试，
+                # 已经离开就重新进入 H5。
+                if not page.is_checkin_page() \
+                        and not self._ensure_checkin(ctx, page):
+                    return False
+            else:
+                result = session.watch_one()
+                rounds += 1
+                if result.kind == "claimed":
+                    failures = 0
+                    log.info("  第 %d 个广告已领取", rounds)
+                elif result.kind == "unclaimed":
+                    failures = 0
+                    log.warning("  第 %d 个广告未确认领取", rounds)
+                elif result.kind == "live_closed":
+                    failures = 0
+                    log.info("  直播形式广告已关闭，按完成处理")
+                else:
+                    failures += 1
+                    log.warning("  广告未完成（%s，连续失败 %d/%d）",
+                                result.kind, failures, self.ad_max_failures)
+                if not session.leave_to(ctx.nav, ModuleId.CHECKIN):
+                    log.warning("看完广告后未能回到打卡页，尝试重新进入")
+                    if not self._ensure_checkin(ctx, page):
+                        return False
+
+            if failures >= self.ad_max_failures:
+                log.warning("连续 %d 个广告失败，放弃广告子任务", failures)
+                page.close_popup()
+                return False
+
+            # 回到 H5 后等行内进度增加；超时也继续下一轮（有安全上限兜底）
+            page.wait_subtask_progress(config.CHECKIN_AD_TITLE_HINT, before,
+                                       self.ad_progress_timeout)
+            state = page.subtask(config.CHECKIN_AD_TITLE_HINT)
+            if state is not None and (state.is_done
+                                      or self._progress_done(state)):
+                log.info("「%s」子任务已完成", config.CHECKIN_AD_TITLE_HINT)
+                page.close_popup()
+                return True
+
+    def _ad_round_limit(self, subtask) -> int:
+        total = subtask.progress[1] if subtask.progress else 0
+        if not total:
+            total = config.CHECKIN_AD_DEFAULT_TOTAL
+        return min(self.ad_max_ads, total + self.ad_max_failures)
+
+    @staticmethod
+    def _progress_done(subtask) -> bool:
+        progress = subtask.progress
+        return bool(progress and progress[1] > 0
+                    and progress[0] >= progress[1])
+
+    @staticmethod
+    def _format_progress(progress) -> str:
+        return f"{progress[0]}/{progress[1]}" if progress else "未知"
+
+    @staticmethod
+    def _at_ad_page(ctx, ad) -> bool:
+        """确认已经离开打卡 H5、进入广告页（含直播形态）。
+
+        直播形态不能用 ``is_live_form()``（它只看「不在任务中心且无倒计时」，
+        在视频流上也会为真）；这里要求模块识别为 LIVE 才算。
+        """
+        screen = ctx.nav.snapshot()
+        if config.CHECKIN_ACTIVITY_HINT in screen.activity:
+            return False
+        if ad.is_visible():
+            return True
+        return ctx.nav.identify_screen(screen).module is ModuleId.LIVE
+
+    def _wait_ad_page(self, ctx, ad) -> bool:
+        return timing.wait_until(lambda: self._at_ad_page(ctx, ad),
+                                 config.AD_ENTER_TIMEOUT, interval=0.5,
+                                 desc="等待广告页")
+
+    # ---------- 观看精彩视频 ----------
+    def _run_video_subtask(self, ctx, page, subtask) -> bool:
+        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
+        state = page.subtask(config.CHECKIN_VIDEO_TITLE_HINT)
+        if state is None:
+            log.warning("找不到「%s」子任务行", config.CHECKIN_VIDEO_TITLE_HINT)
+            return False
+        if state.is_done:
+            return True
+
+        if not self._ensure_popup(page, state,
+                                  config.CHECKIN_POPUP_ACTION_VIDEO):
+            return False
+        if not page.tap_popup_action():
+            return False
+
+        if not timing.wait_until(
+                lambda: page.video_countdown_seconds() is not None,
+                config.CHECKIN_VIDEO_ENTER_TIMEOUT, interval=0.5,
+                desc="等待打卡视频倒计时"):
+            log.warning("未检测到打卡视频倒计时")
+            self._ensure_checkin(ctx, page)
+            return False
+
+        first = page.video_countdown_seconds()
+        deadline = time.time() + min(
+            self.video_max_seconds,
+            (first or 0) + config.CHECKIN_VIDEO_EXTRA_BUFFER)
+        log.info("开始观看打卡视频，剩余 %s", self._format_seconds(first))
+
+        last = None
+        stall = 0
+        missing = 0
+        while time.time() < deadline:
+            screen = page.snapshot()
+            seconds = page.video_countdown_seconds(screen)
+            if seconds is None:
+                missing += 1
+                if missing >= 3:
+                    log.info("视频倒计时已消失，视为观看结束")
+                    break
+                if (not feed.is_visible()
+                        and screen.pkg == config.APP_PACKAGE
+                        and "HomeActivity" not in screen.activity
+                        and config.CHECKIN_ACTIVITY_HINT not in screen.activity):
+                    # 可能滑进了详情/广告页：按一次返回，能回来就继续。
+                    # 已经在首页/打卡 H5 时不要按返回。
+                    ctx.device.press_back()
+                time.sleep(self.video_poll_interval)
+                continue
+
+            missing = 0
+            if seconds <= 0:
+                log.info("视频倒计时归零")
+                break
+
+            if seconds == last:
+                stall += 1
+                replay = config.CHECKIN_VIDEO_REPLAY_HINT in screen.xml
+                if stall >= self.video_stall_polls or replay:
+                    log.info("倒计时停滞（%s），上滑换视频",
+                             self._format_seconds(seconds))
+                    if not feed.swipe_next():
+                        log.warning("上滑后未能回到视频流")
+                    stall = 0
+                    time.sleep(1.5)
+                    continue
+            else:
+                stall = 0
+
+            last = seconds
+            time.sleep(self.video_poll_interval)
+        else:
+            log.warning("达到视频观看安全上限 %.0fs，仍未完成",
+                        self.video_max_seconds)
+
+        log.info("视频子任务结束，回打卡页校验")
+        self._dismiss_completion_dialog(ctx)
+        if not self._ensure_checkin(ctx, page):
+            return False
+        done = page.wait_subtask_done(config.CHECKIN_VIDEO_TITLE_HINT,
+                                      self.action_timeout * 2)
+        if done:
+            log.info("「%s」子任务已完成", config.CHECKIN_VIDEO_TITLE_HINT)
+            page.close_popup()
+        else:
+            log.warning("回到打卡页后「%s」仍是待完成",
+                        config.CHECKIN_VIDEO_TITLE_HINT)
+        return done
+
+    def _dismiss_completion_dialog(self, ctx) -> None:
+        """视频结束后可能弹完成提示；有明确的确认按钮就点掉。"""
+        try:
+            screen = ctx.nav.snapshot()
+        except Exception:
+            return
+        for text in ("开心收下", "知道了", "好的", "确定", "完成", "返回"):
+            node = screen.find_text(text)
+            if node is not None and node.clickable and node.bounds:
+                log.info("关闭视频完成弹窗「%s」", text)
+                ctx.device.click_bounds(node.bounds)
+                time.sleep(1.0)
+                return
+
+    @staticmethod
+    def _format_seconds(seconds) -> str:
+        if seconds is None:
+            return "未知"
+        return f"{seconds // 60}:{seconds % 60:02d}"
+
+    # ---------- 通用工具 ----------
+    def _ensure_popup(self, page, subtask, expected_action: str) -> bool:
+        """确保打开的是当前子任务对应的弹窗（视频/广告共用一个底部抽屉）。"""
+        if page.popup_open():
+            current = page.popup_action_text()
+            if current and current != expected_action:
+                log.info("当前弹窗按钮是「%s」，先关闭再打开「%s」",
+                         current, expected_action)
+                page.close_popup()
+        if not page.popup_open():
+            if not page.tap_subtask(subtask):
+                return False
+            if not page.wait_popup():
+                log.warning("点击「%s」后未出现子任务弹窗", subtask.title)
+                return False
+        return True
+
+    def _ensure_checkin(self, ctx, page) -> bool:
+        """离开广告/视频页，回任务中心后重新进入打卡 H5。
+
+        视频流的 ``leave_step`` 是点底部「去赚钱」，不能直接交给
+        ``nav.leave(CHECKIN)``；所以先回任务中心，再复用 ``start()``。
+        """
+        if page.is_checkin_page():
+            return True
+        log.info("返回打卡活动页 ...")
+        if ctx.nav is not None:
+            ctx.nav.leave(ModuleId.TASK_CENTER)
+        else:
+            ctx.center.ensure()
+
+        if not ctx.center.is_task_center():
+            log.info("未回到任务中心，重启应用兜底")
+            if ctx.nav is not None:
+                ctx.nav.restart(ModuleId.TASK_CENTER)
+            else:
+                ctx.center.restart()
+
+        if self.start(ctx):
+            return True
+        log.warning("重新进入打卡活动页失败，再重启一次")
+        if ctx.nav is not None:
+            ctx.nav.restart(ModuleId.TASK_CENTER)
+        else:
+            ctx.center.restart()
+        return self.start(ctx)
