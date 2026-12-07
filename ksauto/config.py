@@ -363,6 +363,24 @@ NOVEL_TURN_SWIPE_DURATION = 0.45
 NOVEL_INTRO_ATTEMPTS = 2                 # 介绍页左滑进入正文的最多尝试次数
 # 连续 N 次读不到阅读页锚点才认为真的离开了阅读页（转场/加载中不按返回）
 NOVEL_LEFT_CONFIRM = 3
+# 阅读页广告覆盖层：中途插入的广告会盖住正文中间区域，滑动/翻页被拦截。
+# 先找「跳过/关闭广告」文字，再走 CloseButtonOverlay 的候选链；
+# 都没有时按返回，仍不行再点右上角（广告 X 常见的固定位置）。
+NOVEL_AD_SKIP_HINTS = ("跳过广告", "跳过", "关闭广告")
+NOVEL_AD_LABEL_HINTS = ("广告", "了解详情", "立即下载", "查看详情", "摇一摇")
+NOVEL_AD_CLOSE_TEXTS = ("跳过广告", "关闭广告", "跳过", "关闭", "X", "×")
+NOVEL_AD_OVERLAY_CLASSES = ("webview", "videoview", "surfaceview")
+NOVEL_AD_MIN_AREA_RATIO = 0.30           # 广告层至少占屏幕 30%
+NOVEL_AD_CENTER_RATIO = 0.35             # 广告层需覆盖屏幕中间区域
+NOVEL_AD_DISMISS_ATTEMPTS = 3
+NOVEL_AD_MAX_FAILURES = 10               # 连续 N 次关不掉广告 → 结束任务
+                                         # （广告倒计时常见 15~30s，留足重试时间）
+# 正文内容连续 N 次翻页都没有变化 → 判定翻页被覆盖层拦截（广告可能没有
+# 可读的「跳过/关闭」文字），先按广告处理，再按返回恢复。
+NOVEL_PAGE_STALL_CONFIRM = 3
+NOVEL_AD_DISMISS_WAIT = 1.2
+NOVEL_AD_FALLBACK_CLOSE_X_RATIO = 0.95   # 找不到控件时点右上角
+NOVEL_AD_FALLBACK_CLOSE_Y_RATIO = 0.06
 # 退出阅读时的确认弹窗
 NOVEL_EXIT_CONFIRM_HINTS = ("退出阅读", "确定要退出", "退出小说")
 NOVEL_EXIT_CONFIRM_BUTTONS = ("确定", "退出", "狠心退出")

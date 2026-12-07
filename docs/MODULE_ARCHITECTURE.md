@@ -1146,6 +1146,9 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
   - `can_start`：已在小说页检查完成提示；任务中心则交给 `start()` 深滚动找入口；
   - `run`：频道选书 → 阅读页每 5~10 秒翻页 → 每次翻页前比较金币进度；
     连续 `NOVEL_NO_PROGRESS_PAGES` 页无变化时退出当前书换一本；
+  - 阅读页广告覆盖：识别跳过/关闭文案与中间大面积 WebView/VideoView，
+    按「跳过/关闭 → 关闭候选链 → 返回 → 右上角」恢复；没有可读文字时，
+    用正文指纹连续 `NOVEL_PAGE_STALL_CONFIRM` 次不变判定被拦截；
   - 结束：页面完成提示 / 累计 `NOVEL_MAX_MINUTES` / 连续换书失败 /
     调试参数 `--max-novel-pages`、`--max-novel-books`；
 - `recognizer.detect_overlays`：小说页附加 `novel_page`，有金币文案时附加
@@ -1166,6 +1169,10 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 | `NOVEL_TURN_SWIPE_*` | config.py | x 0.85→0.15 / y 0.55 | 左滑翻页轨迹 |
 | `NOVEL_INTRO_RIDS/ATTEMPTS` | config.py | tv_intro_text… / 2 | 介绍页识别与进入正文 |
 | `NOVEL_OPEN_SETTLE` | config.py | 2.0s | 点书后的稳定等待 |
+| `NOVEL_AD_SKIP/LABEL/CLOSE_HINTS` | config.py | 跳过广告/广告/关闭… | 阅读页广告识别与关闭 |
+| `NOVEL_AD_MIN_AREA_RATIO` | config.py | 0.30 | 大面积广告层最小占比 |
+| `NOVEL_AD_MAX_FAILURES` | config.py | 10 | 连续关不掉广告 → 结束 |
+| `NOVEL_PAGE_STALL_CONFIRM` | config.py | 3 | 正文指纹连续不变 → 被拦截 |
 | `NOVEL_PAGE_INTERVAL_MIN/MAX` | config.py | 5 / 10s | 翻页随机间隔 |
 | `NOVEL_NO_PROGRESS_PAGES` | config.py | 22 | 连续 N 页金币不变 → 换书 |
 | `NOVEL_MAX_MINUTES` | config.py | 60 | 累计阅读上限（0 = 不限） |

@@ -43,6 +43,7 @@ class WatchNovelTask(BaseTask):
                  page_interval_max: float = None,
                  no_progress_pages: int = None,
                  max_dead_books: int = None,
+                 max_ad_failures: int = None,
                  entry_scrolls: int = None,
                  max_idle: int = None):
         """
@@ -52,6 +53,7 @@ class WatchNovelTask(BaseTask):
         page_interval_min / page_interval_max: 两次翻页之间的随机间隔（秒）
         no_progress_pages: 连续多少页金币进度无变化后换一本
         max_dead_books: 连续多少次打不开/换不成小说后结束
+        max_ad_failures: 连续多少次关不掉阅读页广告后结束
         entry_scrolls: 任务中心入口最多下滑查找多少屏
         max_idle: 连续多少次不在小说页后结束（中间会尝试重进）
         """
@@ -70,6 +72,9 @@ class WatchNovelTask(BaseTask):
                                   else no_progress_pages)
         self.max_dead_books = (config.NOVEL_MAX_DEAD_BOOKS
                                if max_dead_books is None else max_dead_books)
+        self.max_ad_failures = (config.NOVEL_AD_MAX_FAILURES
+                                if max_ad_failures is None
+                                else max_ad_failures)
         self.entry_scrolls = (config.NOVEL_ENTRY_SCROLLS
                               if entry_scrolls is None else entry_scrolls)
         self.max_idle = (config.NOVEL_MAX_IDLE
@@ -137,7 +142,10 @@ class WatchNovelTask(BaseTask):
         dead_books = 0
         no_progress = 0
         missing_coin = 0
+        ad_failures = 0
         last_coin = None
+        last_sig = None
+        stall = 0
 
         while True:
             elapsed = time.monotonic() - started
@@ -159,6 +167,26 @@ class WatchNovelTask(BaseTask):
                 log.info("页面出现「%s」，今日小说任务完成，结束「%s」",
                          page.end_hint(screen) or "任务完成", self.name)
                 return
+
+            # ---- 阅读页广告覆盖层：中间大面积广告会吞掉左滑翻页 ----
+            if not page.is_channel(screen) and page.ad_visible(screen):
+                log.info("检测到阅读页广告覆盖层，尝试关闭")
+                if page.dismiss_ad(screen):
+                    ad_failures = 0
+                    idle = 0
+                    last_sig = None
+                    time.sleep(0.5)
+                    continue
+                ad_failures += 1
+                log.warning("广告关闭失败（连续 %d/%d）",
+                            ad_failures, self.max_ad_failures)
+                if ad_failures >= self.max_ad_failures:
+                    log.warning("连续 %d 次关不掉广告，结束「%s」",
+                                ad_failures, self.name)
+                    return
+                time.sleep(2.0)
+                continue
+            ad_failures = 0
 
             # ---- 不在小说页：可能是阅读页里的广告/转场，先确认再恢复 ----
             if not page.is_novel_page(screen):
@@ -197,6 +225,8 @@ class WatchNovelTask(BaseTask):
                     last_coin = None
                     no_progress = 0
                     missing_coin = 0
+                    last_sig = None
+                    stall = 0
                     continue
                 dead_books += 1
                 log.warning("从书籍介绍页进入正文失败（连续 %d/%d）",
@@ -221,9 +251,34 @@ class WatchNovelTask(BaseTask):
                 last_coin = None
                 no_progress = 0
                 missing_coin = 0
+                last_sig = None
+                stall = 0
                 log.info("▶ 第 %d 本小说（已阅读 %.1f 分钟）",
                          books, elapsed / 60.0)
                 continue
+
+            # ---- 翻页是否真的生效：正文指纹连续不变 → 被广告/覆盖层拦截 ----
+            sig = page.page_signature(screen)
+            if sig is None:
+                last_sig = None
+                stall = 0
+            elif last_sig is not None and sig == last_sig:
+                stall += 1
+                if stall >= config.NOVEL_PAGE_STALL_CONFIRM:
+                    log.warning("连续 %d 次翻页正文没有变化，"
+                                "疑似被广告/覆盖层拦截", stall)
+                    if page.ad_visible(screen):
+                        page.dismiss_ad(screen)
+                    else:
+                        log.info("尝试按返回关闭覆盖层")
+                        ctx.device.press_back()
+                        time.sleep(1.5)
+                    stall = 0
+                    last_sig = None
+                    continue
+            else:
+                stall = 0
+            last_sig = sig
 
             # ---- 阅读页：监测金币进度 ----
             coin, detail = page.coin_state(screen)
@@ -256,6 +311,8 @@ class WatchNovelTask(BaseTask):
                          "  %.1fs 后翻页")
             pages += 1
             action = page.turn_page(screen)
+            # 留出翻页动画/新页面渲染时间，下一轮再判断正文指纹是否变化
+            time.sleep(0.5)
             log.info("  翻第 %d 页（%s），今日已阅读 %.1f 分钟",
                      pages, action, (time.monotonic() - started) / 60.0)
 
@@ -273,6 +330,8 @@ class WatchNovelTask(BaseTask):
                     no_progress = 0
                     last_coin = None
                     missing_coin = 0
+                    last_sig = None
+                    stall = 0
                     log.info("▶ 已换到第 %d 本小说", books)
 
     def finish(self, ctx) -> None:

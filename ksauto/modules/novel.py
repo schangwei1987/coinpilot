@@ -24,9 +24,16 @@
     任务只负责「每 5~10 秒翻一页 + 监测金币变化」，页面识别与退出由
     模块和 Navigator 负责。读不到金币进度时不强行判定结束，只在日志里
     提示，继续按时间上限阅读；连续多页金币不变时由任务换一本小说。
+
+    阅读中途可能出现盖住正文中间区域的大面积广告，左滑会被广告吞掉。
+    ``NovelView.ad_visible()`` 通过「跳过/关闭」文案、广告标记和大面积
+    WebView/VideoView 识别；``dismiss_ad()`` 按「跳过/关闭 → 关闭候选链 →
+    返回 → 右上角」处理。即使广告层没有可读文字，任务也会用正文指纹
+    （``page_signature()``）判断左滑是否真的翻页，连续不变时尝试恢复。
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
@@ -256,6 +263,76 @@ def find_end_hint(screen: Screen) -> str | None:
         for hint in config.NOVEL_END_HINTS:
             if hint in text:
                 return hint
+    return None
+
+
+def find_ad_skip_node(screen: Screen):
+    """阅读页广告的「跳过/跳过广告/关闭广告」控件。"""
+    for node in screen.nodes:
+        if _is_content_node(node) or not node.bounds:
+            continue
+        label = (node.text or node.desc).strip()
+        if not label or len(label) > 20:
+            continue
+        if any(hint in label for hint in config.NOVEL_AD_SKIP_HINTS):
+            return node
+    return None
+
+
+def find_ad_label_node(screen: Screen):
+    """广告标记（「广告 / 了解详情 / 立即下载 / 摇一摇」等短文案）。"""
+    for node in screen.nodes:
+        if _is_content_node(node) or not node.bounds:
+            continue
+        label = (node.text or node.desc).strip()
+        if not label or len(label) > 20:
+            continue
+        if any(hint in label for hint in config.NOVEL_AD_SKIP_HINTS):
+            continue
+        if any(hint in label for hint in config.NOVEL_AD_LABEL_HINTS):
+            return node
+    return None
+
+
+def find_ad_close_node(screen: Screen):
+    """广告上的「跳过 / 关闭 / X」控件；优先精确匹配 X/×。"""
+    for hint in config.NOVEL_AD_CLOSE_TEXTS:
+        for node in screen.nodes:
+            if _is_content_node(node) or not node.bounds:
+                continue
+            label = (node.text or node.desc).strip()
+            if not label or len(label) > 20:
+                continue
+            if hint in ("X", "×"):
+                if label == hint:
+                    return node
+            elif hint in label:
+                return node
+    return None
+
+
+def find_large_ad_overlay(screen: Screen):
+    """覆盖屏幕中间大面积区域的 WebView/VideoView/SurfaceView 广告层。"""
+    width, height = _screen_size(screen)
+    screen_area = max(1, width * height)
+    center_x = config.NOVEL_AD_CENTER_RATIO
+    center_y = config.NOVEL_AD_CENTER_RATIO
+    for node in screen.nodes:
+        if _is_content_node(node) or not node.bounds:
+            continue
+        cls = (node.cls or "").lower()
+        if not any(kind in cls for kind in config.NOVEL_AD_OVERLAY_CLASSES):
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if ((x2 - x1) * (y2 - y1)) / screen_area < config.NOVEL_AD_MIN_AREA_RATIO:
+            continue
+        # 必须覆盖屏幕中间区域，排除页面上边缘的横幅/封面
+        if not (x1 <= width * center_x
+                and x2 >= width * (1 - center_x)
+                and y1 <= height * center_y
+                and y2 >= height * (1 - center_y)):
+            continue
+        return node
     return None
 
 
@@ -489,8 +566,88 @@ class NovelView:
     def end_hint(self, screen: Screen = None):
         return find_end_hint(screen or self.snapshot())
 
+    # ---------- 阅读页广告覆盖层 ----------
+    def ad_visible(self, screen: Screen = None) -> bool:
+        """阅读中途的广告浮层是否盖住正文（滑动会失效）。"""
+        screen = screen or self.snapshot()
+        if find_ad_skip_node(screen) is not None:
+            return True
+        if find_large_ad_overlay(screen) is not None:
+            return True
+        if find_ad_label_node(screen) is not None:
+            return self._close_candidate(screen) is not None
+        return False
+
+    def _close_candidate(self, screen: Screen):
+        if self.nav is None:
+            return None
+        try:
+            return self.nav.overlays.close_button.find(
+                screen, kinds=("label", "anonymous", "surprise"))
+        except Exception:
+            return None
+
+    def dismiss_ad(self, screen: Screen = None) -> bool:
+        """关闭阅读页广告：跳过/关闭按钮 → 关闭候选链 → 返回 → 右上角。"""
+        screen = screen or self.snapshot()
+        for attempt in range(config.NOVEL_AD_DISMISS_ATTEMPTS):
+            node = find_ad_skip_node(screen) or find_ad_close_node(screen)
+            if node is not None:
+                label = (node.text or node.desc).strip()
+                target = node
+                if not node.clickable:
+                    parents = self._clickable_parents(node)
+                    if parents:
+                        target = parents[0]
+                log.info("  关闭小说广告「%s」@ %s", label, target.bounds)
+                self.device.click_bounds(target.bounds)
+            else:
+                cand = self._close_candidate(screen)
+                if cand is not None and self.nav is not None:
+                    log.info("  关闭小说广告控件(%s) @ %s",
+                             cand.kind, cand.bounds)
+                    self.nav.overlays.close_button.click(cand)
+                elif find_large_ad_overlay(screen) is not None:
+                    if attempt == 0:
+                        log.info("  广告无关闭控件，按返回")
+                        self.device.press_back()
+                    else:
+                        w, h = self._screen_size()
+                        x = int(w * config.NOVEL_AD_FALLBACK_CLOSE_X_RATIO)
+                        y = int(h * config.NOVEL_AD_FALLBACK_CLOSE_Y_RATIO)
+                        log.info("  尝试点击广告右上角 @ (%d, %d)", x, y)
+                        self.device.tap(x, y)
+                else:
+                    log.info("  未找到广告关闭方式，按返回")
+                    self.device.press_back()
+
+            time.sleep(config.NOVEL_AD_DISMISS_WAIT)
+            if not self.ad_visible():
+                return True
+            screen = self.snapshot()
+        return False
+
     def chapter_title(self, screen: Screen = None):
         return find_chapter_title(screen or self.snapshot())
+
+    def page_signature(self, screen: Screen = None):
+        """当前正文页的指纹：用于判断「左滑后页面是否真的翻页」。
+
+        优先用正文 ``pageContentTextView`` 的 content-desc 做 md5；没有
+        正文节点时退回「章节标题 + 进度文案」。都没有返回 None。
+        """
+        screen = screen or self.snapshot()
+        for node in screen.nodes:
+            if node.rid in config.NOVEL_CONTENT_RIDS:
+                text = (node.desc or node.text).strip()
+                if text:
+                    return hashlib.md5(text.encode("utf-8")).hexdigest()
+        title = find_chapter_title(screen)
+        progress = screen.find_rid(config.NOVEL_READER_PROGRESS_RID)
+        if title or (progress is not None and progress.text.strip()):
+            return "%s|%s" % (title or "",
+                              progress.text.strip() if progress else "")
+        return None
 
     # ---------- 阅读页：翻页 ----------
     def turn_page(self, screen: Screen = None) -> str:

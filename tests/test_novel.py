@@ -6,8 +6,10 @@ from unittest import mock
 
 from ksauto import config
 from ksauto.modules import ModuleId
-from ksauto.modules.novel import (NovelModule, NovelView, find_coin_nodes,
-                                  find_end_hint, find_section_book,
+from ksauto.modules.novel import (NovelModule, NovelView, find_ad_close_node,
+                                  find_ad_label_node, find_ad_skip_node,
+                                  find_coin_nodes, find_end_hint,
+                                  find_large_ad_overlay, find_section_book,
                                   is_intro_page, is_novel_channel,
                                   is_novel_reader, parse_coin_value)
 from ksauto.screen import Screen, parse_nodes
@@ -149,6 +151,31 @@ class NovelParsingTest(unittest.TestCase):
         self.assertTrue(is_novel_channel(screen))
         self.assertFalse(is_novel_reader(screen))
 
+    def test_ad_overlay_detected_by_skip_button(self):
+        screen = make_screen(
+            node("第2章 危险的电话", rid=config.NOVEL_READER_RIDS[0]),
+            node("跳过广告 5s", clickable=True,
+                 bounds="[840,200][1020,280]"),
+            node("广告", bounds="[45,300][120,350]"))
+        self.assertTrue(NovelView(None, None).ad_visible(screen))
+        self.assertEqual(find_ad_skip_node(screen).text, "跳过广告 5s")
+        self.assertEqual(find_ad_label_node(screen).text, "广告")
+        self.assertEqual(find_ad_close_node(screen).text, "跳过广告 5s")
+
+    def test_large_centered_ad_overlay_detected(self):
+        screen = make_screen(
+            node("", cls="android.view.ViewGroup", bounds="[0,0][1080,2340]"),
+            node("", cls="android.webkit.WebView", bounds="[30,500][1050,1850]"))
+        self.assertIsNotNone(find_large_ad_overlay(screen))
+
+    def test_novel_content_is_not_ad(self):
+        # 正文里出现「广告」「跳过」只是小说情节，不能触发广告处理
+        screen = make_screen(
+            node("他跳过广告，继续看报纸", rid=config.NOVEL_CONTENT_RIDS[0],
+                 bounds="[0,300][1080,1800]"))
+        self.assertIsNone(find_ad_skip_node(screen))
+        self.assertFalse(NovelView(None, None).ad_visible(screen))
+
     def test_turn_page_swipes_left(self):
         class FakeDevice:
             def __init__(self):
@@ -207,6 +234,7 @@ class FakeNovelView:
         self.novel_page = novel_page
         self.turns = 0
         self.opened = 0
+        self.ads_dismissed = 0
 
     def _cur(self):
         return self.states[min(self.index, len(self.states) - 1)]
@@ -232,6 +260,17 @@ class FakeNovelView:
     def finished(self, screen=None):
         return getattr(self._cur(), "finished", False)
 
+    def ad_visible(self, screen=None):
+        return getattr(self._cur(), "ad", False)
+
+    def dismiss_ad(self, screen=None):
+        self.ads_dismissed += 1
+        self.index = min(self.index + 1, len(self.states) - 1)
+        return True
+
+    def page_signature(self, screen=None):
+        return getattr(self, "sig", f"sig-{self.index}")
+
     def end_hint(self, screen=None):
         return "今日已完成" if self.finished(screen) else None
 
@@ -255,8 +294,8 @@ class FakeNovelView:
         return True
 
 
-def state(coin=None, reader=True, finished=False):
-    return SimpleNamespace(coin=coin, reader=reader, finished=finished)
+def state(coin=None, reader=True, finished=False, ad=False):
+    return SimpleNamespace(coin=coin, reader=reader, finished=finished, ad=ad)
 
 
 class NovelTaskTest(unittest.TestCase):
@@ -304,7 +343,8 @@ class NovelTaskTest(unittest.TestCase):
                               state(coin=102)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
-        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0):
+        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
             task.run(ctx)
         self.assertEqual(view.turns, 2)
         self.assertEqual(view.opened, 0)
@@ -316,7 +356,8 @@ class NovelTaskTest(unittest.TestCase):
                               state(coin=101)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
-        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0):
+        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
             task.run(ctx)
         self.assertEqual(view.opened, 1)
         self.assertEqual(view.turns, 1)
@@ -329,11 +370,38 @@ class NovelTaskTest(unittest.TestCase):
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
         with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("ksauto.tasks.watch_novel.time.sleep"), \
                 mock.patch.object(task, "_switch_book",
                                   return_value=True) as switch:
             task.run(ctx)
         switch.assert_called_once()
         self.assertEqual(view.turns, 2)
+
+    def test_run_dismisses_ad_before_turning_page(self):
+        task = WatchNovelTask(max_minutes=0, max_pages=1,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([state(coin=100, ad=True), state(coin=100),
+                              state(coin=101)])
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
+            task.run(ctx)
+        self.assertEqual(view.ads_dismissed, 1)
+        self.assertEqual(view.turns, 1)
+
+    def test_run_recovers_when_page_content_never_changes(self):
+        task = WatchNovelTask(max_minutes=0, max_pages=4,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([state(coin=100)] * 8)
+        view.sig = "same-page"      # 模拟广告覆盖导致左滑无效
+        device = mock.Mock()
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=device)
+        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
+            task.run(ctx)
+        device.press_back.assert_called_once()
 
     def test_run_stops_when_page_finished(self):
         task = WatchNovelTask(max_minutes=0)
