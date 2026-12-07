@@ -9,6 +9,10 @@
 > 任务中心 →「去领取」→ 打卡 H5 活动页，当前实现「每日签到」子任务，
 > 见本文 §16。
 >
+> 新增基础模块「小说」与任务「看小说领金币」（任务键 `watch-novel`）：
+> 任务中心 →「领福利」→ 小说频道 → 最近阅读/推荐小说 → 阅读页，
+> 每 5~10 秒翻一页并监测金币进度，见本文 §17。
+>
 > Phase 2 已完成：页面退出统一由 `Navigator` + 各模块 `leave_step()` 负责，
 > 关闭按钮收敛为 `overlays/close_button.py` 的候选链；任务层不再直接按返回键。
 > Phase 3 已完成：`pages.py` 已拆分并删除，页面能力进 `modules/*View`、
@@ -1067,3 +1071,66 @@ finish:
    `Subtask.progress` 读取；时间型（如看 5 分钟）优先读页面上的倒计时，
    不要把分钟数写死在任务里；
 4. 结束条件保持 `今日打卡任务 X/Y` 的 `X == Y`，不随子任务增加而改变。
+
+## 17. 看小说领金币（2026-12 真机实测，1080×2340）
+
+### 17.1 入口与页面
+
+| 项 | 实测值 |
+|---|---|
+| 任务中心入口 | 行标题 `看小说领金币` + 右侧按钮 `领福利`（旧版本可能是「去领取」） |
+| 频道页 Activity | `com.kuaishou.novel.home.NovelHomeActivity` |
+| 频道页锚点 | `最近阅读`（`com.kuaishou.nebula:id/title`）、`推荐小说`（`growth_novel_plugin:id/book_module_title`） |
+| 书名 / 点击 | `growth_novel_plugin:id/book_name`；同区块有可点击的 `book_group` / `ViewGroup`，点书名文字即可进入阅读页 |
+| 选书策略 | **默认只选最近阅读**；部分设备频道页还有「排行榜/热门榜」等可点击标签，选书优先 `book_name` 并跳过榜单标签 |
+| 阅读页 Activity | `com.kuaishou.novel.home.read.ReaderActivityV2` |
+| 阅读页锚点 | `pageTitleTv`（章节标题）、`pageContentTextView`（正文）；底部工具栏（上一章/下一章/目录）会自动隐藏 |
+| 金币进度 | `growth_novel_plugin:id/coin_text`，文案形如 `260金币`，实测约每 17 秒 +10 |
+| 翻页 | 正文区域**左滑**（屏宽 85%→15%、屏高 55%）翻下一页；「下一章」按钮常驻，点了会跳章，不能用作翻页 |
+| 书籍介绍页 | 推荐小说可能先落在介绍页（`tv_intro_text`，无 `pageTitleTv`/`pageContentTextView`）；左滑一次进入正文，最多重试 2 次 |
+| 退出 | 阅读页返回 → 频道；频道返回 → 任务中心；有退出确认弹窗时点「确定/退出」 |
+
+### 17.2 模块与任务
+
+- `modules/novel.py`（基础模块 `ModuleId.NOVEL`，priority 64）：
+  - `NovelModule.detect()`：阅读页锚点/按钮 70 分，频道页区块 68 分；
+    任务中心里的「看小说领金币」入口不是小说页；
+  - `NovelModule.leave_step()`：退出确认弹窗 → 返回键，由 Navigator 循环到任务中心；
+  - `NovelView`：`open_book()`（默认只选最近阅读；没有时才回退推荐小说；
+    选书优先 `book_name`，跳过「排行榜/热门榜」等标签）、
+    `enter_from_intro()`（介绍页左滑进正文）、`turn_page()`（正文左滑；
+    仅「下一页」按钮可兜底）、`coin_state()`、`finished()`、
+    `wait_visible()/wait_reader()`。
+- `tasks/watch_novel.py`（任务键 `watch-novel`）：
+  - `can_start`：已在小说页则检查完成提示；任务中心则返回 True，
+    由 `start()` 深滚动查找入口（入口可能在列表底部）；
+  - `run`：频道选书 → 阅读页每 5~10 秒随机翻页；每次翻页前读金币进度，
+    增加则清零「无变化」计数，连续 `NOVEL_NO_PROGRESS_PAGES` 页不变则
+    退出当前书、回频道换一本；
+  - 结束：页面出现 `NOVEL_END_HINTS` / 累计 `NOVEL_MAX_MINUTES` /
+    连续 `NOVEL_MAX_DEAD_BOOKS` 次换书失败 / 调试参数；
+  - `finish`：交给 `NovelModule.leave_step()` 逐级返回任务中心。
+
+### 17.3 参数
+
+| 参数 | 位置 | 默认值 | 说明 |
+|---|---|---|---|
+| `NOVEL_TASK_TITLE` | config.py | 看小说领金币 | 任务中心行标题 |
+| `NOVEL_CLAIM_TEXT(S)` | config.py | 领福利 / 去领取 | 行右侧按钮文案，两种都尝试 |
+| `NOVEL_ENTRY_SCROLLS` | config.py | 30 | 任务中心最多下滑查找屏数 |
+| `NOVEL_CHANNEL_HINTS/RIDS` | config.py | 最近阅读、推荐小说… | 频道页锚点 |
+| `NOVEL_READER_HINTS/RIDS` | config.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
+| `NOVEL_READER_COIN_RID` | config.py | `...:id/coin_text` | 金币进度控件 |
+| `NOVEL_COIN_FRACTION_RE` | config.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
+| `NOVEL_COIN_NUMBER_RE` | config.py | 紧挨「金币」的数字 | 如 `+120金币` |
+| `NOVEL_END_HINTS` | config.py | 今日已完成 / 明天再来… | 任务完成提示 |
+| `NOVEL_TURN_SWIPE_X1/X2/Y_RATIO` | config.py | 0.85 / 0.15 / 0.55 | 左滑翻页轨迹 |
+| `NOVEL_TURN_SWIPE_DURATION` | config.py | 0.45s | 左滑时长 |
+| `NOVEL_INTRO_RIDS` / `NOVEL_INTRO_ATTEMPTS` | config.py | tv_intro_text… / 2 | 介绍页识别与进入正文重试 |
+| `NOVEL_OPEN_SETTLE` | config.py | 2.0s | 点书后等待页面稳定 |
+| `NOVEL_LEFT_CONFIRM` | config.py | 3 | 连续 N 次读不到阅读页才认为离开 |
+| `NOVEL_PAGE_INTERVAL_MIN/MAX` | config.py | 5 / 10s | 翻页随机间隔 |
+| `NOVEL_NO_PROGRESS_PAGES` | config.py | 22 | 连续 N 页金币不变 → 换书 |
+| `NOVEL_MAX_DEAD_BOOKS` | config.py | 3 | 连续换书失败 → 结束 |
+| `NOVEL_MAX_MINUTES` | config.py | 60 | 累计阅读上限（0 = 不限） |
+| `max_minutes` / `max_pages` / `max_books` / `page_interval_*` | 任务参数 | 同上 | 配置文件与 CLI 可覆盖 |

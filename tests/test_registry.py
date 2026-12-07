@@ -7,6 +7,7 @@ from ksauto.tasks.checkin_phone import CheckinPhoneTask
 from ksauto.tasks.registry import (TASK_SPECS, TaskRegistryError, build_task,
                                    parse_task_list, resolve_task_key)
 from ksauto.tasks.watch_ad import WatchAdTask
+from ksauto.tasks.watch_novel import WatchNovelTask
 from ksauto.tasks.watch_short_drama import WatchShortDramaTask
 from ksauto.tasks.watch_video import WatchVideoTask
 
@@ -17,7 +18,7 @@ class RegistryTest(unittest.TestCase):
             list(TASK_SPECS),
             ["watch-video", "watch-ad", "watch-ad-video",
              "watch-continuous-ad", "watch-short-drama", "checkin-phone",
-             "claim-chest"])
+             "watch-novel", "claim-chest"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(parse_task_list(None), list(TASK_SPECS))
@@ -68,6 +69,10 @@ class RegistryTest(unittest.TestCase):
         checkin = build_task("checkin-phone", {"max_rounds": 2})
         self.assertIsInstance(checkin, CheckinPhoneTask)
         self.assertEqual(checkin.max_rounds, 2)
+
+        novel = build_task("watch-novel", {"max_pages": 3})
+        self.assertIsInstance(novel, WatchNovelTask)
+        self.assertEqual(novel.max_pages, 3)
 
     def test_build_task_rejects_unknown_param(self):
         with self.assertRaisesRegex(TaskRegistryError, "不支持参数"):

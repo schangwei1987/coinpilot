@@ -284,6 +284,99 @@ CHECKIN_VIDEO_STALL_POLLS = 2        # 连续几次读到的倒计时不变就�
 CHECKIN_VIDEO_MAX_SECONDS = 420.0    # 安全上限（正常 5 分钟 + 缓冲）
 CHECKIN_VIDEO_EXTRA_BUFFER = 60.0
 
+# ---- 看小说领金币（2026-12 真机实测，基础模块 + 组合任务）----
+# 入口：任务中心「看小说领金币」+ 右侧「领福利」→ 小说频道。
+# 频道页有「最近阅读」「推荐小说」等区块；点一本小说进入阅读页后，
+# 任务每 5~10 秒左滑翻一页，并通过无障碍树里的「金币」文案监测进度变化。
+#
+# 实测页面：
+#   - 频道 NovelHomeActivity：最近阅读/推荐小说/book_name；
+#   - 正文 ReaderActivityV2：pageTitleTv/pageContentTextView/coin_text；
+#   - 推荐小说可能先落在书籍介绍页（tv_intro_text），左滑进入正文。
+# 换版本后识别不到时，先
+#   python main.py -s <serial> --dump-ui debug/novel/
+# 抓一份控件树，再调整本节的 *HINTS / *RIDS / *RE 即可，任务逻辑不用改。
+NOVEL_TASK_TITLE = "看小说领金币"
+NOVEL_CLAIM_TEXT = "领福利"              # 实测 2026-12（旧版本可能是「去领取」）
+NOVEL_CLAIM_TEXTS = ("领福利", "去领取")
+NOVEL_ENTRY_SCROLLS = 30                 # 任务中心列表很长，最多下滑查找多少屏
+# 小说频道锚点（必须够具体，避免把任务中心里的入口行当成小说页）
+NOVEL_CHANNEL_HINTS = ("最近阅读", "推荐小说", "小说书城", "猜你喜欢")
+NOVEL_CHANNEL_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/book_name",
+    "com.kuaishou.nebula.growth_novel_plugin:id/book_module_title",
+)
+NOVEL_RECENT_SECTIONS = ("最近阅读",)
+NOVEL_RECOMMEND_SECTIONS = ("推荐小说", "猜你喜欢")
+NOVEL_SECTION_SKIP_TEXTS = ("更多", "换一换", "查看全部", "全部", "分类",
+                            "排行", "书架", "搜索", "最近阅读", "推荐小说",
+                            "猜你喜欢", "连载", "完结", "免费", "会员",
+                            "最新章节", "排行榜", "完整榜单", "热门榜",
+                            "完结榜", "飙升榜", "连载榜", "榜单")
+NOVEL_BOOK_NAME_RID = "com.kuaishou.nebula.growth_novel_plugin:id/book_name"
+# 频道页里一本书的标题在区块下方的最大距离（占屏高比例）
+NOVEL_BOOK_SECTION_MAX_GAP_RATIO = 0.45
+NOVEL_CONTINUE_TEXTS = ("继续阅读", "开始阅读", "立即阅读", "免费阅读")
+# 阅读页锚点：章节操作按钮比「第N章」更可靠，避免把目录里的章节名当成阅读页
+NOVEL_READER_HINTS = ("上一章", "下一章", "目录", "加入书架", "本章完",
+                      "已读完", "自动阅读")
+NOVEL_READER_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/pageTitleTv",
+    "com.kuaishou.nebula.growth_novel_plugin:id/pageContentTextView",
+    "com.kuaishou.nebula.growth_novel_plugin:id/pagePagesTv",
+)
+NOVEL_READER_COIN_RID = "com.kuaishou.nebula.growth_novel_plugin:id/coin_text"
+NOVEL_READER_PROGRESS_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/pagePagesTv"
+# 从「推荐小说」点进去先落在书籍介绍页（同样有上一章/目录工具栏和金币控件，
+# 但没有 pageTitleTv/pageContentTextView）。介绍页要左滑才进入正文。
+NOVEL_INTRO_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/tv_intro_text",
+    "com.kuaishou.nebula.growth_novel_plugin:id/tv_intro",
+)
+# 正在阅读的正文/简介内容：判断「任务完成」「金币进度」时必须排除，
+# 否则小说正文里出现「已领完」「明天再来」「金币」会被误判成界面提示。
+NOVEL_CONTENT_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/pageContentTextView",
+    "com.kuaishou.nebula.growth_novel_plugin:id/tv_intro_text",
+)
+NOVEL_CHAPTER_RE = r"第\s*[0-9零一二三四五六七八九十百千万两]+\s*[章节]"
+NOVEL_ACTIVITY_HINTS = ("NovelHomeActivity", "NovelActivity", "BookActivity",
+                        "ReaderActivity", "NovelReaderActivity")
+# 金币进度：优先读「已得 3/10 金币」这类分数，其次读紧挨「金币」的数字。
+# 实测阅读页左上角 coin_text 文案形如「260金币」，约每 17 秒 +10。
+NOVEL_COIN_HINTS = ("金币",)
+NOVEL_COIN_FRACTION_RE = r"(\d+)\s*/\s*(\d+)"
+NOVEL_COIN_NUMBER_RE = r"(\d+)\s*(?:金币|枚)|金币[^0-9]{0,8}(\d+)"
+NOVEL_COIN_MISSING_WARN_PAGES = 10       # 连续读不到金币进度时，每 N 页提示一次
+# 任务结束/完成提示
+NOVEL_END_HINTS = ("今日已完成", "今日已达上限", "明天再来", "明日再来",
+                   "任务已完成", "金币已达上限", "已达上限", "今日已领完",
+                   "已领完")
+# 翻页：实测正文页与书籍介绍页都用「左滑」翻下一页/进入正文。
+# 注意不能点「下一章」——它一直在页面上，点它会直接跳章。
+NOVEL_TURN_BUTTON_TEXTS = ("下一页",)
+NOVEL_TURN_SWIPE_X1_RATIO = 0.85
+NOVEL_TURN_SWIPE_X2_RATIO = 0.15
+NOVEL_TURN_SWIPE_Y_RATIO = 0.55
+NOVEL_TURN_SWIPE_DURATION = 0.45
+NOVEL_INTRO_ATTEMPTS = 2                 # 介绍页左滑进入正文的最多尝试次数
+# 连续 N 次读不到阅读页锚点才认为真的离开了阅读页（转场/加载中不按返回）
+NOVEL_LEFT_CONFIRM = 3
+# 退出阅读时的确认弹窗
+NOVEL_EXIT_CONFIRM_HINTS = ("退出阅读", "确定要退出", "退出小说")
+NOVEL_EXIT_CONFIRM_BUTTONS = ("确定", "退出", "狠心退出")
+# 节奏与安全阀
+NOVEL_ENTER_TIMEOUT = 15.0               # 点击去领取后等待小说页
+NOVEL_READER_TIMEOUT = 12.0              # 点击一本书后等待阅读页
+NOVEL_OPEN_SETTLE = 2.0                  # 点书后等待页面稳定（介绍页/正文页切换）
+NOVEL_PAGE_INTERVAL_MIN = 5.0            # 翻页间隔（随机）
+NOVEL_PAGE_INTERVAL_MAX = 10.0
+NOVEL_MAX_MINUTES = 60.0                 # 累计阅读上限（分钟，0 = 不限）
+NOVEL_NO_PROGRESS_PAGES = 22             # 连续 N 页金币无变化 → 换一本
+NOVEL_MAX_DEAD_BOOKS = 3                 # 连续 N 次打不开/换不成书 → 结束
+NOVEL_MAX_IDLE = 3                       # 连续 N 次不在小说页 → 尝试重进/结束
+
 # ---- 领取宝箱任务 ----
 # 宝箱挂件在任务中心右侧。可领取时文案「点击领176」且 clickable=true；
 # 倒计时中则是「19:55 领58」，此时开始条件不满足。

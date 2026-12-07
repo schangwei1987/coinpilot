@@ -28,6 +28,7 @@ class ModuleId(str, Enum):
     ACTIVITY_PAGE = "activity_page"
     SHORT_DRAMA = "short_drama"
     CHECKIN = "checkin"
+    NOVEL = "novel"
     OTHER = "other"
 
 

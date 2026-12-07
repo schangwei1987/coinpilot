@@ -44,7 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tasks", default=None, metavar="LIST",
                    help="要执行的任务，逗号分隔：watch-video, watch-ad, "
                         "watch-ad-video, watch-continuous-ad, "
-                        "watch-short-drama, checkin-phone, claim-chest, all；"
+                        "watch-short-drama, checkin-phone, watch-novel, "
+                        "claim-chest, all；"
                         "也接受中文名（默认 all；与 --config 二选一）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
     p.add_argument("--max-videos", type=int, default=0,
@@ -123,6 +124,24 @@ def build_parser() -> argparse.ArgumentParser:
                    default=config.CHECKIN_MAX_ROUNDS,
                    help=f"调试用：最多点击多少次打卡子任务后结束，"
                         f"默认 {config.CHECKIN_MAX_ROUNDS}")
+
+    n = p.add_argument_group("看小说领金币")
+    n.add_argument("--novel-minutes", type=float,
+                   default=config.NOVEL_MAX_MINUTES,
+                   help=f"累计阅读多少分钟后结束（0 = 不限），"
+                        f"默认 {config.NOVEL_MAX_MINUTES:g}")
+    n.add_argument("--max-novel-pages", type=int, default=0,
+                   help="调试用：最多翻 N 页后结束（0 = 按结束条件）")
+    n.add_argument("--max-novel-books", type=int, default=0,
+                   help="调试用：最多打开 N 本小说后结束（0 = 按结束条件）")
+    n.add_argument("--novel-page-interval-min", type=float,
+                   default=config.NOVEL_PAGE_INTERVAL_MIN,
+                   help=f"两次翻页之间最短随机间隔，"
+                        f"默认 {config.NOVEL_PAGE_INTERVAL_MIN:g}s")
+    n.add_argument("--novel-page-interval-max", type=float,
+                   default=config.NOVEL_PAGE_INTERVAL_MAX,
+                   help=f"两次翻页之间最长随机间隔，"
+                        f"默认 {config.NOVEL_PAGE_INTERVAL_MAX:g}s")
 
     p.add_argument("--inspect", action="store_true",
                    help="打印当前界面的模块识别结果后退出（调试用）")
@@ -290,6 +309,13 @@ def main(argv=None) -> int:
             swipe_delay_max=args.swipe_delay_max,
         ),
         "checkin-phone": dict(max_rounds=args.max_checkin),
+        "watch-novel": dict(
+            max_minutes=args.novel_minutes,
+            max_pages=args.max_novel_pages,
+            max_books=args.max_novel_books,
+            page_interval_min=args.novel_page_interval_min,
+            page_interval_max=args.novel_page_interval_max,
+        ),
         "claim-chest": {},
     }
     tasks = [build_task(key, params_for[key]) for key in selected]

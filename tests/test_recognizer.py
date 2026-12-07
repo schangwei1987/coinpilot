@@ -133,6 +133,27 @@ class RecognizerTest(unittest.TestCase):
                               activity="com.kuaishou.nebula.webview.KwaiYodaWebViewActivity")
         self.assertIs(match.module, ModuleId.CHECKIN)
 
+    def test_novel_channel(self):
+        match = self.identify(
+            node(text="最近阅读", bounds="[40,300][200,340]"),
+            node(text="推荐小说", bounds="[40,700][200,740]"))
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertIn("novel_page", match.overlays)
+
+    def test_novel_reader(self):
+        match = self.identify(
+            node(text="第12章 深夜来电", bounds="[120,150][960,220]"),
+            node(text="上一章", clickable=True, bounds="[800,2100][1000,2180]"),
+            node(text="本次 +120金币", bounds="[40,80][500,140]"))
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertIn("novel_coin", match.overlays)
+
+    def test_task_center_novel_entry_is_not_novel_page(self):
+        match = self.identify(node(text="任务中心"),
+                              node(text="看小说领金币"),
+                              node(text="去领取"))
+        self.assertIs(match.module, ModuleId.TASK_CENTER)
+
     def test_short_drama_timer_cap_cta(self):
         # 真机实测文案是「查看完整短剧继续计时」
         match = self.identify(

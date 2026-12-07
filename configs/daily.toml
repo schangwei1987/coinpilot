@@ -67,3 +67,10 @@ task = "claim-chest"
 # 今日子任务全部「已完成」（X/Y 达到 Y）后结束，已完成的会自动跳过。
 [[tasks]]
 task = "checkin-phone"
+
+# 看小说：任务中心「看小说领金币」→「去领取」→ 最近阅读/推荐小说，
+# 每 5~10 秒翻一页；连续多页金币无变化时换一本，累计阅读上限后结束。
+[[tasks]]
+task = "watch-novel"
+[tasks.params]
+max_minutes = "random(30, 60)"

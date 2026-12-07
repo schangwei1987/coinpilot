@@ -1,0 +1,348 @@
+# -*- coding: utf-8 -*-
+"""看小说领金币：频道/阅读页识别、选书、金币进度解析与任务流程。"""
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from ksauto import config
+from ksauto.modules import ModuleId
+from ksauto.modules.novel import (NovelModule, NovelView, find_coin_nodes,
+                                  find_end_hint, find_section_book,
+                                  is_intro_page, is_novel_channel,
+                                  is_novel_reader, parse_coin_value)
+from ksauto.screen import Screen, parse_nodes
+from ksauto.tasks.watch_novel import WatchNovelTask
+
+PKG = "com.kuaishou.nebula"
+HOME = "com.kuaishou.nebula.HomeActivity"
+
+
+def node(text="", desc="", rid="", cls="android.widget.TextView",
+         clickable=False, bounds="[0,0][100,100]"):
+    return (f'<node text="{text}" resource-id="{rid}" class="{cls}" '
+            f'content-desc="{desc}" clickable="{"true" if clickable else "false"}" '
+            f'bounds="{bounds}"/>')
+
+
+def make_screen(*nodes, activity=HOME, pkg=PKG):
+    xml = "<hierarchy>" + "".join(nodes) + "</hierarchy>"
+    return Screen(pkg, activity, xml, parse_nodes(xml))
+
+
+def channel_screen():
+    return make_screen(
+        node("最近阅读", bounds="[40,300][200,340]"),
+        node("更多", bounds="[900,300][1000,340]"),
+        node("换一换", bounds="[900,360][1000,400]"),
+        node("我在末世开超市", bounds="[40,380][400,430]"),
+        node("第二本小说", bounds="[40,520][400,570]"),
+        node("推荐小说", bounds="[40,700][200,740]"),
+        node("都市之最强赘婿", bounds="[40,790][400,840]"),
+    )
+
+
+def reader_screen(text="上一章", coin="本次 +120金币"):
+    nodes = [node("第12章 深夜来电", bounds="[120,150][960,220]")]
+    if text:
+        nodes.append(node(text, clickable=True, bounds="[800,2100][1000,2180]"))
+    if coin:
+        nodes.append(node(coin, bounds="[40,80][500,140]"))
+    return make_screen(*nodes)
+
+
+class NovelParsingTest(unittest.TestCase):
+    def test_detect_channel(self):
+        match = NovelModule().detect(channel_screen())
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertEqual(match.score, 68)
+        self.assertIn("text:最近阅读", match.signals)
+        self.assertIn("text:推荐小说", match.signals)
+
+    def test_detect_reader(self):
+        match = NovelModule().detect(reader_screen())
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertEqual(match.score, 70)
+        self.assertIn("text:上一章", match.signals)
+
+    def test_intro_page_is_not_reader(self):
+        # 推荐小说先落到书籍介绍页：有工具栏/金币，但没有正文锚点
+        screen = make_screen(
+            node("上一章", clickable=True, bounds="[45,2024][153,2073]"),
+            node("目录", bounds="[138,2257][222,2298]"),
+            node("七零军婚，我靠发癫重启人生！",
+                 rid="com.kuaishou.nebula.growth_novel_plugin:id/tv_intro_text",
+                 bounds="[120,1409][960,1925]"),
+            node("370金币", rid=config.NOVEL_READER_COIN_RID,
+                 bounds="[825,170][948,209]"))
+        self.assertTrue(is_intro_page(screen))
+        self.assertFalse(is_novel_reader(screen))
+        match = NovelModule().detect(screen)
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertEqual(match.score, 66)
+
+    def test_task_center_entry_is_not_novel(self):
+        screen = make_screen(node("任务中心"), node("看小说领金币"),
+                             node("去领取"))
+        self.assertFalse(is_novel_channel(screen))
+        self.assertIsNone(NovelModule().detect(screen))
+
+    def test_find_section_book_skips_more_and_picks_first_title(self):
+        header, book = find_section_book(channel_screen(),
+                                         config.NOVEL_RECENT_SECTIONS)
+        self.assertEqual(header.text, "最近阅读")
+        self.assertEqual(book.text, "我在末世开超市")
+
+    def test_section_book_prefers_book_name_over_rank_labels(self):
+        # 实测另一台设备的频道页在「最近阅读」下方还有「排行榜/热门榜」，
+        # 这些可点击标签不能被当成最近阅读的书。
+        screen = make_screen(
+            node("最近阅读", bounds="[57,912][273,985]"),
+            node("更多", clickable=True, bounds="[915,922][1023,975]"),
+            node("连载", bounds="[69,1033][147,1081]"),
+            node("夏洛可公寓", rid=config.NOVEL_BOOK_NAME_RID,
+                 bounds="[321,1027][891,1086]"),
+            node("排行榜", clickable=True, bounds="[57,1471][219,1544]"),
+            node("热门榜", clickable=True, bounds="[57,1586][285,1691]"),
+        )
+        _, book = find_section_book(screen, config.NOVEL_RECENT_SECTIONS)
+        self.assertEqual(book.text, "夏洛可公寓")
+
+    def test_recommend_section_book(self):
+        header, book = find_section_book(channel_screen(),
+                                         config.NOVEL_RECOMMEND_SECTIONS)
+        self.assertEqual(header.text, "推荐小说")
+        self.assertEqual(book.text, "都市之最强赘婿")
+
+    def test_parse_coin_value(self):
+        self.assertEqual(parse_coin_value(["已得 3/10 金币"]), 3)
+        self.assertEqual(parse_coin_value(["本次 +120金币"]), 120)
+        self.assertEqual(parse_coin_value(["金币余额 1234"]), 1234)
+        # 章节标题里的「金币」没有相邻数字，不能当成进度
+        self.assertIsNone(parse_coin_value(["第120章 金币雨"]))
+        self.assertIsNone(parse_coin_value([]))
+
+    def test_find_coin_nodes(self):
+        nodes = find_coin_nodes(reader_screen(coin="金币 88"))
+        self.assertEqual([n.text for n in nodes], ["金币 88"])
+
+    def test_end_hint(self):
+        screen = make_screen(node("今日已完成，明天再来"))
+        self.assertEqual(find_end_hint(screen), "今日已完成")
+
+    def test_end_hint_ignores_novel_content(self):
+        # 正文里出现「已领完/明天再来」只是小说情节，不是任务完成
+        screen = make_screen(
+            node("他拿完奖励，已经领完了，明天再来吧",
+                 rid="com.kuaishou.nebula.growth_novel_plugin:id/"
+                     "pageContentTextView"))
+        self.assertIsNone(find_end_hint(screen))
+
+    def test_coin_nodes_ignore_novel_content(self):
+        screen = make_screen(
+            node("他掏出一袋金币", rid=config.NOVEL_CONTENT_RIDS[0]),
+            node("260金币", rid=config.NOVEL_READER_COIN_RID))
+        self.assertEqual([n.text for n in find_coin_nodes(screen)],
+                         ["260金币"])
+
+    def test_non_reader_page(self):
+        screen = make_screen(node("最近阅读"), node("领福利"))
+        self.assertTrue(is_novel_channel(screen))
+        self.assertFalse(is_novel_reader(screen))
+
+    def test_turn_page_swipes_left(self):
+        class FakeDevice:
+            def __init__(self):
+                self.swipes = []
+
+            def window_size(self):
+                return 1080, 2340
+
+            def swipe(self, x1, y1, x2, y2, duration=None):
+                self.swipes.append((x1, y1, x2, y2, duration))
+
+        device = FakeDevice()
+        view = NovelView(device, None)
+        action = view.turn_page(reader_screen())
+        self.assertEqual(action, "swipe")
+        x1, y1, x2, y2, duration = device.swipes[0]
+        self.assertGreater(x1, x2)          # 从右向左
+        self.assertEqual(y1, y2)
+        self.assertGreater(duration, 0)
+
+
+class FakeCenter:
+    def __init__(self, in_center=True, entry=(1, 2, 3, 4), ensure=True):
+        self.in_center = in_center
+        self.entry = entry
+        self._ensure = ensure
+        self.scrolled = 0
+
+    def is_task_center(self):
+        return self.in_center
+
+    def ensure(self):
+        return self._ensure
+
+    def find_task_entry(self, title, button_text, scrolls=0):
+        return self.entry
+
+    def scroll_to_top(self, times=1):
+        self.scrolled += 1
+
+
+class FakeNav:
+    def __init__(self, view):
+        self._view = view
+
+    def view(self, module_id):
+        return self._view
+
+
+class FakeNovelView:
+    """按状态脚本推进：每次翻页/开书前进一格。"""
+
+    def __init__(self, states, novel_page=True):
+        self.states = list(states)
+        self.index = 0
+        self.novel_page = novel_page
+        self.turns = 0
+        self.opened = 0
+
+    def _cur(self):
+        return self.states[min(self.index, len(self.states) - 1)]
+
+    def snapshot(self):
+        return self._cur()
+
+    def is_novel_page(self, screen=None):
+        return self.novel_page
+
+    def is_reader(self, screen=None):
+        return getattr(self._cur(), "reader", True)
+
+    def is_channel(self, screen=None):
+        return not self.is_reader(screen)
+
+    def is_intro_page(self, screen=None):
+        return False
+
+    def enter_from_intro(self, screen=None):
+        return False
+
+    def finished(self, screen=None):
+        return getattr(self._cur(), "finished", False)
+
+    def end_hint(self, screen=None):
+        return "今日已完成" if self.finished(screen) else None
+
+    def coin_state(self, screen=None):
+        return getattr(self._cur(), "coin", None), "金币"
+
+    def turn_page(self, screen=None):
+        self.turns += 1
+        self.index = min(self.index + 1, len(self.states) - 1)
+        return "tap"
+
+    def open_book(self, screen=None, prefer_recent=True):
+        self.opened += 1
+        self.index = min(self.index + 1, len(self.states) - 1)
+        return True
+
+    def wait_visible(self, timeout=None):
+        return True
+
+    def wait_reader(self, timeout=None):
+        return True
+
+
+def state(coin=None, reader=True, finished=False):
+    return SimpleNamespace(coin=coin, reader=reader, finished=finished)
+
+
+class NovelTaskTest(unittest.TestCase):
+    def test_can_start_on_novel_page(self):
+        task = WatchNovelTask(max_minutes=0)
+        ctx = SimpleNamespace(nav=FakeNav(FakeNovelView([state(coin=1)])),
+                              center=FakeCenter(in_center=False))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_skip_when_page_finished(self):
+        task = WatchNovelTask(max_minutes=0)
+        ctx = SimpleNamespace(
+            nav=FakeNav(FakeNovelView([state(finished=True)])),
+            center=FakeCenter(in_center=False))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_can_start_in_task_center(self):
+        task = WatchNovelTask(max_minutes=0)
+        ctx = SimpleNamespace(
+            nav=FakeNav(FakeNovelView([state()], novel_page=False)),
+            center=FakeCenter(in_center=True))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_skip_when_not_task_center(self):
+        task = WatchNovelTask(max_minutes=0)
+        ctx = SimpleNamespace(
+            nav=FakeNav(FakeNovelView([state()], novel_page=False)),
+            center=FakeCenter(in_center=False))
+        self.assertFalse(task.can_start(ctx))
+
+    def test_start_clicks_task_entry(self):
+        task = WatchNovelTask(max_minutes=0)
+        view = FakeNovelView([state()], novel_page=False)
+        device = mock.Mock()
+        ctx = SimpleNamespace(nav=FakeNav(view),
+                              center=FakeCenter(entry=(10, 20, 30, 40)),
+                              device=device)
+        self.assertTrue(task.start(ctx))
+        device.click_bounds.assert_called_once_with((10, 20, 30, 40))
+
+    def test_run_turns_pages_until_debug_limit(self):
+        task = WatchNovelTask(max_minutes=0, max_pages=2,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([state(coin=100), state(coin=101),
+                              state(coin=102)])
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0):
+            task.run(ctx)
+        self.assertEqual(view.turns, 2)
+        self.assertEqual(view.opened, 0)
+
+    def test_run_opens_book_from_channel(self):
+        task = WatchNovelTask(max_minutes=0, max_pages=1,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([state(reader=False), state(coin=100),
+                              state(coin=101)])
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0):
+            task.run(ctx)
+        self.assertEqual(view.opened, 1)
+        self.assertEqual(view.turns, 1)
+
+    def test_switch_book_when_progress_stalls(self):
+        task = WatchNovelTask(max_minutes=0, max_books=1,
+                              no_progress_pages=1,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([state(coin=100)] * 4)
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch.object(task, "_switch_book",
+                                  return_value=True) as switch:
+            task.run(ctx)
+        switch.assert_called_once()
+        self.assertEqual(view.turns, 2)
+
+    def test_run_stops_when_page_finished(self):
+        task = WatchNovelTask(max_minutes=0)
+        view = FakeNovelView([state(coin=100, finished=True)])
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        task.run(ctx)
+        self.assertEqual(view.turns, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

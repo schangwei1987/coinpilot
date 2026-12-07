@@ -42,6 +42,18 @@ def detect_overlays(screen: Screen) -> set[str]:
            and n.text.strip().startswith(config.CHECKIN_PENDING_PREFIX)
            for n in screen.nodes):
         keys.add("checkin_pending")
+    novel_page = (
+        any(hint in screen.xml for hint in
+            config.NOVEL_CHANNEL_HINTS + config.NOVEL_READER_HINTS)
+        or any(rid in screen.xml for rid in
+               config.NOVEL_CHANNEL_RIDS + config.NOVEL_READER_RIDS
+               + config.NOVEL_INTRO_RIDS))
+    if novel_page:
+        keys.add("novel_page")
+        if (config.NOVEL_READER_COIN_RID in screen.xml
+                or any(hint in (n.text + n.desc) for n in screen.nodes
+                       for hint in config.NOVEL_COIN_HINTS)):
+            keys.add("novel_coin")
     if screen.find_text(config.AD_CLAIM_TEXT) is not None:
         keys.add("daily_task_entry")
     for n in screen.nodes:

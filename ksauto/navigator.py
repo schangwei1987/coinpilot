@@ -11,8 +11,8 @@ import time
 
 from . import config, timing
 from .modules import (AdVideoFeedView, AdVideoView, BaseModule, CheckinView,
-                      ModuleId, ShortDramaView, TaskCenter, VideoFeedView,
-                      build_modules)
+                      ModuleId, NovelView, ShortDramaView, TaskCenter,
+                      VideoFeedView, build_modules)
 from .overlays import OverlayRegistry
 from .recognizer import Recognizer
 from .screen import Screen
@@ -39,6 +39,7 @@ class Navigator:
             ModuleId.AD_VIDEO_FEED: AdVideoFeedView(device),
             ModuleId.SHORT_DRAMA: ShortDramaView(device, self),
             ModuleId.CHECKIN: CheckinView(device, self),
+            ModuleId.NOVEL: NovelView(device, self),
         }
 
     # ---------- 识别 ----------
@@ -92,6 +93,8 @@ class Navigator:
         if config.AD_VIDEO_ACTIVITY_HINT in screen.activity:
             return False
         if config.CHECKIN_ACTIVITY_HINT in screen.activity:
+            return False
+        if any(hint in screen.activity for hint in config.NOVEL_ACTIVITY_HINTS):
             return False
         return True
 

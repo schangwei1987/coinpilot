@@ -12,7 +12,7 @@
 - 新增三层：
   1. **Screen 快照**：一次采集 `pkg/activity/控件树/截图`，同一次决策内只读一份，
      解决现在「每次判断都重新 dump、判断之间状态会漂移」的问题。
-  2. **Module（基础模块）**：视频流、奖励视频、广告视频流、直播、任务中心、H5 活动页、短剧。
+  2. **Module（基础模块）**：视频流、奖励视频、广告视频流、直播、任务中心、H5 活动页、短剧、小说。
      每个模块自带 `detect / leave / swipe_next / interact` 等**统一交互**。
   3. **Overlay（叠加控件）**：倒计时、进度环、右上角关闭、奖励弹窗、宝箱、日常任务入口。
      控件可以叠在任意兼容模块上，任务按需驱动。
@@ -73,7 +73,8 @@
 ┌───────────────▼───────────────────────────▼─────────────┐
 │ modules/  基础模块（页面骨架 + 统一交互）                  │
 │  TaskCenter  VideoFeed  AdVideo  Live  AdVideoFeed       │
-│  SurpriseActivity  ActivityPage(H5)  ShortDrama  Other    │
+│  SurpriseActivity  ActivityPage(H5)  ShortDrama          │
+│  Novel  Other                                            │
 └───────────────────────────┬─────────────────────────────┘
                             │
 ┌───────────────────────────▼─────────────────────────────┐
@@ -144,6 +145,7 @@ class ModuleId(str, Enum):
     SURPRISE_ACTIVITY = "surprise_activity"
     ACTIVITY_PAGE = "activity_page"      # 通用 H5/WebView 活动页
     SHORT_DRAMA = "short_drama"
+    NOVEL = "novel"                      # 小说频道 / 阅读页
     OTHER = "other"
 
 @dataclass
@@ -216,6 +218,9 @@ class Navigator:
 | 60 | `TASK_CENTER` | 快手前台 | 文案 `日常任务`；宝箱 `点击领XXX`；`领福利` 行 |
 | 55 | `VIDEO_FEED` | `HomeActivity` | `content-desc=tk_uge_red_packet`；或 `暂停视频/未点赞/评论/分享/音乐转盘/作者头像` |
 | 70 | `SHORT_DRAMA` | `HomeActivity` / `PhotoDetailActivity` | 左上角 `text="看短剧"`；剧集结束时底部 `观看完整短剧`（62） |
+| 70 | `NOVEL`（阅读页） | `ReaderActivityV2` / 小说 Activity | `pageTitleTv`、`pageContentTextView`，或 `上一章/下一章/目录/加入书架` |
+| 68 | `NOVEL`（频道页） | `NovelHomeActivity` | `最近阅读`、`推荐小说`，或 `growth_novel_plugin:id/book_name` |
+| 66 | `NOVEL`（书籍介绍页） | `ReaderActivityV2` | `tv_intro_text`，无 `pageTitleTv`/`pageContentTextView`；左滑进正文 |
 | 40 | `ACTIVITY_PAGE` | 快手前台 + 非以上 | WebView 占主导、无视频流/任务中心锚点 |
 | 0 | `OTHER` | 任意 | 兜底 |
 
@@ -256,6 +261,7 @@ class Interactable: def interact(self, nav) -> list[str]: ...
 | `SurpriseActivity` | 任务中心「领福利」后落到活动页 | `close_button` 控件 | 点「广告 \| ✕」胶囊 → `close_view` 确认框 → 不重启 |
 | `ActivityPage`（H5） | 任意跳转 | `close_button` 控件 | 先找右上角/`close_view` → 再返回键 → 失败重启 |
 | `ShortDrama` | 任务中心「看短剧领金币 → 去领取」 | `swipe_next` / 集数轮询 / 结束 CTA | 顶部返回 → 「确定要离开吗」→ 点「狠心离开」 |
+| `Novel` | 任务中心「看小说领金币 → 领福利」 | `open_book` / `turn_page` / `coin_state` | 阅读页返回 → 频道 → 任务中心；有退出确认时点确认 |
 | `Other` | — | 无 | 返回键直到 `TaskCenter`，失败重启 |
 
 统一原则：
@@ -387,7 +393,8 @@ ksauto/
     live.py
     surprise_activity.py
     activity_page.py
-    short_drama.py          # 占位，标定后启用
+    short_drama.py
+    novel.py                # 小说频道 / 阅读页
     other.py
   overlays/
     __init__.py             # OverlayRegistry
@@ -1105,3 +1112,60 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 
 单元测试覆盖详情页集数识别、信息流排除、按「第N集」推进且不读进度弧、
 全集入口→剧终退出→上滑下一部。
+
+## 16. 小说模块真机标定（2026-12，1080×2340）
+
+小说作为独立基础模块 `NOVEL` 接入，任务键 `watch-novel`。
+
+### 16.1 识别与页面
+
+| 项 | 实测 |
+|---|---|
+| 任务中心入口 | 行标题 `看小说领金币` + 右侧按钮 `领福利`（旧版本可能是「去领取」） |
+| 频道页 Activity | `com.kuaishou.novel.home.NovelHomeActivity` |
+| 频道页锚点 | `最近阅读`（`com.kuaishou.nebula:id/title`）、`推荐小说`（`growth_novel_plugin:id/book_module_title`） |
+| 书名 | `growth_novel_plugin:id/book_name`；同区块有可点击的 `book_group` / `ViewGroup`，点书名文字也能进入 |
+| 选书 | **默认只选最近阅读**；部分版本有「排行榜/热门榜」等可点击标签，选书优先 `book_name` 并跳过榜单标签 |
+| 阅读页 Activity | `com.kuaishou.novel.home.read.ReaderActivityV2` |
+| 阅读页锚点 | `pageTitleTv`（章节标题）、`pageContentTextView`（正文）；底部「上一章/下一章/目录」工具栏会自动隐藏 |
+| 金币进度 | `growth_novel_plugin:id/coin_text`，文案形如 `260金币`，实测约每 17 秒 +10 |
+| 翻页 | 正文区域**左滑**（屏宽 85%→15%、屏高 55%）翻下一页；「下一章」按钮常驻，点了会跳章，不能用作翻页 |
+| 书籍介绍页 | 推荐小说可能先落在介绍页（`tv_intro_text`，无正文锚点）；左滑进入正文，最多 2 次 |
+| 退出 | 阅读页返回 → 频道；频道返回 → 任务中心；出现退出确认时点「确定/退出」 |
+
+### 16.2 模块与任务
+
+- `modules/novel.py`：
+  - `NovelModule.detect()`：阅读页锚点/按钮（70）、频道页区块（68）；
+    任务中心里的「看小说领金币」入口不算小说页；
+  - `NovelModule.leave_step()`：处理退出确认 → 按返回；
+  - `NovelView`：`open_book()`（默认只选最近阅读，推荐小说仅兜底；
+    优先 `book_name`、跳过排行榜标签）、`enter_from_intro()`（介绍页左滑）、
+    `turn_page()`（正文左滑）、`coin_state()`（金币进度）、`finished()`；
+- `tasks/watch_novel.py`（任务键 `watch-novel`）：
+  - `can_start`：已在小说页检查完成提示；任务中心则交给 `start()` 深滚动找入口；
+  - `run`：频道选书 → 阅读页每 5~10 秒翻页 → 每次翻页前比较金币进度；
+    连续 `NOVEL_NO_PROGRESS_PAGES` 页无变化时退出当前书换一本；
+  - 结束：页面完成提示 / 累计 `NOVEL_MAX_MINUTES` / 连续换书失败 /
+    调试参数 `--max-novel-pages`、`--max-novel-books`；
+- `recognizer.detect_overlays`：小说页附加 `novel_page`，有金币文案时附加
+  `novel_coin`（`--inspect` 可看）。
+
+### 16.3 参数
+
+| 参数 | 位置 | 默认值 | 说明 |
+|---|---|---|---|
+| `NOVEL_TASK_TITLE` | config.py | 看小说领金币 | 任务中心行标题 |
+| `NOVEL_CLAIM_TEXT(S)` | config.py | 领福利 / 去领取 | 行右侧按钮文案（两种都尝试） |
+| `NOVEL_CHANNEL_HINTS/RIDS` | config.py | 最近阅读、推荐小说… | 频道页锚点 |
+| `NOVEL_READER_HINTS/RIDS` | config.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
+| `NOVEL_READER_COIN_RID` | config.py | `...:id/coin_text` | 金币进度控件 |
+| `NOVEL_COIN_FRACTION_RE` | config.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
+| `NOVEL_COIN_NUMBER_RE` | config.py | 紧挨「金币」的数字 | 如 `+120金币` |
+| `NOVEL_END_HINTS` | config.py | 今日已完成 / 明天再来… | 任务完成提示 |
+| `NOVEL_TURN_SWIPE_*` | config.py | x 0.85→0.15 / y 0.55 | 左滑翻页轨迹 |
+| `NOVEL_INTRO_RIDS/ATTEMPTS` | config.py | tv_intro_text… / 2 | 介绍页识别与进入正文 |
+| `NOVEL_OPEN_SETTLE` | config.py | 2.0s | 点书后的稳定等待 |
+| `NOVEL_PAGE_INTERVAL_MIN/MAX` | config.py | 5 / 10s | 翻页随机间隔 |
+| `NOVEL_NO_PROGRESS_PAGES` | config.py | 22 | 连续 N 页金币不变 → 换书 |
+| `NOVEL_MAX_MINUTES` | config.py | 60 | 累计阅读上限（0 = 不限） |

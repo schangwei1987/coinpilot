@@ -1,7 +1,7 @@
 # 快手极速版自动化（ksauto）
 
 通过 adb / uiautomator2 控制 Android 手机，自动打开快手极速版，在「去赚钱」页执行任务。
-当前实现七个小任务，可用 `--tasks` 选择：
+当前实现八个小任务，可用 `--tasks` 选择：
 
 1. **看视频任务**：连续看视频赚金币；
 2. **看广告得金币**：任务中心「日常任务」→「领福利」→ 看奖励视频 → 领取金币；
@@ -15,7 +15,10 @@
 6. **连续打卡白拿新款手机**（任务键 `checkin-phone`）：任务中心
    「连续打卡白拿新款手机」→「去领取」→ 打卡活动页，完成「今日打卡任务」
    （每日签到 / 观看精彩视频 / 观看广告），子任务全部「已完成」后结束；
-7. **领取宝箱**：任务中心右侧宝箱挂件「点击领 XXX」→ 关闭「开宝箱奖励已到账」弹窗。
+7. **看小说领金币**（任务键 `watch-novel`）：任务中心「看小说领金币」→
+   「领福利」→ 小说频道，点「最近阅读」或「推荐小说」里的一本开始阅读；
+   每 5~10 秒翻一页，并监测金币进度是否变化；
+8. **领取宝箱**：任务中心右侧宝箱挂件「点击领 XXX」→ 关闭「开宝箱奖励已到账」弹窗。
 
 > 第 3、4 项是两个**独立任务**，入口文案不同；哪个入口不存在就跳过哪个。
 
@@ -40,6 +43,10 @@
   倒计时，自动上滑保持播放）、每日签到（点一下就完成）、观看广告
   （弹窗 → 奖励视频，行内 n/10 逐个推进）；「今日打卡任务 X/Y」达到 Y
   即全部完成
+- 看小说：任务中心「看小说领金币」→「领福利」→ 小说频道；优先「最近阅读」，
+  其次「推荐小说」，点一本进入阅读页；每 5~10 秒在正文区域左滑翻一页，
+  读左上角 `coin_text`（如「260金币」）监测金币变化；连续多页不变就换一本，
+  页面出现「今日已完成 / 明天再来」或达到阅读时长上限时结束
 - 领取宝箱：没有「点击领 XXX」就直接跳过；领取后点 X 关闭奖励弹窗
 - 起点页被宝箱奖励弹窗遮挡时自动识别并关闭
 - 切换视频前随机延时 1~5 秒
@@ -75,6 +82,11 @@ python main.py --tasks watch-short-drama --max-episodes 2           # 调试：�
 
 # 只跑「连续打卡白拿新款手机」（今日打卡子任务全部完成后结束）
 python main.py --tasks checkin-phone
+
+# 只跑「看小说领金币」（每 5~10 秒翻一页，默认累计阅读 60 分钟）
+python main.py --tasks watch-novel
+python main.py --tasks watch-novel --max-novel-pages 5        # 调试：只翻 5 页
+python main.py --tasks watch-novel --novel-minutes 30         # 累计阅读 30 分钟
 
 # 只跑「领取宝箱」
 python main.py --tasks claim-chest
@@ -243,7 +255,7 @@ python main.py -s 192.168.43.1:5555
 | `-c, --config FILE` | — | 任务编排配置文件（`.toml` / `.json`），按配置逐项执行并循环 |
 | `--rounds N` | 配置文件值 | 覆盖配置的循环轮数；`0` = 无限循环 |
 | `--dry-run` | 关闭 | 只解析 `--config` 并打印随机抽样后的任务/参数，不连接设备 |
-| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `checkin-phone` / `claim-chest` / `all`，也接受中文名；与 `--config` 二选一 |
+| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `checkin-phone` / `watch-novel` / `claim-chest` / `all`，也接受中文名；与 `--config` 二选一 |
 | `--list-tasks` | 关闭 | 列出可用任务及其可配置参数后退出 |
 | `--open-only` | 关闭 | 只打开并进入「去赚钱」，不执行任务 |
 | `--max-videos` | `0` | 调试用：最多看 N 个视频后结束；0 表示按结束条件 |
@@ -274,6 +286,11 @@ python main.py -s 192.168.43.1:5555
 | `--drama-epsilon` | `1.0` | 兼容旧参数；任务已不读进度弧，暂不参与判断 |
 | `--drama-max-dead` | `5` | 连续 N 条信息流没有「看全集」入口 → 结束 |
 | `--max-checkin` | `20` | 调试用：连续打卡任务最多点击 N 次子任务后结束 |
+| `--novel-minutes` | `60` | 看小说累计阅读多少分钟后结束；`0` 表示不限 |
+| `--max-novel-pages` | `0` | 调试用：看小说最多翻 N 页后结束；0 表示按结束条件 |
+| `--max-novel-books` | `0` | 调试用：最多打开 N 本小说后结束；0 表示按结束条件 |
+| `--novel-page-interval-min` | `5` | 两次翻页之间的最短随机间隔（秒） |
+| `--novel-page-interval-max` | `10` | 两次翻页之间的最长随机间隔（秒） |
 | `--inspect` | 关闭 | 打印当前界面的模块识别结果（module / score / signals / overlays）后退出 |
 | `--watch` | 关闭 | 配合 `--inspect`：每 2 秒刷新一次识别结果 |
 | `--dump-ui DIR` | — | 保存当前界面截图 + 控件树到 DIR 后退出（定位调试） |
@@ -564,6 +581,61 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
   （广告数/失败数/进度等待）、`CHECKIN_POPUP_*`（弹窗按钮与关闭点）；
   任务构造参数 `ad_max_ads` / `ad_max_failures` / `video_*` 可在配置文件里覆盖。
 
+## 看小说领金币任务（watch-novel）
+
+「小说」是一个独立的基础模块（`modules/novel.py`）：模块负责识别频道页/
+阅读页、选书、翻页和退出，任务只负责节奏与金币进度判定。
+
+```
+任务中心「看小说领金币」→「领福利」
+      │
+      ▼
+小说频道（NovelHomeActivity）
+      ├─「最近阅读」→ 点第一本（默认只走这条；实测「夏洛可公寓」等）
+      └─ 只有没有最近阅读时 →「推荐小说 / 猜你喜欢」→ 点第一本
+      │
+      ▼
+阅读页（ReaderActivityV2）
+      ├─ 每 5~10 秒随机等待 → 在正文区域左滑翻一页
+      ├─ 读左上角 coin_text（如「260金币」）与上次比较
+      │     +10 左右增长 → 记录日志，清零「无变化」计数
+      └─ 连续 N 页金币不变 → 退出当前书，回频道换一本
+      │
+      ▼
+结束：页面出现「今日已完成 / 明天再来」；或累计阅读达到
+      --novel-minutes；或连续多次换书失败
+```
+
+要点（2026-12 真机实测，1080×2340）：
+
+- 任务中心入口标题 `看小说领金币`，右侧按钮实测是 **`领福利`**
+  （旧版本可能是「去领取」，任务两种都会尝试）；
+- 频道页 Activity `com.kuaishou.novel.home.NovelHomeActivity`，
+  锚点是 `最近阅读`（`com.kuaishou.nebula:id/title`）和
+  `推荐小说`（`growth_novel_plugin:id/book_module_title`）；
+  书名在 `growth_novel_plugin:id/book_name`，附近有可点击的
+  `book_group` / `ViewGroup`，点书名或卡片都能进入阅读页；
+  **默认只选最近阅读**；部分版本的频道页还有「排行榜/热门榜」等可点击
+  标签，选书时优先 `book_name` 并跳过这些标签；
+- 阅读页 Activity `com.kuaishou.novel.home.read.ReaderActivityV2`，
+  锚点是 `pageTitleTv`（如「第二章 K哥之死」）和
+  `pageContentTextView`；底部工具栏会自动隐藏，所以不能只靠
+  「上一章/目录」识别；
+- **翻页用左滑**：正文区域从屏宽 85% 滑到 15%、屏高 55%，实测每滑一次
+  正文变化；点右侧在部分页面会打开书籍介绍，因此不作为翻页动作。
+  阅读页的「下一章」按钮一直在，点它会直接跳章，同样不作为翻页动作；
+- 推荐小说点进去可能先落在**书籍介绍页**（有工具栏/金币控件，但没有
+  `pageTitleTv`/`pageContentTextView`）；`NovelView` 会识别介绍页并左滑
+  进入正文，最多尝试 2 次；
+- 金币进度在左上角 `growth_novel_plugin:id/coin_text`，实测形如
+  「260金币」，约每 17 秒 +10；任务每翻一页前读一次并比较；
+- 频道页顶部还有「今日已赚 / 可领7795金币 / 立即领取」，本任务只读
+  金币文案、不自动点领取，避免抢走阅读奖励；
+- 结束条件优先级：页面完成提示 → 累计阅读时长 → 连续换书失败；
+  调试用 `--max-novel-pages` / `--max-novel-books`；
+- 所有锚点集中在 `config.py` 的 `NOVEL_*`；换版本识别不到时先
+  `python main.py --dump-ui debug/novel/` 抓控件树再调锚点。
+
 ## 领取宝箱任务
 
 入口是任务中心右侧的宝箱挂件，文案会变化：
@@ -645,6 +717,7 @@ ksauto/
     watch_continuous_ad.py  连续刷广告得金币任务（新形态）
     watch_short_drama.py    看短剧领金币任务
     checkin_phone.py        连续打卡白拿新款手机（组合任务）
+    watch_novel.py      看小说领金币任务
     claim_chest.py      领取宝箱任务
   runner.py             单项任务调度（可插入任务间隔回调）
   cli.py                命令行解析与装配
