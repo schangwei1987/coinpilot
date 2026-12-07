@@ -1131,6 +1131,7 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 | 金币进度 | `growth_novel_plugin:id/coin_text`，文案形如 `260金币`，实测约每 17 秒 +10 |
 | 翻页 | 正文区域**左滑**（屏宽 85%→15%、屏高 55%）翻下一页；「下一章」按钮常驻，点了会跳章，不能用作翻页 |
 | 书籍介绍页 | 推荐小说可能先落在介绍页（`tv_intro_text`，无正文锚点）；左滑进入正文，最多 2 次 |
+| 中途广告 | `pageAdPageView` / `fl_ad_container` 卡片；整卡可点，关闭 X 是右上角 30×30 匿名 ImageView（实测 `[873,454][903,484]`） |
 | 退出 | 阅读页返回 → 频道；频道返回 → 任务中心；出现退出确认时点「确定/退出」 |
 
 ### 16.2 模块与任务
@@ -1146,11 +1147,15 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
   - `can_start`：已在小说页检查完成提示；任务中心则交给 `start()` 深滚动找入口；
   - `run`：频道选书 → 阅读页每 5~10 秒翻页 → 每次翻页前比较金币进度；
     连续 `NOVEL_NO_PROGRESS_PAGES` 页无变化时退出当前书换一本；
-  - 阅读页广告覆盖：识别跳过/关闭文案与中间大面积 WebView/VideoView，
-    按「跳过/关闭 → 关闭候选链 → 返回 → 右上角」恢复；没有可读文字时，
-    用正文指纹连续 `NOVEL_PAGE_STALL_CONFIRM` 次不变判定被拦截；
+  - 阅读页广告覆盖：识别 `pageAdPageView`/`fl_ad_container` 广告卡片、
+    跳过/关闭文案与中间大面积 WebView/VideoView，按「跳过/关闭文字 →
+    右上角匿名 X → 广告下沿下方空白区域 → 返回 → 右上角」恢复；下方点击
+    限制在广告下沿 +40px、不超过屏高 88%，避开底部进度跳转条。
+    没有可读文字时，用正文指纹连续 `NOVEL_PAGE_STALL_CONFIRM` 次不变判断拦截；
   - 结束：页面完成提示 / 累计 `NOVEL_MAX_MINUTES` / 连续换书失败 /
-    调试参数 `--max-novel-pages`、`--max-novel-books`；
+    调试参数 `--max-novel-pages`、`--max-novel-books`；`find_end_hint`
+    排除签到卡片（`task_item_title`/`stage_item_text`）的「明日再来」，
+    弱提示必须带「小说/阅读/金币/任务」上下文；
 - `recognizer.detect_overlays`：小说页附加 `novel_page`，有金币文案时附加
   `novel_coin`（`--inspect` 可看）。
 

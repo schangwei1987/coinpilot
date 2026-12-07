@@ -1088,6 +1088,7 @@ finish:
 | 金币进度 | `growth_novel_plugin:id/coin_text`，文案形如 `260金币`，实测约每 17 秒 +10 |
 | 翻页 | 正文区域**左滑**（屏宽 85%→15%、屏高 55%）翻下一页；「下一章」按钮常驻，点了会跳章，不能用作翻页 |
 | 书籍介绍页 | 推荐小说可能先落在介绍页（`tv_intro_text`，无 `pageTitleTv`/`pageContentTextView`）；左滑一次进入正文，最多重试 2 次 |
+| 中途广告 | 广告卡片容器 `pageAdPageView` / `fl_ad_parent` / `fl_ad_container`；整张卡片可点，关闭 X 是右上角 30×30 匿名 ImageView（实测 `[873,454][903,484]`，点 `(888,469)` 可关闭） |
 | 退出 | 阅读页返回 → 频道；频道返回 → 任务中心；有退出确认弹窗时点「确定/退出」 |
 
 ### 17.2 模块与任务
@@ -1107,13 +1108,19 @@ finish:
   - `run`：频道选书 → 阅读页每 5~10 秒随机翻页；每次翻页前读金币进度，
     增加则清零「无变化」计数，连续 `NOVEL_NO_PROGRESS_PAGES` 页不变则
     退出当前书、回频道换一本；
-  - 广告覆盖：阅读中途大面积广告会吞掉左滑。任务识别「跳过广告/关闭广告/
-    广告/了解详情」等短文案和覆盖屏幕中间 30% 以上的 WebView/VideoView；
-    关闭顺序为「跳过/关闭」→ 关闭候选链 → 返回 → 右上角。即使广告层
-    没有可读文字，也会在连续 `NOVEL_PAGE_STALL_CONFIRM` 次「左滑后正文
-    指纹不变」时判定被拦截并尝试恢复；
+  - 广告覆盖：阅读中途大面积广告会吞掉左滑。任务识别 `pageAdPageView` /
+    `fl_ad_container` 等广告容器、「跳过广告/关闭广告/广告/了解详情」短文案
+    和 WebView/VideoView 覆盖层；关闭顺序为「跳过/关闭文字 → 右上角匿名 X →
+    广告卡片下方空白区域翻页 → 返回 → 右上角固定坐标」，**不走 surprise
+    整卡候选**。下方空白区域限制在广告下沿 +40px、不超过屏高 88%，
+    因为实测屏幕最下方 y≈90% 是阅读进度跳转（会跳到 51.87%）。即使广告层
+    没有可读文字，也会在连续 `NOVEL_PAGE_STALL_CONFIRM` 次「左滑后正文指纹
+    不变」时判定被拦截并尝试恢复；
   - 结束：页面出现 `NOVEL_END_HINTS` / 累计 `NOVEL_MAX_MINUTES` /
     连续 `NOVEL_MAX_DEAD_BOOKS` 次换书失败 / 调试参数；
+    `find_end_hint` 排除签到卡片 RID（`task_item_title` / `stage_item_text`
+    等），弱提示「明日再来/已领完/已达上限」必须带「小说/阅读/金币/任务」
+    上下文，避免频道页签到「明日再来」误判为阅读任务完成；
   - `finish`：交给 `NovelModule.leave_step()` 逐级返回任务中心。
 
 ### 17.3 参数
@@ -1129,6 +1136,8 @@ finish:
 | `NOVEL_COIN_FRACTION_RE` | config.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
 | `NOVEL_COIN_NUMBER_RE` | config.py | 紧挨「金币」的数字 | 如 `+120金币` |
 | `NOVEL_END_HINTS` | config.py | 今日已完成 / 明天再来… | 任务完成提示 |
+| `NOVEL_END_EXCLUDE_RIDS` | config.py | task_item_title 等 | 签到卡片，不能当阅读完成 |
+| `NOVEL_END_CONTEXT_HINTS` | config.py | 小说/阅读/金币/任务 | 弱完成提示的上下文要求 |
 | `NOVEL_TURN_SWIPE_X1/X2/Y_RATIO` | config.py | 0.85 / 0.15 / 0.55 | 左滑翻页轨迹 |
 | `NOVEL_TURN_SWIPE_DURATION` | config.py | 0.45s | 左滑时长 |
 | `NOVEL_INTRO_RIDS` / `NOVEL_INTRO_ATTEMPTS` | config.py | tv_intro_text… / 2 | 介绍页识别与进入正文重试 |
@@ -1137,6 +1146,8 @@ finish:
 | `NOVEL_AD_SKIP/LABEL/CLOSE_HINTS` | config.py | 跳过广告/广告/关闭… | 阅读页广告识别与关闭文案 |
 | `NOVEL_AD_MIN_AREA_RATIO` | config.py | 0.30 | 大面积广告层最小占比 |
 | `NOVEL_AD_MAX_FAILURES` | config.py | 10 | 连续关不掉广告 → 结束 |
+| `NOVEL_AD_SKIP_TAP_OFFSET` | config.py | 40px | 无关闭控件时点广告下沿下方 |
+| `NOVEL_AD_SKIP_MAX_Y_RATIO` | config.py | 0.88 | 下方点击最高位置，避开底部进度跳转 |
 | `NOVEL_PAGE_STALL_CONFIRM` | config.py | 3 | 正文指纹连续不变 → 判定被拦截 |
 | `NOVEL_PAGE_INTERVAL_MIN/MAX` | config.py | 5 / 10s | 翻页随机间隔 |
 | `NOVEL_NO_PROGRESS_PAGES` | config.py | 22 | 连续 N 页金币不变 → 换书 |

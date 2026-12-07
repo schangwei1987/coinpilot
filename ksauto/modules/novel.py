@@ -206,6 +206,11 @@ def _is_content_node(node) -> bool:
     return node.rid in config.NOVEL_CONTENT_RIDS
 
 
+def _is_reader_chrome(node) -> bool:
+    """阅读页自身的标题/正文/进度节点，不能作为广告判断依据。"""
+    return _is_content_node(node) or node.rid in config.NOVEL_READER_RIDS
+
+
 def find_coin_nodes(screen: Screen):
     """所有包含「金币」的文案节点（用于读取金币进度）。
 
@@ -249,19 +254,29 @@ def parse_coin_value(texts):
 
 
 def find_end_hint(screen: Screen) -> str | None:
-    """页面出现「今日已完成 / 明天再来」等**界面提示**时返回命中的文案。
+    """页面出现**阅读任务完成**的界面提示时返回命中的文案。
 
-    只看短文案节点，并排除小说正文/简介：正文里出现「已领完」「明天再来」
-    只是小说情节，不能当成任务完成。
+    不能只看「明日再来」这种泛文案：频道页的签到/任务卡片会显示它，
+    但阅读任务并未完成。因此：
+      - 排除正文/简介和签到卡片 RID（``NOVEL_END_EXCLUDE_RIDS``）；
+      - 「明日再来 / 已领完 / 已达上限」这类弱提示必须同时带
+        「小说/阅读/金币/任务」上下文；
+      - 「今日已完成 / 任务已完成 / 金币已达上限」视为强提示。
     """
     for node in screen.nodes:
         if _is_content_node(node):
+            continue
+        if node.rid in config.NOVEL_END_EXCLUDE_RIDS:
             continue
         text = (node.text or node.desc).strip()
         if not text or len(text) > 40:
             continue
         for hint in config.NOVEL_END_HINTS:
-            if hint in text:
+            if hint not in text:
+                continue
+            if hint in config.NOVEL_END_STRONG_HINTS:
+                return hint
+            if any(ctx in text for ctx in config.NOVEL_END_CONTEXT_HINTS):
                 return hint
     return None
 
@@ -269,7 +284,7 @@ def find_end_hint(screen: Screen) -> str | None:
 def find_ad_skip_node(screen: Screen):
     """阅读页广告的「跳过/跳过广告/关闭广告」控件。"""
     for node in screen.nodes:
-        if _is_content_node(node) or not node.bounds:
+        if _is_reader_chrome(node) or not node.bounds:
             continue
         label = (node.text or node.desc).strip()
         if not label or len(label) > 20:
@@ -282,7 +297,7 @@ def find_ad_skip_node(screen: Screen):
 def find_ad_label_node(screen: Screen):
     """广告标记（「广告 / 了解详情 / 立即下载 / 摇一摇」等短文案）。"""
     for node in screen.nodes:
-        if _is_content_node(node) or not node.bounds:
+        if _is_reader_chrome(node) or not node.bounds:
             continue
         label = (node.text or node.desc).strip()
         if not label or len(label) > 20:
@@ -298,7 +313,7 @@ def find_ad_close_node(screen: Screen):
     """广告上的「跳过 / 关闭 / X」控件；优先精确匹配 X/×。"""
     for hint in config.NOVEL_AD_CLOSE_TEXTS:
         for node in screen.nodes:
-            if _is_content_node(node) or not node.bounds:
+            if _is_reader_chrome(node) or not node.bounds:
                 continue
             label = (node.text or node.desc).strip()
             if not label or len(label) > 20:
@@ -309,6 +324,20 @@ def find_ad_close_node(screen: Screen):
             elif hint in label:
                 return node
     return None
+
+
+def find_ad_container(screen: Screen) -> bool:
+    """是否是小说阅读页里的原生广告卡片（实测 RID）。"""
+    return any(rid in screen.xml for rid in config.NOVEL_AD_RIDS)
+
+
+def find_ad_container_node(screen: Screen):
+    """广告卡片节点（取面积最小的容器，通常是 fl_ad_container）。"""
+    nodes = [n for n in screen.nodes
+             if n.rid in config.NOVEL_AD_RIDS and n.bounds]
+    if not nodes:
+        return None
+    return min(nodes, key=lambda n: n.area)
 
 
 def find_large_ad_overlay(screen: Screen):
@@ -572,6 +601,8 @@ class NovelView:
         screen = screen or self.snapshot()
         if find_ad_skip_node(screen) is not None:
             return True
+        if find_ad_container(screen):
+            return True
         if find_large_ad_overlay(screen) is not None:
             return True
         if find_ad_label_node(screen) is not None:
@@ -579,11 +610,14 @@ class NovelView:
         return False
 
     def _close_candidate(self, screen: Screen):
+        """只找匿名右上角 X。阅读页广告的「广告」文字在视频卡片内部，
+        不能走 surprise 候选（会点到整张广告卡片中间，反而打开广告）。
+        """
         if self.nav is None:
             return None
         try:
             return self.nav.overlays.close_button.find(
-                screen, kinds=("label", "anonymous", "surprise"))
+                screen, kinds=("anonymous",))
         except Exception:
             return None
 
@@ -603,10 +637,30 @@ class NovelView:
                 self.device.click_bounds(target.bounds)
             else:
                 cand = self._close_candidate(screen)
+                ad_node = find_ad_container_node(screen)
                 if cand is not None and self.nav is not None:
                     log.info("  关闭小说广告控件(%s) @ %s",
                              cand.kind, cand.bounds)
                     self.nav.overlays.close_button.click(cand)
+                elif ad_node is not None and ad_node.bounds:
+                    if attempt == 0:
+                        # 用户实测：点广告卡片正下方的空白区域可以翻页跳过
+                        w, h = self._screen_size()
+                        x = w // 2
+                        y = min(ad_node.bounds[3] + config.NOVEL_AD_SKIP_TAP_OFFSET,
+                                int(h * config.NOVEL_AD_SKIP_MAX_Y_RATIO))
+                        log.info("  广告无关闭控件，点击下方空白区域 @ (%d, %d)",
+                                 x, y)
+                        self.device.tap(x, y)
+                    elif attempt == 1:
+                        log.info("  广告仍在，按返回")
+                        self.device.press_back()
+                    else:
+                        w, h = self._screen_size()
+                        x = int(w * config.NOVEL_AD_FALLBACK_CLOSE_X_RATIO)
+                        y = int(h * config.NOVEL_AD_FALLBACK_CLOSE_Y_RATIO)
+                        log.info("  尝试点击广告右上角 @ (%d, %d)", x, y)
+                        self.device.tap(x, y)
                 elif find_large_ad_overlay(screen) is not None:
                     if attempt == 0:
                         log.info("  广告无关闭控件，按返回")

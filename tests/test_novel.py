@@ -7,11 +7,13 @@ from unittest import mock
 from ksauto import config
 from ksauto.modules import ModuleId
 from ksauto.modules.novel import (NovelModule, NovelView, find_ad_close_node,
-                                  find_ad_label_node, find_ad_skip_node,
-                                  find_coin_nodes, find_end_hint,
-                                  find_large_ad_overlay, find_section_book,
-                                  is_intro_page, is_novel_channel,
-                                  is_novel_reader, parse_coin_value)
+                                  find_ad_container, find_ad_label_node,
+                                  find_ad_skip_node, find_coin_nodes,
+                                  find_end_hint, find_large_ad_overlay,
+                                  find_section_book, is_intro_page,
+                                  is_novel_channel, is_novel_reader,
+                                  parse_coin_value)
+from ksauto.overlays import OverlayRegistry
 from ksauto.screen import Screen, parse_nodes
 from ksauto.tasks.watch_novel import WatchNovelTask
 
@@ -139,6 +141,21 @@ class NovelParsingTest(unittest.TestCase):
                      "pageContentTextView"))
         self.assertIsNone(find_end_hint(screen))
 
+    def test_end_hint_ignores_signin_card(self):
+        # 频道页签到卡片领完后会显示「明日再来 / 今日已完成」，不是阅读任务完成
+        for text in ("明日再来", "今日已完成", "今日签领88金币，明日再来"):
+            screen = make_screen(
+                node(text,
+                     rid="com.kuaishou.nebula.growth_novel_plugin:id/"
+                         "task_item_title"))
+            self.assertIsNone(find_end_hint(screen), text)
+
+    def test_end_hint_weak_phrase_needs_context(self):
+        # 裸「明日再来」不能判定完成；带阅读/金币上下文才算
+        self.assertIsNone(find_end_hint(make_screen(node("明日再来"))))
+        screen = make_screen(node("今日阅读金币已领完，明日再来"))
+        self.assertEqual(find_end_hint(screen), "明日再来")
+
     def test_coin_nodes_ignore_novel_content(self):
         screen = make_screen(
             node("他掏出一袋金币", rid=config.NOVEL_CONTENT_RIDS[0]),
@@ -167,6 +184,59 @@ class NovelParsingTest(unittest.TestCase):
             node("", cls="android.view.ViewGroup", bounds="[0,0][1080,2340]"),
             node("", cls="android.webkit.WebView", bounds="[30,500][1050,1850]"))
         self.assertIsNotNone(find_large_ad_overlay(screen))
+
+    def test_real_ad_card_layout_uses_anonymous_x(self):
+        """实测广告卡片：整卡可点，真正的关闭 X 是右上角 30×30 匿名 ImageView。"""
+        class FakeDevice:
+            def window_size(self):
+                return 1080, 2310
+
+        screen = make_screen(
+            node("第4章 被人盯上的房子", rid=config.NOVEL_READER_RIDS[0],
+                 bounds="[123,165][708,211]"),
+            node("", rid="com.kuaishou.nebula.growth_novel_plugin:id/"
+                         "pageAdPageView", bounds="[0,323][1080,2100]"),
+            node("", rid="com.kuaishou.nebula:id/fl_ad_container",
+                 bounds="[135,427][945,1867]"),
+            node("广告", bounds="[813,450][867,487]"),
+            node("", cls="android.widget.ImageView", clickable=True,
+                 bounds="[873,454][903,484]"),
+            node("免费观看", cls="android.widget.Button", clickable=True,
+                 bounds="[171,1721][909,1829]"))
+        self.assertTrue(find_ad_container(screen))
+        self.assertEqual(find_ad_label_node(screen).text, "广告")
+        view = NovelView(FakeDevice(),
+                         SimpleNamespace(overlays=OverlayRegistry(FakeDevice())))
+        self.assertTrue(view.ad_visible(screen))
+        cand = view._close_candidate(screen)
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand.bounds, (873, 454, 903, 484))
+        self.assertEqual(cand.tap_point, (888, 469))
+
+    def test_ad_fallback_taps_below_ad_card(self):
+        """找不到关闭控件时，点广告卡片正下方的空白区域跳过。"""
+        class FakeDevice:
+            def __init__(self):
+                self.taps = []
+
+            def window_size(self):
+                return 1080, 2310
+
+            def tap(self, x, y):
+                self.taps.append((x, y))
+
+        screen = make_screen(
+            node("第4章 被人盯上的房子", rid=config.NOVEL_READER_RIDS[0]),
+            node("", rid="com.kuaishou.nebula:id/fl_ad_container",
+                 bounds="[135,427][945,1867]"))
+        device = FakeDevice()
+        view = NovelView(device, None)
+        with mock.patch.object(view, "ad_visible", return_value=False), \
+                mock.patch("ksauto.modules.novel.time.sleep"):
+            self.assertTrue(view.dismiss_ad(screen))
+        x, y = device.taps[0]
+        self.assertEqual(x, 540)
+        self.assertEqual(y, 1867 + config.NOVEL_AD_SKIP_TAP_OFFSET)
 
     def test_novel_content_is_not_ad(self):
         # 正文里出现「广告」「跳过」只是小说情节，不能触发广告处理

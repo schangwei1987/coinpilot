@@ -349,10 +349,23 @@ NOVEL_COIN_HINTS = ("金币",)
 NOVEL_COIN_FRACTION_RE = r"(\d+)\s*/\s*(\d+)"
 NOVEL_COIN_NUMBER_RE = r"(\d+)\s*(?:金币|枚)|金币[^0-9]{0,8}(\d+)"
 NOVEL_COIN_MISSING_WARN_PAGES = 10       # 连续读不到金币进度时，每 N 页提示一次
-# 任务结束/完成提示
+# 任务结束/完成提示。
+# 注意频道页顶部有「今日签到 / 明天 / 3天」等签到卡片，领完后可能显示
+# 「明日再来」；这不是阅读任务完成，必须排除这些卡片 RID。
 NOVEL_END_HINTS = ("今日已完成", "今日已达上限", "明天再来", "明日再来",
                    "任务已完成", "金币已达上限", "已达上限", "今日已领完",
                    "已领完")
+NOVEL_END_STRONG_HINTS = ("今日已完成", "任务已完成", "金币已达上限")
+NOVEL_END_CONTEXT_HINTS = ("小说", "阅读", "金币", "任务")
+NOVEL_END_EXCLUDE_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_title",
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_title_last",
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_sub_title",
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title",
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_sub_title",
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_button",
+    "com.kuaishou.nebula.growth_novel_plugin:id/stage_item_text",
+)
 # 翻页：实测正文页与书籍介绍页都用「左滑」翻下一页/进入正文。
 # 注意不能点「下一章」——它一直在页面上，点它会直接跳章。
 NOVEL_TURN_BUTTON_TEXTS = ("下一页",)
@@ -364,17 +377,32 @@ NOVEL_INTRO_ATTEMPTS = 2                 # 介绍页左滑进入正文的最多�
 # 连续 N 次读不到阅读页锚点才认为真的离开了阅读页（转场/加载中不按返回）
 NOVEL_LEFT_CONFIRM = 3
 # 阅读页广告覆盖层：中途插入的广告会盖住正文中间区域，滑动/翻页被拦截。
-# 先找「跳过/关闭广告」文字，再走 CloseButtonOverlay 的候选链；
-# 都没有时按返回，仍不行再点右上角（广告 X 常见的固定位置）。
+# 实测（2026-12）：广告是 pageAdPageView/fl_ad_container 卡片，整张卡片
+# 可点击，真正的关闭 X 是卡片右上角 30×30 的匿名 ImageView。
+# 因此先找「跳过/关闭广告」文字，再点右上角匿名 X；不能走 surprise
+# 候选（会点到整张广告卡片中间，反而打开广告）。都没有时按返回，
+# 仍不行再点广告右上角的固定坐标兜底。
 NOVEL_AD_SKIP_HINTS = ("跳过广告", "跳过", "关闭广告")
 NOVEL_AD_LABEL_HINTS = ("广告", "了解详情", "立即下载", "查看详情", "摇一摇")
 NOVEL_AD_CLOSE_TEXTS = ("跳过广告", "关闭广告", "跳过", "关闭", "X", "×")
 NOVEL_AD_OVERLAY_CLASSES = ("webview", "videoview", "surfaceview")
+# 实测阅读中途广告（2026-12）：ReaderActivityV2 内的原生广告卡片，
+# 容器 RID 明确，右上角是一个 30×30 的匿名 ImageView「X」。
+NOVEL_AD_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/pageAdPageView",
+    "com.kuaishou.nebula.growth_novel_plugin:id/fl_ad_parent",
+    "com.kuaishou.nebula:id/fl_ad_container",
+)
 NOVEL_AD_MIN_AREA_RATIO = 0.30           # 广告层至少占屏幕 30%
 NOVEL_AD_CENTER_RATIO = 0.35             # 广告层需覆盖屏幕中间区域
 NOVEL_AD_DISMISS_ATTEMPTS = 3
 NOVEL_AD_MAX_FAILURES = 10               # 连续 N 次关不掉广告 → 结束任务
                                          # （广告倒计时常见 15~30s，留足重试时间）
+# 找不到跳过/关闭控件时，点广告卡片正下方的空白区域继续翻页（用户实测
+# 可以「跳过去」）。必须限制在广告下沿附近，不能点到屏幕最下方的进度
+# 跳转条：实测 y≈90% 会直接把阅读进度跳到 51.87%，不是普通翻页。
+NOVEL_AD_SKIP_TAP_OFFSET = 40            # 广告卡片下沿再往下多少像素
+NOVEL_AD_SKIP_MAX_Y_RATIO = 0.88         # 兜底点击的最高位置（屏高比例）
 # 正文内容连续 N 次翻页都没有变化 → 判定翻页被覆盖层拦截（广告可能没有
 # 可读的「跳过/关闭」文字），先按广告处理，再按返回恢复。
 NOVEL_PAGE_STALL_CONFIRM = 3
