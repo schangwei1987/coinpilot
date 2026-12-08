@@ -50,6 +50,11 @@ max_videos = "random(10, 20)"
 [[tasks]]
 task = "watch-short-drama"
 
+# 看热门短剧得海量金币：任务中心「去观看」→ 左上角 5 分钟倒计时；
+# 每约 20 分钟（4 个 5 分钟周期）计 1 次进度，默认跑满 5/5（约 100 分钟）。
+[[tasks]]
+task = "watch-hot-drama"
+
 # 旧版「刷广告视频赚金币」入口经常不存在，默认禁用；
 # 需要时把 enabled 改成 true。
 [[tasks]]

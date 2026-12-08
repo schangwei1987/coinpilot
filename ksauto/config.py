@@ -226,6 +226,45 @@ SHORT_DRAMA_AD_RIDS = (
 SHORT_DRAMA_AD_TEXT = "广告"
 SHORT_DRAMA_AD_SKIP_WAIT = 10.0              # 看到广告多少秒后尝试上滑跳过
 
+# ---- 看热门短剧得海量金币（2026-12 真机实测，1080×2340）----
+# 入口：任务中心「日常任务」行「看热门短剧得海量金币」+ 右侧「去观看」，
+# 行描述形如「看20分钟必得600金币 0 /5」。
+# 点击后进入 PhotoDetailActivity 短剧信息流（不是 H5），左上角有一个
+# mm:ss 倒计时控件（实测 [94,578][175,619]，胶囊 [51,558][219,639]）：
+#   - 倒计时每 5 分钟归零一次，归零后自动重置为 05:00，金币 +150，无弹窗；
+#   - 播到「已是最后一集」时倒计时暂停，上滑换一条短剧后继续，且上滑
+#     不会重置倒计时；
+#   - 任务行 0/5 是「20 分钟一次、每日 5 次」的进度（4 个 5 分钟周期
+#     ≈ 20 分钟），完整完成约 100 分钟；
+#   - 页面没有现有「看短剧领金币」任务的 text="看短剧" 控件，两者必须
+#     按左上角控件区分。
+HOT_DRAMA_TASK_TITLE = "看热门短剧得海量金币"
+HOT_DRAMA_CLAIM_TEXT = "去观看"
+HOT_DRAMA_DEFAULT_TOTAL = 5                  # 行进度默认 X/5
+HOT_DRAMA_PROGRESS_RE = r"(\d+)\s*/\s*(\d+)"
+HOT_DRAMA_COUNTDOWN_RE = r"(\d{1,2}):(\d{2})"
+HOT_DRAMA_LAST_EPISODE_TEXT = "已是最后一集"
+# 20 分钟累计完成后，左上角倒计时会变成「已完成」（实测同位置 mm:ss）
+HOT_DRAMA_COMPLETED_TEXTS = ("已完成", "已领取")
+HOT_DRAMA_WIDGET_X_RATIO = 0.30              # 整个节点必须在屏幕左侧 30%
+HOT_DRAMA_WIDGET_Y_RATIO = 0.45              # 且在屏幕上方 45% 内
+HOT_DRAMA_ENTER_TIMEOUT = 20.0               # 点击去观看后等待倒计时出现
+HOT_DRAMA_SAMPLE_INTERVAL = 5.0              # 倒计时采样间隔（秒）
+# 5 分钟周期的倒计时逐秒变化；实测 10 分钟周期可能一分钟才跳一次，
+# 所以普通停帧阈值放宽到 90s，最后一集停帧由「已是最后一集」3s 确认。
+HOT_DRAMA_STALL_SECONDS = 90.0
+HOT_DRAMA_ENTRY_ATTEMPTS = 3                 # 入口可能先播奖励视频，最多重试几次
+HOT_DRAMA_ENTRY_AD_WAIT = 45.0               # 入口奖励视频最多等多久领取完成
+HOT_DRAMA_STALL_CONFIRM = 3.0                # 最后一集 + 倒计时 3 秒不动才上滑
+HOT_DRAMA_LEFT_CONFIRM = 3                   # 连续 N 次读不到倒计时才认定离开
+HOT_DRAMA_MAX_DEAD = 5                       # 连续停帧/恢复失败多少次后结束
+HOT_DRAMA_MAX_MINUTES = 0.0                  # 调试用总时长上限；0 = 直到 X/5 满
+# 任务行每「看20分钟」+1 次进度。注意金币奖励周期不是固定 5 分钟：
+# 实测依次出现过 05:00、05:00、09:56 的重置，不能按「重置次数」算进度，
+# 只能累计实际观看时长，最终以任务行 X/5 为准。
+HOT_DRAMA_MINUTES_PER_POINT = 20.0
+HOT_DRAMA_AD_SKIP_WAIT = 10.0                # 倒计时消失且命中广告时等待秒数
+
 # ---- 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）----
 # 入口：任务中心列表「连续打卡白拿新款手机」+ 右侧「去领取」。
 # 点击进入 H5 打卡活动页（KwaiYodaWebViewActivity，标题

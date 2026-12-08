@@ -1,0 +1,402 @@
+# -*- coding: utf-8 -*-
+"""看热门短剧得海量金币：倒计时解析、页面识别、进度读取与状态机。
+
+注意：金币周期不是固定 5 分钟（实测出现过 09:56），所以状态机按
+**累计观看时长**（默认 20 分钟 / 次）推进，并在左上角出现「已完成」
+时立即核对任务行进度。
+"""
+import unittest
+from unittest import mock
+
+from ksauto import config
+from ksauto.modules import ModuleId, build_modules
+from ksauto.modules.short_drama import (find_hot_completed,
+                                        find_hot_countdown,
+                                        find_last_episode,
+                                        parse_hot_countdown)
+from ksauto.overlays import DailyTaskEntryOverlay, HotDramaCountdownOverlay
+from ksauto.recognizer import Recognizer
+from ksauto.screen import Screen, parse_nodes
+from ksauto.tasks.watch_hot_drama import WatchHotDramaTask
+
+
+def node(text="", desc="", rid="", cls="android.widget.TextView",
+         clickable=False, bounds="[0,0][100,100]"):
+    return (f'<node text="{text}" resource-id="{rid}" class="{cls}" '
+            f'content-desc="{desc}" clickable="{"true" if clickable else "false"}" '
+            f'bounds="{bounds}"/>')
+
+
+def screen(*nodes, activity="com.kuaishou.nebula.app.activity.PhotoDetailActivity"):
+    xml = "<hierarchy>" + "".join(nodes) + "</hierarchy>"
+    return Screen("com.kuaishou.nebula", activity, xml, parse_nodes(xml))
+
+
+class FakeDevice:
+    def __init__(self, xml, size=(1080, 2340)):
+        self.xml = xml
+        self.size = size
+
+    def app_current(self):
+        return "com.kuaishou.nebula", "com.kuaishou.nebula.app.activity.PhotoDetailActivity"
+
+    def dump(self):
+        return self.xml
+
+    def window_size(self):
+        return self.size
+
+
+class FakeTime:
+    """每个 monotonic() 调用前进 step 秒；sleep 不阻塞。"""
+
+    def __init__(self, step=5.0):
+        self.t = 0.0
+        self.step = step
+
+    def monotonic(self):
+        self.t += self.step
+        return self.t
+
+    def sleep(self, seconds):
+        pass
+
+
+class HotCountdownTest(unittest.TestCase):
+    def test_parse_top_left_countdown(self):
+        sc = screen(node("04:56", bounds="[94,578][175,619]"))
+        self.assertEqual(parse_hot_countdown("04:56"), 296)
+        self.assertEqual(parse_hot_countdown("5:00"), 300)
+        self.assertEqual(parse_hot_countdown("09:56"), 596)
+        self.assertIsNone(parse_hot_countdown("9:40:00"))
+        self.assertIsNone(parse_hot_countdown("广告"))
+
+        overlay = HotDramaCountdownOverlay(FakeDevice(sc.xml))
+        self.assertEqual(overlay.seconds(sc), 296)
+
+    def test_ignore_clock_and_bottom(self):
+        # 系统时钟在右上角，底部视频时长不在左上角
+        sc = screen(node("9:40", bounds="[354,47][441,108]"),
+                    node("00:15", bounds="[900,2100][1000,2160]"))
+        self.assertIsNone(find_hot_countdown(sc))
+        self.assertIsNone(HotDramaCountdownOverlay(FakeDevice(sc.xml)).seconds(sc))
+
+    def test_last_episode(self):
+        sc = screen(node("已是最后一集", bounds="[600,2100][800,2160]"))
+        self.assertIsNotNone(find_last_episode(sc))
+        self.assertIsNone(find_last_episode(screen(node("第1集"))))
+
+    def test_completed_widget(self):
+        sc = screen(node("已完成", bounds="[90,578][180,619]"))
+        self.assertIsNotNone(find_hot_completed(sc))
+        self.assertIsNone(find_hot_completed(
+            screen(node("已完成", bounds="[500,1600][590,1640]"))))
+
+
+class HotRecognizerTest(unittest.TestCase):
+    def setUp(self):
+        self.rec = Recognizer(device=None, modules=build_modules())
+
+    def test_countdown_page_is_short_drama(self):
+        sc = screen(node("04:56", bounds="[94,578][175,619]"),
+                    node("第32集", bounds="[110,2041][224,2152]"),
+                    node("全29集", bounds="[263,2041][377,2152]"))
+        match = self.rec.identify_screen(sc)
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+        self.assertEqual(match.score, 72)
+        self.assertIn("hot_drama_countdown", match.signals)
+
+    def test_completed_page_is_short_drama(self):
+        sc = screen(node("已完成", bounds="[90,578][180,619]"),
+                    node("第1集", bounds="[110,2041][224,2152]"),
+                    node("全61集", bounds="[263,2041][377,2152]"))
+        match = self.rec.identify_screen(sc)
+        self.assertIs(match.module, ModuleId.SHORT_DRAMA)
+        self.assertIn("hot_drama_completed", match.signals)
+
+
+class DailyTaskProgressTest(unittest.TestCase):
+    def test_progress_below_title(self):
+        xml = ("<hierarchy>"
+               + node(text="看热门短剧得海量金币", bounds="[165,1538][605,1597]")
+               + node(text="看20分钟必得600金币 0 /5",
+                      bounds="[165,1604][598,1656]")
+               + "</hierarchy>")
+        overlay = DailyTaskEntryOverlay(FakeDevice(xml))
+        self.assertEqual(overlay.progress("看热门短剧得海量金币"), (0, 5))
+
+    def test_does_not_take_neighbour_row(self):
+        xml = ("<hierarchy>"
+               + node(text="看热门短剧得海量金币", bounds="[165,900][605,960]")
+               + node(text="看20分钟必得600金币 2 /5",
+                      bounds="[165,968][598,1020]")
+               + node(text="刷广告视频赚金币", bounds="[165,1100][605,1160]")
+               + node(text="单日最高赚80000金币, 0/50",
+                      bounds="[165,1168][598,1220]")
+               + "</hierarchy>")
+        overlay = DailyTaskEntryOverlay(FakeDevice(xml))
+        self.assertEqual(overlay.progress("看热门短剧得海量金币"), (2, 5))
+
+    def test_missing_title(self):
+        overlay = DailyTaskEntryOverlay(FakeDevice("<hierarchy></hierarchy>"))
+        self.assertIsNone(overlay.progress("看热门短剧得海量金币"))
+
+
+class FakePage:
+    """可脚本化的热门短剧页：按倒计时序列逐次返回。"""
+
+    def __init__(self, countdowns, last_episode=False, ad=False,
+                 share_panel=False, completed_after=None):
+        self.countdowns = list(countdowns)
+        self.last_episode_flag = last_episode
+        self.ad = ad
+        self.share_panel = share_panel
+        self.completed_after = completed_after
+        self.completed = False
+        self.swipes = 0
+        self._index = 0
+
+    def snapshot(self):
+        return self
+
+    def is_hot_page(self, screen=None):
+        return True
+
+    def wait_hot_page(self, timeout=None):
+        return True
+
+    def hot_completed(self, screen=None):
+        return self.completed
+
+    def hot_countdown(self, screen=None):
+        if self.completed_after is not None and self._index >= self.completed_after:
+            self.completed = True
+            return None
+        if self._index < len(self.countdowns):
+            value = self.countdowns[self._index]
+            self._index += 1
+            return value
+        return self.countdowns[-1] if self.countdowns else None
+
+    def last_episode(self, screen=None):
+        return self.last_episode_flag
+
+    def has_share_panel(self, screen=None):
+        return self.share_panel
+
+    def dismiss_share_panel(self):
+        self.share_panel = False
+        return True
+
+    def is_ad(self, screen=None):
+        return self.ad
+
+    def on_swipe(self):
+        self.swipes += 1
+
+
+class FakeCenter:
+    def __init__(self, progress=(0, 5), in_center=False, entry=(0, 0, 10, 10),
+                 progress_seq=None):
+        self._progress = progress
+        self.progress_seq = list(progress_seq or [])
+        self.in_center = in_center
+        self.entry = entry
+        self.progress_calls = 0
+        self.find_calls = 0
+
+    def is_task_center(self):
+        return self.in_center
+
+    def daily_task_progress(self, title):
+        self.progress_calls += 1
+        if self.progress_seq:
+            return self.progress_seq.pop(0)
+        return self._progress
+
+    def find_daily_task_action(self, title, button):
+        self.find_calls += 1
+        return self.entry
+
+    def find_task_entry(self, title, button, scrolls=0):
+        return self.entry
+
+    def ensure(self, timeout=None, restarts=None):
+        self.in_center = True
+        return True
+
+    def scroll_to_top(self, times=1):
+        pass
+
+
+class FakeNav:
+    def __init__(self, page, center):
+        self.page = page
+        self.center = center
+
+    def view(self, module_id):
+        return self.page
+
+    def ensure(self, target=None, **kwargs):
+        self.center.in_center = True
+        return True
+
+    def step_out(self, module_id):
+        return True
+
+    def snapshot(self):
+        return Screen("", "", "", ())
+
+
+class FakeDeviceCtl:
+    def __init__(self, page):
+        self.page = page
+        self.swipes = 0
+
+    def swipe_up(self):
+        self.swipes += 1
+        self.page.on_swipe()
+
+
+class FakeCtx:
+    def __init__(self, page, center, device):
+        self.nav = FakeNav(page, center)
+        self.center = center
+        self.device = device
+
+
+def seq_for(points, start=299, step=50, floor=1):
+    """构造递减的倒计时采样序列。"""
+    values = []
+    value = start
+    for _ in range(points):
+        while value > floor:
+            values.append(value)
+            value -= step
+        values += [floor, start]
+        value = start
+    return values
+
+
+class HotDramaRunTest(unittest.TestCase):
+    @staticmethod
+    def task(**kwargs):
+        params = dict(max_minutes=0, sample_interval=5.0,
+                      stall_seconds=999.0, max_dead=5,
+                      minutes_per_point=0.1)
+        params.update(kwargs)
+        return WatchHotDramaTask(**params)
+
+    @staticmethod
+    def ctx(page, center):
+        device = FakeDeviceCtl(page)
+        return FakeCtx(page, center, device)
+
+    def run_task(self, task, ctx):
+        with mock.patch("ksauto.tasks.watch_hot_drama.time", FakeTime()):
+            task.run(ctx)
+
+    def test_watched_time_marks_one_point_and_debug_stops(self):
+        page = FakePage(seq_for(1))
+        center = FakeCenter(progress=(1, 5), progress_seq=[(1, 5)])
+        ctx = self.ctx(page, center)
+        task = self.task(max_points=1)
+
+        self.run_task(task, ctx)
+
+        self.assertGreaterEqual(center.progress_calls, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+
+    def test_completed_widget_marks_point(self):
+        page = FakePage(seq_for(1), completed_after=2)
+        center = FakeCenter(progress=(1, 5), progress_seq=[(1, 5)])
+        ctx = self.ctx(page, center)
+        task = self.task(max_points=1)
+
+        self.run_task(task, ctx)
+
+        self.assertTrue(page.completed)
+        self.assertGreaterEqual(center.progress_calls, 1)
+
+    def test_five_points_completes(self):
+        page = FakePage(seq_for(5))
+        center = FakeCenter(progress=(0, 5),
+                            progress_seq=[(1, 5), (2, 5), (3, 5),
+                                          (4, 5), (5, 5)])
+        ctx = self.ctx(page, center)
+        task = self.task(minutes_per_point=0.05)
+
+        self.run_task(task, ctx)
+
+        self.assertEqual(center.progress_calls, 5)
+
+    def test_stall_swipes_and_stops_after_max_dead(self):
+        page = FakePage([100, 100, 100, 100, 100])
+        center = FakeCenter(progress=(0, 5))
+        ctx = self.ctx(page, center)
+        task = self.task(stall_seconds=0.0, max_dead=1)
+
+        self.run_task(task, ctx)
+
+        self.assertGreaterEqual(ctx.device.swipes, 1)
+
+    def test_last_episode_triggers_swipe(self):
+        page = FakePage([100, 100, 100, 100, 100], last_episode=True)
+        center = FakeCenter(progress=(0, 5))
+        ctx = self.ctx(page, center)
+        task = self.task(stall_seconds=999.0, max_dead=1)
+
+        with mock.patch.object(config, "HOT_DRAMA_STALL_CONFIRM", 0.0):
+            self.run_task(task, ctx)
+
+        self.assertGreaterEqual(ctx.device.swipes, 1)
+
+    def test_is_reset(self):
+        self.assertTrue(WatchHotDramaTask._is_reset(1, 299))
+        self.assertTrue(WatchHotDramaTask._is_reset(59, 596))
+        self.assertFalse(WatchHotDramaTask._is_reset(120, 90))
+        self.assertFalse(WatchHotDramaTask._is_reset(120, 150))
+        self.assertFalse(WatchHotDramaTask._is_reset(None, 299))
+
+
+class CanStartTest(unittest.TestCase):
+    @staticmethod
+    def ctx(page, center):
+        return FakeCtx(page, center, FakeDeviceCtl(page))
+
+    def test_skips_when_progress_full(self):
+        page = FakePage([])
+        page.is_hot_page = lambda screen=None: False
+        ctx = self.ctx(page, FakeCenter(progress=(5, 5), in_center=True))
+        self.assertFalse(self.task().can_start(ctx))
+
+    def test_accepts_visible_entry(self):
+        page = FakePage([])
+        page.is_hot_page = lambda screen=None: False
+        ctx = self.ctx(page, FakeCenter(progress=(0, 5), in_center=True))
+        self.assertTrue(self.task().can_start(ctx))
+
+    def test_skips_when_not_task_center(self):
+        page = FakePage([])
+        page.is_hot_page = lambda screen=None: False
+        ctx = self.ctx(page, FakeCenter(progress=(0, 5), in_center=False))
+        self.assertFalse(self.task().can_start(ctx))
+
+    def test_accepts_already_on_page(self):
+        page = FakePage([300])
+        ctx = self.ctx(page, FakeCenter(progress=(0, 5), in_center=False))
+        self.assertTrue(self.task().can_start(ctx))
+
+    def test_accepts_completed_page(self):
+        page = FakePage([300])
+        page.completed = True
+        ctx = self.ctx(page, FakeCenter(progress=(0, 5), in_center=False))
+        self.assertTrue(self.task().can_start(ctx))
+
+    @staticmethod
+    def task():
+        return WatchHotDramaTask(sample_interval=0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -90,6 +90,10 @@ class TaskCenter:
         """在任务中心找指定日常任务行右侧的按钮（不滚动）。"""
         return self.overlays.daily_task_entry.find(title, button_text)
 
+    def daily_task_progress(self, title: str):
+        """读指定日常任务行描述里的 ``(X, Y)`` 进度（不滚动）。"""
+        return self.overlays.daily_task_entry.progress(title)
+
     def find_task_entry(self, title: str, button_text: str, scrolls: int = 0):
         """找任务行右侧按钮；就地找不到时回顶，再逐屏下滑查找。
 

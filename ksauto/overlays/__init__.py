@@ -13,6 +13,7 @@ from .chest import ChestOverlay
 from .close_button import CloseButtonOverlay, CloseCandidate
 from .countdown import CountdownOverlay
 from .daily_task_entry import DailyTaskEntryOverlay
+from .hot_drama_countdown import HotDramaCountdownOverlay
 from .progress_ring import ProgressRingOverlay
 from .reward_modal import RewardModalOverlay
 from .short_drama_ring import ShortDramaRingOverlay
@@ -26,6 +27,7 @@ __all__ = [
     "CloseCandidate",
     "CountdownOverlay",
     "DailyTaskEntryOverlay",
+    "HotDramaCountdownOverlay",
     "OverlayRegistry",
     "ProgressRingOverlay",
     "RewardModalOverlay",
@@ -45,6 +47,7 @@ class OverlayRegistry:
             device, desc=config.RED_PACKET_DESC,
             default_bounds=config.DEFAULT_RED_PACKET_BOX)
         self.drama_ring = ShortDramaRingOverlay(device)
+        self.hot_drama_countdown = HotDramaCountdownOverlay(device)
 
     def __getitem__(self, key: str):
         for value in vars(self).values():

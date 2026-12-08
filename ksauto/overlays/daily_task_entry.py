@@ -6,6 +6,9 @@
 """
 from __future__ import annotations
 
+import re
+
+from .. import config
 from ..screen import Screen
 
 
@@ -43,3 +46,36 @@ class DailyTaskEntryOverlay:
             if overlap > 0 and (best is None or overlap > best[0]):
                 best = (overlap, node.bounds)
         return best[1] if best else None
+
+    def progress(self, title: str, screen: Screen = None):
+        """标题同一行描述里的 ``(X, Y)`` 进度；没有返回 None。
+
+        例如「看热门短剧得海量金币」行下方是
+        ``看20分钟必得600金币 0 /5`` → ``(0, 5)``。描述节点在标题
+        正下方（实测 y 相邻），所以按「标题下方 80px 内、水平有重叠」
+        匹配，避免拿到相邻行的 0/50、X/Y。
+        """
+        screen = screen or Screen.capture(self.device)
+        title_node = screen.find_text(title)
+        if title_node is None:
+            title_node = screen.find_text(title, exact=False)
+        if title_node is None or not title_node.bounds:
+            return None
+
+        tx1, ty1, tx2, ty2 = title_node.bounds
+        pattern = re.compile(config.HOT_DRAMA_PROGRESS_RE)
+        best = None
+        for node in screen.nodes:
+            if not node.bounds:
+                continue
+            m = pattern.search(node.text)
+            if not m:
+                continue
+            x1, y1, x2, y2 = node.bounds
+            if not (x1 < tx2 and x2 > tx1):
+                continue
+            if not (ty1 - 8 <= y1 <= ty2 + 80):
+                continue
+            if best is None or y1 < best[0]:
+                best = (y1, int(m.group(1)), int(m.group(2)))
+        return (best[1], best[2]) if best else None

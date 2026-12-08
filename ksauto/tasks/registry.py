@@ -21,6 +21,7 @@ from .claim_chest import ClaimChestTask
 from .watch_ad import WatchAdTask
 from .watch_ad_video import WatchAdVideoTask
 from .watch_continuous_ad import WatchContinuousAdTask
+from .watch_hot_drama import WatchHotDramaTask
 from .watch_novel import WatchNovelTask
 from .watch_short_drama import WatchShortDramaTask
 from .watch_video import WatchVideoTask
@@ -68,6 +69,9 @@ TASK_SPECS: dict[str, TaskSpec] = {
         TaskSpec("watch-short-drama", "看短剧领金币", WatchShortDramaTask,
                  aliases=("watch_short_drama", "short-drama", "短剧",
                           "看短剧", "看短剧领金币")),
+        TaskSpec("watch-hot-drama", "看热门短剧得海量金币", WatchHotDramaTask,
+                 aliases=("watch_hot_drama", "hot-drama", "热门短剧",
+                          "看热门短剧", "看热门短剧得海量金币")),
         TaskSpec("checkin-phone", "连续打卡白拿新款手机", CheckinPhoneTask,
                  aliases=("checkin_phone", "checkin", "打卡",
                           "连续打卡", "打卡白拿新款手机",

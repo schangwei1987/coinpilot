@@ -233,6 +233,58 @@ def find_drama_title(screen: Screen):
     return None
 
 
+def find_hot_countdown(screen: Screen):
+    """「看热门短剧得海量金币」左上角 mm:ss 倒计时节点；没有返回 None。
+
+    与 ``ShortDramaRingOverlay`` 的几何位置相同，但文案是 ``04:56``。
+    只认屏幕左上角，避开系统时钟和底部视频时长。
+    """
+    w, h = _screen_size(screen)
+    for node in screen.nodes:
+        if not node.bounds:
+            continue
+        if not re.fullmatch(config.HOT_DRAMA_COUNTDOWN_RE, node.text.strip()):
+            continue
+        x1, y1, x2, y2 = node.bounds
+        # 整个节点都要在左侧：系统时钟 `9:40` 的 x1≈354，若只看
+        # x1 < 0.35w 会被误当成倒计时。
+        if x2 < w * config.HOT_DRAMA_WIDGET_X_RATIO \
+                and y2 < h * config.HOT_DRAMA_WIDGET_Y_RATIO:
+            return node
+    return None
+
+
+def parse_hot_countdown(text: str):
+    """把 ``04:56`` 解析成剩余秒数；格式不对返回 None。"""
+    m = re.fullmatch(config.HOT_DRAMA_COUNTDOWN_RE, (text or "").strip())
+    if not m:
+        return None
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
+def find_last_episode(screen: Screen):
+    """「已是最后一集」提示节点；没有返回 None。"""
+    for node in screen.nodes:
+        if node.text.strip() == config.HOT_DRAMA_LAST_EPISODE_TEXT:
+            return node
+    return None
+
+
+def find_hot_completed(screen: Screen):
+    """左上角倒计时变成「已完成」的节点（20 分钟累计完成）；没有返回 None。"""
+    w, h = _screen_size(screen)
+    for node in screen.nodes:
+        if not node.bounds:
+            continue
+        if node.text.strip() not in config.HOT_DRAMA_COMPLETED_TEXTS:
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if x2 < w * config.HOT_DRAMA_WIDGET_X_RATIO \
+                and y2 < h * config.HOT_DRAMA_WIDGET_Y_RATIO:
+            return node
+    return None
+
+
 class ShortDramaModule(BaseModule):
     id = ModuleId.SHORT_DRAMA
     priority = 50
@@ -240,6 +292,14 @@ class ShortDramaModule(BaseModule):
     def detect(self, screen: Screen) -> ModuleMatch | None:
         if screen.pkg != config.APP_PACKAGE:
             return None
+
+        # 「看热门短剧得海量金币」任务的页面：左上角是 mm:ss 倒计时，
+        # 没有「看短剧」文案（那是另一个任务的控件）。20 分钟累计完成后
+        # 同一个控件会变成「已完成」。
+        if find_hot_countdown(screen) is not None:
+            return ModuleMatch(self.id, 72, ["hot_drama_countdown"])
+        if find_hot_completed(screen) is not None:
+            return ModuleMatch(self.id, 72, ["hot_drama_completed"])
 
         widget = find_drama_widget(screen)
         if widget is not None:
@@ -317,6 +377,8 @@ class ShortDramaView:
         self.device = device
         self.nav = nav
         self.ring = nav.overlays.drama_ring
+        # 兼容单测里只提供 drama_ring 的假 overlays
+        self.hot_ring = getattr(nav.overlays, "hot_drama_countdown", None)
 
     def snapshot(self) -> Screen:
         return Screen.capture(self.device)
@@ -360,6 +422,35 @@ class ShortDramaView:
     def is_drama_page(self, screen: Screen = None) -> bool:
         screen = screen or self.snapshot()
         return self.is_visible(screen) or self.in_detail(screen)
+
+    # ---------- 看热门短剧得海量金币 ----------
+    def hot_countdown(self, screen: Screen = None):
+        """左上角倒计时剩余秒数；不是热门短剧页返回 None。"""
+        screen = screen or self.snapshot()
+        if self.hot_ring is not None:
+            return self.hot_ring.seconds(screen)
+        node = find_hot_countdown(screen)
+        return parse_hot_countdown(node.text) if node is not None else None
+
+    def is_hot_page(self, screen: Screen = None) -> bool:
+        """当前页是否是「看热门短剧」任务页（mm:ss 倒计时或「已完成」）。"""
+        screen = screen or self.snapshot()
+        if self.hot_ring is not None:
+            return self.hot_ring.visible(screen)
+        return find_hot_countdown(screen) is not None
+
+    def hot_completed(self, screen: Screen = None) -> bool:
+        """20 分钟累计完成：左上角控件变成「已完成」。"""
+        return find_hot_completed(screen or self.snapshot()) is not None
+
+    def wait_hot_page(self, timeout: float = None) -> bool:
+        timeout = (config.HOT_DRAMA_ENTER_TIMEOUT
+                   if timeout is None else timeout)
+        return timing.wait_until(self.is_hot_page, timeout, interval=0.5,
+                                 desc="等待热门短剧倒计时")
+
+    def last_episode(self, screen: Screen = None) -> bool:
+        return find_last_episode(screen or self.snapshot()) is not None
 
     def wait_visible(self, timeout: float = None) -> bool:
         timeout = config.SHORT_DRAMA_ENTER_TIMEOUT if timeout is None else timeout

@@ -44,8 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tasks", default=None, metavar="LIST",
                    help="要执行的任务，逗号分隔：watch-video, watch-ad, "
                         "watch-ad-video, watch-continuous-ad, "
-                        "watch-short-drama, checkin-phone, watch-novel, "
-                        "claim-chest, all；"
+                        "watch-short-drama, watch-hot-drama, checkin-phone, "
+                        "watch-novel, claim-chest, all；"
                         "也接受中文名（默认 all；与 --config 二选一）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
     p.add_argument("--max-videos", type=int, default=0,
@@ -131,6 +131,30 @@ def build_parser() -> argparse.ArgumentParser:
                    default=config.SHORT_DRAMA_MAX_DEAD,
                    help=f"连续多少条信息流没有短剧入口后结束，"
                         f"默认 {config.SHORT_DRAMA_MAX_DEAD}")
+
+    h = p.add_argument_group("看热门短剧得海量金币")
+    h.add_argument("--hot-drama-minutes", type=float,
+                   default=config.HOT_DRAMA_MAX_MINUTES,
+                   help=f"调试用累计观看上限分钟数（0 = 直到任务行 X/5 满），"
+                        f"默认 {config.HOT_DRAMA_MAX_MINUTES:g}")
+    h.add_argument("--max-hot-points", type=int, default=0,
+                   help="调试用：最多完成 N 次 20 分钟进度后结束（0 = 按结束条件）")
+    h.add_argument("--hot-drama-per-point", type=float,
+                   default=config.HOT_DRAMA_MINUTES_PER_POINT,
+                   help=f"每累计观看多少分钟计 1 次进度，"
+                        f"默认 {config.HOT_DRAMA_MINUTES_PER_POINT:g}")
+    h.add_argument("--hot-drama-interval", type=float,
+                   default=config.HOT_DRAMA_SAMPLE_INTERVAL,
+                   help=f"倒计时采样间隔秒数，"
+                        f"默认 {config.HOT_DRAMA_SAMPLE_INTERVAL:g}")
+    h.add_argument("--hot-drama-stall", type=float,
+                   default=config.HOT_DRAMA_STALL_SECONDS,
+                   help=f"倒计时多少秒不动判定停帧并上滑，"
+                        f"默认 {config.HOT_DRAMA_STALL_SECONDS:g}")
+    h.add_argument("--hot-drama-max-dead", type=int,
+                   default=config.HOT_DRAMA_MAX_DEAD,
+                   help=f"连续停帧/恢复失败多少次后结束，"
+                        f"默认 {config.HOT_DRAMA_MAX_DEAD}")
 
     c = p.add_argument_group("连续打卡白拿新款手机")
     c.add_argument("--max-checkin", type=int,
@@ -323,6 +347,14 @@ def main(argv=None) -> int:
             max_dramas=args.max_dramas,
             swipe_delay_min=args.swipe_delay_min,
             swipe_delay_max=args.swipe_delay_max,
+        ),
+        "watch-hot-drama": dict(
+            max_minutes=args.hot_drama_minutes,
+            max_points=args.max_hot_points,
+            minutes_per_point=args.hot_drama_per_point,
+            sample_interval=args.hot_drama_interval,
+            stall_seconds=args.hot_drama_stall,
+            max_dead=args.hot_drama_max_dead,
         ),
         "checkin-phone": dict(max_rounds=args.max_checkin),
         "watch-novel": dict(

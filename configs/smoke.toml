@@ -33,6 +33,12 @@ max_episodes = 1
 episode_seconds_min = 5
 episode_seconds_max = 10
 
+# 看热门短剧：最多看 6 分钟就结束（入口 + 倒计时检测冒烟）
+[[tasks]]
+task = "watch-hot-drama"
+[tasks.params]
+max_minutes = 6
+
 # 连续打卡白拿新款手机：已完成的子任务会自动跳过
 [[tasks]]
 task = "checkin-phone"
