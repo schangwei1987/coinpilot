@@ -217,7 +217,7 @@ class Navigator:
 | 74 | `SURPRISE_ACTIVITY` | `AwardVideoPlayActivity` | 文案 `完成全部任务可得` / `金币会场` / `到底啦！`，且**无**有效倒计时 |
 | 60 | `TASK_CENTER` | 快手前台 | 文案 `日常任务`；宝箱 `点击领XXX`；`领福利` 行 |
 | 55 | `VIDEO_FEED` | `HomeActivity` | `content-desc=tk_uge_red_packet`；或 `暂停视频/未点赞/评论/分享/音乐转盘/作者头像` |
-| 70 | `SHORT_DRAMA` | `HomeActivity` / `PhotoDetailActivity` | 左上角 `text="看短剧"`；剧集结束时底部 `观看完整短剧`（62） |
+| 70 | `SHORT_DRAMA` | `HomeActivity` / `PhotoDetailActivity` | 左上角 `text="看短剧"`；信息流入口 `看全集` / `观看完整短剧，继续领金币`（62） |
 | 70 | `NOVEL`（阅读页） | `ReaderActivityV2` / 小说 Activity | `pageTitleTv`、`pageContentTextView`，或 `上一章/下一章/目录/加入书架` |
 | 68 | `NOVEL`（频道页） | `NovelHomeActivity` | `最近阅读`、`推荐小说`，或 `growth_novel_plugin:id/book_name` |
 | 66 | `NOVEL`（书籍介绍页） | `ReaderActivityV2` | `tv_intro_text`，无 `pageTitleTv`/`pageContentTextView`；左滑进正文 |
@@ -1052,7 +1052,7 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
 | 完成态 | 左上角红包变成 `text="查看收益"`（无进度弧）→ 任务完成，得分 70 |
 | 详情页锚点 | `nasa_detail_title_serial_info`，得分 68 |
 | 集数锚点 | `element_caption_label` 的「第N集」+ `nasa_continue_title`「全M集」，66 |
-| 浮层锚点 | 「查看完整短剧继续计时」/「观看完整短剧，继续领金币」，62 |
+| 入口按钮 | 「看全集」/「观看完整短剧，继续领金币」（旧版「查看完整短剧继续计时」），62 |
 | 信息流排除 | 底部「第N集」用 `tube_panel_episode_name` 排除，避免误判详情页 |
 | 冲突 | 短剧页同样有「暂停视频/未点赞/评论/分享」→ 必须压过 `VIDEO_FEED`(52) |
 | 退出 | 频道返回 → 「确定要离开吗」→「狠心离开」；详情页返回直接回信息流 |
@@ -1081,21 +1081,24 @@ grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
   否则采样路径在弧下方，进度恒为 0；采样邻域为 ±3px，允许起点 12 点缺口；
 - 弧表示**当前片段/奖励周期**的进度，约 60~70 秒填满，切集归零，**不是
   本集播放进度**；归零后进度还会继续增长；
-- **当前任务不看进度弧**：每集自然播完后 App 自动进入下一集，任务只按
-  「第N集」轮询，不点按视频、不因进度停滞放弃本剧。进度弧测量代码
-  （`ShortDramaRingOverlay` / `FeedSampler` 相关参数）保留备用；
-- 信息流/详情页底部有「第N集 / 全M集」：详情页用集数判断剧终；信息流的
+- **当前任务不看进度弧**：每集看 30~45 秒（`episode_seconds`）就上滑
+  下一集；一部短剧累计 30~40 分钟（`rotate_minutes`）后退出并刷新下一部。
+  进度弧测量代码（`ShortDramaRingOverlay`）保留备用；
+- 信息流/详情页底部有「第N集 / 全M集」：详情页用集数确认切集；信息流的
   `tube_panel_episode_name` 只是信息流字段，不能当成详情页；
-- 一集播完 App 常先切到广告/推荐视频（仍是 `PhotoDetailActivity`，底部
+- 上滑/切集后常先落到广告/推荐视频（仍是 `PhotoDetailActivity`，底部
   「上滑继续观看短剧」），标题/集数锚点消失但**不是剧终**：任务连续
-  `SHORT_DRAMA_LEFT_CONFIRM`（3）次确认后上滑回下一集，日志写「本集播完」；
+  `SHORT_DRAMA_LEFT_CONFIRM`（3）次确认后重新找入口/上滑；
+- 详情页之外的广告（`commercial_neo` 广告播放器/顶部 `广告` 标识/
+  `AwardVideoPlayActivity`）等待 10 秒后尝试上滑跳过；详情页常驻广告容器
+  不作为广告依据；
 - 分享浮层（`分享给朋友` / `share_to_layout`）会盖住同样的锚点，先按返回
   关闭再继续，不能被当成离开详情页。
 
 ### 15.3 真机回归
 
 `python main.py -s <serial> --tasks watch-short-drama --short-drama-minutes 2
---drama-interval 3`：
+--drama-interval 3 --drama-episode-min 5 --drama-episode-max 10`：
 
 ```
 点击「看短剧领金币」的「去领取」

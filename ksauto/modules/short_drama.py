@@ -7,6 +7,8 @@
        就是领金币进度。**只有这条路径有「看短剧」/领金币控件**。
     2. 任意信息流左下角「看全集」→ 短剧详情页（PhotoDetailActivity）。
        这条路径没有「看短剧」控件，用「第N集」/「全M集」判断进度。
+       任务进行中入口会变成「观看完整短剧，继续领金币」（旧版「查看完整
+       短剧继续计时」），与「看全集」一样都进入剧集，由 ``entry`` 统一识别。
 
 识别
     短剧频道可能落在 ``HomeActivity``，详情页落在 ``PhotoDetailActivity``，
@@ -17,19 +19,21 @@
     - ``element_caption_label`` 的「第N集」（66 分）；
     - 底部/浮层「…完整短剧…继续…」按钮（62 分兜底）。
 
-切集与分享浮层
-    当前集播完时 App 可能先切到广告/推荐视频（仍是 ``PhotoDetailActivity``，
-    底部提示「上滑继续观看短剧」），详情页锚点会消失；上滑即可回到下一集，
-    这不是本剧结束。该页面上的点击/上滑**必须**走 adb（``input tap`` /
+切集、广告与分享浮层
+    任务每集看 30~45 秒就上滑下一集；上滑后可能落到广告/推荐视频
+    （仍是 ``PhotoDetailActivity``，底部提示「上滑继续观看短剧」），
+    详情页锚点会消失；``is_ad`` 识别广告，任务等待 10 秒后再上滑跳过。
+    该页面上的点击/上滑**必须**走 adb（``input tap`` /
     ``input swipe``）：uiautomator2 的注入式手势会被识别成长按，弹出
     「分享给朋友」浮层（分享到微信/不感兴趣/举报/倍速），浮层会盖住
     标题和集数锚点，「看全集」等点击也会被吃掉（见 ``Device.tap`` /
     ``Device.swipe``）。
 
 完成
-    左上角红包控件文案从「看短剧」变成「查看收益」时，说明今日短剧任务
-    已完成；``find_earnings_widget`` / ``ShortDramaView.reward_finished``
-    负责识别，任务据此立即结束，不再切换下一部短剧。
+    左上角红包控件文案从「看短剧」变成「查看收益/查收益」时，说明今日
+    短剧任务已完成；``find_earnings_widget`` /
+    ``ShortDramaView.reward_finished`` 负责识别，任务据此立即结束，不再
+    切换下一部短剧。这是任务唯一的正常结束条件。
 
 退出
     短剧频道没有底部「去赚钱」标签。返回时会出现「确定要离开吗」挽留弹窗，
@@ -65,15 +69,19 @@ def _screen_size(screen: Screen):
     return (w if w >= 720 else 1080), (h if h >= 1280 else 2340)
 
 
-def _find_top_left_text(screen: Screen, text: str):
+def _find_top_left_texts(screen: Screen, texts):
     w, h = _screen_size(screen)
     for node in screen.nodes:
-        if node.text.strip() != text or not node.bounds:
+        if node.text.strip() not in texts or not node.bounds:
             continue
         x1, y1, x2, y2 = node.bounds
         if x1 < w * _WIDGET_X_RATIO and y2 < h * _WIDGET_Y_RATIO:
             return node
     return None
+
+
+def _find_top_left_text(screen: Screen, text: str):
+    return _find_top_left_texts(screen, (text,))
 
 
 def find_drama_widget(screen: Screen):
@@ -82,19 +90,25 @@ def find_drama_widget(screen: Screen):
 
 
 def find_earnings_widget(screen: Screen):
-    """左上角红包控件变成「查看收益」时的节点；没有返回 None。
+    """左上角红包控件变成「查看收益/查收益」时的节点；没有返回 None。
 
     这是短剧任务的**完成状态**：红包不再显示「看短剧」和进度弧，而是
     「查看收益」，此时应结束任务。
     """
-    return _find_top_left_text(screen, config.SHORT_DRAMA_EARNINGS_TEXT)
+    return _find_top_left_texts(screen, config.SHORT_DRAMA_EARNINGS_TEXTS)
 
 
 def find_drama_cta(screen: Screen):
-    """「查看完整短剧继续计时」/「观看完整短剧，继续领金币」按钮节点。"""
+    """「查看完整短剧继续计时」/「观看完整短剧，继续领金币」按钮节点。
+
+    文案里必须同时出现「完整短剧」和「继续/领金币/计时」，避免把
+    详情页里普通的「完整短剧」描述误当成入口。
+    """
     for node in screen.nodes:
         label = node.text + " " + node.desc
-        if config.SHORT_DRAMA_CTA_HINT in label and node.bounds:
+        if (config.SHORT_DRAMA_CTA_HINT in label
+                and any(h in label for h in config.SHORT_DRAMA_CTA_EXTRA_HINTS)
+                and node.bounds):
             return node
     return None
 
@@ -120,6 +134,27 @@ def find_full_series(screen: Screen):
         if node.text.strip() == config.SHORT_DRAMA_FULL_SERIES_TEXT and node.bounds:
             return node
     return None
+
+
+def find_inline_ad(screen: Screen) -> bool:
+    """详情页/信息流里是否正在播放广告。
+
+    只在强信号下判定：奖励视频 Activity、``commercial_neo`` 广告播放器，
+    或屏幕顶部（y < 25%）的「广告」标识。普通详情页常驻的
+    ``ad_serial_*`` / 相似推荐容器不能当广告依据。
+    """
+    if config.AD_ACTIVITY_HINT in screen.activity:
+        return True
+    _, h = _screen_size(screen)
+    for node in screen.nodes:
+        if node.area <= 0:
+            continue
+        if node.rid in config.SHORT_DRAMA_AD_RIDS:
+            return True
+        if (node.text.strip() == config.SHORT_DRAMA_AD_TEXT
+                and node.bounds[1] < h * 0.25):
+            return True
+    return False
 
 
 def find_episode_node(screen: Screen):
@@ -271,11 +306,11 @@ class ShortDramaModule(BaseModule):
 
 
 class ShortDramaView:
-    """短剧页操作门面：控件/进度/集数/「看全集」入口。
+    """短剧页操作门面：控件/集数/入口/广告/完成状态。
 
-    进度弧是当前剧集/奖励周期的播放进度，由
-    ``ShortDramaRingOverlay.measure`` 读取；没有「看短剧」控件时（信息流
-    「看全集」进入的详情页）改用「第N集」变化判断播放进度。
+    入口既可能是「看全集」，也可能是任务进行中出现的「观看完整短剧，
+    继续领金币」；两者都通过 ``entry`` / ``enter_entry`` 统一处理。
+    进度弧只保留测量能力，任务本身按「第N集」和观看时长推进。
     """
 
     def __init__(self, device, nav):
@@ -350,30 +385,35 @@ class ShortDramaView:
         """(当前集数, 总集数)；解析不到的部分为 None。"""
         return find_episode(screen or self.snapshot())
 
-    def end_hint(self, screen: Screen = None) -> bool:
-        """页面是否出现「已完结/下一部」等剧终文案。"""
+    def is_ad(self, screen: Screen = None) -> bool:
+        """当前页是否正在播放广告。"""
+        return find_inline_ad(screen or self.snapshot())
+
+    def earnings_label(self, screen: Screen = None) -> str:
+        """左上角红包控件完成后的实际文案（查看收益/查收益）。"""
+        node = find_earnings_widget(screen or self.snapshot())
+        return node.text.strip() if node is not None else config.SHORT_DRAMA_EARNINGS_TEXT
+
+    def entry(self, screen: Screen = None):
+        """信息流左下角的剧集入口节点：「看全集」或「…完整短剧…」按钮。
+
+        运行时入口文案会从「看全集」变成「观看完整短剧，继续领金币」
+        （旧版「查看完整短剧继续计时」），两者点击后都进入剧集，统一处理。
+        """
         screen = screen or self.snapshot()
-        return any(hint in (node.text + node.desc)
-                   for node in screen.nodes
-                   for hint in config.SHORT_DRAMA_END_HINTS)
+        node = find_full_series(screen)
+        if node is not None:
+            return node
+        return find_drama_cta(screen)
 
-    def timer_capped(self, screen: Screen = None) -> bool:
-        """是否出现「计时已达上限」。"""
-        screen = screen or self.snapshot()
-        return any(config.SHORT_DRAMA_TIMER_CAP_HINT in node.text
-                   for node in screen.nodes)
+    def has_entry(self, screen: Screen = None) -> bool:
+        return self.entry(screen) is not None
 
-    def cta_node(self, screen: Screen = None):
-        return find_drama_cta(screen or Screen.capture(self.device))
-
-    def has_cta(self, screen: Screen = None) -> bool:
-        return self.cta_node(screen) is not None
-
-    def full_series_node(self, screen: Screen = None):
-        return find_full_series(screen or Screen.capture(self.device))
-
-    def has_full_series(self, screen: Screen = None) -> bool:
-        return self.full_series_node(screen) is not None
+    @staticmethod
+    def entry_label(node) -> str:
+        """入口按钮的实际文案，用于日志。"""
+        label = (node.text or node.desc or "").strip()
+        return label or config.SHORT_DRAMA_CTA_HINT
 
     # ---------- 进度 ----------
     def bounds(self, screen: Screen = None):
@@ -388,29 +428,19 @@ class ShortDramaView:
             return None
 
     # ---------- 动作 ----------
-    def enter_full_series(self, screen: Screen = None) -> bool:
-        """点击信息流左下角「看全集」进入短剧详情页。"""
-        node = self.full_series_node(screen)
+    def enter_entry(self, screen: Screen = None) -> bool:
+        """点击「看全集」或「…完整短剧…」入口进入剧集详情页。"""
+        node = self.entry(screen)
         if node is None:
             # 信息流切换的瞬间旧快照可能没有按钮，重抓一次
             time.sleep(0.5)
-            node = self.full_series_node()
+            node = self.entry()
         if node is None:
             return False
-        log.info("点击「%s」@ %s", config.SHORT_DRAMA_FULL_SERIES_TEXT, node.bounds)
+        log.info("点击「%s」@ %s", self.entry_label(node), node.bounds)
         self.device.click_bounds(node.bounds)
         time.sleep(1.5)
         return self.wait_detail()
-
-    def tap_cta(self, screen: Screen = None) -> bool:
-        """点击「查看完整短剧继续计时」/「观看完整短剧，继续领金币」。"""
-        node = self.cta_node(screen)
-        if node is None:
-            return False
-        log.info("点击「%s」@ %s", config.SHORT_DRAMA_CTA_HINT, node.bounds)
-        self.device.click_bounds(node.bounds)
-        time.sleep(1.5)
-        return True
 
     def tap_center(self) -> None:
         """点视频中间：暂停/继续播放的兜底动作。"""

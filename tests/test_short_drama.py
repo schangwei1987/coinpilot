@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""看短剧任务的主循环测试：全集入口、剧终退出与进度归零。"""
+"""看短剧任务测试：入口兼容、按集上滑、广告跳过、整部刷新与完成判断。"""
+import types
 import unittest
 from unittest import mock
 
@@ -7,22 +8,24 @@ from ksauto import config
 from ksauto.device import Device
 from ksauto.modules import ModuleId
 from ksauto.modules.short_drama import (ShortDramaView, find_episode,
-                                        find_share_panel)
+                                        find_inline_ad, find_share_panel)
 from ksauto.screen import Screen, parse_nodes
 from ksauto.tasks.watch_short_drama import _DramaState, WatchShortDramaTask
 
 
-def make_screen(*nodes):
+def make_screen(*nodes, activity="com.kuaishou.nebula.app.activity.PhotoDetailActivity"):
     xml = "<hierarchy>" + "".join(nodes) + "</hierarchy>"
-    return Screen("com.kuaishou.nebula",
-                  "com.kuaishou.nebula.app.activity.PhotoDetailActivity",
-                  xml, parse_nodes(xml))
+    return Screen("com.kuaishou.nebula", activity, xml, parse_nodes(xml))
 
 
-def node(text="", rid="", bounds="[0,0][100,100]"):
+def node(text="", rid="", bounds="[0,0][100,100]", desc=""):
     return (f'<node text="{text}" resource-id="{rid}" '
-            f'class="android.widget.TextView" content-desc="" '
+            f'class="android.widget.TextView" content-desc="{desc}" '
             f'clickable="false" bounds="{bounds}"/>')
+
+
+def fake_node(text):
+    return types.SimpleNamespace(text=text, desc="", bounds=(10, 10, 100, 50))
 
 
 class ShortDramaParsingTest(unittest.TestCase):
@@ -68,9 +71,23 @@ class ShortDramaParsingTest(unittest.TestCase):
     def test_view_earnings_widget_marks_task_finished(self):
         view = self.view()
         earnings = make_screen(node("查看收益", bounds="[75,578][195,619]"))
+        short = make_screen(node("查收益", bounds="[75,578][195,619]"))
         playing = make_screen(node("看短剧", bounds="[90,578][180,619]"))
         self.assertTrue(view.reward_finished(earnings))
+        self.assertTrue(view.reward_finished(short))
         self.assertFalse(view.reward_finished(playing))
+
+    def test_entry_supports_full_series_and_cta(self):
+        view = self.view()
+        full = make_screen(node("看全集", bounds="[560,2092][695,2158]"))
+        cta = make_screen(node("观看完整短剧，继续领金币",
+                               bounds="[300,2000][800,2100]"))
+        self.assertEqual(view.entry_label(view.entry(full)), "看全集")
+        self.assertEqual(view.entry_label(view.entry(cta)),
+                         "观看完整短剧，继续领金币")
+        self.assertTrue(view.has_entry(full))
+        self.assertTrue(view.has_entry(cta))
+        self.assertFalse(view.has_entry(make_screen(node("普通视频"))))
 
     def test_share_panel_detected(self):
         panel = make_screen(node("分享给朋友",
@@ -78,27 +95,27 @@ class ShortDramaParsingTest(unittest.TestCase):
         self.assertIsNotNone(find_share_panel(panel))
         self.assertIsNone(find_share_panel(make_screen(node("普通视频"))))
 
-
-class FakeDevice:
-    def __init__(self):
-        self.swipes = 0
-        self.clicks = 0
-        self.backs = 0
-
-    def swipe_up(self):
-        self.swipes += 1
-
-    def click_bounds(self, bounds):
-        self.clicks += 1
-
-    def press_back(self):
-        self.backs += 1
-
-    def tap(self, *args):
-        pass
-
-    def window_size(self):
-        return (1080, 2340)
+    def test_inline_ad_detection(self):
+        # 普通详情页常驻的广告/推荐容器不能当成广告
+        normal = make_screen(
+            node("", rid="com.kuaishou.nebula:id/ad_serial_bottom_right_container",
+                 bounds="[0,0][1080,600]"),
+            node("",
+                 rid="com.kuaishou.nebula:id/nasa_similar_advertisement_content_container",
+                 bounds="[0,0][1080,600]"))
+        ad = make_screen(
+            node("",
+                 rid="com.kuaishou.nebula.commercial_neo:id/award_video_player_container",
+                 bounds="[0,0][1080,600]"))
+        top_badge = make_screen(node("广告", bounds="[20,80][120,130]"))
+        bottom_badge = make_screen(node("广告", bounds="[20,2100][220,2180]"))
+        activity = make_screen(node("普通视频"),
+                               activity="com.kuaishou.nebula.app.activity.AwardVideoPlayActivity")
+        self.assertFalse(find_inline_ad(normal))
+        self.assertTrue(find_inline_ad(ad))
+        self.assertTrue(find_inline_ad(top_badge))
+        self.assertFalse(find_inline_ad(bottom_badge))
+        self.assertTrue(find_inline_ad(activity))
 
 
 class FakeFeed:
@@ -107,43 +124,32 @@ class FakeFeed:
 
 
 class FakePage:
-    """可脚本化的短剧页：信息流 / 详情页 / 有无领金币控件。"""
+    """可脚本化的短剧页：信息流 / 详情页 / 入口 / 广告 / 完成状态。"""
 
     def __init__(self, visible=False, detail=False, full_series=False,
-                 ring=False, title="测试短剧", episodes=((1, 2),),
-                 progress_values=None, end_after_progress=None,
-                 end_after_snapshots=None, reward_done=False,
-                 reward_after_progress=None, reward_after_snapshots=None):
+                 cta=False, title="测试短剧", current=1, total=10,
+                 reward_done=False, ad=False,
+                 reward_after_snapshots=None):
         self.visible = visible
         self.detail = detail
         self.full_series = full_series
-        self.ring = ring
+        self.cta = cta
         self.title_text = title
-        self._episodes = list(episodes)
-        self._episode_calls = 0
-        self._progress_values = list(progress_values or [])
-        self._progress_calls = 0
-        self._snapshots = 0
-        self.end_after_progress = end_after_progress
-        self.end_after_snapshots = end_after_snapshots
-        self.end = False
+        self.current = current
+        self.total = total
         self.reward_done = reward_done
-        self.reward_after_progress = reward_after_progress
+        self.ad = ad
         self.reward_after_snapshots = reward_after_snapshots
-        self.timer_cap = False
-        self.cta = False
+        self._snapshots = 0
         self.enter_calls = 0
-        self.tap_cta_calls = 0
-        self.tap_center_calls = 0
         self.share_panel = False
         self.dismiss_calls = 0
+        self.episode_calls = 0
+        self.swipe_grants_entry = True
 
     # 快照与识别
     def snapshot(self):
         self._snapshots += 1
-        if (self.end_after_snapshots is not None
-                and self._snapshots >= self.end_after_snapshots):
-            self.end = True
         if (self.reward_after_snapshots is not None
                 and self._snapshots >= self.reward_after_snapshots):
             self.reward_done = True
@@ -152,33 +158,28 @@ class FakePage:
     def is_visible(self, screen=None):
         return self.visible
 
-    def has_widget(self, screen=None):
-        return self.ring
+    def is_drama_page(self, screen=None):
+        return self.visible or self.detail
 
     def in_detail(self, screen=None):
         return self.detail
-
-    def is_drama_page(self, screen=None):
-        return self.visible or self.detail
 
     def title(self, screen=None):
         return self.title_text
 
     def episode(self, screen=None):
-        index = min(self._episode_calls, len(self._episodes) - 1)
-        self._episode_calls += 1
-        return self._episodes[index]
-
-    def end_hint(self, screen=None):
-        return self.end
-
-    def timer_capped(self, screen=None):
-        return self.timer_cap
+        self.episode_calls += 1
+        return self.current, self.total
 
     def reward_finished(self, screen=None):
         return self.reward_done
 
-    # 分享浮层
+    def earnings_label(self, screen=None):
+        return config.SHORT_DRAMA_EARNINGS_TEXT
+
+    def is_ad(self, screen=None):
+        return self.ad
+
     def has_share_panel(self, screen=None):
         return self.share_panel
 
@@ -187,44 +188,45 @@ class FakePage:
         self.share_panel = False
         return True
 
-    # 进度
-    def bounds(self, screen=None):
-        return (0, 0, 100, 100) if self.ring else None
+    # 入口
+    def entry(self, screen=None):
+        if self.detail:
+            return None
+        if self.full_series:
+            return fake_node(config.SHORT_DRAMA_FULL_SERIES_TEXT)
+        if self.cta:
+            return fake_node("观看完整短剧，继续领金币")
+        return None
 
-    def progress(self, bounds=None, screen=None):
-        self._progress_calls += 1
-        if (self.end_after_progress is not None
-                and self._progress_calls >= self.end_after_progress):
-            self.end = True
-        if (self.reward_after_progress is not None
-                and self._progress_calls >= self.reward_after_progress):
-            self.reward_done = True
-        if not self._progress_values:
-            return 0
-        if len(self._progress_values) == 1:
-            return self._progress_values[0]
-        return self._progress_values.pop(0)
+    def has_entry(self, screen=None):
+        return self.entry(screen) is not None
+
+    def entry_label(self, entry):
+        return entry.text
+
+    def enter_entry(self, screen=None):
+        self.enter_calls += 1
+        if self.entry() is None:
+            return False
+        self.detail = True
+        self.visible = False
+        self.full_series = False
+        self.cta = False
+        return True
 
     # 动作
-    def has_full_series(self, screen=None):
-        return self.full_series and not self.detail
-
-    def enter_full_series(self, screen=None):
-        self.enter_calls += 1
-        self.detail = True
-        self.full_series = False
-        self.visible = False
-        return True
-
-    def has_cta(self, screen=None):
-        return self.cta
-
-    def tap_cta(self, screen=None):
-        self.tap_cta_calls += 1
-        return True
-
-    def tap_center(self):
-        self.tap_center_calls += 1
+    def on_swipe(self):
+        """上滑：详情页切下一集；信息流则回到「看全集」入口。"""
+        if self.ad:
+            self.ad = False
+        if self.detail:
+            self.current += 1
+            if self.current > self.total:
+                self.detail = False
+                self.visible = True
+                self.full_series = True
+        elif self.swipe_grants_entry:
+            self.full_series = True
 
     def wait_detail(self, timeout=None):
         return self.detail
@@ -247,73 +249,57 @@ class FakeNav:
     def step_out(self, module_id):
         self.step_out_calls += 1
         self.page.detail = False
-        self.page.visible = False
+        self.page.visible = True
         return True
 
 
-class SwipeDevice(FakeDevice):
-    """上滑后回到信息流，并让当前视频重新出现「看全集」。"""
-
-    def __init__(self, page):
-        super().__init__()
+class FakeDevice:
+    def __init__(self, page=None):
         self.page = page
+        self.swipes = 0
+        self.clicks = 0
+        self.backs = 0
 
     def swipe_up(self):
-        super().swipe_up()
-        self.page.detail = False
-        self.page.visible = True
-        self.page.full_series = True
+        self.swipes += 1
+        if self.page is not None:
+            self.page.on_swipe()
+
+    def click_bounds(self, bounds):
+        self.clicks += 1
+
+    def press_back(self):
+        self.backs += 1
+
+    def tap(self, *args):
+        pass
+
+    def window_size(self):
+        return (1080, 2340)
 
 
 class FakeCtx:
-    def __init__(self, page, device=None):
+    def __init__(self, page):
         self.page = page
         self.nav = FakeNav(page)
-        self.device = device or FakeDevice()
+        self.device = FakeDevice(page)
         self.center = None
 
 
-def quiet(end_wait=0.0, max_stall_rounds=5, series_max_wait=0.0):
-    """把等待/休眠/随机停顿替换掉，避免测试跑真实时间。"""
+def quiet():
+    """把休眠/随机停顿/等待替换掉，避免测试跑真实时间。"""
     return (
         mock.patch("ksauto.tasks.watch_short_drama.time.sleep"),
-        mock.patch("ksauto.sampler.time.sleep"),
         mock.patch("ksauto.tasks.watch_short_drama.timing.pause"),
         mock.patch("ksauto.tasks.watch_short_drama.timing.wait_until",
                    return_value=True),
-        mock.patch.object(config, "SHORT_DRAMA_END_WAIT", end_wait),
-        mock.patch.object(config, "SHORT_DRAMA_MAX_STALL_ROUNDS",
-                          max_stall_rounds),
-        mock.patch.object(config, "SHORT_DRAMA_SERIES_MAX_WAIT",
-                          series_max_wait),
-        mock.patch.object(config, "SHORT_DRAMA_WATCH_INTERVAL", 0.0),
+        mock.patch.object(config, "SHORT_DRAMA_NEXT_TIMEOUT", 0.0),
     )
 
 
-class TwoDramaPage(FakePage):
-    """每部短剧都从信息流「看全集」进入，进入后重置集数脚本。"""
-
-    def __init__(self):
-        super().__init__(visible=True, full_series=True, ring=False,
-                         episodes=((1, 1),))
-        self.enter_calls = 0
-
-    def title(self, screen=None):
-        # 每部短剧标题不同：任务按标题区分「续看」和「下一部」
-        return f"测试短剧{max(1, self.enter_calls)}"
-
-    def enter_full_series(self, screen=None):
-        self._episode_calls = 0
-        self.enter_calls += 1
-        self.detail = True
-        self.full_series = False
-        self.visible = False
-        return True
-
-
 class WatchShortDramaRunTest(unittest.TestCase):
-    def run_task(self, task, ctx, **kwargs):
-        patches = quiet(**kwargs)
+    def run_task(self, task, ctx):
+        patches = quiet()
         for p in patches:
             p.start()
         try:
@@ -322,127 +308,155 @@ class WatchShortDramaRunTest(unittest.TestCase):
             for p in patches:
                 p.stop()
 
-    def test_ends_after_consecutive_no_full_series(self):
-        task = WatchShortDramaTask(max_minutes=0, max_dead=3,
-                                   swipe_delay_min=0, swipe_delay_max=0)
-        ctx = FakeCtx(FakePage(visible=True, full_series=False))
+    @staticmethod
+    def task(**kwargs):
+        params = dict(max_minutes=0, sample_interval=5.0,
+                      episode_seconds_min=5.0, episode_seconds_max=5.0,
+                      rotate_minutes_min=30.0, rotate_minutes_max=40.0,
+                      swipe_delay_min=0.0, swipe_delay_max=0.0)
+        params.update(kwargs)
+        return WatchShortDramaTask(**params)
 
-        self.run_task(task, ctx)
-
-        # 第 1、2 次没有「看全集」后各上滑一次；第 3 次达到上限直接结束
-        self.assertEqual(ctx.device.swipes, 2)
-
-    def test_enters_full_series_and_watches_to_end(self):
-        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
-                                   swipe_delay_min=0, swipe_delay_max=0)
-        page = FakePage(visible=True, full_series=True, ring=False,
-                        episodes=((1, 2), (2, 2)))
+    def test_enters_from_full_series_and_watches_one_episode(self):
+        page = FakePage(visible=True, full_series=True)
         ctx = FakeCtx(page)
 
-        self.run_task(task, ctx)
+        self.run_task(self.task(max_episodes=1), ctx)
 
         self.assertEqual(page.enter_calls, 1)
-        self.assertFalse(page.detail)
-        self.assertEqual(ctx.nav.step_out_calls, 1)
-        # 剧终退出详情页后上滑一次，接着由 max_dramas 结束
+        # 看满 5 秒后上滑下一集
         self.assertEqual(ctx.device.swipes, 1)
+        self.assertEqual(page.current, 2)
 
-    def test_follows_episodes_and_ignores_progress_ring(self):
-        # 不读进度弧：只等「第N集」自然推进，最后在最后一集播完后退出。
-        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
-                                   swipe_delay_min=0, swipe_delay_max=0)
-        page = FakePage(detail=True, ring=True,
-                        episodes=((1, 3), (2, 3), (3, 3)))
+    def test_enters_from_complete_drama_cta(self):
+        # 任务进行中入口变成「观看完整短剧，继续领金币」，同样能进入剧集
+        page = FakePage(visible=True, cta=True)
         ctx = FakeCtx(page)
 
-        self.run_task(task, ctx)
+        self.run_task(self.task(max_episodes=1), ctx)
 
-        self.assertEqual(page.enter_calls, 0)
-        self.assertEqual(page._progress_calls, 0)
-        # 只有剧终退出详情页后的那次上滑
+        self.assertEqual(page.enter_calls, 1)
         self.assertEqual(ctx.device.swipes, 1)
-        self.assertEqual(ctx.nav.step_out_calls, 1)
+
+    def test_each_episode_advances_after_configured_seconds(self):
+        page = FakePage(detail=True, current=1, total=20)
+        ctx = FakeCtx(page)
+
+        self.run_task(self.task(max_episodes=3), ctx)
+
+        # 每集都主动上滑，而不是等自然播完
+        self.assertEqual(ctx.device.swipes, 3)
+        self.assertEqual(page.current, 4)
 
     def test_stops_when_widget_shows_view_earnings(self):
-        # 红包控件已经是「查看收益」：任务直接结束，不再进详情/上滑
-        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
-                                   swipe_delay_min=0, swipe_delay_max=0)
         page = FakePage(detail=True, reward_done=True)
         ctx = FakeCtx(page)
 
-        self.run_task(task, ctx)
+        self.run_task(self.task(max_dramas=1), ctx)
 
         self.assertEqual(ctx.device.swipes, 0)
         self.assertEqual(ctx.nav.step_out_calls, 0)
 
-    def test_stops_mid_drama_when_widget_becomes_view_earnings(self):
-        # 观看中途红包变成「查看收益」：立即结束，不退出/不切下一部
-        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
-                                   swipe_delay_min=0, swipe_delay_max=0)
-        page = FakePage(detail=True, episodes=((1, 5),),
-                        reward_after_snapshots=3)
+    def test_stops_mid_episode_when_task_completes(self):
+        # 观看中红包变成「查看收益」：立即结束，不退出/不切集
+        page = FakePage(detail=True, reward_after_snapshots=2)
         ctx = FakeCtx(page)
 
-        self.run_task(task, ctx)
+        self.run_task(self.task(), ctx)
 
         self.assertEqual(ctx.device.swipes, 0)
         self.assertEqual(ctx.nav.step_out_calls, 0)
 
-    def test_timer_cap_clicks_cta_without_switching(self):
-        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
-                                   swipe_delay_min=0, swipe_delay_max=0)
-        page = FakePage(detail=True, episodes=((1, 2), (2, 2)))
-        page.timer_cap = True
+    def test_zero_minutes_does_not_stop_on_time(self):
+        # max_minutes=0 表示不限时，只按完成状态/调试上限结束
+        page = FakePage(detail=True, current=1, total=20,
+                        reward_after_snapshots=4)
         ctx = FakeCtx(page)
 
-        self.run_task(task, ctx)
+        self.run_task(self.task(max_minutes=0), ctx)
 
-        self.assertGreaterEqual(page.tap_cta_calls, 1)
-        self.assertEqual(ctx.device.swipes, 1)
+        self.assertTrue(page.reward_done)
+        self.assertGreaterEqual(ctx.device.swipes, 1)
 
-    def test_loops_to_next_drama_full_series(self):
-        # 看完一部 → 退出详情 → 上滑下一部 → 再点「看全集」
-        task = WatchShortDramaTask(max_minutes=0, max_dramas=2,
-                                   swipe_delay_min=0, swipe_delay_max=0)
-        page = TwoDramaPage()
-        ctx = FakeCtx(page, device=SwipeDevice(page))
+    def test_rotates_to_next_drama_after_slice(self):
+        # 本剧看够 rotate 时间 → 退出详情页并上滑刷新；max_dramas 兜底结束
+        page = FakePage(detail=True, current=1, total=100)
+        ctx = FakeCtx(page)
 
-        self.run_task(task, ctx)
+        self.run_task(self.task(max_dramas=2,
+                                rotate_minutes_min=0.01,
+                                rotate_minutes_max=0.01), ctx)
 
-        self.assertEqual(page.enter_calls, 2)
+        self.assertGreaterEqual(ctx.nav.step_out_calls, 1)
+        self.assertGreaterEqual(ctx.device.swipes, 1)
+
+    def test_ad_is_skipped_by_swiping_after_wait(self):
+        # 广告出现在详情页之外（信息流/独立广告视频）：等 10s 后上滑跳过
+        page = FakePage(visible=True, ad=True)
+        ctx = FakeCtx(page)
+
+        self.run_task(self.task(max_episodes=1, ad_skip_wait=10.0), ctx)
+
+        self.assertFalse(page.ad)
+        self.assertGreaterEqual(ctx.device.swipes, 2)
+        self.assertEqual(page.enter_calls, 1)
+
+    def test_detail_page_is_never_treated_as_ad(self):
+        # 详情页常驻广告容器时，不能把正常剧集当成广告
+        page = FakePage(detail=True, current=1, total=20, ad=True)
+        state = _DramaState("测试短剧", 1, 20)
+        task = self.task()
+
+        self.assertIsNone(task._check(page, page, state))
+
+    def test_persistent_ad_container_keeps_watching(self):
+        # 复现真机日志：详情页一直带广告容器，但不能触发「跳过广告+返回」
+        page = FakePage(detail=True, current=18, total=64)
+        page.is_ad = lambda screen=None: True
+        ctx = FakeCtx(page)
+
+        self.run_task(self.task(max_episodes=2), ctx)
+
+        self.assertEqual(ctx.device.swipes, 2)
+        self.assertEqual(ctx.nav.step_out_calls, 0)
+        self.assertEqual(page.current, 20)
+
+    def test_ends_after_consecutive_no_entry(self):
+        page = FakePage(visible=True)
+        page.swipe_grants_entry = False
+        ctx = FakeCtx(page)
+
+        self.run_task(self.task(max_dead=3), ctx)
+
         self.assertEqual(ctx.device.swipes, 2)
 
     def test_share_panel_is_dismissed_not_left(self):
-        # 分享浮层盖住了详情页锚点，但不是离开详情页：点掉后继续看
-        task = WatchShortDramaTask(max_minutes=0)
-        page = FakePage(detail=False)
+        page = FakePage(detail=True)
         page.share_panel = True
         state = _DramaState("测试短剧", 1, 10)
+        task = self.task()
 
         self.assertIsNone(task._check(page, page, state))
         self.assertEqual(page.dismiss_calls, 1)
         self.assertEqual(state.left_marks, 0)
 
     def test_left_page_needs_consecutive_confirmation(self):
-        # 单次转场读不到锚点不算离开；连续 N 次才认定本集播完
-        task = WatchShortDramaTask(max_minutes=0)
         page = FakePage(detail=False)
         state = _DramaState("测试短剧", 1, 10)
+        task = self.task()
         confirm = config.SHORT_DRAMA_LEFT_CONFIRM
 
         results = [task._check(page, page, state) for _ in range(confirm)]
-        self.assertEqual(results, [None] * (confirm - 1) + ["left_page"])
+        self.assertEqual(results, [None] * (confirm - 1) + ["left"])
 
-    def test_zero_minutes_means_unlimited(self):
-        task = WatchShortDramaTask(max_minutes=0, max_dramas=1,
-                                   swipe_delay_min=0, swipe_delay_max=0)
-        self.assertEqual(task.max_minutes, 0)
-        page = FakePage(visible=True, full_series=True, episodes=((1, 1),))
-        ctx = FakeCtx(page)
+    def test_episode_change_is_reported(self):
+        page = FakePage(detail=True, current=1, total=10)
+        state = _DramaState("测试短剧", 1, 10)
+        task = self.task()
 
-        self.run_task(task, ctx)
-
-        self.assertEqual(ctx.device.swipes, 1)
+        page.current = 2
+        self.assertEqual(task._check(page, page, state), "episode")
+        self.assertEqual(state.episodes, 1)
 
 
 class DeviceGestureTest(unittest.TestCase):

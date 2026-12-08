@@ -165,20 +165,21 @@ AD_VIDEO_FEED_SAFETY_MAX = 50         # 单次运行的硬上限（没有计数�
 #   1. 任务中心「日常任务」行「看短剧领金币」+ 右侧「去领取」→ 短剧频道；
 #      只有这条入口的页面上才有左上角「看短剧」红包控件（进度弧/领金币）。
 #   2. 任意信息流左下角「看全集」→ 短剧详情页（PhotoDetailActivity）。
-#      这条入口没有「看短剧」控件，也就没有领金币按钮；任务仍可观看，
-#      用「第N集/全M集」判断进度。
-# 短剧频道/详情页左上角有「看短剧」红包控件时，胶囊外圈黄色进度弧量的是
-# 领金币奖励周期（约 60~70 秒一圈，切集/奖励周期结束归零），不是本集播放
-# 进度。任务当前不看进度弧：每集自然播完后 App 自动进入下一集，任务按
-# 「第N集」变化判断进度，不做点按干预。
-# 单集/计时达到上限时会出现「查看完整短剧继续计时」（旧文案「观看完整
-# 短剧，继续领金币」），优先点左下角「看全集」。
+#      这条入口没有「看短剧」控件，也就没有领金币按钮；任务仍可观看。
+#   3. 任务进行中左下角入口会从「看全集」变成「观看完整短剧，继续领金币」
+#      （旧版「查看完整短剧继续计时」），两者点击后都进入剧集，任务统一处理。
+# 观看策略：进入详情页后每集看 30~45 秒就上滑下一集；一部短剧累计看
+# 30~40 分钟就退出、上滑刷新到下一部，避免在无效内容上耗时间。遇到广告
+# 等待 10 秒后上滑跳过。左上角红包控件变成「查看收益」才是任务完成，
+# 不再因为累计时长到了就退出（默认不限时）。
 # 从短剧页返回会弹「确定要离开吗」，点「狠心离开」才真正回到任务中心。
 SHORT_DRAMA_TASK_TITLE = "看短剧领金币"
 SHORT_DRAMA_CLAIM_TEXT = "去领取"
 SHORT_DRAMA_WIDGET_TEXT = "看短剧"           # 左上角领金币控件文案（精确匹配）
 SHORT_DRAMA_EARNINGS_TEXT = "查看收益"       # 红包变成该文案 → 任务已完成，结束
+SHORT_DRAMA_EARNINGS_TEXTS = ("查看收益", "查收益")  # 实测两种文案都出现过
 SHORT_DRAMA_CTA_HINT = "完整短剧"            # 兼容「查看/观看完整短剧…」
+SHORT_DRAMA_CTA_EXTRA_HINTS = ("继续", "领金币", "计时")  # 入口按钮的谓语，防误判
 SHORT_DRAMA_FULL_SERIES_TEXT = "看全集"      # 信息流左下角进入全集的按钮
 SHORT_DRAMA_DETAIL_TITLE_RID = (             # 详情页标题（没有红包控件时的锚点）
     "com.kuaishou.nebula:id/nasa_detail_title_serial_info")
@@ -190,8 +191,6 @@ SHORT_DRAMA_TOTAL_RID = (                    # 「全M集」（可能 bounds 为
     "com.kuaishou.nebula:id/nasa_continue_title")
 SHORT_DRAMA_EPISODE_RE = r"第\s*(\d+)\s*集"
 SHORT_DRAMA_TOTAL_RE = r"全\s*(\d+)\s*集"
-SHORT_DRAMA_END_HINTS = ("已完结", "全剧终", "本剧终", "看下一部", "换一部")
-SHORT_DRAMA_TIMER_CAP_HINT = "计时已达上限"
 # 详情页长按/误触会弹出「分享给朋友」浮层（内含分享到微信/不感兴趣/举报/
 # 倍速）。浮层会盖住标题和集数锚点，必须识别并按返回关闭，不能当成离开详情页。
 SHORT_DRAMA_SHARE_PANEL_TEXT = "分享给朋友"
@@ -202,22 +201,30 @@ SHORT_DRAMA_LEFT_CONFIRM = 3
 SHORT_DRAMA_LEAVE_CONFIRM = "确定要离开吗"   # 返回时的挽留弹窗
 SHORT_DRAMA_LEAVE_TEXT = "狠心离开"          # 挽留弹窗的离开按钮
 SHORT_DRAMA_ENTER_TIMEOUT = 15.0             # 点击去领取后等待短剧页
-SHORT_DRAMA_FULL_ENTER_TIMEOUT = 10.0        # 点击「看全集」后等待详情页
-SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 按「第N集」轮询的间隔（秒）
-# 以下为进度弧旧参数：ShortDramaView 仍能测量进度弧，但当前任务不读进度弧、只按
-# 集数判断，这些参数暂不参与切换（保留以便后续再启用）。
-SHORT_DRAMA_PROGRESS_EPSILON = 1.0
-SHORT_DRAMA_STALL_CONFIRM = 3
-SHORT_DRAMA_VIDEO_LOAD_WAIT = 2.0
-SHORT_DRAMA_MAX_WATCH_PER_EPISODE = 180.0
-SHORT_DRAMA_WATCH_INTERVAL = 3.0
-SHORT_DRAMA_EPISODE_MAX_WAIT = 240.0
-SHORT_DRAMA_MAX_STALL_ROUNDS = 3
-SHORT_DRAMA_END_WAIT = 150.0                 # 进入最后一集后等待结束的时长
-SHORT_DRAMA_SERIES_MAX_WAIT = 7200.0         # 单个短剧最长观看（安全阀，秒）
-SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 切集/下一个短剧等待时间
+SHORT_DRAMA_FULL_ENTER_TIMEOUT = 10.0        # 点击「看全集」/「完整短剧」后等待详情页
+SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 集数/完成状态轮询间隔（秒）
+SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 上滑后等待下一集/下一部出现的时间
 SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有可看的短剧 → 结束
-SHORT_DRAMA_MAX_MINUTES = 150.0              # 累计观看时长上限（分钟，0 = 不限）
+SHORT_DRAMA_MAX_MINUTES = 0.0                # 调试用总时长上限；0 = 不限，只按「查看收益」结束
+
+# 每集观看 30~45 秒后上滑下一集；一部短剧累计 30~40 分钟就换下一部。
+# 奖励计时会随时间/剧集衰减，及时刷新可避免无效观看时间。
+SHORT_DRAMA_EPISODE_SECONDS_MIN = 30.0
+SHORT_DRAMA_EPISODE_SECONDS_MAX = 45.0
+SHORT_DRAMA_ROTATE_MINUTES_MIN = 30.0
+SHORT_DRAMA_ROTATE_MINUTES_MAX = 40.0
+
+# 详情页里的广告：活动页直接看 Activity；内嵌广告只看 commercial_neo 广告
+# 播放器（带正面积）。注意 `ad_serial_bottom_right_container` /
+# `nasa_similar_advertisement_content_container` 在普通详情页也会常驻，
+# **不能**作为广告依据，否则正常剧集会被反复误判成广告。
+SHORT_DRAMA_AD_RIDS = (
+    "com.kuaishou.nebula.commercial_neo:id/award_video_root_view",
+    "com.kuaishou.nebula.commercial_neo:id/award_video_player_container",
+    "com.kuaishou.nebula.commercial_neo:id/video_countdown",
+)
+SHORT_DRAMA_AD_TEXT = "广告"
+SHORT_DRAMA_AD_SKIP_WAIT = 10.0              # 看到广告多少秒后尝试上滑跳过
 
 # ---- 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）----
 # 入口：任务中心列表「连续打卡白拿新款手机」+ 右侧「去领取」。

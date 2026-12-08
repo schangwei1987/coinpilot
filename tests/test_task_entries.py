@@ -14,10 +14,11 @@ from ksauto.tasks.watch_video import WatchVideoTask
 
 class FakePage:
     def __init__(self, visible=False, form="none", full_series=False,
-                 earnings=False):
+                 cta=False, earnings=False):
         self._visible = visible
         self._form = form
         self._full_series = full_series
+        self._cta = cta
         self._earnings = earnings
 
     def is_visible(self):
@@ -28,6 +29,9 @@ class FakePage:
 
     def has_full_series(self):
         return self._full_series
+
+    def has_entry(self):
+        return self._full_series or self._cta
 
     def reward_finished(self):
         return self._earnings
@@ -242,6 +246,14 @@ class TaskEntryTest(unittest.TestCase):
         ctx = FakeCtx(FakeCenter(in_center=False),
                       feed=FakeFeed(visible=True),
                       short_drama_page=FakePage(full_series=True))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_short_drama_accepts_global_complete_drama_entry(self):
+        # 任务进行中入口变成「观看完整短剧，继续领金币」，同样可开始
+        task = WatchShortDramaTask(max_minutes=1)
+        ctx = FakeCtx(FakeCenter(in_center=False),
+                      feed=FakeFeed(visible=True),
+                      short_drama_page=FakePage(cta=True))
         self.assertTrue(task.can_start(ctx))
 
     def test_short_drama_rejects_feed_without_full_series(self):

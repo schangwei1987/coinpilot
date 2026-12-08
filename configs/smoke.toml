@@ -30,6 +30,8 @@ task = "watch-short-drama"
 [tasks.params]
 max_minutes = 0.5
 max_episodes = 1
+episode_seconds_min = 5
+episode_seconds_max = 10
 
 # 连续打卡白拿新款手机：已完成的子任务会自动跳过
 [[tasks]]

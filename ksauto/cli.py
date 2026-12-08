@@ -101,22 +101,35 @@ def build_parser() -> argparse.ArgumentParser:
     d = p.add_argument_group("看短剧领金币")
     d.add_argument("--short-drama-minutes", type=float,
                    default=config.SHORT_DRAMA_MAX_MINUTES,
-                   help=f"累计观看多少分钟后结束（0 = 不限），"
-                        f"默认 {config.SHORT_DRAMA_MAX_MINUTES:g}")
+                   help=f"调试用累计观看上限分钟数（0 = 不限，默认按「查看收益」"
+                        f"结束），默认 {config.SHORT_DRAMA_MAX_MINUTES:g}")
     d.add_argument("--max-episodes", type=int, default=0,
                    help="调试用：最多看 N 集后结束（0 = 按结束条件）")
     d.add_argument("--max-dramas", type=int, default=0,
                    help="调试用：最多看 N 部短剧后结束（0 = 按结束条件）")
     d.add_argument("--drama-interval", type=float,
                    default=config.SHORT_DRAMA_SAMPLE_INTERVAL,
-                   help=f"按「第N集」轮询的间隔秒数，"
+                   help=f"集数/完成状态轮询间隔秒数，"
                         f"默认 {config.SHORT_DRAMA_SAMPLE_INTERVAL:g}")
-    d.add_argument("--drama-epsilon", type=float,
-                   default=config.SHORT_DRAMA_PROGRESS_EPSILON,
-                   help="兼容旧参数：任务已不读进度弧，该值暂不参与判断")
+    d.add_argument("--drama-episode-min", type=float,
+                   default=config.SHORT_DRAMA_EPISODE_SECONDS_MIN,
+                   help=f"每集最少看多少秒后上滑下一集，"
+                        f"默认 {config.SHORT_DRAMA_EPISODE_SECONDS_MIN:g}")
+    d.add_argument("--drama-episode-max", type=float,
+                   default=config.SHORT_DRAMA_EPISODE_SECONDS_MAX,
+                   help=f"每集最多看多少秒后上滑下一集，"
+                        f"默认 {config.SHORT_DRAMA_EPISODE_SECONDS_MAX:g}")
+    d.add_argument("--drama-rotate-min", type=float,
+                   default=config.SHORT_DRAMA_ROTATE_MINUTES_MIN,
+                   help=f"一部短剧最少看多少分钟后换下一部，"
+                        f"默认 {config.SHORT_DRAMA_ROTATE_MINUTES_MIN:g}")
+    d.add_argument("--drama-rotate-max", type=float,
+                   default=config.SHORT_DRAMA_ROTATE_MINUTES_MAX,
+                   help=f"一部短剧最多看多少分钟后换下一部，"
+                        f"默认 {config.SHORT_DRAMA_ROTATE_MINUTES_MAX:g}")
     d.add_argument("--drama-max-dead", type=int,
                    default=config.SHORT_DRAMA_MAX_DEAD,
-                   help=f"连续多少条信息流没有「看全集」入口后结束，"
+                   help=f"连续多少条信息流没有短剧入口后结束，"
                         f"默认 {config.SHORT_DRAMA_MAX_DEAD}")
 
     c = p.add_argument_group("连续打卡白拿新款手机")
@@ -302,7 +315,10 @@ def main(argv=None) -> int:
             max_minutes=args.short_drama_minutes,
             max_episodes=args.max_episodes,
             sample_interval=args.drama_interval,
-            epsilon=args.drama_epsilon,
+            episode_seconds_min=args.drama_episode_min,
+            episode_seconds_max=args.drama_episode_max,
+            rotate_minutes_min=args.drama_rotate_min,
+            rotate_minutes_max=args.drama_rotate_max,
             max_dead=args.drama_max_dead,
             max_dramas=args.max_dramas,
             swipe_delay_min=args.swipe_delay_min,

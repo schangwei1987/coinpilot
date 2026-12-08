@@ -839,12 +839,12 @@ award_shopping_count_text_view      -> (done, total)
 | 项 | 实测值 |
 |---|---|
 | 入口 1（任务） | 日常任务行 `text="看短剧领金币"` + 右侧 `text="去领取"` |
-| 入口 2（全局） | 任意信息流左下角 `text="看全集"` → `PhotoDetailActivity` |
+| 入口 2（全局） | 任意信息流左下角 `text="看全集"`；任务进行中变成 `text="观看完整短剧，继续领金币"` → `PhotoDetailActivity` |
 | 按钮可点击性 | 任务按钮文字不可点击；可点击的是整行容器 `[41,1662][1039,1826]` |
 | 进入后 Activity | `HomeActivity`（频道）或 `PhotoDetailActivity`（详情页） |
 | 频道锚点 | 左上角 `text="看短剧"` 控件（**只有任务入口有**） |
 | 详情页锚点 | `nasa_detail_title_serial_info` / `element_caption_label`「第N集」 |
-| 剧集结束按钮 | `text="查看完整短剧继续计时"`（旧版「观看完整短剧，继续领金币」） |
+| 剧集入口按钮 | `text="观看完整短剧，继续领金币"`（旧版「查看完整短剧继续计时」），与「看全集」都能进入剧集 |
 | 退出拦阻 | 频道返回弹「确定要离开吗」，点「狠心离开」；详情页返回直接回信息流 |
 | 任务中心 Activity | 离开短剧后可能落到 `GrowthRnActivity`，标题是「任务中心」 |
 
@@ -878,8 +878,8 @@ award_shopping_count_text_view      -> (done, total)
   360 个点，每个点允许 ±3px 邻域找黄色（直线段/圆角处的 bounds 偏差），
   起点附近允许 12 个采样点的缺口，取最远连续覆盖点，返回 0~360°；
 - 进度弧量的是**领金币奖励周期**（约 60~70 秒一圈，切集/奖励周期结束
-  归零），不是本集播放进度；当前任务**不读进度弧**，只按「第N集」轮询，
-  让每集自然播完后由 App 自动进入下一集（进度弧测量代码保留备用）；
+  归零），不是本集播放进度；当前任务**不读进度弧**，每集只看到
+  `SHORT_DRAMA_EPISODE_SECONDS_MIN/MAX`（默认 30~45 秒）就上滑下一集；
 - **详情页部分剧集禁止截屏**（`screencap` 返回 0 字节 / 截图全黑），
   这也是任务改为只按集数判断的原因之一。
 
@@ -894,36 +894,39 @@ award_shopping_count_text_view      -> (done, total)
 - 浮层会盖住详情页标题和「第N集」锚点，但它**不是**离开详情页：任务
   用 `SHORT_DRAMA_SHARE_PANEL_TEXT`/`SHORT_DRAMA_SHARE_PANEL_RID` 识别后
   按返回关闭，继续观看，不计入「本集播完」；
-- 一集自然播完后 App 常先切到广告/推荐视频（仍是 `PhotoDetailActivity`，
-  底部提示「上滑继续观看短剧」），详情页锚点会消失，但**短剧没有结束**：
-  连续 `SHORT_DRAMA_LEFT_CONFIRM`（3）次读不到锚点才认定本集播完，随后
-  上滑回到同一部短剧的下一集。日志因此区分「本集播完，上滑继续观看」和
-  「本剧结束」。
+- 任务每集看 30~45 秒主动上滑下一集；上滑/切集后可能先落到广告/推荐视频
+  （仍是 `PhotoDetailActivity`，底部提示「上滑继续观看短剧」），详情页
+  锚点会消失，但**短剧没有结束**：连续 `SHORT_DRAMA_LEFT_CONFIRM`（3）次
+  读不到锚点才认定页面已切换，随后重新找入口/上滑；
+- **详情页之外**的广告（`commercial_neo` 广告播放器/顶部「广告」标识/
+  `AwardVideoPlayActivity`）等待 `SHORT_DRAMA_AD_SKIP_WAIT`（10 秒）后尝试
+  上滑跳过；仍不行再按返回或交给广告模块退出。详情页常驻的
+  `ad_serial_*` / 相似推荐容器不作为广告依据，避免正常剧集被误判。
 
-### 14.3 任务流程（2026-11 更新：以「一部短剧」为单位）
+### 14.3 任务流程（2026-12 更新：按片段观看 + 整部刷新）
 
 ```
 start:
   already SHORT_DRAMA / 详情页? → 直接执行
-  信息流当前视频有「看全集」? → 直接点进详情页
+  信息流当前视频有入口（看全集/完整短剧）? → 直接点进详情页
   ensure(TASK_CENTER) → 找「看短剧领金币 + 去领取」→ 点击
-  等待领金币控件或短剧详情页（先出现「…完整短剧…」就点它）
+  等待领金币控件或短剧详情页（先出现入口就点它）
   超时但已离开任务中心 → 认定为广告页，交给 run()
 
-run（每部短剧）:
-  左上角红包控件变成「查看收益」→ 任务已完成，return
-  观看时长达到 max_minutes → return
+run:
+  左上角红包控件变成「查看收益/查收益」→ 任务已完成，return
+  max_minutes/max_episodes/max_dramas 仅调试用；默认不限时
   不在详情页:
-      有「看全集」→ 点击进入详情页
-      有「…完整短剧…」浮层 → 点击进入详情页
-      都没有 → 连续无入口 +1；上滑下一部；达到 max_dead → return
+      广告 → 等 10s 上滑跳过
+      有「看全集」或「观看完整短剧，继续领金币」→ 点击进入详情页
+      都没有 → 连续无入口 +1；上滑；达到 max_dead → return
   在详情页:
-      每 5s 轮询「第N集/全M集」，不读进度弧、不点按视频
+      每 5s 轮询「第N集/全M集」、完成状态和广告
       出现「分享给朋友」浮层 → 按返回关闭，继续看（不算离开）
-      当前集自然播完 → App 自动进入下一集（集数变化）
-      播完先落到广告/推荐视频 → 连续 3 次读不到锚点 → 上滑回下一集
-      集数到达「全M集」→ 等最后一集播完 → 退出详情页
-  退出详情页 → 上滑下一条视频（下一集/下一部）→ 回到开头
+      本剧累计 30~40 分钟 → 退出详情页 + 上滑刷新到下一部
+      每集看 30~45 秒 → 上滑下一集，确认集数变化
+      广告 → 等 10s 上滑跳过
+  退出详情页/本剧结束 → 上滑下一条视频 → 回到开头
 
 finish:
   nav.ensure(TASK_CENTER)
@@ -938,28 +941,30 @@ finish:
 | `SHORT_DRAMA_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮 |
 | `SHORT_DRAMA_WIDGET_TEXT` | config.py | 看短剧 | 左上角领金币控件文案 |
 | `SHORT_DRAMA_EARNINGS_TEXT` | config.py | 查看收益 | 红包变成该文案 → 任务完成，结束 |
-| `SHORT_DRAMA_CTA_HINT` | config.py | 完整短剧 | 「查看/观看完整短剧…」浮层 |
+| `SHORT_DRAMA_EARNINGS_TEXTS` | config.py | 查看收益/查收益 | 完成态兼容的两种文案 |
+| `SHORT_DRAMA_CTA_HINT` | config.py | 完整短剧 | 「查看/观看完整短剧…」入口 |
 | `SHORT_DRAMA_FULL_SERIES_TEXT` | config.py | 看全集 | 信息流左下角全集入口 |
+| `SHORT_DRAMA_EPISODE_SECONDS_MIN/MAX` | config.py | 30/45s | 每集看多久后上滑下一集 |
+| `SHORT_DRAMA_ROTATE_MINUTES_MIN/MAX` | config.py | 30/40min | 一部短剧看多久后换下一部 |
+| `SHORT_DRAMA_AD_SKIP_WAIT` | config.py | 10s | 广告出现后多久尝试上滑跳过 |
 | `SHORT_DRAMA_DETAIL_TITLE_RID` | config.py | nasa_detail_title_serial_info | 详情页无控件时的锚点 |
 | `SHORT_DRAMA_CAPTION_RID` | config.py | element_caption_label | 详情页「第N集」 |
 | `SHORT_DRAMA_TOTAL_RID` | config.py | nasa_continue_title | 「全M集」 |
 | `SHORT_DRAMA_FEED_EPISODE_RID` | config.py | tube_panel_episode_name | 信息流「第N集」，用于排除 |
 | `SHORT_DRAMA_SHARE_PANEL_TEXT` | config.py | 分享给朋友 | 详情页分享浮层锚点（关闭后继续） |
 | `SHORT_DRAMA_SHARE_PANEL_RID` | config.py | share_to_layout | 分享浮层 rid |
-| `SHORT_DRAMA_LEFT_CONFIRM` | config.py | 3 | 连续 N 次读不到锚点才认定本集播完 |
-| `SHORT_DRAMA_SAMPLE_INTERVAL` | config.py | 5.0s | 按「第N集」轮询的间隔 |
-| `SHORT_DRAMA_END_WAIT` | config.py | 150s | 最后一集后的等待 |
-| `SHORT_DRAMA_MAX_DEAD` | config.py | 5 | 连续无「看全集」→ 结束 |
-| `SHORT_DRAMA_MAX_MINUTES` | config.py | 150 | 累计观看上限（分钟） |
+| `SHORT_DRAMA_LEFT_CONFIRM` | config.py | 3 | 连续 N 次读不到锚点才认定页面切换 |
+| `SHORT_DRAMA_SAMPLE_INTERVAL` | config.py | 5.0s | 集数/完成状态轮询间隔 |
+| `SHORT_DRAMA_MAX_DEAD` | config.py | 5 | 连续无短剧入口 → 结束 |
+| `SHORT_DRAMA_MAX_MINUTES` | config.py | 0 | 调试用总时长上限；0 = 不限 |
 | `max_episodes` / `max_dramas` | 任务参数 | 0 | 调试：最多看 N 集/N 部 |
 
-`SHORT_DRAMA_PROGRESS_EPSILON` / `SHORT_DRAMA_STALL_CONFIRM` /
-`SHORT_DRAMA_MAX_WATCH_PER_EPISODE` / `SHORT_DRAMA_MAX_STALL_ROUNDS` 等
-进度弧参数保留在 config 中，但当前任务不读进度弧，暂不参与判断。
+任务不读进度弧，进度弧测量代码仅保留在 `ShortDramaRingOverlay` 中。
 
 对应命令行：`--short-drama-minutes` / `--max-episodes` / `--max-dramas` /
-`--drama-interval`（集数轮询间隔）/ `--drama-max-dead`；`--drama-epsilon`
-保留兼容但暂不生效。配置文件里直接写任务构造参数。
+`--drama-interval` / `--drama-episode-min` / `--drama-episode-max` /
+`--drama-rotate-min` / `--drama-rotate-max` / `--drama-max-dead`。
+配置文件里直接写任务构造参数。
 
 ## 16. 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）
 
