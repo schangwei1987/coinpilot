@@ -4,6 +4,7 @@ import argparse
 import logging
 import sys
 import time
+import unicodedata
 
 from . import config
 from .device import Device, DeviceError
@@ -17,12 +18,179 @@ from .tasks.base import TaskContext
 from .tasks.registry import TASK_SPECS, build_task, parse_task_list
 
 
+# 任务构造参数名 -> argparse dest。
+#
+# 这份表是「--list-tasks 显示什么」和「--tasks 模式怎么取值」的唯一来源：
+# 列表里写出的选项一定真的能传，能传的选项也一定会在列表里出现。
+# 没有列在表里的构造参数只能在 --config 的 [tasks.params] 里设置。
+TASK_PARAM_CLI: dict[str, dict[str, str]] = {
+    "watch-video": {
+        "max_videos": "max_videos",
+        "sample_interval": "sample_interval",
+        "epsilon": "epsilon",
+        "max_dead": "max_dead",
+        "max_watch_per_video": "max_watch",
+        "like_prob": "like_prob",
+        "comment_prob": "comment_prob",
+        "favorite_prob": "favorite_prob",
+        "swipe_delay_min": "swipe_delay_min",
+        "swipe_delay_max": "swipe_delay_max",
+    },
+    "watch-ad": {
+        "sample_interval": "ad_interval",
+        "max_wait": "ad_max_wait",
+        "max_rounds": "max_ads",
+        "max_failures": "ad_max_failures",
+        "probe_timeout": "ad_probe_timeout",
+        "probe_interval": "ad_probe_interval",
+        "back_delay_min": "ad_back_delay_min",
+        "back_delay_max": "ad_back_delay_max",
+        "live_wait": "ad_live_wait",
+    },
+    "watch-ad-video": {
+        "max_videos": "max_ad_videos",
+        "sample_interval": "sample_interval",
+        "epsilon": "epsilon",
+        "max_dead": "max_dead",
+        "max_watch_per_video": "max_watch",
+        "like_prob": "like_prob",
+        "comment_prob": "comment_prob",
+        "favorite_prob": "favorite_prob",
+        "swipe_delay_min": "swipe_delay_min",
+        "swipe_delay_max": "swipe_delay_max",
+    },
+    "watch-continuous-ad": {
+        "max_videos": "max_ad_videos",
+        "swipe_delay_min": "swipe_delay_min",
+        "swipe_delay_max": "swipe_delay_max",
+    },
+    "watch-short-drama": {
+        "max_minutes": "short_drama_minutes",
+        "max_episodes": "max_episodes",
+        "max_dramas": "max_dramas",
+        "sample_interval": "drama_interval",
+        "max_dead": "drama_max_dead",
+        "episode_seconds_min": "drama_episode_min",
+        "episode_seconds_max": "drama_episode_max",
+        "rotate_minutes_min": "drama_rotate_min",
+        "rotate_minutes_max": "drama_rotate_max",
+        "swipe_delay_min": "swipe_delay_min",
+        "swipe_delay_max": "swipe_delay_max",
+    },
+    "watch-hot-drama": {
+        "max_minutes": "hot_drama_minutes",
+        "max_points": "max_hot_points",
+        "sample_interval": "hot_drama_interval",
+        "stall_seconds": "hot_drama_stall",
+        "max_dead": "hot_drama_max_dead",
+        "minutes_per_point": "hot_drama_per_point",
+    },
+    "checkin-phone": {
+        "max_rounds": "max_checkin",
+    },
+    "watch-novel": {
+        "max_minutes": "novel_minutes",
+        "max_pages": "max_novel_pages",
+        "max_books": "max_novel_books",
+        "page_interval_min": "novel_page_interval_min",
+        "page_interval_max": "novel_page_interval_max",
+    },
+    "claim-chest": {},
+}
+
+_INTERACTION_PARAMS = ("like_prob", "comment_prob", "favorite_prob")
+
+
 def _fix_console_encoding():
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+
+
+def _option_map(parser: argparse.ArgumentParser) -> dict[str, str]:
+    """argparse dest -> 首选长选项（如 ``novel_minutes`` -> ``--novel-minutes``）。"""
+    options: dict[str, str] = {}
+    for action in parser._actions:
+        longs = [s for s in action.option_strings if s.startswith("--")]
+        if longs:
+            options[action.dest] = longs[0]
+    return options
+
+
+def _display_width(text: str) -> int:
+    """终端显示宽度：中日韩全角字符算 2 列。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+               for ch in text)
+
+
+def _wrap_items(prefix: str, items: list[str], indent: str,
+                width: int = 108) -> list[str]:
+    """把逗号分隔的条目按显示宽度折行，保持续行对齐。"""
+    head = indent + prefix
+    cont = indent + " " * _display_width(prefix)
+    lines: list[str] = []
+    line = head
+    for item in items:
+        sep = "" if line in (head, cont) else ", "
+        candidate = line + sep + item
+        if line not in (head, cont) and _display_width(candidate) > width:
+            lines.append(line + ",")
+            line = cont + item
+        else:
+            line = candidate
+    lines.append(line)
+    return lines
+
+
+def format_task_list(parser: argparse.ArgumentParser) -> str:
+    """渲染 ``--list-tasks``：命令行选项 + 仅配置文件参数。"""
+    options = _option_map(parser)
+    lines = ["可用任务："]
+    for key, spec in TASK_SPECS.items():
+        lines.append(f"  {key:<20} {spec.label}")
+        params = spec.param_names()
+        if not params:
+            lines.append(f"  {'':<20} 参数: （无）")
+            continue
+
+        mapping = TASK_PARAM_CLI.get(key, {})
+        cli_items: list[str] = []
+        config_only: list[str] = []
+        for name in params:
+            dest = mapping.get(name)
+            flag = options.get(dest) if dest else None
+            if flag:
+                cli_items.append(f"{flag} ({name})")
+            else:
+                config_only.append(name)
+
+        indent = " " * 23
+        if cli_items:
+            lines.extend(_wrap_items("命令行: ", cli_items, indent))
+        if config_only:
+            lines.extend(_wrap_items("仅配置: ", config_only, indent))
+
+    lines.append(f"  {'all':<20} 全部任务")
+    lines.append("")
+    lines.append("命令行 = --tasks 模式可传的选项（括号内为配置文件参数名）；"
+                 "仅配置 = 只能在 --config 的 [tasks.params] 里设置。")
+    lines.append("批量/循环执行：python main.py --config configs/daily.toml")
+    return "\n".join(lines)
+
+
+def build_task_params(args: argparse.Namespace) -> dict[str, dict]:
+    """按 ``TASK_PARAM_CLI`` 从命令行参数生成每个任务的构造参数。"""
+    params: dict[str, dict] = {}
+    for key, mapping in TASK_PARAM_CLI.items():
+        values = {name: getattr(args, dest) for name, dest in mapping.items()}
+        if args.no_interact:
+            for name in _INTERACTION_PARAMS:
+                if name in values:
+                    values[name] = 0.0
+        params[key] = values
+    return params
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -192,7 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     _fix_console_encoding()
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -201,14 +370,7 @@ def main(argv=None) -> int:
     )
 
     if args.list_tasks:
-        print("可用任务：")
-        for key, spec in TASK_SPECS.items():
-            print(f"  {key:<20} {spec.label}")
-            params = ", ".join(spec.param_names())
-            if params:
-                print(f"  {'':<20} 参数: {params}")
-        print(f"  {'all':<20} 全部任务")
-        print("\n批量/循环执行：python main.py --config configs/daily.toml")
+        print(format_task_list(parser))
         return 0
 
     plan = None
@@ -287,10 +449,6 @@ def main(argv=None) -> int:
         print("已打开快手极速版并进入「去赚钱」页面")
         return 0
 
-    like_prob = 0.0 if args.no_interact else args.like_prob
-    comment_prob = 0.0 if args.no_interact else args.comment_prob
-    favorite_prob = 0.0 if args.no_interact else args.favorite_prob
-
     ctx = TaskContext(device=device, nav=nav, center=nav.center)
 
     if plan is not None:
@@ -302,70 +460,7 @@ def main(argv=None) -> int:
             return 130
         return 0 if ok else 1
 
-    video_common = dict(
-        like_prob=like_prob,
-        comment_prob=comment_prob,
-        favorite_prob=favorite_prob,
-        swipe_delay_min=args.swipe_delay_min,
-        swipe_delay_max=args.swipe_delay_max,
-    )
-    params_for = {
-        "watch-video": dict(
-            max_videos=args.max_videos,
-            sample_interval=args.sample_interval,
-            epsilon=args.epsilon,
-            max_dead=args.max_dead,
-            max_watch_per_video=args.max_watch,
-            **video_common,
-        ),
-        "watch-ad": dict(
-            sample_interval=args.ad_interval,
-            max_wait=args.ad_max_wait,
-            max_rounds=args.max_ads,
-            max_failures=args.ad_max_failures,
-            probe_timeout=args.ad_probe_timeout,
-            probe_interval=args.ad_probe_interval,
-            back_delay_min=args.ad_back_delay_min,
-            back_delay_max=args.ad_back_delay_max,
-            live_wait=args.ad_live_wait,
-        ),
-        "watch-ad-video": dict(max_videos=args.max_ad_videos, **video_common),
-        "watch-continuous-ad": dict(
-            max_videos=args.max_ad_videos,
-            swipe_delay_min=args.swipe_delay_min,
-            swipe_delay_max=args.swipe_delay_max,
-        ),
-        "watch-short-drama": dict(
-            max_minutes=args.short_drama_minutes,
-            max_episodes=args.max_episodes,
-            sample_interval=args.drama_interval,
-            episode_seconds_min=args.drama_episode_min,
-            episode_seconds_max=args.drama_episode_max,
-            rotate_minutes_min=args.drama_rotate_min,
-            rotate_minutes_max=args.drama_rotate_max,
-            max_dead=args.drama_max_dead,
-            max_dramas=args.max_dramas,
-            swipe_delay_min=args.swipe_delay_min,
-            swipe_delay_max=args.swipe_delay_max,
-        ),
-        "watch-hot-drama": dict(
-            max_minutes=args.hot_drama_minutes,
-            max_points=args.max_hot_points,
-            minutes_per_point=args.hot_drama_per_point,
-            sample_interval=args.hot_drama_interval,
-            stall_seconds=args.hot_drama_stall,
-            max_dead=args.hot_drama_max_dead,
-        ),
-        "checkin-phone": dict(max_rounds=args.max_checkin),
-        "watch-novel": dict(
-            max_minutes=args.novel_minutes,
-            max_pages=args.max_novel_pages,
-            max_books=args.max_novel_books,
-            page_interval_min=args.novel_page_interval_min,
-            page_interval_max=args.novel_page_interval_max,
-        ),
-        "claim-chest": {},
-    }
+    params_for = build_task_params(args)
     tasks = [build_task(key, params_for[key]) for key in selected]
 
     log_names = "、".join(t.name for t in tasks)

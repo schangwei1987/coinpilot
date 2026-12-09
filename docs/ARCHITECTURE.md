@@ -187,6 +187,10 @@ cli.py
 
 - **参数白名单**由 `tasks/registry.py` 从任务构造函数签名自动推导，
   配置文件写错参数名在连接设备前就报错；
+- `--tasks` 模式的任务参数与命令行选项的对应关系集中在 `ksauto/cli.py`
+  的 `TASK_PARAM_CLI`；`--list-tasks` 与任务构造共用这份表，未列入的
+  构造参数（如 `round_delay_min`）只能在 `--config` 的 `[tasks.params]`
+  中设置；
 - **随机表达式**（`random(10,20)` / `choice(...)` / `{random=[10,20]}`）
   在每轮开始时重新抽样，因此每轮数量不同；实现集中在 `plan.resolve_value()`；
 - `rounds = 0` 表示无限循环；某轮未能回到起点页时停止后续轮次，避免空转；

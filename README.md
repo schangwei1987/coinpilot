@@ -114,7 +114,7 @@ python main.py --tasks claim-chest
 # 只跑「看视频任务」
 python main.py --tasks watch-video
 
-# 列出可用任务
+# 列出可用任务：任务参数对应的命令行选项，以及仅能在配置文件中设置的参数
 python main.py --list-tasks
 
 # 只打开并停在「去赚钱」页
@@ -241,7 +241,7 @@ adb devices
 adb tcpip 5555                  # 输出: restarting in TCP mode port: 5555
 
 # 3) 查询手机 wlan0 的 IP（当前设备为 192.168.43.1/24）
-adb shell ip -f inet addr show wlan0
+ 
 #    40: wlan0: <...> mtu 1500 ...
 #        inet 192.168.43.1/24 brd 192.168.43.255 scope global wlan0
 
@@ -273,7 +273,7 @@ python main.py -s 192.168.43.1:5555
 | `--rounds N` | 配置文件值 | 覆盖配置的循环轮数；`0` = 无限循环 |
 | `--dry-run` | 关闭 | 只解析 `--config` 并打印随机抽样后的任务/参数，不连接设备 |
 | `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `watch-novel` / `claim-chest` / `all`，也接受中文名；与 `--config` 二选一 |
-| `--list-tasks` | 关闭 | 列出可用任务及其可配置参数后退出 |
+| `--list-tasks` | 关闭 | 列出可用任务、每个参数对应的命令行选项（括号内为配置文件参数名），以及仅能在 `--config` 中设置的参数后退出 |
 | `--open-only` | 关闭 | 只打开并进入「去赚钱」，不执行任务 |
 | `--max-videos` | `0` | 调试用：最多看 N 个视频后结束；0 表示按结束条件 |
 | `--sample-interval` | `5.0` | 红包进度采样间隔（秒） |
