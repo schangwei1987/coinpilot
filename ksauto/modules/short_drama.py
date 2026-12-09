@@ -223,6 +223,11 @@ def find_episode(screen: Screen):
     return current, total
 
 
+def _is_system_ui(node) -> bool:
+    """状态栏/导航栏等系统 UI 节点（不是快手页面内容）。"""
+    return node.rid.startswith(config.SYSTEM_UI_RID_PREFIX)
+
+
 def find_drama_title(screen: Screen):
     """详情页顶部的短剧标题；没有返回 None。"""
     for node in screen.nodes:
@@ -241,7 +246,7 @@ def find_hot_countdown(screen: Screen):
     """
     w, h = _screen_size(screen)
     for node in screen.nodes:
-        if not node.bounds:
+        if not node.bounds or _is_system_ui(node):
             continue
         if not re.fullmatch(config.HOT_DRAMA_COUNTDOWN_RE, node.text.strip()):
             continue
@@ -274,7 +279,7 @@ def find_hot_completed(screen: Screen):
     """左上角倒计时变成「已完成」的节点（20 分钟累计完成）；没有返回 None。"""
     w, h = _screen_size(screen)
     for node in screen.nodes:
-        if not node.bounds:
+        if not node.bounds or _is_system_ui(node):
             continue
         if node.text.strip() not in config.HOT_DRAMA_COMPLETED_TEXTS:
             continue

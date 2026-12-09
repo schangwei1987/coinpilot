@@ -81,6 +81,14 @@ class HotCountdownTest(unittest.TestCase):
         self.assertIsNone(find_hot_countdown(sc))
         self.assertIsNone(HotDramaCountdownOverlay(FakeDevice(sc.xml)).seconds(sc))
 
+    def test_ignore_system_clock_on_left(self):
+        # 部分机型状态栏时钟落在左上角（实测 1080x2310 上 bounds≈[142,34][229,95]），
+        # 不能当成热门短剧倒计时。
+        sc = screen(node("9:32", rid="com.android.systemui:id/clock",
+                         bounds="[142,34][229,95]"))
+        self.assertIsNone(find_hot_countdown(sc))
+        self.assertIsNone(HotDramaCountdownOverlay(FakeDevice(sc.xml)).seconds(sc))
+
     def test_last_episode(self):
         sc = screen(node("已是最后一集", bounds="[600,2100][800,2160]"))
         self.assertIsNotNone(find_last_episode(sc))
@@ -105,6 +113,15 @@ class HotRecognizerTest(unittest.TestCase):
         self.assertIs(match.module, ModuleId.SHORT_DRAMA)
         self.assertEqual(match.score, 72)
         self.assertIn("hot_drama_countdown", match.signals)
+
+    def test_system_clock_does_not_shadow_task_center(self):
+        # 状态栏时钟在左上角时，任务中心不能被误判成短剧页（否则
+        # is_task_center() 为假，所有依赖起点页的任务会被跳过）。
+        sc = screen(node("9:32", rid="com.android.systemui:id/clock",
+                         bounds="[142,34][229,95]"),
+                    node(text="日常任务", bounds="[40,300][300,360]"))
+        match = self.rec.identify_screen(sc)
+        self.assertIs(match.module, ModuleId.TASK_CENTER)
 
     def test_completed_page_is_short_drama(self):
         sc = screen(node("已完成", bounds="[90,578][180,619]"),

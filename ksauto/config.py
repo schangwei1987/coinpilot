@@ -248,6 +248,9 @@ HOT_DRAMA_LAST_EPISODE_TEXT = "已是最后一集"
 HOT_DRAMA_COMPLETED_TEXTS = ("已完成", "已领取")
 HOT_DRAMA_WIDGET_X_RATIO = 0.30              # 整个节点必须在屏幕左侧 30%
 HOT_DRAMA_WIDGET_Y_RATIO = 0.45              # 且在屏幕上方 45% 内
+# 状态栏时钟也是 mm:ss（如「9:32」）；在部分机型上它落在左上角，
+# 会被误认成热门短剧倒计时。倒计时/完成判断必须排除系统 UI 节点。
+SYSTEM_UI_RID_PREFIX = "com.android.systemui"
 HOT_DRAMA_ENTER_TIMEOUT = 20.0               # 点击去观看后等待倒计时出现
 HOT_DRAMA_SAMPLE_INTERVAL = 5.0              # 倒计时采样间隔（秒）
 # 5 分钟周期的倒计时逐秒变化；实测 10 分钟周期可能一分钟才跳一次，

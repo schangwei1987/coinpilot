@@ -35,6 +35,9 @@ class HotDramaCountdownOverlay(BaseOverlay):
         for node in screen.nodes:
             if not node.bounds:
                 continue
+            # 状态栏时钟也是 mm:ss；部分机型上它落在左上角，先排除系统 UI。
+            if node.rid.startswith(config.SYSTEM_UI_RID_PREFIX):
+                continue
             if not self._pattern.fullmatch(node.text.strip()):
                 continue
             x1, y1, x2, y2 = node.bounds
