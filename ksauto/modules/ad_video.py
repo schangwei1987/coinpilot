@@ -312,6 +312,9 @@ class AdSession:
         """
         if nav is None:
             return False
+        # timeout 的 None 表示「用默认值」，必须在传进 wait_target() 前解析：
+        # 那里只接受 float，None 会在 time.time() + timeout 处抛 TypeError。
+        timeout = config.NAV_LEAVE_TIMEOUT if timeout is None else timeout
 
         # 广告可能自行关闭、惊喜活动页也可能直接回任务中心：先确认当前位置，
         # 已经在目标页就不要多按一次返回（在任务中心按返回会退出应用）。
