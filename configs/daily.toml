@@ -1,8 +1,8 @@
-# 快手极速版「去赚钱」日常任务编排示例
+# 快手极速版「去赚钱」每日流程
 #
 # 用法：
-#   python main.py --config configs/daily.toml            # 按配置执行 3 轮
-#   python main.py --config configs/daily.toml --rounds 1 # 临时只跑 1 轮
+#   python main.py --config configs/daily.toml            # 按配置执行 1 轮
+#   python main.py --config configs/daily.toml --rounds 2 # 临时跑 2 轮
 #   python main.py --config configs/daily.toml --dry-run  # 只看抽样后的参数
 #
 # 参数值支持随机表达式（每轮重新抽样，见 ksauto/plan.py）：
@@ -20,61 +20,30 @@ version = 1
 name = "每日日常"
 
 # 整个任务列表循环几轮；0 = 无限循环（Ctrl+C 停止）
-rounds = 3
+# 三个任务本身都会跑满当日额度，默认 1 轮即可
+rounds = 1
 # 每轮之间随机等待（秒）
 round_interval = "random(60, 180)"
 # 同一轮内相邻任务之间随机等待（秒）
 task_interval = "random(5, 15)"
 
-# 看视频：随机看 10~20 个（是上限；任务自身判定无产出/当日上限会更早结束）
+# 1. 看视频：看 20 个，期间随机点赞/评论/收藏
 [[tasks]]
 task = "watch-video"
 [tasks.params]
-max_videos = "random(10, 20)"
+max_videos = 20
 like_prob = "random(0.2, 0.4)"
+comment_prob = "random(0.03, 0.08)"
+favorite_prob = "random(0.1, 0.2)"
 
-# 看广告：随机执行 20~30 轮（含没抓到有效广告的轮次）
-[[tasks]]
-task = "watch-ad"
-[tasks.params]
-max_rounds = "random(20, 30)"
-
-# 连续刷广告：随机看 10~20 条
-[[tasks]]
-task = "watch-continuous-ad"
-[tasks.params]
-max_videos = "random(10, 20)"
-
-# 看短剧：看完直到左上角控件变成「查看收益」（任务完成）；
-# 每集 30~45 秒、每部 30~40 分钟后自动刷新，连续 5 次没有入口会更早结束。
-[[tasks]]
-task = "watch-short-drama"
-
-# 看热门短剧得海量金币：任务中心「去观看」→ 左上角 5 分钟倒计时；
-# 每约 20 分钟（4 个 5 分钟周期）计 1 次进度，默认跑满 5/5（约 100 分钟）。
-[[tasks]]
-task = "watch-hot-drama"
-
-# 旧版「刷广告视频赚金币」入口经常不存在，默认禁用；
-# 需要时把 enabled 改成 true。
-[[tasks]]
-task = "watch-ad-video"
-enabled = false
-[tasks.params]
-max_videos = "random(10, 20)"
-
-# 领取宝箱：没有可领取状态时任务自身会跳过
-[[tasks]]
-task = "claim-chest"
-
-# 连续打卡白拿新款手机：任务中心 → 去领取 → 完成「今日打卡任务」；
-# 今日子任务全部「已完成」（X/Y 达到 Y）后结束，已完成的会自动跳过。
+# 2. 连续打卡白拿新款手机：任务中心 → 去领取 → 完成「今日打卡任务」；
+#    今日子任务全部「已完成」（X/Y 达到 Y）后结束，已完成的会自动跳过。
 [[tasks]]
 task = "checkin-phone"
 
-# 看小说：任务中心「看小说领金币」→「去领取」→ 最近阅读/推荐小说，
-# 每 5~10 秒翻一页；连续多页金币无变化时换一本，累计阅读上限后结束。
+# 3. 看小说：任务中心「看小说领金币」→「去领取」→ 最近阅读/推荐小说，
+#    每 5~10 秒翻一页；累计阅读满 200 分钟后结束。
 [[tasks]]
 task = "watch-novel"
 [tasks.params]
-max_minutes = "random(30, 60)"
+max_minutes = 200
