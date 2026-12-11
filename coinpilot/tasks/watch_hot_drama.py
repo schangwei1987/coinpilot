@@ -33,7 +33,7 @@ import time
 
 from .. import config
 from ..modules import ModuleId
-from .base import BaseTask
+from .base import BaseTask, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +109,15 @@ class WatchHotDramaTask(BaseTask):
 
         # 列表懒加载，入口可能在屏幕外；交给 start() 回顶后查找
         return True
+
+    def is_done(self, ctx) -> bool | None:
+        """任务中心行 X/Y 满时视为今天已完成。"""
+        if not ctx.center.is_task_center():
+            return None
+        progress = ctx.center.daily_task_progress(config.HOT_DRAMA_TASK_TITLE)
+        if progress is None:
+            return None
+        return progress[0] >= progress[1]
 
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
@@ -253,6 +262,7 @@ class WatchHotDramaTask(BaseTask):
         log.info("本次目标：累计观看 %.1f 分钟", target_seconds / 60.0)
 
         while True:
+            task_progress(ctx, "热门短剧倒计时")
             if limit and time.monotonic() - started >= limit:
                 log.info("累计观看 %.1f 分钟，达到调试上限 %.1f 分钟，结束",
                          (time.monotonic() - started) / 60.0, self.max_minutes)

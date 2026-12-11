@@ -7,19 +7,25 @@
 import logging
 
 from .modules import ModuleId
+from .runtime.recovery import TaskExecutor, TaskOutcome
 
 log = logging.getLogger(__name__)
 
 
 class TaskRunner:
-    def __init__(self, ctx, tasks, between_tasks=None):
+    def __init__(self, ctx, tasks, between_tasks=None, recovery=None,
+                 incident=None):
         """
         between_tasks: 可选回调，在相邻两项任务之间调用（用于编排配置里的
         随机任务间隔）。第一项任务前不调用；被跳过的任务同样计入间隔。
+        recovery: 可选 RecoverySettings；传入后启用 Watchdog + 恢复阶梯。
+        incident: 可选 IncidentRecorder；卡死/异常时采集现场。
         """
         self.ctx = ctx
         self.tasks = list(tasks)
         self.between_tasks = between_tasks
+        self.recovery = recovery
+        self.incident = incident
 
     def _ensure_start(self) -> bool:
         if self.ctx.nav is not None:
@@ -31,6 +37,9 @@ class TaskRunner:
             log.error("无法回到起点页，任务终止")
             return False
 
+        executor = (TaskExecutor(self.ctx, self.recovery, self.incident)
+                    if self.recovery is not None else None)
+
         for index, task in enumerate(self.tasks):
             if index and self.between_tasks is not None:
                 self.between_tasks()
@@ -41,6 +50,23 @@ class TaskRunner:
                 continue
 
             log.info("开始条件满足，执行：%s", task.name)
+            if executor is not None:
+                try:
+                    result = executor.execute(task)
+                except KeyboardInterrupt:
+                    log.info("用户中断")
+                    raise
+                log.info("任务结果：%s -> %s", task.name,
+                         result.outcome.value)
+                if result.recoveries:
+                    log.info("  恢复次数：%d", result.recoveries)
+                if result.incident:
+                    log.info("  事故现场：%s", result.incident)
+                if result.outcome is TaskOutcome.FAILED:
+                    log.warning("任务失败，继续后续任务：%s", task.name)
+                continue
+
+            # 未启用恢复时的原路径
             if not task.start(self.ctx):
                 log.warning("任务启动失败：%s", task.name)
                 self._ensure_start()

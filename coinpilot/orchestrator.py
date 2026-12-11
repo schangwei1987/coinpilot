@@ -16,18 +16,38 @@ from __future__ import annotations
 import logging
 
 from . import timing
+from .apps.registry import get_app
 from .plan import PlanError, TaskPlan, render_params
 from .runner import TaskRunner
-from .tasks.registry import TASK_SPECS, build_task
+from .runtime.checkpoint import StatefulTaskRunner, TaskExecution
+from .tasks.registry import build_task
 
 log = logging.getLogger(__name__)
 
 
 class PlanRunner:
-    def __init__(self, ctx, plan: TaskPlan, runner_cls=None):
+    def __init__(self, ctx, plan: TaskPlan, runner_cls=None,
+                 session_factory=None, state=None, recovery=None,
+                 incident=None):
+        """
+        session_factory: 可选，接收 AppProfile 返回 AppSession；
+        用于多应用方案切换。单应用/测试时可不传，所有任务共用 ctx。
+        state: 可选 RunState；传入后按任务级断点执行。
+        recovery / incident: 可选；传入后启用 Watchdog、恢复阶梯与事故现场。
+        """
         self.ctx = ctx
         self.plan = plan
         self.runner_cls = runner_cls or TaskRunner
+        self.session_factory = session_factory
+        self.state = state
+        self.recovery = recovery
+        self.incident = incident
+        self._sessions = {}
+        self._active_app = getattr(getattr(ctx, "app", None), "key", None)
+        self._active_ctx = ctx
+        initial_session = getattr(ctx, "session", None)
+        if self._active_app and initial_session is not None:
+            self._sessions[self._active_app] = initial_session
 
     def run(self) -> bool:
         round_no = 0
@@ -54,40 +74,119 @@ class PlanRunner:
 
     # ---------- 单轮 ----------
     def _run_round(self, round_no: int) -> bool:
-        tasks = []
+        use_state = self.state is not None and self.state.resumable
+        if use_state and self.state.round_done(round_no):
+            log.info("第 %d 轮已完成，跳过", round_no)
+            return True
+
+        built = {}
         build_failed = False
 
-        for index, item in enumerate(self.plan.items, 1):
-            spec = TASK_SPECS[item.key]
+        for item in self.plan.items:
+            app = get_app(item.app)
+            spec = app.tasks[item.key]
             if not item.enabled:
-                log.info("  %d. [%s] %s（已禁用，跳过）",
-                         index, item.key, spec.label)
+                log.info("  %d. [%s/%s] %s（已禁用，跳过）",
+                         item.index, item.app, item.key, spec.label)
                 continue
 
             try:
-                params = item.resolved_params()
-                task = build_task(item.key, params)
+                params = (self.state.params_for(round_no, item)
+                          if use_state else item.resolved_params())
+                task = build_task(item.key, params, specs=app.tasks)
             except Exception as e:
-                log.error("  %d. [%s] %s 构造失败: %s",
-                          index, item.key, spec.label, e)
+                log.error("  %d. [%s/%s] %s 构造失败: %s",
+                          item.index, item.app, item.key, spec.label, e)
                 build_failed = True
                 continue
 
-            log.info("  %d. [%s] %s  参数: %s",
-                     index, item.key, spec.label,
+            log.info("  %d. [%s/%s] %s  参数: %s",
+                     item.index, item.app, item.key, spec.label,
                      render_params(params) or "（无）")
-            tasks.append(task)
+            built[item.index] = (task, spec, params)
 
-        if not tasks:
+        blocks = []
+        for app_key, items in self.plan.app_blocks():
+            executions = []
+            for item in items:
+                entry = built.get(item.index)
+                if entry is None:
+                    continue
+                task, spec, params = entry
+                executions.append(TaskExecution(
+                    item=item, task=task, spec=spec, params=params))
+            if executions:
+                blocks.append((app_key, executions))
+
+        if not blocks:
             log.warning("第 %d 轮没有可执行任务", round_no)
+            if use_state and not build_failed:
+                self.state.finish_round(round_no)
             return not build_failed
 
-        ok = self.runner_cls(
-            self.ctx, tasks, between_tasks=self._pause_between_tasks).run()
-        if not ok:
-            log.error("第 %d 轮未能正常完成，停止后续轮次", round_no)
-            return False
+        for block_index, (app_key, executions) in enumerate(blocks):
+            if block_index:
+                self._pause_app_switch()
+            ctx = self._context_for(app_key)
+            if ctx is None:
+                log.error("无法切换到应用 %s，停止本轮", app_key)
+                return False
+            if use_state:
+                ok = StatefulTaskRunner(
+                    ctx, executions, self.state, round_no,
+                    between_tasks=self._pause_between_tasks,
+                    max_attempts=self.plan.resume.max_attempts,
+                    verify_done=self.plan.resume.verify_done,
+                    recovery=self.recovery,
+                    incident=self.incident,
+                ).run()
+            else:
+                kwargs = {"between_tasks": self._pause_between_tasks}
+                if self.recovery is not None and self.runner_cls is TaskRunner:
+                    kwargs.update(recovery=self.recovery,
+                                  incident=self.incident)
+                ok = self.runner_cls(
+                    ctx, [entry.task for entry in executions],
+                    **kwargs).run()
+            if not ok:
+                log.error("第 %d 轮应用 %s 执行失败，停止后续任务",
+                          round_no, app_key)
+                return False
+
+        if use_state:
+            if self.state.round_complete(round_no,
+                                         self.plan.resume.max_attempts):
+                self.state.finish_round(round_no)
+            else:
+                log.info("第 %d 轮仍有未完成任务，保留断点供下次重试",
+                         round_no)
         return not build_failed
+
+    def _context_for(self, app_key: str):
+        """返回该应用的 TaskContext；切换应用时停旧启新。"""
+        if self.session_factory is None:
+            return self.ctx
+        if self._active_ctx is not None and self._active_app == app_key:
+            return self._active_ctx
+
+        if self._active_ctx is not None and self._active_app != app_key:
+            session = getattr(self._active_ctx, "session", None)
+            if session is not None:
+                try:
+                    session.deactivate()
+                except Exception as e:
+                    log.debug("停用旧应用失败（忽略）: %s", e)
+
+        profile = get_app(app_key)
+        session = self._sessions.get(app_key)
+        if session is None:
+            session = self.session_factory(profile)
+            self._sessions[app_key] = session
+        if not session.ensure_home():
+            return None
+        self._active_app = app_key
+        self._active_ctx = session.make_context()
+        return self._active_ctx
 
     # ---------- 间隔 ----------
     def _pause_between_tasks(self) -> None:
@@ -98,6 +197,15 @@ class PlanRunner:
             return
         if delay > 0:
             timing.pause(delay, delay, "  %.1fs 后执行下一个任务")
+
+    def _pause_app_switch(self) -> None:
+        try:
+            delay = self.plan.app_switch_pause_seconds()
+        except PlanError as e:
+            log.error("应用切换间隔解析失败（忽略本次间隔）: %s", e)
+            return
+        if delay > 0:
+            timing.pause(delay, delay, "  %.1fs 后切换到下一个应用")
 
     def _pause_round(self) -> None:
         try:

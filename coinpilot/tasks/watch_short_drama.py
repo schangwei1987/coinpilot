@@ -34,7 +34,7 @@ import time
 
 from .. import config, timing
 from ..modules import ModuleId
-from .base import BaseTask
+from .base import BaseTask, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,20 @@ class WatchShortDramaTask(BaseTask):
         log.info("任务中心未找到「%s」入口，跳过", config.SHORT_DRAMA_TASK_TITLE)
         return False
 
+    def is_done(self, ctx) -> bool | None:
+        """短剧页左上角变成「查看收益」= 已完成；任务中心行进度兜底。"""
+        page = ctx.nav.view(ModuleId.SHORT_DRAMA)
+        if page.is_drama_page():
+            return page.reward_finished()
+        if page.reward_finished():
+            return True
+        if not ctx.center.is_task_center():
+            return None
+        progress = ctx.center.daily_task_progress(config.SHORT_DRAMA_TASK_TITLE)
+        if progress is None:
+            return None
+        return progress[0] >= progress[1]
+
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
         if page.reward_finished():
@@ -189,6 +203,7 @@ class WatchShortDramaTask(BaseTask):
         limit = self.max_minutes * 60.0 if self.max_minutes else 0.0
 
         while True:
+            task_progress(ctx, "短剧观看")
             if limit and watched >= limit:
                 log.info("累计观看 %.1f 分钟，达到调试上限 %.1f 分钟，结束「%s」",
                          watched / 60.0, self.max_minutes, self.name)

@@ -19,7 +19,7 @@ import time
 from .. import config, timing
 from ..modules import ModuleId
 from ..sampler import FeedSampler, Probe
-from .base import VideoTaskBase
+from .base import VideoTaskBase, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +113,7 @@ class WatchVideoTask(VideoTaskBase):
 
         while True:
             videos += 1
+            task_progress(ctx, f"第 {videos} 个视频")
             log.info("▶ 第 %d 个视频（连续无产出 %d/%d）", videos, dead_streak, self.max_dead)
 
             # 等新视频加载完成，避免读到上一个视频的满格进度

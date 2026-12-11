@@ -77,11 +77,13 @@ class FakeChest(FakePage):
 
 
 class FakeCenter:
-    def __init__(self, in_center=True, action=None, entries=None, ad_entry=None):
+    def __init__(self, in_center=True, action=None, entries=None,
+                 ad_entry=None, progress=None):
         self.in_center = in_center
         self.action = action
         self.entries = entries or {}
         self.ad_entry = ad_entry
+        self.progress = progress or {}
 
     def is_task_center(self):
         return self.in_center
@@ -94,6 +96,9 @@ class FakeCenter:
 
     def find_ad_entry(self):
         return self.ad_entry
+
+    def daily_task_progress(self, title):
+        return self.progress.get(title)
 
 
 class FakeNav:
@@ -214,6 +219,36 @@ class TaskEntryTest(unittest.TestCase):
         ctx = FakeCtx(FakeCenter(in_center=True),
                       feed=FakeFeed(home_tab=(0, 2200, 108, 2310), widget=True))
         self.assertTrue(task.start(ctx))
+
+    def test_watch_ad_is_done_from_progress(self):
+        task = WatchAdTask(max_rounds=1)
+        ctx = FakeCtx(FakeCenter(
+            in_center=True,
+            progress={config.AD_TASK_TITLE: (1, 1)}))
+        self.assertTrue(task.is_done(ctx))
+
+        ctx = FakeCtx(FakeCenter(
+            in_center=True,
+            progress={config.AD_TASK_TITLE: (0, 1)}))
+        self.assertFalse(task.is_done(ctx))
+
+        ctx = FakeCtx(FakeCenter(in_center=True))
+        self.assertIsNone(task.is_done(ctx))
+
+    def test_watch_ad_video_is_done_from_progress(self):
+        task = WatchAdVideoTask(max_videos=1)
+        ctx = FakeCtx(FakeCenter(
+            in_center=True,
+            progress={config.AD_VIDEO_TASK_TITLE: (50, 50)}))
+        self.assertTrue(task.is_done(ctx))
+
+    def test_hot_drama_is_done_from_progress(self):
+        from coinpilot.tasks.watch_hot_drama import WatchHotDramaTask
+        task = WatchHotDramaTask(max_minutes=1)
+        ctx = FakeCtx(FakeCenter(
+            in_center=True,
+            progress={config.HOT_DRAMA_TASK_TITLE: (5, 5)}))
+        self.assertTrue(task.is_done(ctx))
 
     def test_short_drama_skips_when_entry_missing(self):
         task = WatchShortDramaTask(max_minutes=1)

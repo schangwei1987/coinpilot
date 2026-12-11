@@ -1,0 +1,32 @@
+# 多设备清单（--fleet configs/devices.toml）
+#
+# 每台设备一个独立 worker 进程；无线设备会自动 adb connect 并等待就绪。
+# serial 带端口 = 无线；不带端口 = USB。
+#
+# 用法：
+#   python main.py --config configs/daily.toml --fleet configs/devices.toml
+#   python main.py --config configs/daily.toml --fleet configs/devices.toml --fresh
+#   python main.py --config configs/daily.toml --fleet configs/devices.toml --require-all
+#
+# apps 过滤：只执行该设备负责的应用；不写 = 执行方案里的全部应用。
+# start_delay：在统一同步启动时间之后再随机/固定等待，用于错开设备。
+
+version = 1
+name = "日常多设备"
+
+[[devices]]
+serial = "192.168.1.10:5555"
+name = "phone-a"
+apps = ["kuaishou"]
+start_delay = "random(0, 20)"
+
+[[devices]]
+serial = "192.168.1.11:5555"
+name = "phone-b"
+apps = ["kuaishou"]
+start_delay = "random(0, 20)"
+
+# USB 设备示例（不写端口即可）
+# [[devices]]
+# serial = "46HDU19105006732"
+# name = "phone-c"

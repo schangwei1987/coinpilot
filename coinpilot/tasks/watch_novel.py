@@ -29,7 +29,7 @@ import time
 
 from .. import config, timing
 from ..modules import ModuleId
-from .base import BaseTask
+from .base import BaseTask, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +97,13 @@ class WatchNovelTask(BaseTask):
         # 具体入口由 start() 回顶后逐屏查找（找不到会返回 False）。
         return True
 
+    def is_done(self, ctx) -> bool | None:
+        """小说页出现完成提示时返回 True；在任务中心无法可靠判断。"""
+        page = ctx.nav.view(ModuleId.NOVEL)
+        if page.is_novel_page():
+            return page.finished()
+        return None
+
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.NOVEL)
         if page.is_novel_page():
@@ -148,6 +155,7 @@ class WatchNovelTask(BaseTask):
         stall = 0
 
         while True:
+            task_progress(ctx, "小说翻页")
             elapsed = time.monotonic() - started
             if limit and elapsed >= limit:
                 log.info("累计阅读 %.1f 分钟，达到 %.1f 分钟上限，结束「%s」",

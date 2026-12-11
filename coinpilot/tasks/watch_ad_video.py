@@ -28,7 +28,7 @@ import time
 from .. import config, timing
 from ..modules import ModuleId
 from ..sampler import FeedSampler, Probe
-from .base import VideoTaskBase
+from .base import VideoTaskBase, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +86,15 @@ class WatchAdVideoTask(VideoTaskBase):
         log.info("任务中心未找到「%s」入口，跳过", config.AD_VIDEO_TASK_TITLE)
         return False
 
+    def is_done(self, ctx) -> bool | None:
+        """任务中心行进度达到 X/Y 时视为今天已完成。"""
+        if not ctx.center.is_task_center():
+            return None
+        progress = ctx.center.daily_task_progress(config.AD_VIDEO_TASK_TITLE)
+        if progress is None:
+            return None
+        return progress[0] >= progress[1]
+
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
         if page.form() == "legacy":
@@ -131,6 +140,7 @@ class WatchAdVideoTask(VideoTaskBase):
 
         while True:
             videos += 1
+            task_progress(ctx, f"第 {videos} 个广告视频")
             log.info("▶ 第 %d 个广告视频（连续无进度 %d/%d）",
                      videos, dead_streak, self.max_dead)
 

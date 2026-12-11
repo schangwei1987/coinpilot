@@ -21,15 +21,33 @@ from ..modules import ModuleId
 log = logging.getLogger(__name__)
 
 
+def task_progress(ctx, label: str = "") -> None:
+    """刷新任务进度时钟；ctx 没有 progress（测试假对象）时静默跳过。"""
+    fn = getattr(ctx, "progress", None)
+    if fn is not None:
+        fn(label)
+
+
 @dataclass
 class TaskContext:
     device: object              # Device
     nav: object                 # Navigator（识别 + 退出 + 重启 + 页面门面）
     center: object = None       # TaskCenter 操作门面（默认取 nav.center）
+    app: object = None          # AppProfile（包名 / 常量 / 任务注册表）
+    session: object = None      # AppSession（应用会话）
+    watchdog: object = None     # Watchdog（任务执行器挂载）
+    incident: object = None     # IncidentRecorder（任务执行器挂载）
+    recovery: object = None     # RecoverySettings
 
     def __post_init__(self):
         if self.center is None and self.nav is not None:
             self.center = self.nav.center
+
+    def progress(self, label: str = "") -> None:
+        """任务推进点：刷新 Watchdog 的业务进度时钟。"""
+        watchdog = self.watchdog
+        if watchdog is not None:
+            watchdog.touch_progress(label)
 
 
 class BaseTask(ABC):
@@ -46,6 +64,14 @@ class BaseTask(ABC):
     @abstractmethod
     def run(self, ctx: TaskContext) -> None:
         """任务主体；满足结束条件后 return。"""
+
+    def is_done(self, ctx: TaskContext) -> bool | None:
+        """只读探测服务端/界面是否已完成；None 表示无法判断。
+
+        断点续跑时在任务中心调用；实现方不得改变界面状态、不得导航。
+        返回 False 表示仍需要执行；返回 None 时由状态文件决定。
+        """
+        return None
 
     def finish(self, ctx: TaskContext) -> None:
         """默认收尾：回到起点页。"""

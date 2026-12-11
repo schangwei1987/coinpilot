@@ -4,8 +4,9 @@ import unittest
 from unittest import mock
 
 from coinpilot import config
-from coinpilot.modules import ModuleId
+from coinpilot.modules import ModuleId, build_modules
 from coinpilot.navigator import Navigator
+from coinpilot.overlays import OverlayRegistry
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"
@@ -49,14 +50,14 @@ class FakeDevice:
     def screenshot(self):
         raise AssertionError("导航默认不应截图")
 
-    def is_foreground(self):
-        return self.pkg == PKG
+    def is_foreground(self, package=None):
+        return self.pkg == (package or PKG)
 
-    def launch(self):
+    def launch(self, package=None, name=None):
         self.launched += 1
         return True
 
-    def restart_app(self):
+    def restart_app(self, package=None, name=None):
         self.restarted += 1
         self.xml = TASK_CENTER_XML
         return True
@@ -148,6 +149,27 @@ class NavigatorTest(unittest.TestCase):
         screen = nav.snapshot()
         match = nav.identify_screen(screen)
         self.assertFalse(nav.at(ModuleId.TASK_CENTER, screen, match))
+
+    def test_navigator_uses_app_package(self):
+        class FakeApp:
+            package = "com.fake"
+            label = "假应用"
+            home_activity_hint = "FakeHome"
+            visual_skip_activity_hints = ()
+
+            def build_modules(self):
+                return build_modules()
+
+            def build_overlays(self, device):
+                return OverlayRegistry(device)
+
+        device = FakeDevice(TASK_CENTER_XML, pkg="com.fake",
+                            activity="com.fake.FakeHome")
+        nav = Navigator(device, app=FakeApp())
+        with mock.patch("coinpilot.navigator.time.sleep"):
+            self.assertTrue(nav.ensure(ModuleId.TASK_CENTER, timeout=1.0))
+        self.assertEqual(device.launched, 0)
+        self.assertEqual(device.restarted, 0)
 
     def test_unknown_page_uses_back(self):
         device = FakeDevice(

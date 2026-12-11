@@ -108,6 +108,14 @@ class Device:
             log.warning("uiautomator2 不可用（%s），改用 adb 后端", e)
             return None
 
+    def _touch_io(self) -> None:
+        """设备操作前检查 watchdog，并刷新 IO 时钟。"""
+        watchdog = getattr(self, "watchdog", None)
+        if watchdog is None:
+            return
+        watchdog.check()
+        watchdog.touch_io()
+
     # ---------- 连接自愈 ----------
     def _reconnect_u2(self) -> None:
         try:
@@ -180,6 +188,7 @@ class Device:
         adb 默认超时 600s，uiautomator 服务卡住时会把任务挂死；统一用一个
         更短的默认超时。需要更长的调用（如安装）可显式传 timeout。
         """
+        self._touch_io()
         timeout = config.ADB_SHELL_TIMEOUT if timeout is None else timeout
         last = None
         for attempt in range(2):
@@ -204,6 +213,7 @@ class Device:
         return Image.open(io.BytesIO(base64.b64decode(data)))
 
     def screenshot(self) -> Image.Image:
+        self._touch_io()
         if self._u2 is not None:
             try:
                 img = self._u2_screenshot()
@@ -214,8 +224,8 @@ class Device:
                 log.warning("u2 截图失败/超时，改用 adb: %s", e)
                 self._u2 = None
 
-        remote = "/sdcard/_ksauto_screen.png"
-        local = os.path.join(tempfile.gettempdir(), "_ksauto_screen.png")
+        remote = "/sdcard/_coinpilot_screen.png"
+        local = os.path.join(tempfile.gettempdir(), "_coinpilot_screen.png")
         self._adb_shell(f"screencap -p {remote}")
         self._adb_device.sync.pull(remote, local)
         return Image.open(local).convert("RGB")
@@ -237,6 +247,7 @@ class Device:
         uiautomator2 的 HTTP 默认超时是 300s，视频流/直播页偶发卡住会把
         任务挂死；这里显式传短超时，超时后本次及后续都回退 adb dump。
         """
+        self._touch_io()
         last = ""
         for _ in range(retries):
             if self._u2 is not None:
@@ -250,10 +261,10 @@ class Device:
             if not self._valid_dump(last):
                 try:
                     self._adb_shell(
-                        "uiautomator dump /sdcard/_ksauto_ui.xml",
+                        "uiautomator dump /sdcard/_coinpilot_ui.xml",
                         timeout=config.ADB_DUMP_TIMEOUT)
                     last = self._adb_shell(
-                        "cat /sdcard/_ksauto_ui.xml",
+                        "cat /sdcard/_coinpilot_ui.xml",
                         timeout=config.ADB_DUMP_TIMEOUT) or ""
                 except Exception as e:
                     log.warning("adb 获取层级失败/超时: %s", e)
@@ -353,6 +364,7 @@ class Device:
 
     def set_text(self, text: str, resource_id: str = None) -> None:
         """向输入框写入文本。中文依赖 uiautomator2 的 ACTION_SET_TEXT。"""
+        self._touch_io()
         if self._u2 is not None:
             sel = self._u2(resourceId=resource_id) if resource_id else self._u2(focused=True)
             sel.set_text(text)
@@ -419,6 +431,7 @@ class Device:
         self.swipe(x, y1, x, y2, duration=duration)
 
     def press_back(self) -> None:
+        self._touch_io()
         if self._u2 is not None:
             try:
                 self._u2.press("back")
@@ -429,6 +442,7 @@ class Device:
         self._adb_shell(["input", "keyevent", "KEYCODE_BACK"])
 
     def window_size(self):
+        self._touch_io()
         if self._u2 is not None:
             try:
                 return self._u2.window_size()
@@ -443,6 +457,7 @@ class Device:
     # ---------- 应用 ----------
     def app_current(self):
         """返回 (package, activity)，拿不到时返回 ('', '')。"""
+        self._touch_io()
         if self._u2 is not None:
             try:
                 cur = self._u2.app_current() or {}
@@ -456,17 +471,27 @@ class Device:
     def is_foreground(self, package: str = None) -> bool:
         return self.app_current()[0] == (package or config.APP_PACKAGE)
 
-    def restart_app(self, package: str = None) -> bool:
+    def force_stop(self, package: str = None) -> None:
+        """强制停止应用（应用切换 / 重启兜底）。"""
+        package = package or config.APP_PACKAGE
+        self._adb_shell(["am", "force-stop", package])
+
+    def restart_app(self, package: str = None, name: str = None) -> bool:
         """强制停止后重新启动应用（挂件不渲染时用于恢复）。"""
         package = package or config.APP_PACKAGE
-        log.info("重启 %s ...", config.APP_NAME)
-        self._adb_shell(["am", "force-stop", package])
+        name = name or (config.APP_NAME if package == config.APP_PACKAGE
+                        else package)
+        log.info("重启 %s ...", name)
+        self.force_stop(package)
         time.sleep(1.5)
-        return self.launch(package)
+        return self.launch(package, name=name)
 
-    def launch(self, package: str = None) -> bool:
+    def launch(self, package: str = None, name: str = None) -> bool:
         """启动应用并等待进入前台。"""
+        self._touch_io()
         package = package or config.APP_PACKAGE
+        name = name or (config.APP_NAME if package == config.APP_PACKAGE
+                        else package)
         if self._u2 is not None:
             try:
                 self._u2.app_start(package)
@@ -481,7 +506,7 @@ class Device:
         if timing.wait_until(lambda: self.is_foreground(package),
                              config.APP_FRONT_TIMEOUT, interval=0.5,
                              desc="等待应用进入前台"):
-            log.info("%s 已进入前台", config.APP_NAME)
+            log.info("%s 已进入前台", name)
             return True
-        log.warning("%ss 内未检测到 %s 进入前台", config.APP_FRONT_TIMEOUT, config.APP_NAME)
+        log.warning("%ss 内未检测到 %s 进入前台", config.APP_FRONT_TIMEOUT, name)
         return False

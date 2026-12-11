@@ -1,21 +1,31 @@
 # -*- coding: utf-8 -*-
 """命令行入口。"""
 import argparse
+import json
 import logging
 import sys
 import time
 import unicodedata
+from pathlib import Path
 
 from . import config
+from .apps.registry import UnknownAppError, format_app_list, get_app
+from .apps.session import AppSession
 from .device import Device, DeviceError
-from .modules import build_modules
-from .navigator import Navigator
 from .orchestrator import PlanRunner
-from .plan import PlanError, format_plan, load_plan
+from .plan import PlanError, format_plan, load_plan, plan_fingerprint
 from .recognizer import Recognizer
 from .runner import TaskRunner
-from .tasks.base import TaskContext
+from .runtime.checkpoint import RunState
+from .runtime.context import bind_context, update_context
+from .runtime.incident import IncidentRecorder
+from .runtime.logging import setup_logging
+from .runtime.recovery import RecoverySettings
+from .runtime.state import (DeviceLockError, StateStore, device_lock,
+                            safe_name, state_date)
 from .tasks.registry import TASK_SPECS, build_task, parse_task_list
+
+log = logging.getLogger(__name__)
 
 
 # 任务构造参数名 -> argparse dest。
@@ -144,18 +154,23 @@ def _wrap_items(prefix: str, items: list[str], indent: str,
     return lines
 
 
-def format_task_list(parser: argparse.ArgumentParser) -> str:
+def format_task_list(parser: argparse.ArgumentParser, app=None) -> str:
     """渲染 ``--list-tasks``：命令行选项 + 仅配置文件参数。"""
     options = _option_map(parser)
-    lines = ["可用任务："]
-    for key, spec in TASK_SPECS.items():
+    specs = TASK_SPECS if app is None else app.tasks
+    lines = ["可用任务："] if app is None else [
+        f"应用：{app.label}（{app.key}）", "", "可用任务："]
+    for key, spec in specs.items():
         lines.append(f"  {key:<20} {spec.label}")
+        if spec.resume_policy != "auto":
+            lines.append(f"  {'':<20} 断点: {spec.resume_policy}")
         params = spec.param_names()
         if not params:
             lines.append(f"  {'':<20} 参数: （无）")
             continue
 
-        mapping = TASK_PARAM_CLI.get(key, {})
+        mapping = (TASK_PARAM_CLI.get(key, {})
+                   if (app is None or app.key == "kuaishou") else {})
         cli_items: list[str] = []
         config_only: list[str] = []
         for name in params:
@@ -176,14 +191,23 @@ def format_task_list(parser: argparse.ArgumentParser) -> str:
     lines.append("")
     lines.append("命令行 = --tasks 模式可传的选项（括号内为配置文件参数名）；"
                  "仅配置 = 只能在 --config 的 [tasks.params] 里设置。")
+    if app is not None:
+        lines.append(f"当前应用：{app.label}（{app.key}）")
     lines.append("批量/循环执行：python main.py --config configs/daily.toml")
     return "\n".join(lines)
 
 
-def build_task_params(args: argparse.Namespace) -> dict[str, dict]:
-    """按 ``TASK_PARAM_CLI`` 从命令行参数生成每个任务的构造参数。"""
+def build_task_params(args: argparse.Namespace, app=None) -> dict[str, dict]:
+    """按 ``TASK_PARAM_CLI`` 从命令行参数生成每个任务的构造参数。
+
+    指定 app 时只生成该应用的任务；非快手应用暂时没有专用命令行选项，
+    返回空参数表（只能走 --config 的 [tasks.params]）。
+    """
+    specs = TASK_SPECS if app is None else app.tasks
     params: dict[str, dict] = {}
-    for key, mapping in TASK_PARAM_CLI.items():
+    for key in specs:
+        mapping = (TASK_PARAM_CLI.get(key, {})
+                   if (app is None or app.key == "kuaishou") else {})
         values = {name: getattr(args, dest) for name, dest in mapping.items()}
         if args.no_interact:
             for name in _INTERACTION_PARAMS:
@@ -209,6 +233,28 @@ def build_parser() -> argparse.ArgumentParser:
                    help="覆盖配置文件的循环轮数（0 = 无限循环）")
     p.add_argument("--dry-run", action="store_true",
                    help="只解析 --config 并打印每轮任务/参数（含随机抽样），不连接设备")
+    p.add_argument("--status", action="store_true",
+                   help="查看当天任务级断点状态后退出（需要 --config）")
+    p.add_argument("--fresh", action="store_true",
+                   help="归档当天断点状态并重新开始（需要 --config）")
+    p.add_argument("--fleet", metavar="FILE",
+                   help="多设备清单（.toml），每台设备一个 worker 进程")
+    p.add_argument("--devices", metavar="LIST",
+                   help="多设备 serial，逗号分隔；无线地址需带端口")
+    p.add_argument("--all-devices", action="store_true",
+                   help="对 adb 当前所有设备并行执行")
+    p.add_argument("--sync-start", dest="sync_start", action="store_true",
+                   default=None, help="多设备同时开始（默认开启）")
+    p.add_argument("--no-sync-start", dest="sync_start", action="store_false",
+                   help="多设备各自开始，不做同步 barrier")
+    p.add_argument("--start-lead", type=float, default=15.0, metavar="SEC",
+                   help="同步启动前的准备时间，默认 15 秒")
+    p.add_argument("--require-all", action="store_true",
+                   help="任一设备预连接失败则整体退出")
+    p.add_argument("--only-apps", metavar="LIST",
+                   help="只执行指定应用（逗号分隔）")
+    p.add_argument("--start-at", type=float, default=None,
+                   help=argparse.SUPPRESS)
     p.add_argument("--tasks", default=None, metavar="LIST",
                    help="要执行的任务，逗号分隔：watch-video, watch-ad, "
                         "watch-ad-video, watch-continuous-ad, "
@@ -216,6 +262,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "watch-novel, claim-chest, all；"
                         "也接受中文名（默认 all；与 --config 二选一）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
+    p.add_argument("--app", default=None, metavar="APP",
+                   help="应用键或别名（默认 kuaishou）；只能与 --tasks 一起使用")
+    p.add_argument("--list-apps", action="store_true",
+                   help="列出可用应用后退出")
     p.add_argument("--max-videos", type=int, default=0,
                    help="调试用：最多看多少个视频后结束（0 = 按任务结束条件）")
     p.add_argument("--sample-interval", type=float, default=config.SAMPLE_INTERVAL,
@@ -348,6 +398,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"两次翻页之间最长随机间隔，"
                         f"默认 {config.NOVEL_PAGE_INTERVAL_MAX:g}s")
 
+    p.add_argument("--log-dir", default=None, metavar="DIR",
+                   help="日志根目录；默认取配置 [logging].dir，未配置时为 logs")
+    p.add_argument("--log-level", default=None,
+                   choices=("DEBUG", "INFO", "WARNING", "ERROR"),
+                   help="日志级别；默认取配置 [logging].level，未配置时为 INFO")
+    p.add_argument("--no-log-file", action="store_true",
+                   help="只输出到控制台，不写 run.log / events.jsonl")
     p.add_argument("--inspect", action="store_true",
                    help="打印当前界面的模块识别结果后退出（调试用）")
     p.add_argument("--watch", action="store_true",
@@ -358,62 +415,19 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv=None) -> int:
-    _fix_console_encoding()
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%H:%M:%S",
-    )
-
-    if args.list_tasks:
-        print(format_task_list(parser))
-        return 0
-
-    plan = None
-    selected = None
-    if args.config:
-        if args.tasks is not None:
-            print("--config 与 --tasks 不能同时使用（配置里已指定任务列表）",
-                  file=sys.stderr)
-            return 2
-        try:
-            plan = load_plan(args.config)
-            if args.rounds is not None:
-                if args.rounds < 0:
-                    raise PlanError("--rounds 不能为负数")
-                plan.rounds = args.rounds
-        except PlanError as e:
-            print(f"配置文件错误: {e}", file=sys.stderr)
-            return 2
-
-        if args.dry_run:
-            print(format_plan(plan))
-            return 0
-    else:
-        if args.rounds is not None:
-            print("--rounds 只能与 --config 一起使用", file=sys.stderr)
-            return 2
-        if args.dry_run:
-            print("--dry-run 需要与 --config 一起使用", file=sys.stderr)
-            return 2
-        try:
-            selected = parse_task_list(args.tasks)
-        except ValueError as e:
-            print(e, file=sys.stderr)
-            return 2
-
+def _execute(args, plan, selected, app, run_log) -> int:
+    """连接设备并执行任务；日志初始化在 main() 里完成。"""
     try:
         device = Device(args.serial)
     except DeviceError as e:
-        print(f"设备连接失败: {e}", file=sys.stderr)
+        log.error("设备连接失败: %s", e)
         return 2
+    update_context(device=device.serial, app=app.key)
+
+    session = AppSession(device, app)
 
     if args.inspect:
-        recognizer = Recognizer(device, build_modules())
+        recognizer = session.recognizer
         while True:
             match = recognizer.identify()
             pkg, activity = device.app_current()
@@ -439,36 +453,293 @@ def main(argv=None) -> int:
         print(f"已保存: {xml}")
         return 0
 
-    nav = Navigator(device)
+    if plan is not None and args.only_apps and not plan.enabled_items():
+        log.info("应用过滤后没有可执行任务，退出")
+        return 0
 
-    if not nav.center.ensure():
-        print("无法进入「去赚钱」起点页", file=sys.stderr)
+    if not session.ensure_home():
+        log.error("无法进入「%s」起点页", app.label)
         return 1
 
     if args.open_only:
-        print("已打开快手极速版并进入「去赚钱」页面")
+        log.info("已打开%s并进入起点页", app.label)
         return 0
 
-    ctx = TaskContext(device=device, nav=nav, center=nav.center)
+    if args.start_at is not None:
+        delay = float(args.start_at) - time.time()
+        if delay > 0:
+            log.info("同步启动：等待 %.1f 秒", delay)
+            time.sleep(delay)
+
+    recovery = plan.recovery if plan is not None else RecoverySettings()
+    incident = IncidentRecorder(
+        device, root=recovery.incident_dir,
+        device_label=device.serial, app=app.key,
+        log_tail=run_log.recent)
+    removed = incident.cleanup(recovery.keep_days)
+    if removed:
+        log.info("已清理 %d 个过期事故目录", removed)
+
+    ctx = session.make_context()
+    ctx.recovery = recovery
+    ctx.incident = incident
 
     if plan is not None:
-        print(f"按配置文件执行：{plan.source}")
+        log.info("按配置文件执行：%s", plan.source)
         try:
-            ok = PlanRunner(ctx, plan).run()
+            if plan.resume.enabled:
+                store = StateStore(
+                    root=plan.resume.state_dir,
+                    device=device.serial,
+                    plan_key=plan.state_key,
+                    date=state_date(reset_hour=plan.day_reset_hour),
+                )
+                plan_hash = plan_fingerprint(plan.source)
+                if args.fresh:
+                    backup = store.reset()
+                    if backup is not None:
+                        log.info("已归档旧断点状态: %s", backup)
+                else:
+                    existing = store.load()
+                    old_hash = (existing.get("plan") or {}).get("sha256")
+                    if old_hash and old_hash != plan_hash:
+                        log.warning("配置文件内容已变化；断点仍按 id 续跑，"
+                                    "如需重新开始请用 --fresh")
+                try:
+                    with device_lock(root=plan.resume.state_dir,
+                                     device=device.serial, timeout=0):
+                        state = RunState(
+                            store, plan, device=device.serial,
+                            run_id=run_log.run_id,
+                            plan_hash=plan_hash,
+                            resumable=True,
+                        )
+                        ok = PlanRunner(
+                            ctx, plan,
+                            session_factory=lambda profile: AppSession(
+                                device, profile),
+                            state=state,
+                            recovery=recovery,
+                            incident=incident,
+                        ).run()
+                except DeviceLockError as e:
+                    log.error("断点锁冲突: %s", e)
+                    return 1
+            else:
+                if args.fresh:
+                    log.info("断点续跑已关闭，--fresh 不生效")
+                ok = PlanRunner(
+                    ctx, plan,
+                    session_factory=lambda profile: AppSession(device, profile),
+                    recovery=recovery,
+                    incident=incident,
+                ).run()
         except KeyboardInterrupt:
-            print("\n已停止。")
+            log.info("已停止。")
             return 130
         return 0 if ok else 1
 
-    params_for = build_task_params(args)
-    tasks = [build_task(key, params_for[key]) for key in selected]
+    params_for = build_task_params(args, app)
+    tasks = [build_task(key, params_for.get(key, {}), specs=app.tasks)
+             for key in selected]
 
     log_names = "、".join(t.name for t in tasks)
-    print(f"本次执行任务：{log_names}")
+    log.info("本次执行任务：%s", log_names)
 
     try:
-        ok = TaskRunner(ctx, tasks).run()
+        ok = TaskRunner(ctx, tasks, recovery=recovery,
+                        incident=incident).run()
     except KeyboardInterrupt:
-        print("\n已停止。")
+        log.info("已停止。")
         return 130
     return 0 if ok else 1
+
+
+def _print_status(plan, serial: str = None) -> int:
+    """打印当天任务级断点状态，不连接设备。"""
+    if not plan.resume.enabled:
+        print("该方案已关闭断点续跑（[resume].enabled = false）")
+        return 0
+
+    root = Path(plan.resume.state_dir)
+    plan_key = safe_name(plan.state_key)
+    date = state_date(reset_hour=plan.day_reset_hour)
+
+    if serial:
+        paths = [root / safe_name(serial) / plan_key / f"{date}.json"]
+    else:
+        paths = StateStore.find(root, plan.state_key, date)
+    paths = [path for path in paths if path.exists()]
+
+    if not paths:
+        print(f"没有找到 {date} 的断点状态"
+              f"（方案 {plan.state_key}，目录 {plan.resume.state_dir}）")
+        return 0
+
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"{path}: 读取失败: {e}")
+            continue
+
+        device = data.get("device") or path.parent.parent.name
+        print(f"设备: {device}  日期: {data.get('date', date)}  "
+              f"方案: {plan.state_key}")
+
+        rounds = data.get("rounds", {})
+        keys = sorted(rounds, key=lambda k: int(k) if str(k).isdigit() else 0)
+        for round_key in keys:
+            round_data = rounds[round_key]
+            print(f"  第 {round_key} 轮: {round_data.get('status', '?')}")
+            for item_id, item in round_data.get("items", {}).items():
+                extra = (f" attempts={item.get('attempts', 0)}"
+                         f" duration={item.get('duration_s', 0)}s")
+                if item.get("error"):
+                    extra += f" error={item['error']}"
+                print(f"    {item_id:<28} [{item.get('status', '?')}]{extra}")
+        print()
+    return 0
+
+
+def main(argv=None) -> int:
+    _fix_console_encoding()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.fleet or args.devices or args.all_devices:
+        from .fleet import run_fleet
+        return run_fleet(args)
+
+    if args.list_apps:
+        print(format_app_list())
+        return 0
+
+    if args.list_tasks:
+        try:
+            list_app = get_app(args.app)
+        except UnknownAppError as e:
+            print(e, file=sys.stderr)
+            return 2
+        print(format_task_list(parser, list_app))
+        return 0
+
+    plan = None
+    selected = None
+    app = None
+    if args.config:
+        if args.tasks is not None:
+            print("--config 与 --tasks 不能同时使用（配置里已指定任务列表）",
+                  file=sys.stderr)
+            return 2
+        if args.app:
+            print("--app 只能与 --tasks 一起使用；"
+                  "配置里用 default_app / app 指定应用", file=sys.stderr)
+            return 2
+        try:
+            plan = load_plan(args.config)
+            if args.rounds is not None:
+                if args.rounds < 0:
+                    raise PlanError("--rounds 不能为负数")
+                plan.rounds = args.rounds
+        except PlanError as e:
+            print(f"配置文件错误: {e}", file=sys.stderr)
+            return 2
+
+        if args.only_apps:
+            try:
+                allowed = {
+                    get_app(part.strip()).key
+                    for part in str(args.only_apps).replace("，", ",").split(",")
+                    if part.strip()
+                }
+            except UnknownAppError as e:
+                print(f"--only-apps: {e}", file=sys.stderr)
+                return 2
+            if not allowed:
+                print("--only-apps 不能为空", file=sys.stderr)
+                return 2
+            plan.filter_apps(allowed)
+
+        try:
+            enabled_items = plan.enabled_items()
+            initial_key = (enabled_items[0].app if enabled_items
+                           else plan.default_app)
+            app = get_app(initial_key)
+        except UnknownAppError as e:
+            print(f"配置文件错误: {e}", file=sys.stderr)
+            return 2
+
+        if args.status:
+            if args.fresh:
+                print("--status 与 --fresh 不能同时使用", file=sys.stderr)
+                return 2
+            return _print_status(plan, args.serial)
+
+        if args.dry_run:
+            print(format_plan(plan))
+            return 0
+    else:
+        if args.rounds is not None:
+            print("--rounds 只能与 --config 一起使用", file=sys.stderr)
+            return 2
+        if args.dry_run:
+            print("--dry-run 需要与 --config 一起使用", file=sys.stderr)
+            return 2
+        if args.status:
+            print("--status 需要与 --config 一起使用", file=sys.stderr)
+            return 2
+        if args.fresh:
+            print("--fresh 需要与 --config 一起使用", file=sys.stderr)
+            return 2
+        if args.only_apps:
+            print("--only-apps 需要与 --config 一起使用", file=sys.stderr)
+            return 2
+        if args.start_at is not None:
+            print("--start-at 只能由 worker 使用", file=sys.stderr)
+            return 2
+        try:
+            app = get_app(args.app)
+        except UnknownAppError as e:
+            print(e, file=sys.stderr)
+            return 2
+        try:
+            selected = parse_task_list(args.tasks, specs=app.tasks)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+
+    log_dir = args.log_dir or (plan.logging.dir if plan is not None else "logs")
+    level_name = args.log_level or (
+        plan.logging.level if plan is not None else "INFO")
+    level = logging.DEBUG if args.verbose else getattr(
+        logging, level_name.upper(), logging.INFO)
+    file_enabled = ((plan.logging.file if plan is not None else True)
+                    and not args.no_log_file)
+    jsonl_enabled = ((plan.logging.jsonl if plan is not None else True)
+                     and not args.no_log_file)
+    console_enabled = (plan.logging.console if plan is not None else True)
+    ring_size = (plan.logging.log_tail_lines if plan is not None else 500)
+    max_bytes = (plan.logging.max_bytes if plan is not None else 10_000_000)
+    backup_count = (plan.logging.backup_count if plan is not None else 10)
+    plan_key = (plan.name or plan.source) if plan is not None else "tasks"
+    run_log = setup_logging(
+        device=args.serial or "auto",
+        root_dir=log_dir,
+        plan_key=plan_key,
+        level=level,
+        console=console_enabled,
+        file=file_enabled,
+        jsonl=jsonl_enabled,
+        ring_size=ring_size,
+        max_bytes=max_bytes,
+        backup_count=backup_count,
+    )
+    bind_context(device=args.serial or "auto", app=app.key)
+
+    exit_code = 1
+    try:
+        exit_code = _execute(args, plan, selected, app, run_log)
+    finally:
+        run_log.finish(exit_code)
+    return exit_code

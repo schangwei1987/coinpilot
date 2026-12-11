@@ -13,7 +13,7 @@
 import logging
 
 from .. import config
-from .base import BaseTask
+from .base import BaseTask, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,7 @@ class ClaimChestTask(BaseTask):
 
     def run(self, ctx) -> None:
         # 结束条件：完成一次宝箱领取。奖励在点击时已到账，这里只负责关闭弹窗。
+        task_progress(ctx, "关闭宝箱奖励弹窗")
         if ctx.nav.overlay("chest").close_reward():
             log.info("已关闭奖励弹窗，宝箱领取完成")
         else:

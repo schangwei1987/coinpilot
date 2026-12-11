@@ -27,7 +27,7 @@ import logging
 
 from .. import config, timing
 from ..modules import AdSession, ModuleId
-from .base import BaseTask
+from .base import BaseTask, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +89,15 @@ class WatchAdTask(BaseTask):
         log.info("任务中心未找到「%s」入口，跳过", config.AD_TASK_TITLE)
         return False
 
+    def is_done(self, ctx) -> bool | None:
+        """任务中心行进度达到 X/Y 时视为今天已完成。"""
+        if not ctx.center.is_task_center():
+            return None
+        progress = ctx.center.daily_task_progress(config.AD_TASK_TITLE)
+        if progress is None:
+            return None
+        return progress[0] >= progress[1]
+
     def start(self, ctx) -> bool:
         """点击「领福利」进入广告页；点不进去时继续重试。
 
@@ -147,6 +156,7 @@ class WatchAdTask(BaseTask):
                 return
 
             rounds += 1
+            task_progress(ctx, f"第 {rounds} 个广告")
             log.info("▶ 第 %d 个广告（连续未抓到有效广告 %d/%d）",
                      rounds, invalid, self.max_failures)
 

@@ -8,6 +8,10 @@ rounds = 1
 round_interval = 0
 task_interval = "random(2, 5)"
 
+# 冒烟测试每次都应独立执行，不读取/写入断点状态
+[resume]
+enabled = false
+
 [[tasks]]
 task = "watch-video"
 [tasks.params]

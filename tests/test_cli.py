@@ -1,9 +1,16 @@
 # -*- coding: utf-8 -*-
 """命令行参数映射测试：--list-tasks 与 --tasks 共用同一份映射。"""
+import contextlib
+import io
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+from coinpilot.apps.registry import get_app
 from coinpilot.cli import (TASK_PARAM_CLI, _option_map, build_parser,
-                        build_task_params, format_task_list)
+                           build_task_params, format_task_list, main)
+from coinpilot.runtime.state import StateStore, state_date
 from coinpilot.tasks.registry import TASK_SPECS, build_task
 from coinpilot.tasks.watch_ad_video import WatchAdVideoTask
 from coinpilot.tasks.watch_novel import WatchNovelTask
@@ -72,6 +79,156 @@ class TaskParamMapTest(unittest.TestCase):
         options = _option_map(self.parser)
         self.assertEqual(options["novel_minutes"], "--novel-minutes")
         self.assertEqual(options["max_ads"], "--max-ads")
+
+
+class AppCliTest(unittest.TestCase):
+    def setUp(self):
+        self.parser = build_parser()
+
+    def test_format_task_list_for_app(self):
+        text = format_task_list(self.parser, get_app("kuaishou"))
+        self.assertIn("应用：快手极速版", text)
+        self.assertIn("--novel-minutes (max_minutes)", text)
+
+    def test_build_task_params_for_app(self):
+        args = self.parser.parse_args([])
+        params = build_task_params(args, get_app("kuaishou"))
+        self.assertEqual(set(params), set(TASK_SPECS))
+
+    def test_list_apps_cli(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["--list-apps"])
+        self.assertEqual(code, 0)
+        self.assertIn("kuaishou", out.getvalue())
+
+    def test_list_tasks_cli_for_app(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["--list-tasks", "--app", "kuaishou"])
+        self.assertEqual(code, 0)
+        self.assertIn("应用：快手极速版", out.getvalue())
+
+    def test_unknown_app_cli(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["--list-tasks", "--app", "nope"])
+        self.assertEqual(code, 2)
+        self.assertIn("未知应用", err.getvalue())
+
+    def test_app_cannot_be_used_with_config(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["--config", "configs/daily.toml",
+                         "--app", "kuaishou"])
+        self.assertEqual(code, 2)
+        self.assertIn("--app 只能与 --tasks", err.getvalue())
+
+
+class ResumeCliTest(unittest.TestCase):
+    def _plan_file(self, root):
+        plan_path = Path(root) / "plan.toml"
+        state_dir = Path(root) / "state"
+        plan_path.write_text(
+            "version = 2\n"
+            "name = \"测试\"\n"
+            "state_key = \"test\"\n"
+            "[resume]\n"
+            f"state_dir = \"{state_dir.as_posix()}\"\n"
+            "[[tasks]]\n"
+            "id = \"one\"\n"
+            "task = \"claim-chest\"\n",
+            encoding="utf-8")
+        return plan_path, state_dir
+
+    def test_status_prints_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path, state_dir = self._plan_file(tmp)
+            store = StateStore(state_dir, device="dev", plan_key="test",
+                               date=state_date())
+            store.save({
+                "schema": 1,
+                "device": "dev",
+                "date": state_date(),
+                "rounds": {"1": {"status": "running", "items": {
+                    "one": {"status": "done", "attempts": 1,
+                            "duration_s": 12.0},
+                }}},
+            })
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["--config", str(plan_path), "--status",
+                             "-s", "dev"])
+            self.assertEqual(code, 0)
+            text = out.getvalue()
+            self.assertIn("one", text)
+            self.assertIn("done", text)
+
+    def test_status_without_config(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["--status"])
+        self.assertEqual(code, 2)
+        self.assertIn("--status 需要与 --config", err.getvalue())
+
+    def test_fresh_without_config(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["--fresh"])
+        self.assertEqual(code, 2)
+        self.assertIn("--fresh 需要与 --config", err.getvalue())
+
+    def test_status_and_fresh_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path, _ = self._plan_file(tmp)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = main(["--config", str(plan_path), "--status", "--fresh"])
+            self.assertEqual(code, 2)
+            self.assertIn("不能同时使用", err.getvalue())
+
+    def test_status_no_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path, _ = self._plan_file(tmp)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["--config", str(plan_path), "--status"])
+            self.assertEqual(code, 0)
+            self.assertIn("没有找到", out.getvalue())
+
+
+class FleetCliTest(unittest.TestCase):
+    def setUp(self):
+        self.parser = build_parser()
+
+    def test_fleet_flags_parse(self):
+        args = self.parser.parse_args(
+            ["--config", "x.toml", "--devices", "a,b"])
+        self.assertEqual(args.devices, "a,b")
+
+        args = self.parser.parse_args(
+            ["--config", "x.toml", "--all-devices", "--no-sync-start"])
+        self.assertTrue(args.all_devices)
+        self.assertFalse(args.sync_start)
+
+        args = self.parser.parse_args(
+            ["--config", "x.toml", "--start-at", "123.5",
+             "--only-apps", "kuaishou"])
+        self.assertEqual(args.start_at, 123.5)
+        self.assertEqual(args.only_apps, "kuaishou")
+
+    def test_fleet_dispatch(self):
+        with mock.patch("coinpilot.fleet.run_fleet", return_value=7) as run:
+            code = main(["--config", "x.toml", "--devices", "a"])
+        self.assertEqual(code, 7)
+        run.assert_called_once()
+
+    def test_only_apps_requires_config(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["--only-apps", "kuaishou"])
+        self.assertEqual(code, 2)
+        self.assertIn("--only-apps 需要与 --config", err.getvalue())
 
 
 if __name__ == "__main__":

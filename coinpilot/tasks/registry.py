@@ -4,7 +4,7 @@
 命令行 ``--tasks`` 与任务编排配置（``--config``）都通过这里查找/构造任务，
 避免同一批 if/elif 在两处重复。新增任务只需：
 
-1. 在 ``ksauto/tasks/`` 添加任务类（构造函数参数即配置参数）；
+1. 在 ``coinpilot/tasks/`` 添加任务类（构造函数参数即配置参数）；
 2. 在下面的 ``TASK_SPECS`` 注册一行 ``TaskSpec``。
 
 参数白名单由构造函数签名自动推导，配置文件里写错参数名会在加载阶段报错。
@@ -37,6 +37,13 @@ class TaskSpec:
     label: str                     # 中文名称（日志 / --list-tasks）
     factory: Callable[..., BaseTask]
     aliases: tuple[str, ...] = ()  # 额外别名（大小写不敏感）
+    resume_policy: str = "auto"    # auto / checkpoint / always
+
+    def __post_init__(self):
+        if self.resume_policy not in ("auto", "checkpoint", "always"):
+            raise TaskRegistryError(
+                f"任务 {self.key} 的 resume_policy 非法: {self.resume_policy!r}；"
+                f"可用值: auto / checkpoint / always")
 
     def param_names(self) -> tuple[str, ...]:
         """构造函数的参数名（不含 self），即配置文件可配置的参数。"""
@@ -57,7 +64,8 @@ class TaskSpec:
 TASK_SPECS: dict[str, TaskSpec] = {
     spec.key: spec for spec in (
         TaskSpec("watch-video", "看视频任务", WatchVideoTask,
-                 aliases=("watch_video", "video", "看视频", "看视频任务")),
+                 aliases=("watch_video", "video", "看视频", "看视频任务"),
+                 resume_policy="checkpoint"),
         TaskSpec("watch-ad", "看广告得金币", WatchAdTask,
                  aliases=("watch_ad", "ad", "看广告", "看广告得金币")),
         TaskSpec("watch-ad-video", "刷广告视频赚金币", WatchAdVideoTask,
@@ -80,58 +88,66 @@ TASK_SPECS: dict[str, TaskSpec] = {
                  aliases=("watch_novel", "novel", "小说", "看小说",
                           "看小说领金币")),
         TaskSpec("claim-chest", "领取宝箱", ClaimChestTask,
-                 aliases=("claim_chest", "chest", "宝箱", "领取宝箱")),
+                 aliases=("claim_chest", "chest", "宝箱", "领取宝箱"),
+                 resume_policy="always"),
     )
 }
 
 TASK_LABELS = {key: spec.label for key, spec in TASK_SPECS.items()}
 
 
-def _build_aliases() -> dict[str, str]:
+def build_aliases(specs: Mapping[str, TaskSpec]) -> dict[str, str]:
+    """把任务键 / 中文名 / 别名统一映射到规范键。"""
     aliases: dict[str, str] = {}
-    for key, spec in TASK_SPECS.items():
+    for key, spec in specs.items():
         for name in (key, spec.label, *spec.aliases):
             aliases[name.lower()] = key
     return aliases
 
 
-TASK_ALIASES = _build_aliases()
+TASK_ALIASES = build_aliases(TASK_SPECS)
 
 
-def resolve_task_key(name: str) -> str | None:
+def resolve_task_key(name: str,
+                     specs: Mapping[str, TaskSpec] | None = None) -> str | None:
     """把任务键或别名解析成规范任务键；未知返回 None。"""
     if not isinstance(name, str):
         return None
     key = name.strip()
     if not key:
         return None
-    return TASK_ALIASES.get(key.lower()) or TASK_ALIASES.get(key)
+    table = TASK_ALIASES if specs is None else build_aliases(specs)
+    return table.get(key.lower()) or table.get(key)
 
 
-def parse_task_list(spec: str | None) -> list[str]:
+def parse_task_list(spec: str | None,
+                    specs: Mapping[str, TaskSpec] | None = None) -> list[str]:
     """解析 ``--tasks``：逗号分隔的键/中文名；空或 all 表示全部。"""
+    table = TASK_SPECS if specs is None else specs
     spec = (spec or "").strip()
     if not spec or spec.lower() == "all":
-        return list(TASK_SPECS)
+        return list(table)
 
     selected: list[str] = []
     for part in spec.replace("，", ",").split(","):
         raw = part.strip()
         if not raw:
             continue
-        key = resolve_task_key(raw)
+        key = resolve_task_key(raw, table)
         if key is None:
             raise TaskRegistryError(
-                f"未知任务: {raw}\n可用任务: {', '.join(TASK_SPECS)}（或 all）")
+                f"未知任务: {raw}\n可用任务: {', '.join(table)}（或 all）")
         if key not in selected:
             selected.append(key)
     return selected
 
 
-def build_task(key: str, params: Mapping[str, Any] | None = None) -> BaseTask:
-    """按规范键构造任务实例。"""
-    spec = TASK_SPECS.get(key)
+def build_task(key: str, params: Mapping[str, Any] | None = None,
+               specs: Mapping[str, TaskSpec] | None = None) -> BaseTask:
+    """按规范键构造任务实例；``specs`` 用于指定应用的任务表。"""
+    table = TASK_SPECS if specs is None else specs
+    spec = table.get(key)
     if spec is None:
         raise TaskRegistryError(
-            f"未知任务: {key}；可用任务: {', '.join(TASK_SPECS)}")
+            f"未知任务: {key}；可用任务: {', '.join(table)}")
     return spec.build(params)

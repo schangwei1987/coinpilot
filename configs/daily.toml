@@ -5,7 +5,7 @@
 #   python main.py --config configs/daily.toml --rounds 2 # 临时跑 2 轮
 #   python main.py --config configs/daily.toml --dry-run  # 只看抽样后的参数
 #
-# 参数值支持随机表达式（每轮重新抽样，见 ksauto/plan.py）：
+# 参数值支持随机表达式（每轮重新抽样，见 coinpilot/plan.py）：
 #   "random(10, 20)"   10~20 的随机整数（含端点）；含小数则为浮点
 #   "random(10-20)"    同上，连字符写法
 #   "randint(10, 20)"  强制随机整数
@@ -16,8 +16,21 @@
 # 未写的参数使用任务默认值；参数名由任务构造函数签名决定，
 # 写错会在启动时（连接设备之前）报错。
 
-version = 1
+version = 2
 name = "每日日常"
+default_app = "kuaishou"
+# 断点状态键（默认取 name 或文件名）；同一方案同一天共用一份状态
+state_key = "daily"
+# 自然日重置小时：0 = 本地 0 点；4 表示凌晨 4 点前算前一天
+day_reset_hour = 0
+
+# 应用分组：
+#   consecutive = 相邻同应用任务合并（默认，尊重配置顺序）
+#   by_app      = 同一应用聚在一起，减少切换/启动广告
+#   none        = 每项单独执行（调试用）
+app_grouping = "consecutive"
+# 切换应用时的随机等待（秒）；单应用方案不会触发
+app_switch_interval = "random(10, 30)"
 
 # 整个任务列表循环几轮；0 = 无限循环（Ctrl+C 停止）
 # 三个任务本身都会跑满当日额度，默认 1 轮即可
@@ -27,8 +40,41 @@ round_interval = "random(60, 180)"
 # 同一轮内相邻任务之间随机等待（秒）
 task_interval = "random(5, 15)"
 
+[resume]
+enabled = true
+state_dir = "state"
+# 续跑时对支持探测的任务再确认一次服务端完成态
+verify_done = true
+# 同一任务每天最多尝试次数（失败/中断后下次启动再试）
+max_attempts = 2
+
+[logging]
+dir = "logs"
+level = "INFO"
+console = true
+file = true
+jsonl = true
+max_bytes = 10000000
+backup_count = 10
+keep_days = 14
+log_tail_lines = 500
+
+[recovery]
+# 设备操作/业务进度多久没推进就判定卡死
+io_timeout = 120
+progress_timeout = 600
+# 恢复阶梯最多尝试次数：回起点 → 重启应用 → 停用并重新进入
+max_recoveries = 3
+incident_dir = "debug/incidents"
+# 每个任务开始/结束时也截图（默认只在卡死/异常时截图）
+capture_on_start_end = false
+screenshot_on_error = true
+keep_days = 14
+
 # 1. 看视频：看 20 个，期间随机点赞/评论/收藏
 [[tasks]]
+id = "ks-video"
+app = "kuaishou"
 task = "watch-video"
 [tasks.params]
 max_videos = 20
@@ -39,11 +85,15 @@ favorite_prob = "random(0.1, 0.2)"
 # 2. 连续打卡白拿新款手机：任务中心 → 去领取 → 完成「今日打卡任务」；
 #    今日子任务全部「已完成」（X/Y 达到 Y）后结束，已完成的会自动跳过。
 [[tasks]]
+id = "ks-checkin"
+app = "kuaishou"
 task = "checkin-phone"
 
 # 3. 看小说：任务中心「看小说领金币」→「去领取」→ 最近阅读/推荐小说，
 #    每 5~10 秒翻一页；累计阅读满 200 分钟后结束。
 [[tasks]]
+id = "ks-novel"
+app = "kuaishou"
 task = "watch-novel"
 [tasks.params]
 max_minutes = 200

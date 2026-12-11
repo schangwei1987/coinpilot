@@ -38,7 +38,7 @@ import time
 
 from .. import config, timing
 from ..modules import AdSession, ModuleId
-from .base import BaseTask
+from .base import BaseTask, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +116,18 @@ class CheckinPhoneTask(BaseTask):
         # 具体入口由 start() 回顶后逐屏查找（找不到会返回 False）。
         return True
 
+    def is_done(self, ctx) -> bool | None:
+        """活动页 X/Y 满，或任务中心行进度达到 X/Y。"""
+        page = ctx.nav.view(ModuleId.CHECKIN)
+        if page.is_checkin_page():
+            return page.is_finished()
+        if not ctx.center.is_task_center():
+            return None
+        progress = ctx.center.daily_task_progress(config.CHECKIN_TASK_TITLE)
+        if progress is None:
+            return None
+        return progress[0] >= progress[1]
+
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.CHECKIN)
         if page.is_checkin_page():
@@ -151,6 +163,7 @@ class CheckinPhoneTask(BaseTask):
         idle = 0
 
         while True:
+            task_progress(ctx, "打卡任务")
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次，结束「%s」", self.max_rounds, self.name)
                 return

@@ -12,8 +12,7 @@ import time
 from . import config, timing
 from .modules import (AdVideoFeedView, AdVideoView, BaseModule, CheckinView,
                       ModuleId, NovelView, ShortDramaView, TaskCenter,
-                      VideoFeedView, build_modules)
-from .overlays import OverlayRegistry
+                      VideoFeedView)
 from .recognizer import Recognizer
 from .screen import Screen
 
@@ -21,13 +20,20 @@ log = logging.getLogger(__name__)
 
 
 class Navigator:
-    def __init__(self, device, recognizer: Recognizer = None,
+    def __init__(self, device, app=None, recognizer: Recognizer = None,
                  modules: list[BaseModule] = None, overlays=None):
         self.device = device
-        self.modules = list(modules) if modules is not None else build_modules()
+        if app is None:
+            # 延迟导入，避免 apps.session → navigator → apps 的循环导入
+            from .apps.registry import get_app
+            app = get_app()
+        self.app = app
+        self.modules = (list(modules) if modules is not None
+                        else self.app.build_modules())
         self.recognizer = (recognizer if recognizer is not None
                            else Recognizer(device, self.modules))
-        self.overlays = overlays if overlays is not None else OverlayRegistry(device)
+        self.overlays = (overlays if overlays is not None
+                         else self.app.build_overlays(device))
         self._by_id = {m.id: m for m in self.modules}
 
         # 页面门面：任务只依赖 nav / center / view / overlay
@@ -88,15 +94,8 @@ class Navigator:
 
     def _visual_start_ok(self, screen: Screen) -> bool:
         """广告页 / 打卡活动页不跑起点页视觉识别：既没必要，也避免误判。"""
-        if config.AD_ACTIVITY_HINT in screen.activity:
-            return False
-        if config.AD_VIDEO_ACTIVITY_HINT in screen.activity:
-            return False
-        if config.CHECKIN_ACTIVITY_HINT in screen.activity:
-            return False
-        if any(hint in screen.activity for hint in config.NOVEL_ACTIVITY_HINTS):
-            return False
-        return True
+        hints = getattr(self.app, "visual_skip_activity_hints", ())
+        return not any(hint in screen.activity for hint in hints)
 
     def wait_module(self, *ids: ModuleId, timeout: float = 15.0):
         """等待识别结果命中任一模块；超时返回 None。"""
@@ -149,7 +148,7 @@ class Navigator:
     def restart(self, target: ModuleId = ModuleId.TASK_CENTER,
                 timeout: float = None) -> bool:
         """重启应用并恢复到目标模块。"""
-        if not self.device.restart_app():
+        if not self.device.restart_app(self.app.package, name=self.app.label):
             return False
         return self._navigate(target,
                               config.START_PAGE_TIMEOUT if timeout is None else timeout)
@@ -169,10 +168,10 @@ class Navigator:
         launched = False
 
         while time.time() < deadline:
-            if not self.device.is_foreground():
+            if not self.device.is_foreground(self.app.package):
                 if not launched:
-                    log.info("启动 %s ...", config.APP_NAME)
-                    self.device.launch()
+                    log.info("启动 %s ...", self.app.label)
+                    self.device.launch(self.app.package, name=self.app.label)
                     launched = True
                 time.sleep(1.0)
                 continue
@@ -212,7 +211,6 @@ class Navigator:
         log.info("导航超时，暂未到达 %s", target.value)
         return False
 
-    @staticmethod
-    def _is_home(screen: Screen) -> bool:
-        return (screen.pkg == config.APP_PACKAGE
-                and "HomeActivity" in screen.activity)
+    def _is_home(self, screen: Screen) -> bool:
+        home_hint = getattr(self.app, "home_activity_hint", "HomeActivity")
+        return screen.pkg == self.app.package and home_hint in screen.activity
