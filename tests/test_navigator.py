@@ -3,9 +3,9 @@
 import unittest
 from unittest import mock
 
-from ksauto import config
-from ksauto.modules import ModuleId
-from ksauto.navigator import Navigator
+from coinpilot import config
+from coinpilot.modules import ModuleId
+from coinpilot.navigator import Navigator
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"
@@ -80,8 +80,8 @@ class NavigatorTest(unittest.TestCase):
 
     def test_ad_page_leaves_via_close_view(self):
         device, nav = self.make(AD_XML, activity=AWARD)
-        with mock.patch("ksauto.modules.ad_video.time.sleep"), \
-                mock.patch("ksauto.navigator.time.sleep"):
+        with mock.patch("coinpilot.modules.ad_video.time.sleep"), \
+                mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
 
         self.assertEqual(device.clicks, [(900, 100, 980, 180)])
@@ -89,8 +89,8 @@ class NavigatorTest(unittest.TestCase):
 
     def test_video_feed_leaves_by_start_tab(self):
         device, nav = self.make(FEED_XML)
-        with mock.patch("ksauto.modules.video_feed.time.sleep"), \
-                mock.patch("ksauto.navigator.time.sleep"):
+        with mock.patch("coinpilot.modules.video_feed.time.sleep"), \
+                mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
 
         self.assertEqual(device.clicks, [(700, 2200, 900, 2280)])
@@ -98,21 +98,21 @@ class NavigatorTest(unittest.TestCase):
 
     def test_leave_to_feed_stops_at_task_center_without_back(self):
         device, nav = self.make(TASK_CENTER_XML)
-        with mock.patch("ksauto.navigator.time.sleep"):
+        with mock.patch("coinpilot.navigator.time.sleep"):
             self.assertFalse(nav.leave(ModuleId.VIDEO_FEED, timeout=2.0))
         self.assertEqual(device.backs, 0)
 
     def test_home_transition_waits_instead_of_backing(self):
         # HomeActivity 里没有任何视频流锚点 → OTHER；不能按返回退出应用
         device, nav = self.make("<hierarchy></hierarchy>")
-        with mock.patch("ksauto.navigator.time.sleep"):
+        with mock.patch("coinpilot.navigator.time.sleep"):
             self.assertFalse(nav.leave(ModuleId.TASK_CENTER, timeout=1.0))
         self.assertEqual(device.backs, 0)
 
     def test_restart_returns_to_target(self):
         device, nav = self.make(AD_XML, activity=AWARD)
-        with mock.patch("ksauto.modules.ad_video.time.sleep"), \
-                mock.patch("ksauto.navigator.time.sleep"):
+        with mock.patch("coinpilot.modules.ad_video.time.sleep"), \
+                mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.restart(ModuleId.TASK_CENTER, timeout=2.0))
         self.assertEqual(device.restarted, 1)
 
@@ -125,7 +125,7 @@ class NavigatorTest(unittest.TestCase):
                 return True
 
         nav.center = FakeCenter()
-        with mock.patch("ksauto.navigator.time.sleep"):
+        with mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=1.0))
         self.assertEqual(device.backs, 0)
 
@@ -157,8 +157,8 @@ class NavigatorTest(unittest.TestCase):
         device.press_back = lambda: (setattr(device, "back_count", 1),
                                      setattr(device, "xml", TASK_CENTER_XML))
         _, nav = device, Navigator(device)
-        with mock.patch("ksauto.modules.activity_page.time.sleep"), \
-                mock.patch("ksauto.navigator.time.sleep"):
+        with mock.patch("coinpilot.modules.activity_page.time.sleep"), \
+                mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
 
 

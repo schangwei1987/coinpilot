@@ -4,18 +4,18 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from ksauto import config
-from ksauto.modules import ModuleId
-from ksauto.modules.novel import (NovelModule, NovelView, find_ad_close_node,
+from coinpilot import config
+from coinpilot.modules import ModuleId
+from coinpilot.modules.novel import (NovelModule, NovelView, find_ad_close_node,
                                   find_ad_container, find_ad_label_node,
                                   find_ad_skip_node, find_coin_nodes,
                                   find_end_hint, find_large_ad_overlay,
                                   find_section_book, is_intro_page,
                                   is_novel_channel, is_novel_reader,
                                   parse_coin_value)
-from ksauto.overlays import OverlayRegistry
-from ksauto.screen import Screen, parse_nodes
-from ksauto.tasks.watch_novel import WatchNovelTask
+from coinpilot.overlays import OverlayRegistry
+from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.watch_novel import WatchNovelTask
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"
@@ -232,7 +232,7 @@ class NovelParsingTest(unittest.TestCase):
         device = FakeDevice()
         view = NovelView(device, None)
         with mock.patch.object(view, "ad_visible", return_value=False), \
-                mock.patch("ksauto.modules.novel.time.sleep"):
+                mock.patch("coinpilot.modules.novel.time.sleep"):
             self.assertTrue(view.dismiss_ad(screen))
         x, y = device.taps[0]
         self.assertEqual(x, 540)
@@ -413,8 +413,8 @@ class NovelTaskTest(unittest.TestCase):
                               state(coin=102)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
-        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
-                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
+        with mock.patch("coinpilot.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.tasks.watch_novel.time.sleep"):
             task.run(ctx)
         self.assertEqual(view.turns, 2)
         self.assertEqual(view.opened, 0)
@@ -426,8 +426,8 @@ class NovelTaskTest(unittest.TestCase):
                               state(coin=101)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
-        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
-                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
+        with mock.patch("coinpilot.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.tasks.watch_novel.time.sleep"):
             task.run(ctx)
         self.assertEqual(view.opened, 1)
         self.assertEqual(view.turns, 1)
@@ -439,8 +439,8 @@ class NovelTaskTest(unittest.TestCase):
         view = FakeNovelView([state(coin=100)] * 4)
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
-        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
-                mock.patch("ksauto.tasks.watch_novel.time.sleep"), \
+        with mock.patch("coinpilot.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.tasks.watch_novel.time.sleep"), \
                 mock.patch.object(task, "_switch_book",
                                   return_value=True) as switch:
             task.run(ctx)
@@ -454,8 +454,8 @@ class NovelTaskTest(unittest.TestCase):
                               state(coin=101)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
-        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
-                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
+        with mock.patch("coinpilot.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.tasks.watch_novel.time.sleep"):
             task.run(ctx)
         self.assertEqual(view.ads_dismissed, 1)
         self.assertEqual(view.turns, 1)
@@ -468,8 +468,8 @@ class NovelTaskTest(unittest.TestCase):
         device = mock.Mock()
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=device)
-        with mock.patch("ksauto.tasks.watch_novel.timing.pause", return_value=0), \
-                mock.patch("ksauto.tasks.watch_novel.time.sleep"):
+        with mock.patch("coinpilot.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.tasks.watch_novel.time.sleep"):
             task.run(ctx)
         device.press_back.assert_called_once()
 

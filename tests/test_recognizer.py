@@ -2,9 +2,9 @@
 """模块识别的快照测试：给定控件树，断言识别出的模块。"""
 import unittest
 
-from ksauto.modules import ModuleId, build_modules
-from ksauto.recognizer import Recognizer
-from ksauto.screen import Screen, parse_nodes
+from coinpilot.modules import ModuleId, build_modules
+from coinpilot.recognizer import Recognizer
+from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"

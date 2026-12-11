@@ -5,12 +5,12 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
-from ksauto import config
-from ksauto import vision
-from ksauto.overlays import (ChestOverlay, CloseButtonOverlay,
+from coinpilot import config
+from coinpilot import vision
+from coinpilot.overlays import (ChestOverlay, CloseButtonOverlay,
                              CountdownOverlay, DailyTaskEntryOverlay,
                              RewardModalOverlay, ShortDramaRingOverlay)
-from ksauto.screen import Screen, parse_nodes
+from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
 AWARD = "com.kuaishou.nebula.commercial.AwardVideoPlayActivity"
@@ -109,7 +109,7 @@ class CloseButtonTest(unittest.TestCase):
                             + node(desc="close_view", clickable=True)
                             + "</hierarchy>")
         overlay = CloseButtonOverlay(device)
-        with mock.patch("ksauto.overlays.close_button.time.sleep"):
+        with mock.patch("coinpilot.overlays.close_button.time.sleep"):
             self.assertTrue(overlay.dismiss(timeout=1.0, kinds=("close_view",)))
         self.assertEqual(device.clicks, [(0, 0, 100, 100)])
 
@@ -128,8 +128,8 @@ class RewardModalTest(unittest.TestCase):
             device.xml = "<hierarchy></hierarchy>"
 
         device.click_bounds = click
-        with mock.patch("ksauto.overlays.reward_modal.time.sleep"), \
-                mock.patch("ksauto.timing.time.sleep"):
+        with mock.patch("coinpilot.overlays.reward_modal.time.sleep"), \
+                mock.patch("coinpilot.timing.time.sleep"):
             self.assertTrue(overlay.dismiss(timeout=1.0))
         self.assertEqual(len(device.clicks), 1)
 
@@ -184,7 +184,7 @@ class CountdownTest(unittest.TestCase):
                             + node(text="24s后可领取327金币", rid=rid)
                             + "</hierarchy>")
         overlay = CountdownOverlay(device)
-        with mock.patch("ksauto.timing.time.sleep"):
+        with mock.patch("coinpilot.timing.time.sleep"):
             self.assertEqual(overlay.wait_valid(timeout=0.2), "24s后可领取327金币")
             device.xml = ("<hierarchy>"
                           + node(text="已成功领取327金币", rid=rid)
@@ -194,7 +194,7 @@ class CountdownTest(unittest.TestCase):
     def test_page_gone_returns_empty(self):
         device = FakeDevice("<hierarchy></hierarchy>")
         overlay = CountdownOverlay(device)
-        with mock.patch("ksauto.timing.time.sleep"):
+        with mock.patch("coinpilot.timing.time.sleep"):
             self.assertEqual(overlay.wait_valid(timeout=0.2, still=lambda: False),
                              "")
 

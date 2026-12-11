@@ -3,7 +3,7 @@
 import unittest
 from unittest import mock
 
-from ksauto.sampler import FeedSampler, Probe
+from coinpilot.sampler import FeedSampler, Probe
 
 
 class FakeClock:
@@ -77,7 +77,7 @@ class FeedSamplerTest(unittest.TestCase):
         values = iter([20, 60, 60, 60])
         sampler = FeedSampler(interval=5, epsilon=1, max_watch=20,
                               reset_watch_on_reset=True, stall_confirm=2)
-        with mock.patch("ksauto.sampler.time.sleep",
+        with mock.patch("coinpilot.sampler.time.sleep",
                         side_effect=clock.sleep):
             result = sampler.sample(
                 350, lambda: Probe(angle=next(values)), clock=clock)
@@ -92,7 +92,7 @@ class FeedSamplerTest(unittest.TestCase):
         values = iter([20, 60, 60, 60])
         sampler = FeedSampler(interval=5, epsilon=1, max_watch=20,
                               stall_confirm=2)
-        with mock.patch("ksauto.sampler.time.sleep",
+        with mock.patch("coinpilot.sampler.time.sleep",
                         side_effect=clock.sleep):
             result = sampler.sample(
                 350, lambda: Probe(angle=next(values)), clock=clock)

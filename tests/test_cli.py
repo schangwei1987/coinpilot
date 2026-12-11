@@ -2,11 +2,11 @@
 """命令行参数映射测试：--list-tasks 与 --tasks 共用同一份映射。"""
 import unittest
 
-from ksauto.cli import (TASK_PARAM_CLI, _option_map, build_parser,
+from coinpilot.cli import (TASK_PARAM_CLI, _option_map, build_parser,
                         build_task_params, format_task_list)
-from ksauto.tasks.registry import TASK_SPECS, build_task
-from ksauto.tasks.watch_ad_video import WatchAdVideoTask
-from ksauto.tasks.watch_novel import WatchNovelTask
+from coinpilot.tasks.registry import TASK_SPECS, build_task
+from coinpilot.tasks.watch_ad_video import WatchAdVideoTask
+from coinpilot.tasks.watch_novel import WatchNovelTask
 
 
 class TaskParamMapTest(unittest.TestCase):

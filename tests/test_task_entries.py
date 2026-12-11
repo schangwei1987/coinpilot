@@ -2,14 +2,14 @@
 """任务入口条件测试：找不到对应入口时必须返回 False（跳过，不执行）。"""
 import unittest
 
-from ksauto import config
-from ksauto.modules import ModuleId
-from ksauto.tasks.claim_chest import ClaimChestTask
-from ksauto.tasks.watch_ad import WatchAdTask
-from ksauto.tasks.watch_ad_video import WatchAdVideoTask
-from ksauto.tasks.watch_continuous_ad import WatchContinuousAdTask
-from ksauto.tasks.watch_short_drama import WatchShortDramaTask
-from ksauto.tasks.watch_video import WatchVideoTask
+from coinpilot import config
+from coinpilot.modules import ModuleId
+from coinpilot.tasks.claim_chest import ClaimChestTask
+from coinpilot.tasks.watch_ad import WatchAdTask
+from coinpilot.tasks.watch_ad_video import WatchAdVideoTask
+from coinpilot.tasks.watch_continuous_ad import WatchContinuousAdTask
+from coinpilot.tasks.watch_short_drama import WatchShortDramaTask
+from coinpilot.tasks.watch_video import WatchVideoTask
 
 
 class FakePage:

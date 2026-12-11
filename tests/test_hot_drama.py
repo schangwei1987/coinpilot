@@ -8,16 +8,16 @@
 import unittest
 from unittest import mock
 
-from ksauto import config
-from ksauto.modules import ModuleId, build_modules
-from ksauto.modules.short_drama import (find_hot_completed,
+from coinpilot import config
+from coinpilot.modules import ModuleId, build_modules
+from coinpilot.modules.short_drama import (find_hot_completed,
                                         find_hot_countdown,
                                         find_last_episode,
                                         parse_hot_countdown)
-from ksauto.overlays import DailyTaskEntryOverlay, HotDramaCountdownOverlay
-from ksauto.recognizer import Recognizer
-from ksauto.screen import Screen, parse_nodes
-from ksauto.tasks.watch_hot_drama import WatchHotDramaTask
+from coinpilot.overlays import DailyTaskEntryOverlay, HotDramaCountdownOverlay
+from coinpilot.recognizer import Recognizer
+from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.watch_hot_drama import WatchHotDramaTask
 
 
 def node(text="", desc="", rid="", cls="android.widget.TextView",
@@ -310,7 +310,7 @@ class HotDramaRunTest(unittest.TestCase):
         return FakeCtx(page, center, device)
 
     def run_task(self, task, ctx):
-        with mock.patch("ksauto.tasks.watch_hot_drama.time", FakeTime()):
+        with mock.patch("coinpilot.tasks.watch_hot_drama.time", FakeTime()):
             task.run(ctx)
 
     def test_watched_time_marks_one_point_and_debug_stops(self):

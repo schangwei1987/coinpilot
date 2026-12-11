@@ -4,16 +4,16 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from ksauto import config
-from ksauto.modules import ModuleId
-from ksauto.modules.checkin import (CheckinModule, CheckinView, Subtask,
+from coinpilot import config
+from coinpilot.modules import ModuleId
+from coinpilot.modules.checkin import (CheckinModule, CheckinView, Subtask,
                                     find_pending_buttons,
                                     find_pending_subtasks,
                                     find_progress_node, find_subtask,
                                     is_checkin_page, parse_progress,
                                     parse_subtask_progress)
-from ksauto.screen import Screen, parse_nodes
-from ksauto.tasks.checkin_phone import CheckinPhoneTask
+from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.checkin_phone import CheckinPhoneTask
 
 PKG = "com.kuaishou.nebula"
 ACT = "com.kuaishou.nebula.webview.KwaiYodaWebViewActivity"
@@ -230,9 +230,9 @@ class CheckinTaskTest(unittest.TestCase):
         task = CheckinPhoneTask()
         ctx = FakeCtx(FakeCenter(in_center=True), view)
 
-        with mock.patch("ksauto.tasks.checkin_phone.timing.pause"), \
-                mock.patch("ksauto.modules.checkin.time.sleep"), \
-                mock.patch("ksauto.timing.time.sleep"):
+        with mock.patch("coinpilot.tasks.checkin_phone.timing.pause"), \
+                mock.patch("coinpilot.modules.checkin.time.sleep"), \
+                mock.patch("coinpilot.timing.time.sleep"):
             task.run(ctx)
 
         # 点按钮下部中心（避开右上角「快速通」）
@@ -245,7 +245,7 @@ class CheckinTaskTest(unittest.TestCase):
         task = CheckinPhoneTask()
         ctx = FakeCtx(FakeCenter(in_center=True), view)
 
-        with mock.patch("ksauto.timing.time.sleep"):
+        with mock.patch("coinpilot.timing.time.sleep"):
             task.run(ctx)
 
         self.assertEqual(device.clicks, [])
@@ -439,7 +439,7 @@ class CheckinSubtaskFlowTest(unittest.TestCase):
         session.watch_one.side_effect = lambda: SimpleNamespace(
             kind=page.watch_one())
         session.leave_to.return_value = True
-        with mock.patch("ksauto.tasks.checkin_phone.AdSession",
+        with mock.patch("coinpilot.tasks.checkin_phone.AdSession",
                         return_value=session), \
                 mock.patch.object(task, "_wait_ad_page", return_value=True):
             ok = task._run_ad_subtask(ctx, page,
@@ -474,7 +474,7 @@ class CheckinSubtaskFlowTest(unittest.TestCase):
         feed = FakeFeed()
         ctx = SimpleNamespace(nav=FakeViewsNav(feed=feed),
                               device=mock.Mock())
-        with mock.patch("ksauto.tasks.checkin_phone.time.sleep"), \
+        with mock.patch("coinpilot.tasks.checkin_phone.time.sleep"), \
                 mock.patch.object(task, "_dismiss_completion_dialog"), \
                 mock.patch.object(task, "_ensure_checkin", return_value=True):
             ok = task._run_video_subtask(ctx, page,

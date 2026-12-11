@@ -2,15 +2,15 @@
 """任务注册表测试：键解析、参数白名单与构造。"""
 import unittest
 
-from ksauto.tasks.claim_chest import ClaimChestTask
-from ksauto.tasks.checkin_phone import CheckinPhoneTask
-from ksauto.tasks.registry import (TASK_SPECS, TaskRegistryError, build_task,
+from coinpilot.tasks.claim_chest import ClaimChestTask
+from coinpilot.tasks.checkin_phone import CheckinPhoneTask
+from coinpilot.tasks.registry import (TASK_SPECS, TaskRegistryError, build_task,
                                    parse_task_list, resolve_task_key)
-from ksauto.tasks.watch_ad import WatchAdTask
-from ksauto.tasks.watch_hot_drama import WatchHotDramaTask
-from ksauto.tasks.watch_novel import WatchNovelTask
-from ksauto.tasks.watch_short_drama import WatchShortDramaTask
-from ksauto.tasks.watch_video import WatchVideoTask
+from coinpilot.tasks.watch_ad import WatchAdTask
+from coinpilot.tasks.watch_hot_drama import WatchHotDramaTask
+from coinpilot.tasks.watch_novel import WatchNovelTask
+from coinpilot.tasks.watch_short_drama import WatchShortDramaTask
+from coinpilot.tasks.watch_video import WatchVideoTask
 
 
 class RegistryTest(unittest.TestCase):

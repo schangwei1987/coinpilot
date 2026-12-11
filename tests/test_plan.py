@@ -6,10 +6,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ksauto.orchestrator import PlanRunner
-from ksauto.plan import (PlanError, format_plan, load_plan, plan_from_dict,
+from coinpilot.orchestrator import PlanRunner
+from coinpilot.plan import (PlanError, format_plan, load_plan, plan_from_dict,
                          resolve_value)
-from ksauto.tasks.registry import TASK_SPECS
+from coinpilot.tasks.registry import TASK_SPECS
 
 
 class ResolveValueTest(unittest.TestCase):
@@ -262,7 +262,7 @@ class PlanRunnerTest(unittest.TestCase):
             {"task": "watch-video", "params": {"max_videos": "random(1, 99)"}},
         ])
         values = iter([11, 22])
-        with mock.patch("ksauto.plan.random.randint", side_effect=values):
+        with mock.patch("coinpilot.plan.random.randint", side_effect=values):
             self.assertTrue(PlanRunner(object(), plan, runner_cls=FakeRunner).run())
         self.assertEqual([call.tasks[0].max_videos for call in FakeRunner.calls],
                          [11, 22])

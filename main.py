@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """入口：打开快手极速版，在「去赚钱」页执行任务。
 
-实际逻辑在 ksauto 包：
-    ksauto/device.py   设备层（uiautomator2 / adb）
-    ksauto/navigator.py 识别 / 退出 / 重启 + 页面门面
-    ksauto/tasks/      任务实现
-    ksauto/runner.py   调度
+实际逻辑在 coinpilot 包：
+    coinpilot/device.py   设备层（uiautomator2 / adb）
+    coinpilot/navigator.py 识别 / 退出 / 重启 + 页面门面
+    coinpilot/tasks/      任务实现
+    coinpilot/runner.py   调度
     👉 完整设计见 docs/ARCHITECTURE.md
 
 常用命令：
@@ -20,7 +20,13 @@
     python main.py --tasks watch-video # 只跑「看视频任务」
     python main.py --open-only         # 只打开并停在去赚钱页
     python main.py --list-tasks        # 列出可用任务
+    python main.py --list-apps         # 列出可用应用
+    python main.py --app kuaishou --tasks watch-ad  # 指定应用跑临时任务
     python main.py --config configs/daily.toml          # 按配置逐项执行并循环
+    python main.py --config configs/daily.toml --fleet configs/devices.toml  # 多设备
+    python main.py --config configs/daily.toml --devices 192.168.1.5:5555,192.168.1.6:5555
+    python main.py --config configs/daily.toml --status # 查看当天任务级断点
+    python main.py --config configs/daily.toml --fresh  # 归档断点后重新开始
     python main.py --config configs/daily.toml --dry-run # 只查看随机抽样结果
     python main.py --config configs/daily.toml --rounds 1 # 临时只跑 1 轮
     python main.py --max-videos 3      # 调试：最多看 3 个视频
@@ -30,7 +36,7 @@
 """
 import sys
 
-from ksauto.cli import main
+from coinpilot.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

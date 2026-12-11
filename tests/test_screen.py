@@ -2,7 +2,7 @@
 """Screen 解析与查询的纯函数测试（不需要设备）。"""
 import unittest
 
-from ksauto.screen import Node, Screen, parse_bounds, parse_nodes
+from coinpilot.screen import Node, Screen, parse_bounds, parse_nodes
 
 XML = """<hierarchy rotation="0">
 <node index="0" text="" resource-id="" class="android.widget.FrameLayout"

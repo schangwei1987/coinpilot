@@ -2,7 +2,7 @@
 """timing.wait_until / pause 测试。"""
 import unittest
 
-from ksauto import timing
+from coinpilot import timing
 
 
 class TimingTest(unittest.TestCase):
