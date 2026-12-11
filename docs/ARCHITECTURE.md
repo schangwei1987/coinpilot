@@ -1,5 +1,29 @@
-# 架构设计：快手极速系列任务框架
+# 架构设计：coinpilot（当前接入快手极速版）
 
+> **2026-12 应用边界**：顶层包已改名为 `coinpilot`，新增
+> `coinpilot/apps/`（`AppProfile` / `AppSession` / 应用注册表）。
+> 当前只注册快手档案 `kuaishou`；`daily.toml` 的 `version = 2`
+> 已支持 `app` / `default_app` / `app_grouping` / `app_switch_interval`，
+> 为后续接入河马剧场等应用预留。详见 `coinpilot/apps/base.py` 与
+> `configs/daily.toml` 的注释。
+>
+> **2026-12 P2 断点续跑**：`daily.toml` 支持 `[resume]` / `[logging]`
+> 和任务 `id`；状态文件为
+> `state/<设备>/<state_key>/<YYYY-MM-DD>.json`，按任务级别跳过/重做，
+> 提供 `--status` 与 `--fresh`。实现见 `coinpilot/runtime/checkpoint.py`。
+>
+> **2026-12 P3 多设备**：新增 `coinpilot/fleet.py`（supervisor）与
+> `coinpilot/worker.py`（单设备进程）；`configs/devices.toml` 支持
+> 无线预连接、`apps` 过滤、`start_delay`；多设备默认同步启动，
+> 日志/状态/设备锁按设备隔离。详见 README「多设备运行」。
+>
+> **2026-12 P4 卡死恢复**：新增 `coinpilot/runtime/recovery.py`
+> （TaskExecutor + 恢复阶梯）；Device 操作刷新 Watchdog；任务卡死/异常时
+> 采集截图 + UI dump + 日志尾部到 `debug/incidents/`；配置见 `[recovery]`。
+>
+> **2026-12 P6 文档与真机回归**：完整分层、断点、多设备、恢复和日志见
+> 本文 §18；2026-12-11 真机结果见 [REGRESSION.md](REGRESSION.md)。
+>
 > **2026-11 真机更新**：日常任务新增独立任务「连续刷广告得金币」
 > （任务键 `watch-continuous-ad`），与本文的「刷广告视频赚金币」是两个不同的任务。
 > 新形态、入口条件、关闭流程与真机实测见
@@ -16,7 +40,8 @@
 > Phase 2 已完成：页面退出统一由 `Navigator` + 各模块 `leave_step()` 负责，
 > 关闭按钮收敛为 `overlays/close_button.py` 的候选链；任务层不再直接按返回键。
 > Phase 3 已完成：`pages.py` 已拆分并删除，页面能力进 `modules/*View`、
-> 控件进 `overlays/`；`TaskContext` 只剩 `device + nav + center`。
+> 控件进 `overlays/`；`TaskContext` 核心依赖为 `device + nav + center`
+> （2026-12 升级后增加 `app/session/watchdog/incident/recovery`）。
 > 详见同文档 §9 Phase 2/3 与 §14.4/§14.5。
 
 ## 1. 背景与约束
@@ -88,28 +113,32 @@
 
 ## 2. 总体架构
 
+> 下图是 Phase 3 之前的历史调用链；当前完整分层（应用层 / 运行时 /
+> 多设备 / 断点 / 恢复）见本文 §18。
+
 ```
 main.py
       │
       ▼
-ksauto/cli.py ────────── 解析参数、组装对象
+coinpilot/cli.py ────────── 解析参数、组装对象
       │
       ▼
-ksauto/runner.py ─────── 调度：起点页 → 任务列表 → 回到起点
+coinpilot/orchestrator.py → runner.py  调度：起点页 → 任务列表 → 回到起点
       │
-      ├──────────────► ksauto/pages.py
-      │                 StartPage   起点页（去赚钱）
-      │                 WatchFeed   看视频页
+      ├──────────────► coinpilot/modules/      页面模块 + 页面门面
+      │                 task_center.py          任务中心（起点页）
+      │                 video_feed.py           看视频页
+      │                 ad_video.py             广告页
       │                      │
       │                      ▼
-      │                 ksauto/vision.py
-      │                 截图视觉识别（纯 Pillow）
+      │                 coinpilot/overlays/     倒计时 / 进度环 / 关闭按钮 / 宝箱
+      │                 coinpilot/vision.py     截图视觉识别（纯 Pillow）
       │
-      ├──────────────► ksauto/tasks/
+      ├──────────────► coinpilot/tasks/
       │                 base.py        BaseTask / TaskContext
       │                 watch_video.py WatchVideoTask
       │
-      └──────────────► ksauto/device.py
+      └──────────────► coinpilot/device.py
                         uiautomator2 / adb 双后端
                               │
                               ▼
@@ -122,7 +151,8 @@ ksauto/runner.py ─────── 调度：起点页 → 任务列表 → �
 |---|---|---|
 | `device.py` | 设备发现、连接、截图、点击、滑动、层级 dump、应用前后台 | 不包含任何快手业务逻辑 |
 | `vision.py` | 在截图上找按钮/弹窗/进度环 | 不操作设备、不读无障碍 |
-| `pages.py` | 页面状态判断与页面级动作（回起点、领金币、进任务、广告倒计时与弹窗、广告视频进度、宝箱弹窗） | 不实现具体任务算法 |
+| `modules/` | 页面识别（detect）+ 页面级动作（leave_step、进入/退出、页面门面 View） | 不实现具体任务算法 |
+| `overlays/` | 叠加控件：倒计时、进度环、关闭按钮、奖励弹窗、宝箱、日常任务入口 | 不做页面导航 |
 | `interact.py` | 视频流内的随机互动（点赞/收藏/评论） | 不判断金币进度 |
 | `tasks/base.py` | 任务生命周期契约 | — |
 | `tasks/watch_video.py` | 看视频任务的开始/采样/判定/结束 | 不关心设备连接方式 |
@@ -131,9 +161,9 @@ ksauto/runner.py ─────── 调度：起点页 → 任务列表 → �
 | `tasks/claim_chest.py` | 领取宝箱的开始条件/点击/关闭奖励弹窗 | 不关心设备连接方式 |
 | `tasks/registry.py` | 任务键/别名/构造/参数白名单（CLI 与配置共用） | 不实现任务算法 |
 | `plan.py` | 编排配置加载（.toml/.json）、随机参数表达式、校验 | 不操作设备 |
-| `orchestrator.py` | 按配置逐项执行、多轮循环、轮次/任务随机间隔 | 不关心具体任务细节 |
+| `orchestrator.py` | 按配置逐项执行、应用分组、多轮循环、断点感知 | 不关心具体任务细节 |
 | `runner.py` | 按顺序执行任务，失败隔离，保证回到起点 | 不关心具体任务细节 |
-| `config.py` | 常量与可调参数 | — |
+| `config.py` | 快手常量与可调参数（后续可拆到 apps/kuaishou/spec.py） | — |
 
 ## 3. 任务生命周期
 
@@ -147,11 +177,12 @@ class BaseTask(ABC):
     def finish(self, ctx) -> None:      # 收尾，默认回到起点页
 ```
 
-`TaskContext` 持有 `device`、`start_page`、`feed`、`ad_page`、`chest_page`、
-`ad_video_page` 六个依赖，任务通过它访问设备与页面。
+`TaskContext` 持有 `device`、`nav`、`center`、`app`、`session`，
+以及运行时注入的 `watchdog`、`incident`、`recovery`；任务通过它访问设备与页面。
 任务选择在 `cli.py` 完成：`--tasks` 接受 `watch-video` / `watch-ad` /
-`watch-ad-video` / `claim-chest` / `all`（也接受中文名），按给定顺序构造任务列表后
-交给 `TaskRunner`。
+`watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` /
+`watch-hot-drama` / `checkin-phone` / `watch-novel` / `claim-chest` / `all`
+（也接受中文名），按给定顺序构造任务列表后交给 `TaskRunner`。
 
 Runner 的执行时序：
 
@@ -187,7 +218,7 @@ cli.py
 
 - **参数白名单**由 `tasks/registry.py` 从任务构造函数签名自动推导，
   配置文件写错参数名在连接设备前就报错；
-- `--tasks` 模式的任务参数与命令行选项的对应关系集中在 `ksauto/cli.py`
+- `--tasks` 模式的任务参数与命令行选项的对应关系集中在 `coinpilot/cli.py`
   的 `TASK_PARAM_CLI`；`--list-tasks` 与任务构造共用这份表，未列入的
   构造参数（如 `round_delay_min`）只能在 `--config` 的 `[tasks.params]`
   中设置；
@@ -233,8 +264,9 @@ ensure(timeout=25s, restarts=2):
 
 | 基础函数 | 位置 | 作用 |
 |---|---|---|
-| `StartPage.ensure()` | pages.py | 任意页面 → 起点页；导航失败自动重启兜底 |
-| `StartPage.restart()` | pages.py | 强制重启应用 → 回到起点页（挂件缺失、直播广告退不出去时共用） |
+| `Navigator.ensure()` | navigator.py | 任意页面 → 目标模块（默认任务中心）；导航失败自动重启兜底 |
+| `Navigator.restart()` | navigator.py | 强制重启应用 → 回到目标模块（挂件缺失、直播广告退不出去时共用） |
+| `AppSession.ensure_home()` / `restart()` | apps/session.py | 以应用为单位的起点页对齐/重启 |
 | `Device.swipe_up()` | device.py | 随机起点/时长的上滑，切换下一个视频 |
 | `VideoInteractor.like()/favorite()/comment()` | interact.py | 单项互动；`interact_if_needed()` 按概率组合调用 |
 | `VideoTaskBase.interact()` | tasks/base.py | 视频类任务共用的「按概率互动 + 异常忽略」入口 |
@@ -548,21 +580,25 @@ python -m weditor --quit   # 停止
 
 ## 8. 扩展新任务
 
-1. 在 `ksauto/tasks/` 新建文件，继承 `BaseTask`；
+1. 在 `coinpilot/tasks/` 新建文件，继承 `BaseTask`；
 2. 实现 `can_start` / `start` / `run`，必要时覆写 `finish`；
-3. 页面级动作放到 `pages.py`，纯视觉识别放到 `vision.py`；
-4. 在 `cli.py` 的 `TASK_LABELS` / `TASK_ALIASES` 里注册，并在 `main()` 中按任务键构造实例。
+3. 页面级动作放到 `modules/*View`，纯视觉识别放到 `vision.py`，
+   叠加控件放到 `overlays/`；
+4. 在 `tasks/registry.py` 的 `TASK_SPECS` 注册一行（如有需要设置
+   `resume_policy`），CLI 与 `--config` 会自动识别。
 
 示例骨架（真实的看广告实现见 `tasks/watch_ad.py`）：
 
 ```python
 from .base import BaseTask
+from ..modules import ModuleId
 
 class ExampleTask(BaseTask):
     name = "示例任务"
 
     def can_start(self, ctx) -> bool:
-        return ctx.start_page.ensure() and ctx.start_page.action_point() is not None
+        return (ctx.nav.ensure(ModuleId.TASK_CENTER)
+                and ctx.center.action_point() is not None)
 
     def start(self, ctx) -> bool:
         # 在起点页点击对应入口...
@@ -1163,3 +1199,183 @@ finish:
 | `NOVEL_MAX_DEAD_BOOKS` | config.py | 3 | 连续换书失败 → 结束 |
 | `NOVEL_MAX_MINUTES` | config.py | 60 | 累计阅读上限（0 = 不限） |
 | `max_minutes` / `max_pages` / `max_books` / `page_interval_*` | 任务参数 | 同上 | 配置文件与 CLI 可覆盖 |
+
+## 18. 2026-12 架构升级（多应用 / 断点 / 多设备 / 恢复 / 日志）
+
+本节记录在原有「模块 + 控件 + 任务」架构之上新增的运行时层。原有任务算法、
+视觉阈值和采样节奏保持不变。
+
+### 18.1 分层
+
+```text
+main.py
+  └─ coinpilot/cli.py                 参数解析、单设备装配、fleet 分发
+       ├─ coinpilot/fleet.py         多设备 supervisor
+       │    └─ coinpilot/worker.py   每台设备一个进程
+       └─ PlanRunner                 按配置执行
+            ├─ AppSession             应用会话（AppProfile）
+            │    ├─ Navigator        识别 / 退出 / 重启
+            │    ├─ Recognizer + modules/ + overlays/
+            │    └─ tasks/            该应用的任务
+            ├─ RunState              任务级断点
+            │    └─ StatefulTaskRunner
+            ├─ TaskExecutor          Watchdog + 恢复阶梯
+            ├─ IncidentRecorder      事故现场
+            └─ RunLog                run.log / events.jsonl / summary
+```
+
+### 18.2 应用边界
+
+`coinpilot/apps/base.py`：
+
+| 字段 | 说明 |
+|---|---|
+| `key` / `label` / `package` | 应用键、中文名、Android 包名 |
+| `aliases` | CLI/配置别名，如 `ks` / `快手` |
+| `spec` | 应用常量命名空间（当前快手指向 `config.py`） |
+| `vision` | 视觉识别模块 |
+| `build_modules()` / `build_overlays()` | 页面模块、叠加控件工厂 |
+| `tasks` | 该应用的任务注册表 |
+| `home_activity_hint` / `visual_skip_activity_hints` | 起点页/广告页识别 |
+
+- `AppSession` 负责把设备 + 应用档案装配成 Navigator、Recognizer 和 `TaskContext`；
+- `Navigator` 不再写死 `config.APP_PACKAGE`，前台判断/启动/重启都使用 `app.package`；
+- `AppSession.deactivate()` 用 force-stop 停用旧应用，供混合应用调度切换；
+- 当前只注册 `kuaishou`；新增应用只需增加 `apps/<key>/` 并在
+  `apps/registry.py` 注册，不需要改引擎。
+
+配置 `version = 2` 支持：
+
+```toml
+default_app = "kuaishou"
+app_grouping = "consecutive"        # consecutive / by_app / none
+app_switch_interval = "random(10, 30)"
+
+[[tasks]]
+app = "kuaishou"
+task = "watch-video"
+```
+
+`version = 1` 仍兼容，等价于 `default_app = "kuaishou"`。
+
+### 18.3 任务级断点
+
+状态文件：
+
+```text
+state/<设备>/<state_key>/<YYYY-MM-DD>.json
+```
+
+- 状态按自然日分开；`[resume].day_reset_hour`/顶层 `day_reset_hour` 可调整日界；
+- 条目键是 `PlanItem.item_id`：显式 `id` 优先，否则自动 `app:task:序号`；
+- 状态机：`pending` / `running` / `done` / `unavailable` / `failed` / `limit` / `interrupted`；
+- `done` 跳过；`verify_done = true` 时对支持 `is_done(ctx)` 的任务再复核；
+- `running`（进程中途退出）下次从头重做该任务；
+- `failed` / `interrupted` 按 `[resume].max_attempts` 重试；
+- `unavailable` 不当作完成，下次重新检查 `can_start()`；
+- 已开始过的任务复用状态里的参数，未开始的任务重新抽样；
+- 轮次只有所有条目到达终态才标记 `done`；否则保留断点供下次重试；
+- 方案 SHA-256 变化时重开已完成轮次，已完成条目仍会跳过，新条目会执行；
+- 同一台设备使用 `state/<设备>/.device.lock` 防止并发运行。
+
+CLI：
+
+```bash
+python main.py --config configs/daily.toml --status
+python main.py --config configs/daily.toml --fresh
+```
+
+### 18.4 多设备
+
+```text
+main.py --config daily.toml --fleet configs/devices.toml
+  └─ fleet.py
+       ├─ 解析设备清单 / adb 设备
+       ├─ 无线预连接（adb connect + 重试）
+       ├─ 统一 start_at
+       └─ 每台设备启动 one worker process
+```
+
+- `configs/devices.toml` 支持 `serial` / `name` / `apps` / `enabled` / `start_delay`；
+- serial 带端口 = 无线，不带端口 = USB；
+- 无线设备自动 `adb connect`，预连接失败默认跳过；`--require-all` 整体退出；
+- 多设备默认同步启动；`--start-lead` 预留应用启动时间，`--no-sync-start` 关闭；
+- 每台设备独立进程、日志、状态和 `.device.lock`；
+- `logs/fleet-<时间>/` 包含 `supervisor.log`、`summary.json`、
+  每台设备的 `console.log` 和独立 run 目录。
+
+### 18.5 卡死恢复与事故现场
+
+`coinpilot/runtime/recovery.py`：
+
+- Watchdog 两个时钟：
+  - `io_timeout`：设备操作（dump/截图/tap/swipe/back/launch）；
+  - `progress_timeout`：任务主循环里的 `ctx.progress()` / `task_progress()`；
+- `Device._touch_io()` 在每次设备操作前 `check()` 并刷新 IO 时钟；
+- `RecoveryRequested` 继承 `BaseException`，避免被任务里的 `except Exception` 吞掉；
+- 恢复阶梯（`[recovery].max_recoveries`）：
+  1. `task.recover(ctx, reason)`；
+  2. `Navigator.ensure(TASK_CENTER)`；
+  3. `AppSession.restart()`；
+  4. `AppSession.deactivate()` + `ensure_home()`；
+  5. 仍失败 → 任务失败，继续后续任务；
+- `start()` 返回 False（入口不存在/页面未就绪）直接记为 `unavailable`，
+  不进入恢复循环；
+- 事故目录 `debug/incidents/<时间>_<设备>_<应用>_<任务>_<pid>/`：
+  `incident.json`、`screen_before.png`、`ui_before.xml`、
+  `screen_after.png`、`ui_after.xml`、`log_tail.txt`；
+- `incident.json` 包含 item_id、参数、卡死原因、恢复次数、模块识别、
+  当前 Activity、分辨率；
+- `capture_on_start_end`、`screenshot_on_error`、`keep_days` 可配置。
+
+### 18.6 日志
+
+`[logging]` 配置：
+
+```toml
+[logging]
+dir = "logs"
+level = "INFO"
+console = true
+file = true
+jsonl = true
+max_bytes = 10000000
+backup_count = 10
+keep_days = 14
+log_tail_lines = 500
+```
+
+每次运行输出：
+
+```text
+logs/<设备>/<日期>/<方案>/<run_id>/
+  run.log
+  events.jsonl
+  summary.json
+```
+
+- 日志上下文通过 `contextvars` 注入设备/应用/轮次/item/task；
+- `events.jsonl` 每条日志一行 JSON，便于后续分析；
+- `--log-dir` / `--log-level` / `--no-log-file` 覆盖配置；
+- `--list-tasks` / `--dry-run` 不创建日志目录。
+
+### 18.7 兼容性与限制
+
+- `version = 1` 配置、`--tasks`、`--rounds`、`--dry-run`、`--list-tasks` 保持兼容；
+- `--tasks` 是临时模式，不读写断点状态；
+- 快手模块仍直接使用 `config.py` 常量；新增应用应使用自己的 `spec`；
+- 当前只接入快手极速版，河马剧场按规划在升级完成后再接入；
+- 多设备真实并行、部分任务入口缺失场景仍需在对应账号/版本上回归；
+- 视觉阈值仍强依赖分辨率和主题，换机型需重新标定。
+
+### 18.8 真机回归
+
+回归记录见 [REGRESSION.md](REGRESSION.md)。2026-12-11 的 smoke2 在
+PCT-AL10 1080×2310 上完成：
+
+- 看视频 / 看广告 / 打卡 / 小说 / 宝箱：done；
+- 连续刷广告 / 看短剧 / 看热门短剧：任务中心无入口，unavailable；
+- 总耗时约 3 分 30 秒，exit 0；
+- 热门短剧入口缺失时约 28 秒返回 unavailable，生成 1 个事故包；
+- 断点配置第二次运行直接「第 1 轮已完成，跳过」；
+- fleet 单设备 worker 同步启动、日志/状态隔离、汇总正常。

@@ -1,5 +1,11 @@
 # 模块化重构方案：基础模块 + 叠加控件 + 模块识别
 
+> **2026-12 运行时层**：在模块/控件/任务之上新增 `coinpilot/apps/`
+> （AppProfile / AppSession）与 `coinpilot/runtime/`
+> （日志 / 断点 / 恢复 / 事故包），以及 `fleet.py` / `worker.py` 多设备层。
+> 本文的模块契约保持不变；完整分层见
+> [ARCHITECTURE.md §18](ARCHITECTURE.md) 与 [README](../README.md)。
+
 > 目标：把「页面识别」「页面交互（尤其是退出）」「任务业务逻辑」三层拆开，
 > 让「视频 / 广告 / 直播 / 短剧 / 其他页面」成为可复用的**基础模块**，
 > 让「倒计时 / 进度环 / 关闭按钮 / 奖励弹窗 / 宝箱」成为可叠加的**控件**，
@@ -97,7 +103,7 @@
 ## 3. Screen 快照（先落地，成本最低收益最大）
 
 ```python
-# ksauto/screen.py
+# coinpilot/screen.py
 @dataclass(frozen=True)
 class Node:
     text: str; desc: str; rid: str; cls: str
@@ -135,7 +141,7 @@ class Screen:
 ### 4.1 接口
 
 ```python
-# ksauto/modules/base.py
+# coinpilot/modules/base.py
 class ModuleId(str, Enum):
     TASK_CENTER = "task_center"
     VIDEO_FEED = "video_feed"
@@ -377,7 +383,7 @@ class WatchAdTask(BaseTask):
 ## 8. 目录结构与接口
 
 ```
-ksauto/
+coinpilot/
   screen.py                 # 新增：Screen / Node / 统一解析
   timing.py                 # 新增：wait_until / pause（统一轮询与随机等待）
   sampler.py                # 新增：FeedSampler（进度环采样判定）
@@ -462,7 +468,7 @@ FeedSampler.sample(p0, probe, on_tick=None) -> SampleResult
    任务层不再出现 `press_back()`。
 4. 删除 `pages.py` 中重复的关闭/退出实现。
    - 验收：看视频、看广告（含直播/惊喜页）、广告视频流、宝箱四条路径都能回到任务中心；
-     断网/无线抖动时重启兜底仍生效；`grep "press_back()" ksauto` 只剩
+     断网/无线抖动时重启兜底仍生效；`grep "press_back()" coinpilot` 只剩
      `modules/*.leave_step` 与评论面板关闭。
 
 落地结果（2026-11-23 真机回归）：
@@ -477,7 +483,7 @@ FeedSampler.sample(p0, probe, on_tick=None) -> SampleResult
 | `StartPage` | 删除 `_navigate_to_start`，`ensure/restart` 委托 Navigator；保留视觉起点判定 |
 | 任务层 | `watch_ad` 删除 `_back_on_task_center`；`watch_video`/`watch_continuous_ad` 不再直接按返回 |
 
-验收数据：`grep -rn "press_back()" ksauto/tasks ksauto/pages.py` 为 0；
+验收数据：`grep -rn "press_back()" coinpilot/tasks coinpilot/pages.py` 为 0；
 `deadline = time.time()` 只剩设备连接 2 处 + `Navigator._navigate` 1 处；
 任务层 `random.uniform` 为 0；关闭候选链只有 `overlays/close_button.py` 一份。
 
@@ -829,11 +835,11 @@ python main.py --inspect
 
 | 能力 | 位置 | 说明 |
 |---|---|---|
-| 设备原子操作 | [device.py](ksauto/device.py) | 截图、dump、点击、滑动、返回、输入、前后台、启动、断线重连 |
+| 设备原子操作 | [device.py](../coinpilot/device.py) | 截图、dump、点击、滑动、返回、输入、前后台、启动、断线重连 |
 | 点击/滑动随机化 | `jittered_point` / `click_bounds` / `swipe_up` | 控件内随机点、随机轨迹与时长 |
-| 视觉识别 | [vision.py](ksauto/vision.py) | 起点按钮、继续赚钱、进度环三个纯函数 |
-| 随机互动 | [interact.py:24](ksauto/interact.py#L24) + [tasks/base.py:70](ksauto/tasks/base.py#L70) | 点赞/收藏/评论、评论面板、概率组合、异常忽略 |
-| 进程重启 | [device.py:383](ksauto/device.py#L383) `restart_app` | 只负责「杀进程 + 启动」 |
+| 视觉识别 | [vision.py](../coinpilot/vision.py) | 起点按钮、继续赚钱、进度环三个纯函数 |
+| 随机互动 | [interact.py:24](../coinpilot/interact.py#L24) + [tasks/base.py:70](../coinpilot/tasks/base.py#L70) | 点赞/收藏/评论、评论面板、概率组合、异常忽略 |
+| 进程重启 | [device.py:383](../coinpilot/device.py#L383) `restart_app` | 只负责「杀进程 + 启动」 |
 | 页面级读取 | `countdown_text` / `ring_bounds` / `find_claim` / `state` | 单一用途的读取能力，后续并入控件 |
 
 这些不重写，只搬家：设备层保留；互动层保留，评论面板在 Phase 3 可选下沉为 overlay。
@@ -895,21 +901,21 @@ class FeedSampler:
 
 ```bash
 # 轮询只剩统一入口（timing.py 自身除外）
-grep -rn "deadline = time.time()" ksauto --include=*.py \
+grep -rn "deadline = time.time()" coinpilot --include=*.py \
   | grep -v timing.py | wc -l                            # 期望 <= 4
 # Phase 2 后只剩 3 处：设备连接 2 处 + Navigator._navigate 1 处。
 
 # 任务层不再直接退出页面
-grep -rn "press_back()" ksauto/tasks ksauto/pages.py       # 期望 0（评论面板除外）
+grep -rn "press_back()" coinpilot/tasks coinpilot/pages.py       # 期望 0（评论面板除外）
 
 # 任务层不再直接等待
-grep -rn "random.uniform" ksauto/tasks                     # 期望 0
+grep -rn "random.uniform" coinpilot/tasks                     # 期望 0
 
 # 关闭按钮只有一份实现
-grep -rn "def .*close.*" ksauto | grep -v overlays         # 期望只剩业务命名
+grep -rn "def .*close.*" coinpilot | grep -v overlays         # 期望只剩业务命名
 
 # 控件树解析只有一份
-grep -rn "for m in re.finditer(r\"<node" ksauto           # 期望 1
+grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 ```
 
 ### 13.6 对现有行为的影响

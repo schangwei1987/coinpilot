@@ -299,15 +299,15 @@ run:
 
 | 文件 | 改动 |
 |---|---|
-| `ksauto/config.py` | `HOT_DRAMA_*` 常量 |
-| `ksauto/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
-| `ksauto/overlays/__init__.py` | 注册 `hot_drama_countdown` |
-| `ksauto/modules/short_drama.py` | 倒计时/已完成/最后一集识别、View 方法、detect 信号 |
-| `ksauto/overlays/daily_task_entry.py` | `progress()` 解析行内 X/Y |
-| `ksauto/modules/task_center.py` | `daily_task_progress()` |
-| `ksauto/tasks/watch_hot_drama.py` | 新增任务实现 |
-| `ksauto/tasks/registry.py` | 注册 `watch-hot-drama` |
-| `ksauto/cli.py` | `--hot-drama-*` / `--max-hot-points` |
+| `coinpilot/config.py` | `HOT_DRAMA_*` 常量 |
+| `coinpilot/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
+| `coinpilot/overlays/__init__.py` | 注册 `hot_drama_countdown` |
+| `coinpilot/modules/short_drama.py` | 倒计时/已完成/最后一集识别、View 方法、detect 信号 |
+| `coinpilot/overlays/daily_task_entry.py` | `progress()` 解析行内 X/Y |
+| `coinpilot/modules/task_center.py` | `daily_task_progress()` |
+| `coinpilot/tasks/watch_hot_drama.py` | 新增任务实现 |
+| `coinpilot/tasks/registry.py` | 注册 `watch-hot-drama` |
+| `coinpilot/cli.py` | `--hot-drama-*` / `--max-hot-points` |
 | `configs/daily.toml` / `configs/smoke.toml` | 编排与冒烟入口 |
 | `tests/test_hot_drama.py` | 新增 20 个单元测试 |
 | `tests/test_registry.py` | 期望任务列表加入 `watch-hot-drama` |
@@ -411,15 +411,15 @@ python main.py -s 192.168.0.35:5555 --tasks watch-hot-drama
 
 | 文件 | 内容 |
 |---|---|
-| `ksauto/config.py` | `HOT_DRAMA_*` 常量 |
-| `ksauto/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
-| `ksauto/overlays/__init__.py` | 注册 `hot_drama_countdown` |
-| `ksauto/modules/short_drama.py` | 倒计时/已完成/最后一集、View 方法、detect 72 分 |
-| `ksauto/overlays/daily_task_entry.py` | `progress()` |
-| `ksauto/modules/task_center.py` | `daily_task_progress()` |
-| `ksauto/tasks/watch_hot_drama.py` | 新增任务实现（按观看时长 + 已完成 + 关弹窗/点行标题） |
-| `ksauto/tasks/registry.py` | 注册 `watch-hot-drama` |
-| `ksauto/cli.py` | `--hot-drama-*` / `--max-hot-points` |
+| `coinpilot/config.py` | `HOT_DRAMA_*` 常量 |
+| `coinpilot/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
+| `coinpilot/overlays/__init__.py` | 注册 `hot_drama_countdown` |
+| `coinpilot/modules/short_drama.py` | 倒计时/已完成/最后一集、View 方法、detect 72 分 |
+| `coinpilot/overlays/daily_task_entry.py` | `progress()` |
+| `coinpilot/modules/task_center.py` | `daily_task_progress()` |
+| `coinpilot/tasks/watch_hot_drama.py` | 新增任务实现（按观看时长 + 已完成 + 关弹窗/点行标题） |
+| `coinpilot/tasks/registry.py` | 注册 `watch-hot-drama` |
+| `coinpilot/cli.py` | `--hot-drama-*` / `--max-hot-points` |
 | `configs/daily.toml` / `configs/smoke.toml` | 编排与冒烟入口 |
 | `tests/test_hot_drama.py` | 20 个单元测试 |
 | `tests/test_registry.py` | 任务列表期望值 |

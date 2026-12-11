@@ -1,7 +1,14 @@
-# 快手极速版自动化（ksauto）
+# coinpilot — Android 金币任务自动化
 
-通过 adb / uiautomator2 控制 Android 手机，自动打开快手极速版，在「去赚钱」页执行任务。
-当前实现八个小任务，可用 `--tasks` 选择：
+通过 adb / uiautomator2 控制 Android 手机，按**应用档案**执行金币任务。
+当前接入 **快手极速版**（`kuaishou`）；应用边界已就绪，后续可增加河马剧场等应用。
+
+主要能力：多应用档案、任务级断点续跑、多设备 worker、卡死恢复与事故现场、运行日志。
+
+- 架构升级说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §18
+- 真机回归记录：[docs/REGRESSION.md](docs/REGRESSION.md)
+
+可用 `--tasks` 选择任务：
 
 1. **看视频任务**：连续看视频赚金币；
 2. **看广告得金币**：任务中心「日常任务」→「领福利」→ 看奖励视频 → 领取金币；
@@ -117,6 +124,10 @@ python main.py --tasks watch-video
 # 列出可用任务：任务参数对应的命令行选项，以及仅能在配置文件中设置的参数
 python main.py --list-tasks
 
+# 列出可用应用 / 指定应用跑临时任务
+python main.py --list-apps
+python main.py --app kuaishou --tasks watch-ad
+
 # 只打开并停在「去赚钱」页
 python main.py --open-only
 
@@ -129,8 +140,17 @@ python main.py --config configs/daily.toml --dry-run
 # 临时只跑 1 轮（覆盖配置里的 rounds）
 python main.py --config configs/daily.toml --rounds 1
 
+# 查看当天任务级断点 / 归档断点后重新开始
+python main.py --config configs/daily.toml --status
+python main.py --config configs/daily.toml --fresh
+
 # 真机冒烟：每类任务最多执行 1 次、1 轮结束
 python main.py --config configs/smoke.toml
+
+# 多设备并行：设备清单 / 直接指定 serial / 当前所有 adb 设备
+python main.py --config configs/daily.toml --fleet configs/devices.toml
+python main.py --config configs/daily.toml --devices 192.168.1.10:5555,192.168.1.11:5555
+python main.py --config configs/daily.toml --all-devices
 
 # 调试：限制视频 / 广告 / 广告视频数量
 python main.py --max-videos 2
@@ -156,43 +176,90 @@ python main.py --config configs/daily.toml
 $ python main.py --config configs/daily.toml --dry-run
 配置文件: configs\daily.toml
 方案名称: 每日日常
-循环轮数: 3
+循环轮数: 1
 轮次间隔: 'random(60, 180)' 秒
 任务间隔: 'random(5, 15)' 秒
+默认应用: kuaishou
 
-第 1/3 轮:
-  1. [watch-video] 看视频任务  max_videos=10, like_prob=0.22
-  2. [watch-ad] 看广告得金币  max_rounds=30
+第 1/1 轮:
+  1. [kuaishou/watch-video] 看视频任务  max_videos=20, like_prob=0.28
+  2. [kuaishou/watch-ad] 看广告得金币
   ...
 ```
 
 配置结构（完整示例见 [configs/daily.toml](configs/daily.toml)）：
 
 ```toml
-version = 1
+version = 2
 name = "每日日常"
+default_app = "kuaishou"                # 未写 app 的任务默认用它
+state_key = "daily"                     # 断点状态键；默认取 name/文件名
+day_reset_hour = 0                      # 自然日重置小时（0 = 本地 0 点）
+app_grouping = "consecutive"            # consecutive / by_app / none
+app_switch_interval = "random(10, 30)"  # 切换应用时的随机等待（秒）
 rounds = 3                              # 整个列表循环轮数；0 = 无限循环
 round_interval = "random(60, 180)"      # 每轮之间等待（秒）
 task_interval = "random(5, 15)"         # 同轮相邻任务之间等待（秒）
 
+[resume]
+enabled = true
+state_dir = "state"
+verify_done = true                      # 续跑时复核服务端完成态
+max_attempts = 2                        # 同一任务每天最多尝试次数
+
+[logging]
+dir = "logs"
+level = "INFO"
+console = true
+file = true
+jsonl = true
+max_bytes = 10000000
+backup_count = 10
+keep_days = 14
+log_tail_lines = 500
+
+[recovery]
+io_timeout = 120                        # 设备操作多久没发生 → 判定卡死
+progress_timeout = 600                  # 业务进度多久没推进 → 判定卡死
+max_recoveries = 3                      # 回起点 → 重启 → 停用重进
+incident_dir = "debug/incidents"
+capture_on_start_end = false
+screenshot_on_error = true
+keep_days = 14
+
 [[tasks]]
+id = "ks-video"                         # 断点键；不写则自动生成 app:task:序号
+app = "kuaishou"                        # 应用键/别名；version=1 时可省略
 task = "watch-video"                    # 任务键，也接受中文名/别名
 [tasks.params]                          # 参数名 = 任务构造函数参数
 max_videos = "random(10, 20)"
 like_prob = "random(0.2, 0.4)"
 
 [[tasks]]
-task = "watch-ad"
+id = "ks-ad"
+task = "watch-ad"                       # 继承 default_app
 [tasks.params]
 max_rounds = "random(20, 30)"
 
 [[tasks]]
+id = "ks-ad-video"
 task = "watch-ad-video"
 enabled = false                         # 临时禁用，无需删除
 
 [[tasks]]
+id = "ks-chest"
 task = "claim-chest"
 ```
+
+应用规则：
+
+- `version = 1` 的旧配置仍兼容，等价于 `default_app = "kuaishou"`；
+- 任务键只在所属应用内解析，同一个键可以在不同应用里代表不同任务；
+- `app` 可写应用键或别名（如 `ks` / `快手`）；
+- `consecutive`：相邻同应用任务合并（默认，尊重配置顺序）；
+  `by_app`：同一应用聚在一起，减少切换；`none`：每项单独执行（调试）；
+- 应用切换前等待 `app_switch_interval`，并 force-stop 旧应用；
+- `--app` 只用于 `--tasks` 临时模式；`--config` 里按条目用 `app` / `default_app` 指定。
 
 参数值支持以下随机表达式，**每轮执行时重新抽样**（所以每轮数量不同）：
 
@@ -214,9 +281,131 @@ task = "claim-chest"
 - `enabled = false` 可临时跳过某一行；
 - 同一个任务可以配置多次（例如不同参数的两段看视频）。
 
-新增任务时，在 `ksauto/tasks/` 实现任务类并在
-[ksauto/tasks/registry.py](ksauto/tasks/registry.py) 的 `TASK_SPECS` 注册一行即可，
-配置文件无需改代码就能使用新任务及其全部构造参数。
+### 断点续跑
+
+同一天内按**任务级别**续跑，状态文件在：
+
+```text
+state/<设备>/<state_key>/<YYYY-MM-DD>.json
+```
+
+规则：
+
+- `done`：下次启动直接跳过；`verify_done = true` 时，支持 `is_done()` 的任务会再探测一次服务端完成态；
+- `running`（进程中途退出）：下次从头重做该任务，不恢复任务内部进度；
+- `failed` / `interrupted`：按 `[resume].max_attempts` 重试；
+- `unavailable`：不当作完成，下次重新检查 `can_start()`；
+- 已开始过的任务复用状态里记录的参数；未开始的任务重新抽样；
+- `id` 是稳定断点键；调整任务顺序时请保留原有 `id`；
+- 同一台设备用 `.device.lock` 防止两个进程同时操作；
+- 次日自动换新状态文件，旧文件保留供排查。
+
+> 断点续跑只用于 `--config`；`--tasks` 是临时模式，不读写状态。
+
+```bash
+python main.py --config configs/daily.toml --status   # 查看当天断点
+python main.py --config configs/daily.toml --fresh    # 归档旧状态，重新开始
+```
+
+新增任务时，在 `coinpilot/tasks/` 实现任务类并在
+[coinpilot/tasks/registry.py](coinpilot/tasks/registry.py) 的 `TASK_SPECS` 注册一行即可，
+配置文件无需改代码就能使用新任务及其全部构造参数。任务可实现
+`is_done(ctx)` 帮助断点复核；不需要时默认信任状态文件。
+
+## 卡死恢复与事故现场
+
+每个任务执行时都挂一个 Watchdog：
+
+- `io_timeout`：多久没有设备操作（点击/滑动/dump/截图）就判定卡死；
+- `progress_timeout`：任务推进点（各任务主循环的 `ctx.progress`）多久没更新；
+- 任一超时或任务抛异常 → 采集现场 → 恢复 → **从头重试当前任务**。
+
+恢复阶梯（`[recovery].max_recoveries` 默认 3）：
+
+1. `task.recover(ctx, reason)`（任务可选实现）；
+2. 回任务中心 `nav.ensure()`；
+3. `session.restart()`：force-stop + 重新启动 + 回起点；
+4. `session.deactivate()` + `ensure_home()`：完整退出重进；
+5. 仍失败 → 当前任务标记 `failed`，继续后续任务。
+
+事故目录（`incident_dir`，默认 `debug/incidents/`）：
+
+```text
+20261211-211530_<设备>_<应用>_<任务>_<pid>/
+  incident.json       # 原因、任务、参数、恢复步骤、当前 Activity
+  screen_before.png
+  ui_before.xml
+  screen_after.png    # 恢复成功后
+  ui_after.xml
+  log_tail.txt
+```
+
+- `capture_on_start_end = true` 时，每个任务开始/结束也各存一张；
+- `screenshot_on_error = true` 时，卡死/异常必存；
+- `keep_days` 控制历史事故目录清理；
+- 恢复失败的任务会写入断点状态（`failed`），下次启动按 `max_attempts` 重试。
+
+## 多设备运行
+
+每台设备一个独立 worker 进程：各自连接、执行同一份 `--config`、
+写自己的日志/状态/断点。supervisor 负责无线预连接、同步启动和汇总。
+
+设备清单示例见 [configs/devices.toml](configs/devices.toml)：
+
+```toml
+version = 1
+
+[[devices]]
+serial = "192.168.1.10:5555"
+name = "phone-a"
+apps = ["kuaishou"]          # 只跑该应用；不写 = 全部应用
+start_delay = "random(0, 20)"
+
+[[devices]]
+serial = "192.168.1.11:5555"
+name = "phone-b"
+```
+
+```bash
+# 按设备清单并行执行
+python main.py --config configs/daily.toml --fleet configs/devices.toml
+
+# 直接指定无线设备
+python main.py --config configs/daily.toml \
+    --devices 192.168.1.10:5555,192.168.1.11:5555
+
+# 对 adb 当前所有设备执行
+python main.py --config configs/daily.toml --all-devices
+```
+
+要点：
+
+- 多设备默认**同时开始**；`--no-sync-start` 关闭 barrier；
+- `--start-lead`（默认 15 秒）是同步启动前的准备时间，worker 会先打开应用并回到起点页；
+- 设备清单里的 `start_delay` 在统一启动时间之后再错开等待；
+- 无线 serial 带端口；supervisor 会自动 `adb connect` 并重试，USB serial 不带端口；
+- 默认跳过预连接失败的设备；`--require-all` 表示任一设备失败就整体退出；
+- `--only-apps` 通常由 worker/设备清单传入；多设备请写 `devices.toml` 的 `apps`；
+- 日志在 `logs/fleet-<时间>/`：`supervisor.log`、`summary.json`、
+  每台设备的 `console.log` 和独立的 `<设备>/<日期>/<方案>/<run_id>/` 目录；
+- 每台设备的状态/断点仍按 `state/<设备>/<state_key>/<日期>.json` 分开。
+
+## 真机回归
+
+2026-12-11 在 1080×2310 真机上跑 `configs/smoke.toml`（修正后 smoke2）：
+
+| 结果 | 任务 |
+|---|---|
+| `done` | 看视频、看广告、连续打卡、看小说、领取宝箱 |
+| `unavailable` | 连续刷广告、看短剧、看热门短剧（任务中心无入口） |
+
+- 总耗时约 3 分 30 秒，exit 0；
+- 热门短剧入口缺失时约 28 秒返回 `unavailable`，只生成 1 个事故包；
+- 断点配置第二次运行直接「第 1 轮已完成，跳过」；
+- fleet 单设备 worker 同步启动、日志/状态隔离、汇总正常。
+
+完整记录（含 smoke1 对比、断点、fleet、事故包字段）：
+[docs/REGRESSION.md](docs/REGRESSION.md)。
 
 ## 无线调试（每次使用前需要重新激活）
 
@@ -272,7 +461,18 @@ python main.py -s 192.168.43.1:5555
 | `-c, --config FILE` | — | 任务编排配置文件（`.toml` / `.json`），按配置逐项执行并循环 |
 | `--rounds N` | 配置文件值 | 覆盖配置的循环轮数；`0` = 无限循环 |
 | `--dry-run` | 关闭 | 只解析 `--config` 并打印随机抽样后的任务/参数，不连接设备 |
+| `--status` | 关闭 | 查看当天任务级断点状态后退出（需要 `--config`） |
+| `--fresh` | 关闭 | 归档当天断点状态并重新开始（需要 `--config`） |
+| `--fleet FILE` | — | 多设备清单（`.toml`），每台设备一个 worker 进程 |
+| `--devices LIST` | — | 多设备 serial，逗号分隔；无线地址需带端口 |
+| `--all-devices` | 关闭 | 对 adb 当前所有设备并行执行 |
+| `--sync-start` / `--no-sync-start` | 多设备默认开启 | 同步启动 barrier |
+| `--start-lead SEC` | `15` | 同步启动前的准备时间（秒） |
+| `--require-all` | 关闭 | 任一设备预连接失败则整体退出 |
+| `--only-apps LIST` | — | 只执行指定应用；多设备请用 `devices.toml` 的 `apps` |
 | `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `watch-novel` / `claim-chest` / `all`，也接受中文名；与 `--config` 二选一 |
+| `--app APP` | `kuaishou` | 应用键或别名（`ks` / `快手`）；只能与 `--tasks` 一起使用 |
+| `--list-apps` | 关闭 | 列出可用应用后退出 |
 | `--list-tasks` | 关闭 | 列出可用任务、每个参数对应的命令行选项（括号内为配置文件参数名），以及仅能在 `--config` 中设置的参数后退出 |
 | `--open-only` | 关闭 | 只打开并进入「去赚钱」，不执行任务 |
 | `--max-videos` | `0` | 调试用：最多看 N 个视频后结束；0 表示按结束条件 |
@@ -317,10 +517,24 @@ python main.py -s 192.168.43.1:5555
 | `--max-novel-books` | `0` | 调试用：最多打开 N 本小说后结束；0 表示按结束条件 |
 | `--novel-page-interval-min` | `5` | 两次翻页之间的最短随机间隔（秒） |
 | `--novel-page-interval-max` | `10` | 两次翻页之间的最长随机间隔（秒） |
+| `--log-dir DIR` | 配置值 / `logs` | 日志根目录；优先命令行，其次 `[logging].dir` |
+| `--log-level LEVEL` | 配置值 / `INFO` | 日志级别：`DEBUG` / `INFO` / `WARNING` / `ERROR`；`--verbose` 会覆盖为 DEBUG |
+| `--no-log-file` | 关闭 | 只输出到控制台，不写 `run.log` / `events.jsonl` |
 | `--inspect` | 关闭 | 打印当前界面的模块识别结果（module / score / signals / overlays）后退出 |
 | `--watch` | 关闭 | 配合 `--inspect`：每 2 秒刷新一次识别结果 |
 | `--dump-ui DIR` | — | 保存当前界面截图 + 控件树到 DIR 后退出（定位调试） |
 | `-v, --verbose` | 关闭 | 调试日志 |
+
+### 运行日志
+
+每次执行默认在 `logs/<设备>/<日期>/<方案>/<run_id>/` 下生成：
+
+- `run.log`：人读日志（UTF-8，按大小轮转）；
+- `events.jsonl`：每条日志一行 JSON，便于后续分析/升级程序；
+- `summary.json`：运行起止时间与退出码。
+
+`--log-dir` 修改根目录，`--log-level` 调整级别，`--no-log-file` 只输出到控制台。
+`--list-tasks` / `--dry-run` 不会创建日志目录。
 
 ### 随机互动
 
@@ -333,7 +547,7 @@ python main.py -s 192.168.43.1:5555
 | 收藏 | `content-desc` 以 `未收藏` 开头 | 已收藏的视频自动跳过 |
 | 评论 | `content-desc` 以 `评论` 开头 | 打开评论区 → 输入随机短评 → 发送 → 关闭 |
 
-评论文案在 [ksauto/config.py](ksauto/config.py) 的 `COMMENT_TEXTS` 中修改，默认是
+评论文案在 [coinpilot/config.py](coinpilot/config.py) 的 `COMMENT_TEXTS` 中修改，默认是
 “不错不错 / 拍得真好 / 支持一下 / 学习了 / 666”。不想发评论就加 `--comment-prob 0` 或 `--no-interact`。
 
 ### 点击 / 滑动轨迹随机化
@@ -790,7 +1004,7 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
 ```
 main.py                 CLI 入口（薄壳）
 requirements.txt        Python 依赖清单
-ksauto/
+coinpilot/
   config.py             常量与可调参数
   device.py             uiautomator2 / adb 双后端设备层
   vision.py             截图视觉识别（无 OCR）
@@ -817,14 +1031,30 @@ ksauto/
     watch_novel.py      看小说领金币任务
     claim_chest.py      领取宝箱任务
   runner.py             单项任务调度（可插入任务间隔回调）
+  runtime/              运行基础设施：日志 / 事件 / 状态 / 卡死检测 / 事故包
+    context.py          日志上下文（设备/应用/任务）
+    logging.py          run.log + events.jsonl + ring buffer
+    state.py            任务级状态与设备锁
+    checkpoint.py       断点状态机 + StatefulTaskRunner
+    recovery.py         Watchdog + 恢复阶梯 + 事故现场
+    watchdog.py         IO/进度超时检测
+    incident.py         截图 + UI dump + 日志尾部证据包
+  apps/                 应用边界：AppProfile / AppSession / 应用注册表
+    base.py
+    kuaishou.py
+    session.py
+  fleet.py              多设备 supervisor（预连接 + 同步启动 + 汇总）
+  worker.py             单设备 worker（由 fleet 启动）
   cli.py                命令行解析与装配
 configs/
-  daily.toml            任务编排示例（随机数量 + 多轮循环）
+  daily.toml            任务编排示例（随机数量 + 多轮循环 + 断点）
   smoke.toml            真机冒烟测试（每类任务最多 1 次）
+  devices.toml          多设备清单示例
 tests/                  纯函数 / 识别快照 / 入口条件 / 编排配置测试
 docs/
   ARCHITECTURE.md       架构、算法、标定与扩展指南
   MODULE_ARCHITECTURE.md  模块化重构方案与真机实测记录
+  REGRESSION.md         2026-12 架构升级真机回归记录
 ```
 
 ## 环境依赖
@@ -869,7 +1099,7 @@ python -m weditor --quit     # 停止
 | 评论输入框 / 发送按钮 | 红包进度环的圆弧 |
 
 看不到的部分是自绘 WebView，Weditor 的层级同样是空的；这部分由
-[ksauto/vision.py](ksauto/vision.py) 的截图识别负责。日常排查也可以直接用：
+[coinpilot/vision.py](coinpilot/vision.py) 的截图识别负责。日常排查也可以直接用：
 
 ```bash
 python main.py --dump-ui debug/
@@ -888,3 +1118,10 @@ python main.py --dump-ui debug/
 | 看不到红包挂件 | 刚进入视频页时会自动重启应用重进；运行中则按无进度切下一个，连续多个无进度后结束 |
 | 进度一直是 0 | 确认左上角红包挂件可见；换机型后颜色阈值可能需要标定 |
 | 觉得切换太早/太晚 | 调低 `--epsilon` 会看得更久，调高会更早切换；也可看日志里的 Δ 值调参 |
+| `--status` 没有断点 | 断点名由 `state_key` + 本地日期决定；跨天会换新文件，或用 `--fresh` 归档旧状态 |
+| 断点续跑没有跳过任务 | 确认任务 `id` 未变、`[resume].enabled=true`；`--status` 查看状态，必要时 `--fresh` |
+| 任务显示 `unavailable` | 任务中心入口不存在/当日额度用完；下次启动会重新检查，不当作已完成 |
+| 多设备没有同时开始 | 多设备默认同步；确认未传 `--no-sync-start`，必要时增大 `--start-lead` |
+| 卡死/异常后在哪看现场 | `debug/incidents/` 下对应时间/设备/任务目录，见 README「卡死恢复与事故现场」 |
+| 事故截图黑屏 | 部分短剧/详情页禁止截屏；`incident.json` 会记录 `screenshot_error`，UI dump 仍保留 |
+| 多设备日志在哪里 | `logs/fleet-<时间>/`：`supervisor.log`、`summary.json`、每台设备的 `console.log` 和 run 目录 |
