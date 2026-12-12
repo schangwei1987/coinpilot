@@ -4,13 +4,14 @@ import types
 import unittest
 from unittest import mock
 
-from coinpilot import config
+from coinpilot.apps.kuaishou import spec as config
 from coinpilot.device import Device
-from coinpilot.modules import ModuleId
-from coinpilot.modules.short_drama import (ShortDramaView, find_episode,
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
+from coinpilot.apps.kuaishou.modules.short_drama import (ShortDramaView, find_episode,
                                         find_inline_ad, find_share_panel)
 from coinpilot.screen import Screen, parse_nodes
-from coinpilot.tasks.watch_short_drama import _DramaState, WatchShortDramaTask
+from coinpilot.apps.kuaishou.tasks.watch_short_drama import (
+    _DramaState, WatchShortDramaTask)
 
 
 def make_screen(*nodes, activity="com.kuaishou.nebula.app.activity.PhotoDetailActivity"):
@@ -289,9 +290,9 @@ class FakeCtx:
 def quiet():
     """把休眠/随机停顿/等待替换掉，避免测试跑真实时间。"""
     return (
-        mock.patch("coinpilot.tasks.watch_short_drama.time.sleep"),
-        mock.patch("coinpilot.tasks.watch_short_drama.timing.pause"),
-        mock.patch("coinpilot.tasks.watch_short_drama.timing.wait_until",
+        mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.time.sleep"),
+        mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.pause"),
+        mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.wait_until",
                    return_value=True),
         mock.patch.object(config, "SHORT_DRAMA_NEXT_TIMEOUT", 0.0),
     )

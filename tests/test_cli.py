@@ -11,15 +11,19 @@ from coinpilot.apps.registry import get_app
 from coinpilot.cli import (TASK_PARAM_CLI, _option_map, build_parser,
                            build_task_params, format_task_list, main)
 from coinpilot.runtime.state import StateStore, state_date
-from coinpilot.tasks.registry import TASK_SPECS, build_task
-from coinpilot.tasks.watch_ad_video import WatchAdVideoTask
-from coinpilot.tasks.watch_novel import WatchNovelTask
+from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
+from coinpilot.apps.kuaishou.tasks.watch_ad_video import WatchAdVideoTask
+from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
+from coinpilot.tasks.registry import build_task
 
 
 class TaskParamMapTest(unittest.TestCase):
     def setUp(self):
         self.parser = build_parser()
         self.args = self.parser.parse_args([])
+
+    def build_task(self, key, params=None):
+        return build_task(key, params, TASK_SPECS)
 
     def test_every_task_has_mapping(self):
         self.assertEqual(set(TASK_PARAM_CLI), set(TASK_SPECS))
@@ -46,7 +50,7 @@ class TaskParamMapTest(unittest.TestCase):
 
     def test_build_task_params_constructs_every_task(self):
         for key, values in build_task_params(self.args).items():
-            build_task(key, values)
+            self.build_task(key, values)
 
     def test_no_interact_zeroes_probabilities(self):
         args = self.parser.parse_args(["--no-interact"])
@@ -57,14 +61,15 @@ class TaskParamMapTest(unittest.TestCase):
 
     def test_novel_minutes_flag_maps_to_max_minutes(self):
         args = self.parser.parse_args(["--novel-minutes", "30"])
-        task = build_task("watch-novel", build_task_params(args)["watch-novel"])
+        task = self.build_task(
+            "watch-novel", build_task_params(args)["watch-novel"])
         self.assertIsInstance(task, WatchNovelTask)
         self.assertEqual(task.max_minutes, 30)
 
     def test_ad_video_accepts_shared_sampling_flags(self):
         args = self.parser.parse_args(["--sample-interval", "3"])
-        task = build_task("watch-ad-video",
-                          build_task_params(args)["watch-ad-video"])
+        task = self.build_task(
+            "watch-ad-video", build_task_params(args)["watch-ad-video"])
         self.assertIsInstance(task, WatchAdVideoTask)
         self.assertEqual(task.sample_interval, 3)
 

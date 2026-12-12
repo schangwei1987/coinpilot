@@ -10,7 +10,7 @@ import logging
 import time
 from typing import Hashable
 
-from . import config, timing
+from . import runtime_defaults as defaults, timing
 from .modules import BaseModule
 from .runtime.recognizer import Recognizer
 from .screen import Screen
@@ -128,8 +128,9 @@ class Navigator:
                timeout: float = None, restarts: int = None) -> bool:
         """把界面恢复到目标模块；多次导航失败时重启应用兜底。"""
         target = self.home_module if target is None else target
-        timeout = config.START_PAGE_TIMEOUT if timeout is None else timeout
-        restarts = config.START_RESTART_ATTEMPTS if restarts is None else restarts
+        timeout = defaults.START_PAGE_TIMEOUT if timeout is None else timeout
+        restarts = (defaults.START_RESTART_ATTEMPTS
+                    if restarts is None else restarts)
 
         if self._navigate(target, timeout):
             return True
@@ -167,7 +168,8 @@ class Navigator:
         if not self.device.restart_app(self.app.package, name=self.app.label):
             return False
         return self._navigate(target,
-                              config.START_PAGE_TIMEOUT if timeout is None else timeout)
+                              defaults.START_PAGE_TIMEOUT
+                              if timeout is None else timeout)
 
     def leave(self, target: Hashable = None,
               timeout: float = None) -> bool:
@@ -178,7 +180,8 @@ class Navigator:
         """
         target = self.home_module if target is None else target
         return self._navigate(
-            target, config.NAV_LEAVE_TIMEOUT if timeout is None else timeout)
+            target, defaults.NAV_LEAVE_TIMEOUT
+            if timeout is None else timeout)
 
     def _navigate(self, target: Hashable, timeout: float) -> bool:
         deadline = time.time() + timeout

@@ -5,15 +5,12 @@ from unittest import mock
 
 from coinpilot.apps import (APP_PROFILES, AppProfile, AppSession,
                             UnknownAppError, format_app_list, get_app)
-from coinpilot.apps import kuaishou_spec as flat_kuaishou_spec
 from coinpilot.apps.kuaishou import KUAISHOU
 from coinpilot.apps.kuaishou import spec as kuaishou_spec
-from coinpilot import config as legacy_config
-from coinpilot.modules import ModuleId
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.modules.ad_video import (
     AdVideoModule as AppAdVideoModule,
 )
-from coinpilot.modules.ad_video import AdVideoModule as LegacyAdVideoModule
 from coinpilot.runtime.recognizer import Recognizer as AppRecognizer
 
 
@@ -25,17 +22,9 @@ class AppRegistryTest(unittest.TestCase):
         self.assertIs(get_app("快手"), KUAISHOU)
         self.assertIs(get_app("快手极速版"), KUAISHOU)
 
-    def test_kuaishou_spec_and_legacy_config_share_values(self):
+    def test_kuaishou_spec_is_profile_source(self):
         self.assertIs(KUAISHOU.spec, kuaishou_spec)
-        self.assertEqual(
-            flat_kuaishou_spec.APP_PACKAGE, kuaishou_spec.APP_PACKAGE)
-        self.assertEqual(legacy_config.APP_PACKAGE, kuaishou_spec.APP_PACKAGE)
-        self.assertEqual(
-            legacy_config.CHEST_REWARD_TITLE,
-            kuaishou_spec.CHEST_REWARD_TITLE)
-        self.assertEqual(
-            legacy_config.NOVEL_AD_SKIP_TAP_OFFSET,
-            kuaishou_spec.NOVEL_AD_SKIP_TAP_OFFSET)
+        self.assertEqual(KUAISHOU.package, kuaishou_spec.APP_PACKAGE)
 
     def test_kuaishou_implementations_are_app_owned(self):
         modules = KUAISHOU.build_modules()
@@ -44,7 +33,8 @@ class AppRegistryTest(unittest.TestCase):
             type(module).__module__.startswith(
                 "coinpilot.apps.kuaishou.modules")
             for module in modules))
-        self.assertIs(AppAdVideoModule, LegacyAdVideoModule)
+        self.assertEqual(AppAdVideoModule.__module__,
+                         "coinpilot.apps.kuaishou.modules.ad_video")
         self.assertEqual(KUAISHOU.vision.__name__,
                          "coinpilot.apps.kuaishou.vision")
         self.assertEqual(KUAISHOU.detect_overlays.__module__,

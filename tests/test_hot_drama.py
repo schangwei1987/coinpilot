@@ -8,16 +8,18 @@
 import unittest
 from unittest import mock
 
-from coinpilot import config
-from coinpilot.modules import ModuleId, build_modules
-from coinpilot.modules.short_drama import (find_hot_completed,
+from coinpilot.apps.kuaishou import spec as config
+from coinpilot.apps.kuaishou.modules import build_modules
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
+from coinpilot.apps.kuaishou.modules.short_drama import (find_hot_completed,
                                         find_hot_countdown,
                                         find_last_episode,
                                         parse_hot_countdown)
-from coinpilot.overlays import DailyTaskEntryOverlay, HotDramaCountdownOverlay
-from coinpilot.recognizer import Recognizer
+from coinpilot.apps.kuaishou.overlays import (DailyTaskEntryOverlay,
+                                               HotDramaCountdownOverlay)
+from coinpilot.apps.kuaishou.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
-from coinpilot.tasks.watch_hot_drama import WatchHotDramaTask
+from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
 
 
 def node(text="", desc="", rid="", cls="android.widget.TextView",
@@ -310,7 +312,8 @@ class HotDramaRunTest(unittest.TestCase):
         return FakeCtx(page, center, device)
 
     def run_task(self, task, ctx):
-        with mock.patch("coinpilot.tasks.watch_hot_drama.time", FakeTime()):
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_hot_drama.time",
+                        FakeTime()):
             task.run(ctx)
 
     def test_watched_time_marks_one_point_and_debug_stops(self):

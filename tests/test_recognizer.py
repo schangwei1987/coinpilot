@@ -2,8 +2,9 @@
 """模块识别的快照测试：给定控件树，断言识别出的模块。"""
 import unittest
 
-from coinpilot.modules import ModuleId, build_modules
-from coinpilot.recognizer import Recognizer
+from coinpilot.apps.kuaishou.modules import build_modules
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
+from coinpilot.apps.kuaishou.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"

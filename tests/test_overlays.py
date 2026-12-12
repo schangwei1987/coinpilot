@@ -5,11 +5,11 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
-from coinpilot import config
-from coinpilot import vision
-from coinpilot.overlays import (ChestOverlay, CloseButtonOverlay,
-                             CountdownOverlay, DailyTaskEntryOverlay,
-                             RewardModalOverlay, ShortDramaRingOverlay)
+from coinpilot.apps.kuaishou import spec as config
+from coinpilot.apps.kuaishou import vision
+from coinpilot.apps.kuaishou.overlays import (
+    ChestOverlay, CloseButtonOverlay, CountdownOverlay,
+    DailyTaskEntryOverlay, RewardModalOverlay, ShortDramaRingOverlay)
 from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
@@ -109,7 +109,7 @@ class CloseButtonTest(unittest.TestCase):
                             + node(desc="close_view", clickable=True)
                             + "</hierarchy>")
         overlay = CloseButtonOverlay(device)
-        with mock.patch("coinpilot.overlays.close_button.time.sleep"):
+        with mock.patch("coinpilot.apps.kuaishou.overlays.close_button.time.sleep"):
             self.assertTrue(overlay.dismiss(timeout=1.0, kinds=("close_view",)))
         self.assertEqual(device.clicks, [(0, 0, 100, 100)])
 
@@ -128,7 +128,7 @@ class RewardModalTest(unittest.TestCase):
             device.xml = "<hierarchy></hierarchy>"
 
         device.click_bounds = click
-        with mock.patch("coinpilot.overlays.reward_modal.time.sleep"), \
+        with mock.patch("coinpilot.apps.kuaishou.overlays.reward_modal.time.sleep"), \
                 mock.patch("coinpilot.timing.time.sleep"):
             self.assertTrue(overlay.dismiss(timeout=1.0))
         self.assertEqual(len(device.clicks), 1)

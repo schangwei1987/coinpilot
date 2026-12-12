@@ -2,14 +2,14 @@
 """任务入口条件测试：找不到对应入口时必须返回 False（跳过，不执行）。"""
 import unittest
 
-from coinpilot import config
-from coinpilot.modules import ModuleId
-from coinpilot.tasks.claim_chest import ClaimChestTask
-from coinpilot.tasks.watch_ad import WatchAdTask
-from coinpilot.tasks.watch_ad_video import WatchAdVideoTask
-from coinpilot.tasks.watch_continuous_ad import WatchContinuousAdTask
-from coinpilot.tasks.watch_short_drama import WatchShortDramaTask
-from coinpilot.tasks.watch_video import WatchVideoTask
+from coinpilot.apps.kuaishou import spec as config
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
+from coinpilot.apps.kuaishou.tasks.claim_chest import ClaimChestTask
+from coinpilot.apps.kuaishou.tasks.watch_ad import WatchAdTask
+from coinpilot.apps.kuaishou.tasks.watch_ad_video import WatchAdVideoTask
+from coinpilot.apps.kuaishou.tasks.watch_continuous_ad import WatchContinuousAdTask
+from coinpilot.apps.kuaishou.tasks.watch_short_drama import WatchShortDramaTask
+from coinpilot.apps.kuaishou.tasks.watch_video import WatchVideoTask
 
 
 class FakePage:
@@ -243,7 +243,7 @@ class TaskEntryTest(unittest.TestCase):
         self.assertTrue(task.is_done(ctx))
 
     def test_hot_drama_is_done_from_progress(self):
-        from coinpilot.tasks.watch_hot_drama import WatchHotDramaTask
+        from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
         task = WatchHotDramaTask(max_minutes=1)
         ctx = FakeCtx(FakeCenter(
             in_center=True,

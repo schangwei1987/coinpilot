@@ -22,7 +22,7 @@ from .runtime.logging import setup_logging
 from .runtime.recovery import RecoverySettings
 from .runtime.state import (DeviceLockError, StateStore, device_lock,
                             safe_name, state_date)
-from .tasks.registry import TASK_SPECS, build_task, parse_task_list
+from .tasks.registry import build_task, parse_task_list
 
 log = logging.getLogger(__name__)
 
@@ -156,7 +156,8 @@ def _wrap_items(prefix: str, items: list[str], indent: str,
 def format_task_list(parser: argparse.ArgumentParser, app=None) -> str:
     """渲染 ``--list-tasks``：命令行选项 + 仅配置文件参数。"""
     options = _option_map(parser)
-    specs = TASK_SPECS if app is None else app.tasks
+    task_app = get_app() if app is None else app
+    specs = task_app.tasks
     lines = ["可用任务："] if app is None else [
         f"应用：{app.label}（{app.key}）", "", "可用任务："]
     for key, spec in specs.items():
@@ -169,7 +170,7 @@ def format_task_list(parser: argparse.ArgumentParser, app=None) -> str:
             continue
 
         mapping = (TASK_PARAM_CLI.get(key, {})
-                   if (app is None or app.key == "kuaishou") else {})
+                   if task_app.key == "kuaishou" else {})
         cli_items: list[str] = []
         config_only: list[str] = []
         for name in params:
@@ -202,11 +203,12 @@ def build_task_params(args: argparse.Namespace, app=None) -> dict[str, dict]:
     指定 app 时只生成该应用的任务；非快手应用暂时没有专用命令行选项，
     返回空参数表（只能走 --config 的 [tasks.params]）。
     """
-    specs = TASK_SPECS if app is None else app.tasks
+    task_app = get_app() if app is None else app
+    specs = task_app.tasks
     params: dict[str, dict] = {}
     for key in specs:
         mapping = (TASK_PARAM_CLI.get(key, {})
-                   if (app is None or app.key == "kuaishou") else {})
+                   if task_app.key == "kuaishou" else {})
         values = {name: getattr(args, dest) for name, dest in mapping.items()}
         if args.no_interact:
             for name in _INTERACTION_PARAMS:

@@ -17,7 +17,7 @@ from typing import Hashable
 
 from ..screen import Screen
 
-__all__ = ["BaseModule", "ModuleId", "ModuleMatch"]
+__all__ = ["BaseModule", "ModuleMatch"]
 
 
 @dataclass
@@ -49,10 +49,3 @@ class BaseModule(ABC):
         nav.device.press_back()
         time.sleep(1.5)
         return True
-
-
-def __getattr__(name):
-    if name == "ModuleId":
-        from ..apps.kuaishou.modules.ids import ModuleId
-        return ModuleId
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

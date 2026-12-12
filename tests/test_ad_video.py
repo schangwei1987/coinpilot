@@ -4,9 +4,9 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from coinpilot import config
-from coinpilot.modules import ModuleId
-from coinpilot.modules.ad_video import AdSession
+from coinpilot.apps.kuaishou import spec as config
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
+from coinpilot.apps.kuaishou.modules.ad_video import AdSession
 
 
 class FakeNav:
@@ -28,8 +28,8 @@ class FakeNav:
 class LeaveToTest(unittest.TestCase):
     def test_default_timeout_is_resolved_before_wait_target(self):
         nav = FakeNav(ModuleId.VIDEO_FEED)
-        with mock.patch("coinpilot.modules.ad_video.time.sleep"), \
-                mock.patch("coinpilot.modules.ad_video.timing.poll",
+        with mock.patch("coinpilot.apps.kuaishou.modules.ad_video.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.modules.ad_video.timing.poll",
                            return_value=None):
             self.assertTrue(AdSession(None).leave_to(nav, ModuleId.CHECKIN))
 
@@ -38,8 +38,8 @@ class LeaveToTest(unittest.TestCase):
 
     def test_explicit_timeout_is_passed_through(self):
         nav = FakeNav(ModuleId.VIDEO_FEED)
-        with mock.patch("coinpilot.modules.ad_video.time.sleep"), \
-                mock.patch("coinpilot.modules.ad_video.timing.poll",
+        with mock.patch("coinpilot.apps.kuaishou.modules.ad_video.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.modules.ad_video.timing.poll",
                            return_value=None):
             self.assertTrue(
                 AdSession(None).leave_to(nav, ModuleId.CHECKIN, timeout=2.0))

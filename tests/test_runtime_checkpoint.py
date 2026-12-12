@@ -5,14 +5,14 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from coinpilot.modules import ModuleId
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.plan import PlanItem
 from coinpilot.runtime.checkpoint import (STATUS_DONE, STATUS_FAILED,
                                           STATUS_INTERRUPTED,
                                           STATUS_UNAVAILABLE, RunState,
                                           StatefulTaskRunner, TaskExecution)
 from coinpilot.runtime.state import StateStore
-from coinpilot.tasks.registry import TaskSpec
+from coinpilot.tasks.spec import TaskSpec
 
 
 class FakeTask:

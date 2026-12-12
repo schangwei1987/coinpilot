@@ -310,9 +310,10 @@ python main.py --config configs/daily.toml --status   # 查看当天断点
 python main.py --config configs/daily.toml --fresh    # 归档旧状态，重新开始
 ```
 
-新增任务时，在 `coinpilot/tasks/` 实现任务类并在
-[coinpilot/tasks/registry.py](coinpilot/tasks/registry.py) 的 `TASK_SPECS` 注册一行即可，
-配置文件无需改代码就能使用新任务及其全部构造参数。任务可实现
+新增快手任务时，在 `coinpilot/apps/kuaishou/tasks/` 实现任务类并在
+[快手任务注册表](coinpilot/apps/kuaishou/tasks/registry.py) 的 `TASK_SPECS` 注册；
+其他应用应在自己的应用目录注册任务。公共 `TaskSpec` 和构造校验位于
+`coinpilot/tasks/spec.py`。配置文件无需改代码就能使用新任务及其全部构造参数。任务可实现
 `is_done(ctx)` 帮助断点复核；不需要时默认信任状态文件。
 
 ## 卡死恢复与事故现场
@@ -550,7 +551,7 @@ python main.py -s 192.168.43.1:5555
 | 收藏 | `content-desc` 以 `未收藏` 开头 | 已收藏的视频自动跳过 |
 | 评论 | `content-desc` 以 `评论` 开头 | 打开评论区 → 输入随机短评 → 发送 → 关闭 |
 
-评论文案在 [coinpilot/apps/kuaishou_spec.py](coinpilot/apps/kuaishou_spec.py) 的 `COMMENT_TEXTS` 中修改，默认是
+评论文案在 [coinpilot/apps/kuaishou/spec.py](coinpilot/apps/kuaishou/spec.py) 的 `COMMENT_TEXTS` 中修改，默认是
 “不错不错 / 拍得真好 / 支持一下 / 学习了 / 666”。不想发评论就加 `--comment-prob 0` 或 `--no-interact`。
 
 ### 点击 / 滑动轨迹随机化
@@ -946,7 +947,7 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
   任务会排除签到卡片 RID（`task_item_title` / `stage_item_text` 等）；
   「明日再来/已领完/已达上限」这类弱提示还必须同时带「小说/阅读/金币/任务」
   上下文，只有「今日已完成/任务已完成/金币已达上限」是强提示；
-- 所有锚点集中在 `apps/kuaishou_spec.py` 的 `NOVEL_*`；换版本识别不到时先
+- 所有锚点集中在 `coinpilot/apps/kuaishou/spec.py` 的 `NOVEL_*`；换版本识别不到时先
   `python main.py --dump-ui debug/novel/` 抓控件树再调锚点。
 
 ## 领取宝箱任务
@@ -1008,7 +1009,7 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
 main.py                 CLI 入口（薄壳）
 requirements.txt        Python 依赖清单
 coinpilot/
-  apps/kuaishou_spec.py             常量与可调参数
+  apps/kuaishou/spec.py             快手常量与可调参数
   device.py             uiautomator2 / adb 双后端设备层
   vision.py             截图视觉识别（无 OCR）
   screen.py             统一界面快照 / 控件树解析
@@ -1102,7 +1103,7 @@ python -m weditor --quit     # 停止
 | 评论输入框 / 发送按钮 | 红包进度环的圆弧 |
 
 看不到的部分是自绘 WebView，Weditor 的层级同样是空的；这部分由
-[coinpilot/vision.py](coinpilot/vision.py) 的截图识别负责。日常排查也可以直接用：
+[coinpilot/apps/kuaishou/vision.py](coinpilot/apps/kuaishou/vision.py) 的截图识别负责。日常排查也可以直接用：
 
 ```bash
 python main.py --dump-ui debug/

@@ -10,12 +10,13 @@ from unittest import mock
 from coinpilot.apps.base import AppProfile
 from coinpilot.apps.registry import APP_PROFILES
 from coinpilot.orchestrator import PlanRunner
-from coinpilot.modules import ModuleId
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.plan import (PlanError, format_plan, load_plan, plan_from_dict,
                          resolve_value)
 from coinpilot.runtime.checkpoint import RunState
 from coinpilot.runtime.state import StateStore
-from coinpilot.tasks.registry import TASK_SPECS, TaskSpec
+from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
+from coinpilot.tasks.spec import TaskSpec
 
 
 class _FakeTask:

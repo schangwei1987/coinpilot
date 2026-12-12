@@ -299,14 +299,14 @@ run:
 
 | 文件 | 改动 |
 |---|---|
-| `coinpilot/apps/kuaishou_spec.py` | `HOT_DRAMA_*` 常量 |
-| `coinpilot/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
-| `coinpilot/overlays/__init__.py` | 注册 `hot_drama_countdown` |
-| `coinpilot/modules/short_drama.py` | 倒计时/已完成/最后一集识别、View 方法、detect 信号 |
-| `coinpilot/overlays/daily_task_entry.py` | `progress()` 解析行内 X/Y |
-| `coinpilot/modules/task_center.py` | `daily_task_progress()` |
-| `coinpilot/tasks/watch_hot_drama.py` | 新增任务实现 |
-| `coinpilot/tasks/registry.py` | 注册 `watch-hot-drama` |
+| `coinpilot/apps/kuaishou/spec.py` | `HOT_DRAMA_*` 常量 |
+| `coinpilot/apps/kuaishou/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
+| `coinpilot/apps/kuaishou/overlays/__init__.py` | 注册 `hot_drama_countdown` |
+| `coinpilot/apps/kuaishou/modules/short_drama.py` | 倒计时/已完成/最后一集识别、View 方法、detect 信号 |
+| `coinpilot/apps/kuaishou/overlays/daily_task_entry.py` | `progress()` 解析行内 X/Y |
+| `coinpilot/apps/kuaishou/modules/task_center.py` | `daily_task_progress()` |
+| `coinpilot/apps/kuaishou/tasks/watch_hot_drama.py` | 新增任务实现 |
+| `coinpilot/apps/kuaishou/tasks/registry.py` | 注册 `watch-hot-drama` |
 | `coinpilot/cli.py` | `--hot-drama-*` / `--max-hot-points` |
 | `configs/daily.toml` / `configs/smoke.toml` | 编排与冒烟入口 |
 | `tests/test_hot_drama.py` | 新增 20 个单元测试 |
@@ -411,14 +411,14 @@ python main.py -s 192.168.0.35:5555 --tasks watch-hot-drama
 
 | 文件 | 内容 |
 |---|---|
-| `coinpilot/apps/kuaishou_spec.py` | `HOT_DRAMA_*` 常量 |
-| `coinpilot/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
-| `coinpilot/overlays/__init__.py` | 注册 `hot_drama_countdown` |
-| `coinpilot/modules/short_drama.py` | 倒计时/已完成/最后一集、View 方法、detect 72 分 |
-| `coinpilot/overlays/daily_task_entry.py` | `progress()` |
-| `coinpilot/modules/task_center.py` | `daily_task_progress()` |
-| `coinpilot/tasks/watch_hot_drama.py` | 新增任务实现（按观看时长 + 已完成 + 关弹窗/点行标题） |
-| `coinpilot/tasks/registry.py` | 注册 `watch-hot-drama` |
+| `coinpilot/apps/kuaishou/spec.py` | `HOT_DRAMA_*` 常量 |
+| `coinpilot/apps/kuaishou/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
+| `coinpilot/apps/kuaishou/overlays/__init__.py` | 注册 `hot_drama_countdown` |
+| `coinpilot/apps/kuaishou/modules/short_drama.py` | 倒计时/已完成/最后一集、View 方法、detect 72 分 |
+| `coinpilot/apps/kuaishou/overlays/daily_task_entry.py` | `progress()` |
+| `coinpilot/apps/kuaishou/modules/task_center.py` | `daily_task_progress()` |
+| `coinpilot/apps/kuaishou/tasks/watch_hot_drama.py` | 新增任务实现（按观看时长 + 已完成 + 关弹窗/点行标题） |
+| `coinpilot/apps/kuaishou/tasks/registry.py` | 注册 `watch-hot-drama` |
 | `coinpilot/cli.py` | `--hot-drama-*` / `--max-hot-points` |
 | `configs/daily.toml` / `configs/smoke.toml` | 编排与冒烟入口 |
 | `tests/test_hot_drama.py` | 20 个单元测试 |

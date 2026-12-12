@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Callable, Hashable, Mapping
 if TYPE_CHECKING:
     from ..modules.base import BaseModule
     from ..screen import Screen
-    from ..tasks.registry import TaskSpec
+    from ..tasks.spec import TaskSpec
 
 
 @dataclass(frozen=True)

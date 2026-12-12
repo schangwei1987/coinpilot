@@ -3,10 +3,11 @@
 import unittest
 from unittest import mock
 
-from coinpilot import config
-from coinpilot.modules import ModuleId, build_modules, build_views
+from coinpilot.apps.kuaishou import spec as config
+from coinpilot.apps.kuaishou.modules import build_modules, build_views
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
+from coinpilot.apps.kuaishou.overlays import OverlayRegistry
 from coinpilot.navigator import Navigator
-from coinpilot.overlays import OverlayRegistry
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"
@@ -81,7 +82,7 @@ class NavigatorTest(unittest.TestCase):
 
     def test_ad_page_leaves_via_close_view(self):
         device, nav = self.make(AD_XML, activity=AWARD)
-        with mock.patch("coinpilot.modules.ad_video.time.sleep"), \
+        with mock.patch("coinpilot.apps.kuaishou.modules.ad_video.time.sleep"), \
                 mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
 
@@ -90,7 +91,7 @@ class NavigatorTest(unittest.TestCase):
 
     def test_video_feed_leaves_by_start_tab(self):
         device, nav = self.make(FEED_XML)
-        with mock.patch("coinpilot.modules.video_feed.time.sleep"), \
+        with mock.patch("coinpilot.apps.kuaishou.modules.video_feed.time.sleep"), \
                 mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
 
@@ -112,7 +113,7 @@ class NavigatorTest(unittest.TestCase):
 
     def test_restart_returns_to_target(self):
         device, nav = self.make(AD_XML, activity=AWARD)
-        with mock.patch("coinpilot.modules.ad_video.time.sleep"), \
+        with mock.patch("coinpilot.apps.kuaishou.modules.ad_video.time.sleep"), \
                 mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.restart(ModuleId.TASK_CENTER, timeout=2.0))
         self.assertEqual(device.restarted, 1)
@@ -190,7 +191,7 @@ class NavigatorTest(unittest.TestCase):
         device.press_back = lambda: (setattr(device, "back_count", 1),
                                      setattr(device, "xml", TASK_CENTER_XML))
         _, nav = device, Navigator(device)
-        with mock.patch("coinpilot.modules.activity_page.time.sleep"), \
+        with mock.patch("coinpilot.apps.kuaishou.modules.activity_page.time.sleep"), \
                 mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
 

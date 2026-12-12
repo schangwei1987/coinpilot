@@ -19,7 +19,7 @@ import time
 import adbutils
 from PIL import Image
 
-from . import config, timing
+from . import runtime_defaults as defaults, timing
 from .screen import Screen, parse_nodes
 
 log = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ def jittered_point(bounds, jitter_px: int = None):
     x1, y1, x2, y2 = bounds
     if x2 <= x1 or y2 <= y1:
         return None
-    jitter = config.TAP_JITTER_MAX_PX if jitter_px is None else jitter_px
+    jitter = defaults.TAP_JITTER_MAX_PX if jitter_px is None else jitter_px
     margin_x = max(2, int((x2 - x1) * 0.2))
     margin_y = max(2, int((y2 - y1) * 0.2))
     cx = (x1 + x2) // 2 + random.randint(-jitter, jitter)
@@ -78,7 +78,7 @@ class Device:
     def _states(self):
         return {d.serial: getattr(d, "state", "device") for d in self.adb.device_list()}
 
-    def _ensure_connected(self, timeout: float = config.DEVICE_READY_TIMEOUT) -> None:
+    def _ensure_connected(self, timeout: float = defaults.DEVICE_READY_TIMEOUT) -> None:
         if self.serial not in self._states():
             if ":" not in self.serial:
                 raise DeviceError(
@@ -137,7 +137,7 @@ class Device:
         子进程里执行并加超时；超时就放弃本次重置，下次再试。
         """
         now = time.time()
-        if now - self._last_dump_reset < config.DUMP_RESET_COOLDOWN:
+        if now - self._last_dump_reset < defaults.DUMP_RESET_COOLDOWN:
             return
         self._last_dump_reset = now
         log.warning("uiautomator 层级连续为空，重置 uiautomator 服务 ...")
@@ -148,7 +148,7 @@ class Device:
         try:
             subprocess.run(
                 [sys.executable, "-c", script],
-                timeout=config.DUMP_RESET_TIMEOUT,
+                timeout=defaults.DUMP_RESET_TIMEOUT,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -189,7 +189,7 @@ class Device:
         更短的默认超时。需要更长的调用（如安装）可显式传 timeout。
         """
         self._touch_io()
-        timeout = config.ADB_SHELL_TIMEOUT if timeout is None else timeout
+        timeout = defaults.ADB_SHELL_TIMEOUT if timeout is None else timeout
         last = None
         for attempt in range(2):
             try:
@@ -207,7 +207,7 @@ class Device:
     def _u2_screenshot(self):
         """u2 截图，显式带短 HTTP 超时（默认 300s 会挂死任务）。"""
         data = self._u2.jsonrpc.takeScreenshot(
-            1, 80, http_timeout=config.DUMP_HTTP_TIMEOUT)
+            1, 80, http_timeout=defaults.DUMP_HTTP_TIMEOUT)
         if not data:
             return None
         return Image.open(io.BytesIO(base64.b64decode(data)))
@@ -239,7 +239,7 @@ class Device:
             return ""
         return self._u2.jsonrpc.dumpWindowHierarchy(
             False, self._u2.settings["max_depth"],
-            http_timeout=config.DUMP_HTTP_TIMEOUT) or ""
+            http_timeout=defaults.DUMP_HTTP_TIMEOUT) or ""
 
     def dump(self, retries: int = 3) -> str:
         """获取控件树。空/截断结果会重试，避免转场或无线抖动导致误判。
@@ -255,17 +255,17 @@ class Device:
                     last = self._u2_dump_once()
                 except Exception as e:
                     log.warning("u2 获取层级失败/超时（%.1fs），改用 adb: %s",
-                                config.DUMP_HTTP_TIMEOUT, e)
+                                defaults.DUMP_HTTP_TIMEOUT, e)
                     self._u2 = None
 
             if not self._valid_dump(last):
                 try:
                     self._adb_shell(
                         "uiautomator dump /sdcard/_coinpilot_ui.xml",
-                        timeout=config.ADB_DUMP_TIMEOUT)
+                        timeout=defaults.ADB_DUMP_TIMEOUT)
                     last = self._adb_shell(
                         "cat /sdcard/_coinpilot_ui.xml",
-                        timeout=config.ADB_DUMP_TIMEOUT) or ""
+                        timeout=defaults.ADB_DUMP_TIMEOUT) or ""
                 except Exception as e:
                     log.warning("adb 获取层级失败/超时: %s", e)
                     self._reconnect_adb()
@@ -421,12 +421,13 @@ class Device:
         视频流和广告视频流都用它，避免各任务重复写坐标抖动代码。
         """
         w, h = self.window_size()
-        jx = int(w * config.SWIPE_X_JITTER_RATIO)
-        jy = int(h * config.SWIPE_Y_JITTER_RATIO)
+        jx = int(w * defaults.SWIPE_X_JITTER_RATIO)
+        jy = int(h * defaults.SWIPE_Y_JITTER_RATIO)
         x = w // 2 + random.randint(-jx, jx)
-        y1 = int(h * config.SWIPE_START_RATIO) + random.randint(-jy, jy)
-        y2 = int(h * config.SWIPE_END_RATIO) + random.randint(-jy, jy)
-        duration = random.uniform(config.SWIPE_DURATION_MIN, config.SWIPE_DURATION_MAX)
+        y1 = int(h * defaults.SWIPE_START_RATIO) + random.randint(-jy, jy)
+        y2 = int(h * defaults.SWIPE_END_RATIO) + random.randint(-jy, jy)
+        duration = random.uniform(
+            defaults.SWIPE_DURATION_MIN, defaults.SWIPE_DURATION_MAX)
         log.debug("上滑 (%d,%d) -> (%d,%d)，时长 %.2fs", x, y1, x, y2, duration)
         self.swipe(x, y1, x, y2, duration=duration)
 
@@ -468,30 +469,33 @@ class Device:
         m = re.search(r"([\w.]+)/([\w.$]+)", out)
         return (m.group(1), m.group(2)) if m else ("", "")
 
-    def is_foreground(self, package: str = None) -> bool:
-        return self.app_current()[0] == (package or config.APP_PACKAGE)
+    def is_foreground(self, package: str) -> bool:
+        if not package:
+            raise ValueError("is_foreground requires an application package")
+        return self.app_current()[0] == package
 
-    def force_stop(self, package: str = None) -> None:
+    def force_stop(self, package: str) -> None:
         """强制停止应用（应用切换 / 重启兜底）。"""
-        package = package or config.APP_PACKAGE
+        if not package:
+            raise ValueError("force_stop requires an application package")
         self._adb_shell(["am", "force-stop", package])
 
-    def restart_app(self, package: str = None, name: str = None) -> bool:
+    def restart_app(self, package: str, name: str = None) -> bool:
         """强制停止后重新启动应用（挂件不渲染时用于恢复）。"""
-        package = package or config.APP_PACKAGE
-        name = name or (config.APP_NAME if package == config.APP_PACKAGE
-                        else package)
+        if not package:
+            raise ValueError("restart_app requires an application package")
+        name = name or package
         log.info("重启 %s ...", name)
         self.force_stop(package)
         time.sleep(1.5)
         return self.launch(package, name=name)
 
-    def launch(self, package: str = None, name: str = None) -> bool:
+    def launch(self, package: str, name: str = None) -> bool:
         """启动应用并等待进入前台。"""
         self._touch_io()
-        package = package or config.APP_PACKAGE
-        name = name or (config.APP_NAME if package == config.APP_PACKAGE
-                        else package)
+        if not package:
+            raise ValueError("launch requires an application package")
+        name = name or package
         if self._u2 is not None:
             try:
                 self._u2.app_start(package)
@@ -504,9 +508,10 @@ class Device:
                 ["monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])
 
         if timing.wait_until(lambda: self.is_foreground(package),
-                             config.APP_FRONT_TIMEOUT, interval=0.5,
+                             defaults.APP_FRONT_TIMEOUT, interval=0.5,
                              desc="等待应用进入前台"):
             log.info("%s 已进入前台", name)
             return True
-        log.warning("%ss 内未检测到 %s 进入前台", config.APP_FRONT_TIMEOUT, name)
+        log.warning("%ss 内未检测到 %s 进入前台",
+                    defaults.APP_FRONT_TIMEOUT, name)
         return False
