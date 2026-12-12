@@ -312,8 +312,9 @@ python main.py --config configs/daily.toml --fresh    # 归档旧状态，重新
 
 新增快手任务时，在 `coinpilot/apps/kuaishou/tasks/` 实现任务类并在
 [快手任务注册表](coinpilot/apps/kuaishou/tasks/registry.py) 的 `TASK_SPECS` 注册；
-其他应用应在自己的应用目录注册任务。公共 `TaskSpec` 和构造校验位于
-`coinpilot/tasks/spec.py`。配置文件无需改代码就能使用新任务及其全部构造参数。任务可实现
+应用专属 CLI 参数及映射位于该应用的 `cli.py`；其他应用应在自己的应用目录注册任务。
+公共 `TaskSpec` 和构造校验位于 `coinpilot/tasks/spec.py`。
+配置文件无需改代码就能使用新任务及其全部构造参数。任务可实现
 `is_done(ctx)` 帮助断点复核；不需要时默认信任状态文件。
 
 ## 卡死恢复与事故现场

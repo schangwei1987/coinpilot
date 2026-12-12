@@ -7,14 +7,42 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from coinpilot.apps.registry import get_app
-from coinpilot.cli import (TASK_PARAM_CLI, _option_map, build_parser,
-                           build_task_params, format_task_list, main)
+from coinpilot.apps.base import AppProfile
+from coinpilot.apps.kuaishou.cli import TASK_PARAM_CLI
+from coinpilot.apps.registry import APP_PROFILES, get_app
+from coinpilot.cli import (_option_map, build_parser, build_task_params,
+                           format_task_list, main)
 from coinpilot.runtime.state import StateStore, state_date
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
 from coinpilot.apps.kuaishou.tasks.watch_ad_video import WatchAdVideoTask
 from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
 from coinpilot.tasks.registry import build_task
+from coinpilot.tasks.spec import TaskSpec
+
+
+class _FakeTask:
+    def __init__(self, limit=1, engagement=0.5):
+        self.limit = limit
+        self.engagement = engagement
+
+
+def _add_fake_cli_arguments(parser):
+    parser.add_argument("--fake-limit", type=int, default=2)
+    parser.add_argument("--fake-engagement", type=float, default=0.5)
+    parser.add_argument("--fake-no-engagement", action="store_true")
+
+
+FAKE_APP = AppProfile(
+    key="fake",
+    label="假应用",
+    package="com.example.fake",
+    tasks={"fake-task": TaskSpec("fake-task", "假任务", _FakeTask)},
+    cli_arguments=_add_fake_cli_arguments,
+    cli_task_params={"fake-task": {
+        "limit": "fake_limit", "engagement": "fake_engagement"}},
+    cli_interaction_params=("engagement",),
+    cli_interaction_disable_dest="fake_no_engagement",
+)
 
 
 class TaskParamMapTest(unittest.TestCase):
@@ -99,6 +127,56 @@ class AppCliTest(unittest.TestCase):
         args = self.parser.parse_args([])
         params = build_task_params(args, get_app("kuaishou"))
         self.assertEqual(set(params), set(TASK_SPECS))
+
+    def test_cli_options_are_supplied_by_the_selected_app(self):
+        parser = build_parser(FAKE_APP)
+        args = parser.parse_args(["--fake-limit", "7"])
+
+        self.assertEqual(
+            build_task_params(args, FAKE_APP)["fake-task"],
+            {"limit": 7, "engagement": 0.5})
+        self.assertIn(
+            "--fake-limit (limit)", format_task_list(parser, FAKE_APP))
+
+        args = parser.parse_args(["--fake-no-engagement"])
+        self.assertEqual(
+            build_task_params(args, FAKE_APP)["fake-task"],
+            {"limit": 2, "engagement": 0.0})
+
+    def test_main_builds_parser_for_selected_app(self):
+        out = io.StringIO()
+        with mock.patch.dict(APP_PROFILES, {"fake": FAKE_APP}):
+            with contextlib.redirect_stdout(out):
+                code = main(["--app", "fake", "--list-tasks"])
+
+        self.assertEqual(code, 0)
+        self.assertIn("--fake-limit (limit)", out.getvalue())
+
+    def test_parser_rejects_missing_mapped_cli_dest(self):
+        profile = AppProfile(
+            key="bad",
+            label="错误映射",
+            package="com.example.bad",
+            tasks={"fake-task": TaskSpec("fake-task", "假任务", _FakeTask)},
+            cli_arguments=_add_fake_cli_arguments,
+            cli_task_params={"fake-task": {"limit": "missing_dest"}},
+        )
+
+        with self.assertRaisesRegex(ValueError, "missing_dest"):
+            build_parser(profile)
+
+    def test_profile_rejects_unknown_task_cli_parameter(self):
+        with self.assertRaisesRegex(ValueError, "missing_parameter"):
+            AppProfile(
+                key="bad",
+                label="错误映射",
+                package="com.example.bad",
+                tasks={"fake-task": TaskSpec(
+                    "fake-task", "假任务", _FakeTask)},
+                cli_arguments=_add_fake_cli_arguments,
+                cli_task_params={
+                    "fake-task": {"missing_parameter": "fake_limit"}},
+            )
 
     def test_list_apps_cli(self):
         out = io.StringIO()

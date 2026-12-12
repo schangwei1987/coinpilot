@@ -1,23 +1,11 @@
 # -*- coding: utf-8 -*-
-"""看视频过程中的随机互动：点赞、收藏、评论。
-
-这些按钮都在无障碍树里，且有稳定的 content-desc / resource-id：
-
-    未点赞，点赞2.8万    clickable=true
-    评论1060            clickable=true
-    未收藏，收藏1.4万    clickable=true
-    评论输入框           resource-id=com.kuaishou.nebula:id/editor
-    发送按钮             text=发送 / finish_button
-
-三个互动各自独立随机：可能一个都不做，也可能三个都做。
-评论是唯一会打开面板的互动，完成后需要关闭评论区、恢复到视频流。
-"""
+"""看视频过程中的随机互动：点赞、收藏、评论。"""
 import logging
 import random
 import time
 
-from .apps.kuaishou import spec as config
-from . import timing
+from ... import timing
+from . import spec as config
 
 log = logging.getLogger(__name__)
 
@@ -32,12 +20,7 @@ class VideoInteractor:
         self.comment_texts = tuple(comment_texts or config.COMMENT_TEXTS)
 
     def interact_if_needed(self):
-        """三个互动各自独立随机，返回实际完成的动作列表。
-
-        点赞 / 收藏 / 评论各用一次独立的 random 判定，互不影响：
-        可能一个都不做，也可能三个都做。点赞和收藏顺序随机，
-        评论因为会打开面板，固定放在最后。
-        """
+        """三个互动各自独立随机，返回实际完成的动作列表。"""
         if self.like_prob <= 0 and self.comment_prob <= 0 and self.favorite_prob <= 0:
             return []
 
@@ -48,7 +31,6 @@ class VideoInteractor:
             return []
 
         nodes = self._side_nodes()
-
         pending = []
         if do_like:
             pending.append(("点赞", self.like))
@@ -62,13 +44,10 @@ class VideoInteractor:
                 actions.append(name)
                 timing.pause(0.5, 1.2)
 
-        # 评论最后做，因为它会打开面板
         if do_comment and self.comment(nodes=nodes):
             actions.append("评论")
-
         return actions
 
-    # ---------- 基础互动函数（可单独调用）----------
     def _side_nodes(self):
         """一次 dump 拿到右侧所有可点击控件，避免每次互动重复 dump。"""
         w, _ = self.device.window_size()
@@ -99,7 +78,6 @@ class VideoInteractor:
         log.info("  已收藏")
         return True
 
-    # ---------- 评论 ----------
     def comment(self, button_bounds=None, nodes=None) -> bool:
         """打开评论区 → 输入随机文案 → 发送 → 关闭评论区。"""
         if button_bounds is None:
@@ -109,7 +87,6 @@ class VideoInteractor:
         log.info("  打开评论区 ...")
         self.device.click_bounds(button_bounds)
 
-        # 评论面板有动画；输入框在点击"发条有爱评论~"之前只是 TextView
         editor = hint = None
         for attempt in range(6):
             time.sleep(0.8)
@@ -129,7 +106,6 @@ class VideoInteractor:
             return False
 
         if editor is None:
-            # 点击输入提示，激活 EditText 并弹出键盘
             self.device.click_bounds(hint)
             for _ in range(5):
                 time.sleep(0.6)
@@ -177,7 +153,6 @@ class VideoInteractor:
             self.device.press_back()
         time.sleep(1.0)
 
-        # 还停在评论区（输入框仍在）就再返回一次
         if self.device.find_bounds_by_resource_id(config.COMMENT_EDITOR_RID) is not None:
             self.device.press_back()
             time.sleep(1.0)

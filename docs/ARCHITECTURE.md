@@ -159,21 +159,22 @@ coinpilot/orchestrator.py → runner.py  调度：起点页 → 任务列表 →
 
 | 模块 | 职责 | 不做什么 |
 |---|---|---|
-| `device.py` | 设备发现、连接、截图、点击、滑动、层级 dump、应用前后台 | 不包含任何快手业务逻辑 |
-| `vision.py` | 在截图上找按钮/弹窗/进度环 | 不操作设备、不读无障碍 |
-| `modules/` | 页面识别（detect）+ 页面级动作（leave_step、进入/退出、页面门面 View） | 不实现具体任务算法 |
-| `overlays/` | 叠加控件：倒计时、进度环、关闭按钮、奖励弹窗、宝箱、日常任务入口 | 不做页面导航 |
-| `interact.py` | 视频流内的随机互动（点赞/收藏/评论） | 不判断金币进度 |
-| `tasks/base.py` | 任务生命周期契约 | — |
-| `tasks/watch_video.py` | 看视频任务的开始/采样/判定/结束 | 不关心设备连接方式 |
-| `tasks/watch_ad.py` | 看广告任务的领福利/倒计时等待/关闭弹窗/循环 | 不关心设备连接方式 |
-| `tasks/watch_ad_video.py` | 刷广告视频的进度采样/切换/互动/完成判定 | 不关心设备连接方式 |
-| `tasks/claim_chest.py` | 领取宝箱的开始条件/点击/关闭奖励弹窗 | 不关心设备连接方式 |
-| `tasks/registry.py` | 任务键/别名/构造/参数白名单（CLI 与配置共用） | 不实现任务算法 |
+| `device.py` / `screen.py` | 设备操作与应用无关的屏幕快照 | 不包含应用业务逻辑 |
+| `runtime/recognizer.py` | 通用识别调度；具体模块与 Overlay 检测由应用注入 | 不包含快手识别规则 |
+| `apps/<app>/vision.py` | 应用自己的截图识别 | 不操作设备、不读无障碍 |
+| `apps/<app>/modules/` | 应用页面识别与页面级动作；公共契约位于 `modules/base.py` | 不实现具体任务算法 |
+| `apps/<app>/overlays/` | 应用叠加控件；公共契约位于 `overlays/base.py` | 不做页面导航 |
+| `apps/kuaishou/interact.py` | 快手视频流随机互动 | 不属于公共运行时 |
+| `tasks/base.py` | 应用无关的任务生命周期契约 | 不包含具体任务 |
+| `apps/<app>/tasks/` | 应用任务实现与该应用的任务注册表 | 不负责公共调度 |
+| `tasks/spec.py` | 应用无关的 `TaskSpec` 与参数校验 | 不维护某个应用的任务清单 |
+| `tasks/registry.py` | 使用调用方提供的 specs 解析别名/任务列表并构造任务 | 不定义应用任务 |
+| `apps/<app>/cli.py` | 应用专属命令行参数及其到任务参数的映射 | 不实现公共 CLI 流程 |
+| `runtime_defaults.py` | 设备与导航共享默认值 | 不存放应用 UI 锚点 |
 | `plan.py` | 编排配置加载（.toml/.json）、随机参数表达式、校验 | 不操作设备 |
 | `orchestrator.py` | 按配置逐项执行、应用分组、多轮循环、断点感知 | 不关心具体任务细节 |
 | `runner.py` | 按顺序执行任务，失败隔离，保证回到起点 | 不关心具体任务细节 |
-| `apps/kuaishou/spec.py` | 快手常量与可调参数（后续可拆到 apps/kuaishou/spec.py） | — |
+| `apps/kuaishou/spec.py` | 快手常量、UI 锚点与任务默认参数 | — |
 
 ## 3. 任务生命周期
 
@@ -226,10 +227,10 @@ cli.py
 
 要点：
 
-- **参数白名单**由 `tasks/registry.py` 从任务构造函数签名自动推导，
+- **参数白名单**由 `tasks/spec.py` 从任务构造函数签名自动推导，
   配置文件写错参数名在连接设备前就报错；
-- `--tasks` 模式的任务参数与命令行选项的对应关系集中在 `coinpilot/cli.py`
-  的 `TASK_PARAM_CLI`；`--list-tasks` 与任务构造共用这份表，未列入的
+- `--tasks` 模式的应用专属参数由对应应用档案提供给公共 CLI；`--list-tasks`
+  与任务构造共用该应用的映射，未列入的
   构造参数（如 `round_delay_min`）只能在 `--config` 的 `[tasks.params]`
   中设置；
 - **随机表达式**（`random(10,20)` / `choice(...)` / `{random=[10,20]}`）
@@ -530,10 +531,10 @@ python -m weditor --quit   # 停止
 | `VIDEO_LOAD_WAIT` | apps/kuaishou/spec.py | 3.0s | 滑动后加载等待 |
 | `MAX_WATCH_PER_VIDEO` | apps/kuaishou/spec.py | 120s | 单视频安全阀 |
 | `SWIPE_DELAY_MIN/MAX` | apps/kuaishou/spec.py | 1~5s | 切换视频前的随机延时 |
-| `TAP_JITTER_MAX_PX` | apps/kuaishou/spec.py | 24px | 点击点相对控件中心的最大偏移 |
-| `SWIPE_X_JITTER_RATIO` | apps/kuaishou/spec.py | 0.05 | 滑动横向随机幅度（占屏宽） |
-| `SWIPE_Y_JITTER_RATIO` | apps/kuaishou/spec.py | 0.02 | 滑动纵向随机幅度（占屏高） |
-| `SWIPE_DURATION_MIN/MAX` | apps/kuaishou/spec.py | 0.20~0.35s | 滑动时长随机范围 |
+| `TAP_JITTER_MAX_PX` | `coinpilot/runtime_defaults.py` | 24px | 点击点相对控件中心的最大偏移 |
+| `SWIPE_X_JITTER_RATIO` | `coinpilot/runtime_defaults.py` | 0.05 | 滑动横向随机幅度（占屏宽） |
+| `SWIPE_Y_JITTER_RATIO` | `coinpilot/runtime_defaults.py` | 0.02 | 滑动纵向随机幅度（占屏高） |
+| `SWIPE_DURATION_MIN/MAX` | `coinpilot/runtime_defaults.py` | 0.20~0.35s | 滑动时长随机范围 |
 | `LIKE_PROBABILITY` | apps/kuaishou/spec.py | 0.30 | 每视频点赞概率 |
 | `FAVORITE_PROBABILITY` | apps/kuaishou/spec.py | 0.15 | 每视频收藏概率 |
 | `COMMENT_PROBABILITY` | apps/kuaishou/spec.py | 0.05 | 每视频评论概率 |
@@ -541,8 +542,8 @@ python -m weditor --quit   # 停止
 | `WIDGET_WAIT` | apps/kuaishou/spec.py | 8s | 进入看视频页后等待挂件渲染 |
 | `RECOVER_ATTEMPTS` | apps/kuaishou/spec.py | 3 | 挂件缺失时重启应用重试次数 |
 | `FEED_HINTS` | apps/kuaishou/spec.py | 见源码 | 无挂件时用于识别视频流的特征控件 |
-| `START_PAGE_TIMEOUT` | apps/kuaishou/spec.py | 25s | 回起点页超时 |
-| `START_RESTART_ATTEMPTS` | apps/kuaishou/spec.py | 2 | 导航失败后重启应用的次数 |
+| `START_PAGE_TIMEOUT` | `coinpilot/runtime_defaults.py` | 25s | 回应用起点页超时 |
+| `START_RESTART_ATTEMPTS` | `coinpilot/runtime_defaults.py` | 2 | 导航失败后重启应用的次数 |
 | `DEFAULT_RED_PACKET_BOX` | apps/kuaishou/spec.py | (60,459,210,609) | 挂件兜底 bounds |
 | `AD_TASK_TITLE` | apps/kuaishou/spec.py | 看广告得金币 | 日常任务行标题（text 定位） |
 | `AD_CLAIM_TEXT` | apps/kuaishou/spec.py | 领福利 | 行右侧按钮文案 |
@@ -594,7 +595,7 @@ python -m weditor --quit   # 停止
 2. 实现 `can_start` / `start` / `run`，必要时覆写 `finish`；
 3. 页面级动作放到 `modules/*View`，纯视觉识别放到 `vision.py`，
    叠加控件放到 `overlays/`；
-4. 在 `tasks/registry.py` 的 `TASK_SPECS` 注册一行（如有需要设置
+4. 在 `coinpilot/apps/kuaishou/tasks/registry.py` 的 `TASK_SPECS` 注册一行（如有需要设置
    `resume_policy`），CLI 与 `--config` 会自动识别。
 
 示例骨架（真实的看广告实现见 `tasks/watch_ad.py`）：
@@ -627,7 +628,8 @@ class ExampleTask(BaseTask):
 - `can_start` 不得改动界面状态；
 - `run` 必须在结束条件满足时主动 `return`；
 - `finish` 必须保证界面回到起点页；
-- 新增视觉锚点时，颜色阈值写在 `vision.py`，参数放 `apps/kuaishou/spec.py`，不要散落在任务代码里。
+- 新增快手视觉锚点时，颜色阈值写在 `apps/kuaishou/vision.py`，参数放
+  `apps/kuaishou/spec.py`，不要散落在任务代码里。
 
 ## 9. 标定与排障
 

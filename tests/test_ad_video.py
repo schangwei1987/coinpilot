@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from coinpilot.apps.kuaishou import spec as config
+from coinpilot import runtime_defaults
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.modules.ad_video import AdSession
 
@@ -34,7 +35,7 @@ class LeaveToTest(unittest.TestCase):
             self.assertTrue(AdSession(None).leave_to(nav, ModuleId.CHECKIN))
 
         timeouts = [c.kwargs["timeout"] for c in nav.wait_target.call_args_list]
-        self.assertEqual(timeouts, [3.0, config.NAV_LEAVE_TIMEOUT])
+        self.assertEqual(timeouts, [3.0, runtime_defaults.NAV_LEAVE_TIMEOUT])
 
     def test_explicit_timeout_is_passed_through(self):
         nav = FakeNav(ModuleId.VIDEO_FEED)

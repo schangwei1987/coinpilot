@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from . import vision
+from .cli import INTERACTION_PARAMS, TASK_PARAM_CLI, add_arguments
 from .modules import build_modules, build_views
 from .overlays import OverlayRegistry
 from .overlays.detection import detect_overlays
@@ -23,6 +24,10 @@ KUAISHOU = AppProfile(
     aliases=("ks", "kuaishou", "快手", "快手极速版"),
     spec=config,
     vision=vision,
+    cli_arguments=add_arguments,
+    cli_task_params=TASK_PARAM_CLI,
+    cli_interaction_params=INTERACTION_PARAMS,
+    cli_interaction_disable_dest="no_interact",
     build_modules=build_modules,
     build_overlays=_build_overlays,
     build_views=build_views,

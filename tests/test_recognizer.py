@@ -4,7 +4,8 @@ import unittest
 
 from coinpilot.apps.kuaishou.modules import build_modules
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
-from coinpilot.apps.kuaishou.recognizer import Recognizer
+from coinpilot.apps.kuaishou.overlays.detection import detect_overlays
+from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
@@ -38,7 +39,10 @@ def screen(*nodes, activity=HOME, pkg=PKG):
 
 class RecognizerTest(unittest.TestCase):
     def setUp(self):
-        self.rec = Recognizer(device=None, modules=build_modules())
+        self.rec = Recognizer(
+            device=None, modules=build_modules(),
+            overlay_detector=detect_overlays,
+            unknown_module=ModuleId.OTHER)
 
     def identify(self, *nodes, **kwargs):
         return self.rec.identify_screen(screen(*nodes, **kwargs))
@@ -246,7 +250,9 @@ class RecognizerTest(unittest.TestCase):
                 raise AssertionError("识别默认不应截图")
 
         fake = FakeDevice()
-        match = Recognizer(fake).identify()
+        match = Recognizer(
+            fake, build_modules(), overlay_detector=detect_overlays,
+            unknown_module=ModuleId.OTHER).identify()
         self.assertIs(match.module, ModuleId.AD_VIDEO)
         self.assertEqual(fake.calls["dump"], 1)
 

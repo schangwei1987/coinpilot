@@ -844,7 +844,7 @@ python main.py --inspect
 | 设备原子操作 | [device.py](../coinpilot/device.py) | 截图、dump、点击、滑动、返回、输入、前后台、启动、断线重连 |
 | 点击/滑动随机化 | `jittered_point` / `click_bounds` / `swipe_up` | 控件内随机点、随机轨迹与时长 |
 | 视觉识别 | [vision.py](../coinpilot/apps/kuaishou/vision.py) | 起点按钮、继续赚钱、进度环三个纯函数 |
-| 随机互动 | [interact.py:24](../coinpilot/interact.py#L24) + [tasks/base.py:70](../coinpilot/tasks/base.py#L70) | 点赞/收藏/评论、评论面板、概率组合、异常忽略 |
+| 随机互动 | [interact.py](../coinpilot/apps/kuaishou/interact.py) + [tasks/base.py](../coinpilot/apps/kuaishou/tasks/base.py) | 点赞/收藏/评论、评论面板、概率组合、异常忽略 |
 | 进程重启 | [device.py:383](../coinpilot/device.py#L383) `restart_app` | 只负责「杀进程 + 启动」 |
 | 页面级读取 | `countdown_text` / `ring_bounds` / `find_claim` / `state` | 单一用途的读取能力，后续并入控件 |
 
@@ -1013,7 +1013,7 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
   「按一次返回 + 轮询 6s」。
 - **广告页不跑起点页视觉识别**：`Activity` 是 `AwardVideoPlayActivity` /
   `PhotoDetailActivity` 时跳过 `find_start_action`，减少每轮截图和误判。
-- **退出超时从 12s 提高到 25s**（`NAV_LEAVE_TIMEOUT`）：关闭弹窗 + 等任务中心
+- **退出超时从 12s 提高到 25s**（`runtime_defaults.NAV_LEAVE_TIMEOUT`）：关闭弹窗 + 等任务中心
   渲染需要更长时间，避免刚点完 X 就判定失败并重启。
 - 宝箱奖励弹窗现在由 `Navigator._navigate` 的「弹窗优先」统一关闭，
   不再由 `StartPage` 特判；`watch-video` 进入任务时第一次点击被弹窗挡住，

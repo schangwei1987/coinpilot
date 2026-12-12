@@ -59,6 +59,12 @@ class AppRegistryTest(unittest.TestCase):
 
 
 class AppSessionTest(unittest.TestCase):
+    def test_session_rejects_missing_runtime_factories(self):
+        profile = AppProfile(key="fake", label="假应用", package="com.fake")
+
+        with self.assertRaisesRegex(ValueError, "build_modules"):
+            AppSession(object(), profile)
+
     def test_kuaishou_session_wires_profile(self):
         session = AppSession(object(), KUAISHOU)
         self.assertIs(session.profile, KUAISHOU)

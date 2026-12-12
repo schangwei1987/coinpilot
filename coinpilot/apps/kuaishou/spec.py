@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""快手极速版常量与可调参数。
-
-设备超时等历史公共默认值也暂留在此，后续可在兼容周期内迁移。
-视觉颜色阈值放在本应用的 vision 模块，因为它们和像素格式强相关。
-"""
+"""快手极速版常量与可调参数。"""
 
 # ---- 应用 ----
 APP_PACKAGE = "com.kuaishou.nebula"
@@ -17,22 +13,9 @@ RED_PACKET_DESC = "tk_uge_red_packet"  # 看视频页左上角红包进度挂件
 # 视频流页面的特征控件。红包挂件偶尔不渲染，用这些兜底判断"在看视频页"
 FEED_HINTS = ("暂停视频", "未点赞", "评论", "分享", "音乐转盘", "作者头像")
 
-# ---- 超时（秒）----
-DEVICE_READY_TIMEOUT = 15.0
-APP_FRONT_TIMEOUT = 20.0
-START_PAGE_TIMEOUT = 25.0
-START_RESTART_ATTEMPTS = 2   # 导航多次失败后重启应用重试的次数
+# ---- 应用内等待（秒）----
 FEED_TIMEOUT = 15.0
 POST_TAP_WAIT = 0.8
-# uiautomator2 的 dump_hierarchy 默认 HTTP 超时是 300s；视频流/直播页偶发
-# 卡住时会把整个任务挂死。这里用短超时，超时立即回退 adb dump。
-DUMP_HTTP_TIMEOUT = 8.0
-# adb shell（uiautomator dump / cat / dumpsys 等）的默认超时是 600s；
-# 同样收敛到 30s，避免 uiautomator 服务卡住时整个任务挂死。
-ADB_SHELL_TIMEOUT = 30.0
-ADB_DUMP_TIMEOUT = 10.0      # uiautomator dump / cat 的超时
-DUMP_RESET_COOLDOWN = 30.0   # 连续空 dump 时重置 uiautomator 服务的最小间隔
-DUMP_RESET_TIMEOUT = 30.0    # 子进程重置 uiautomator 的超时（防止重置本身挂住）
 
 # ---- 看视频任务 ----
 SAMPLE_INTERVAL = 5.0        # 每 5 秒采样一次红包进度
@@ -43,19 +26,9 @@ MAX_WATCH_PER_VIDEO = 120.0  # 单个视频最长观看时间（安全阀）
 WIDGET_WAIT = 8.0            # 进入看视频页后等待挂件渲染的最长时间
 RECOVER_ATTEMPTS = 3         # 进入视频页时挂件缺失，重启应用重试次数
 
-# ---- 滑动 ----
-SWIPE_DURATION = 0.25
-SWIPE_START_RATIO = 0.75
-SWIPE_END_RATIO = 0.28
+# ---- 任务滑动等待 ----
 SWIPE_DELAY_MIN = 1.0        # 判定无产出到上滑之间的随机延时
 SWIPE_DELAY_MAX = 5.0
-
-# ---- 点击/滑动轨迹随机化（避免每次命中完全相同的像素）----
-TAP_JITTER_MAX_PX = 24       # 点击点相对控件中心的最大偏移像素
-SWIPE_X_JITTER_RATIO = 0.05  # 滑动起止点横向随机幅度（占屏宽比例）
-SWIPE_Y_JITTER_RATIO = 0.02  # 滑动起止点纵向随机幅度（占屏高比例）
-SWIPE_DURATION_MIN = 0.20    # 滑动时长随机范围（秒）
-SWIPE_DURATION_MAX = 0.35
 
 # ---- 随机互动 ----
 LIKE_PROBABILITY = 0.30      # 每个视频点赞的概率
@@ -83,7 +56,6 @@ AD_PROBE_INTERVAL = 1.0             # 抓取有效文案的轮询间隔
 AD_VALID_HINTS = ("后可领取", "已成功领取")  # 命中任一即认为抓到了有效广告
 AD_POPUP_TIMEOUT = 6.0              # 回退后等待关闭弹窗的 X
 AD_BACK_TIMEOUT = 12.0              # 关闭弹窗后等待回到任务中心
-NAV_LEAVE_TIMEOUT = 25.0            # Navigator.leave 的默认超时（含关闭弹窗 + 等目标页）
 AD_MAX_ROUNDS = 0                   # 调试用：最多执行 N 轮（含无效广告）；0 = 直到入口消失
 AD_MAX_FAILURES = 5                 # 连续 N 次没抓到有效广告 → 结束任务
 AD_BACK_DELAY_MIN = 1.0             # 领取完成后到按返回键之间的随机延时

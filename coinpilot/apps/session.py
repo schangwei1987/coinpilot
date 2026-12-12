@@ -18,13 +18,28 @@ class AppSession:
     def __init__(self, device, profile: AppProfile):
         self.device = device
         self.profile = profile
-        if profile.detect_overlays is None:
+        build_modules = profile.build_modules
+        build_overlays = profile.build_overlays
+        build_views = profile.build_views
+        detect_overlays = profile.detect_overlays
+        if (build_modules is None or build_overlays is None
+                or build_views is None or detect_overlays is None):
+            missing = [
+                name for name, value in (
+                    ("build_modules", build_modules),
+                    ("build_overlays", build_overlays),
+                    ("build_views", build_views),
+                    ("detect_overlays", detect_overlays),
+                )
+                if value is None
+            ]
             raise ValueError(
-                f"应用 {profile.key!r} 未提供 detect_overlays 识别器")
-        self.modules = list(profile.build_modules())
-        self.overlays = profile.build_overlays(device)
+                f"应用 {profile.key!r} 未提供运行时组件: "
+                f"{', '.join(missing)}")
+        self.modules = list(build_modules())
+        self.overlays = build_overlays(device)
         self.recognizer = Recognizer(
-            device, self.modules, overlay_detector=profile.detect_overlays,
+            device, self.modules, overlay_detector=detect_overlays,
             unknown_module=profile.unknown_module)
         self.nav = Navigator(device, app=profile, recognizer=self.recognizer,
                              modules=self.modules, overlays=self.overlays)

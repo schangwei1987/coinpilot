@@ -56,6 +56,13 @@ class IncidentRecorderTest(unittest.TestCase):
         self.assertEqual(data["module"]["module"], "ad_video")
         self.assertNotIn("screenshot_error", data)
 
+    def test_capture_without_app_uses_unknown_label(self):
+        recorder = IncidentRecorder(FakeDevice(), root=self.root)
+        out = recorder.capture("stuck")
+
+        data = json.loads((out / "incident.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["app"], "unknown")
+
     def test_screenshot_failure_keeps_dump(self):
         recorder = IncidentRecorder(
             FakeDevice(screenshot_error=True), root=self.root,

@@ -17,7 +17,8 @@ from coinpilot.apps.kuaishou.modules.short_drama import (find_hot_completed,
                                         parse_hot_countdown)
 from coinpilot.apps.kuaishou.overlays import (DailyTaskEntryOverlay,
                                                HotDramaCountdownOverlay)
-from coinpilot.apps.kuaishou.recognizer import Recognizer
+from coinpilot.apps.kuaishou.overlays.detection import detect_overlays
+from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
 
@@ -105,7 +106,10 @@ class HotCountdownTest(unittest.TestCase):
 
 class HotRecognizerTest(unittest.TestCase):
     def setUp(self):
-        self.rec = Recognizer(device=None, modules=build_modules())
+        self.rec = Recognizer(
+            device=None, modules=build_modules(),
+            overlay_detector=detect_overlays,
+            unknown_module=ModuleId.OTHER)
 
     def test_countdown_page_is_short_drama(self):
         sc = screen(node("04:56", bounds="[94,578][175,619]"),

@@ -27,7 +27,7 @@ class IncidentRecorder:
     """把当前设备现场保存到 ``debug/incidents/<时间>_<设备>_<应用>_<任务>/``。"""
 
     def __init__(self, device, root: str | Path = "debug/incidents",
-                 device_label: str = "auto", app: str = "kuaishou",
+                 device_label: str = "auto", app: str = "unknown",
                  log_tail: Callable[[int], Iterable[str]] | None = None):
         self.device = device
         self.root = Path(root)

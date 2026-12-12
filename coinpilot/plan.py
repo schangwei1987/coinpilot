@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from .apps.registry import UnknownAppError, get_app
+from .apps.registry import DEFAULT_APP_KEY, UnknownAppError, get_app
 from .runtime.recovery import RecoverySettings
 from .tasks.base import BaseTask
 from .tasks.registry import build_task, resolve_task_key
@@ -256,7 +256,7 @@ class PlanItem:
     key: str
     params: dict[str, Any] = field(default_factory=dict)
     enabled: bool = True
-    app: str = "kuaishou"
+    app: str = DEFAULT_APP_KEY
     item_id: str = ""         # 稳定断点键；未写 id 时自动生成
     index: int = 0            # 在原配置中的 1-based 序号（日志用）
 
@@ -278,7 +278,7 @@ class TaskPlan:
     round_interval: Any = 0
     task_interval: Any = 0
     name: str = ""
-    default_app: str = "kuaishou"
+    default_app: str = DEFAULT_APP_KEY
     app_grouping: str = "consecutive"
     app_switch_interval: Any = 0
     state_key: str = ""
@@ -544,7 +544,7 @@ def plan_from_dict(raw: Mapping, source: str = "<memory>") -> TaskPlan:
             or version not in (1, 2)):
         raise PlanError(f"不支持的配置版本 {version!r}（当前支持 1 和 2）")
 
-    default_app_name = raw.get("default_app", "kuaishou")
+    default_app_name = raw.get("default_app", DEFAULT_APP_KEY)
     if not isinstance(default_app_name, str) or not default_app_name.strip():
         raise PlanError("default_app 必须是非空字符串")
     try:

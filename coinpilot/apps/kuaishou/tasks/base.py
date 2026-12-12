@@ -2,7 +2,7 @@
 import logging
 
 from .... import timing
-from ....interact import VideoInteractor
+from ..interact import VideoInteractor
 from ....tasks.base import BaseTask, TaskContext
 
 log = logging.getLogger(__name__)
