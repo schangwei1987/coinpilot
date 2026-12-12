@@ -6,6 +6,11 @@
 > 本文的模块契约保持不变；完整分层见
 > [ARCHITECTURE.md §18](ARCHITECTURE.md) 与 [README](../README.md)。
 
+> **应用实现边界**：模块、Overlay、视觉规则和任务实现属于具体应用，
+> 快手版本位于 `coinpilot/apps/kuaishou/`。`coinpilot/modules/`、
+> `coinpilot/overlays/` 等旧路径仅保留兼容导出；新增应用应提供自己的
+> 模块 ID、起始模块、Overlay/任务注册，并通过 `AppProfile` 注入公共识别与调度层。
+
 > 目标：把「页面识别」「页面交互（尤其是退出）」「任务业务逻辑」三层拆开，
 > 让「视频 / 广告 / 直播 / 短剧 / 其他页面」成为可复用的**基础模块**，
 > 让「倒计时 / 进度环 / 关闭按钮 / 奖励弹窗 / 宝箱」成为可叠加的**控件**，
@@ -1172,21 +1177,21 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
-| `NOVEL_TASK_TITLE` | config.py | 看小说领金币 | 任务中心行标题 |
-| `NOVEL_CLAIM_TEXT(S)` | config.py | 领福利 / 去领取 | 行右侧按钮文案（两种都尝试） |
-| `NOVEL_CHANNEL_HINTS/RIDS` | config.py | 最近阅读、推荐小说… | 频道页锚点 |
-| `NOVEL_READER_HINTS/RIDS` | config.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
-| `NOVEL_READER_COIN_RID` | config.py | `...:id/coin_text` | 金币进度控件 |
-| `NOVEL_COIN_FRACTION_RE` | config.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
-| `NOVEL_COIN_NUMBER_RE` | config.py | 紧挨「金币」的数字 | 如 `+120金币` |
-| `NOVEL_END_HINTS` | config.py | 今日已完成 / 明天再来… | 任务完成提示 |
-| `NOVEL_TURN_SWIPE_*` | config.py | x 0.85→0.15 / y 0.55 | 左滑翻页轨迹 |
-| `NOVEL_INTRO_RIDS/ATTEMPTS` | config.py | tv_intro_text… / 2 | 介绍页识别与进入正文 |
-| `NOVEL_OPEN_SETTLE` | config.py | 2.0s | 点书后的稳定等待 |
-| `NOVEL_AD_SKIP/LABEL/CLOSE_HINTS` | config.py | 跳过广告/广告/关闭… | 阅读页广告识别与关闭 |
-| `NOVEL_AD_MIN_AREA_RATIO` | config.py | 0.30 | 大面积广告层最小占比 |
-| `NOVEL_AD_MAX_FAILURES` | config.py | 10 | 连续关不掉广告 → 结束 |
-| `NOVEL_PAGE_STALL_CONFIRM` | config.py | 3 | 正文指纹连续不变 → 被拦截 |
-| `NOVEL_PAGE_INTERVAL_MIN/MAX` | config.py | 5 / 10s | 翻页随机间隔 |
-| `NOVEL_NO_PROGRESS_PAGES` | config.py | 22 | 连续 N 页金币不变 → 换书 |
-| `NOVEL_MAX_MINUTES` | config.py | 60 | 累计阅读上限（0 = 不限） |
+| `NOVEL_TASK_TITLE` | apps/kuaishou_spec.py | 看小说领金币 | 任务中心行标题 |
+| `NOVEL_CLAIM_TEXT(S)` | apps/kuaishou_spec.py | 领福利 / 去领取 | 行右侧按钮文案（两种都尝试） |
+| `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou_spec.py | 最近阅读、推荐小说… | 频道页锚点 |
+| `NOVEL_READER_HINTS/RIDS` | apps/kuaishou_spec.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
+| `NOVEL_READER_COIN_RID` | apps/kuaishou_spec.py | `...:id/coin_text` | 金币进度控件 |
+| `NOVEL_COIN_FRACTION_RE` | apps/kuaishou_spec.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
+| `NOVEL_COIN_NUMBER_RE` | apps/kuaishou_spec.py | 紧挨「金币」的数字 | 如 `+120金币` |
+| `NOVEL_END_HINTS` | apps/kuaishou_spec.py | 今日已完成 / 明天再来… | 任务完成提示 |
+| `NOVEL_TURN_SWIPE_*` | apps/kuaishou_spec.py | x 0.85→0.15 / y 0.55 | 左滑翻页轨迹 |
+| `NOVEL_INTRO_RIDS/ATTEMPTS` | apps/kuaishou_spec.py | tv_intro_text… / 2 | 介绍页识别与进入正文 |
+| `NOVEL_OPEN_SETTLE` | apps/kuaishou_spec.py | 2.0s | 点书后的稳定等待 |
+| `NOVEL_AD_SKIP/LABEL/CLOSE_HINTS` | apps/kuaishou_spec.py | 跳过广告/广告/关闭… | 阅读页广告识别与关闭 |
+| `NOVEL_AD_MIN_AREA_RATIO` | apps/kuaishou_spec.py | 0.30 | 大面积广告层最小占比 |
+| `NOVEL_AD_MAX_FAILURES` | apps/kuaishou_spec.py | 10 | 连续关不掉广告 → 结束 |
+| `NOVEL_PAGE_STALL_CONFIRM` | apps/kuaishou_spec.py | 3 | 正文指纹连续不变 → 被拦截 |
+| `NOVEL_PAGE_INTERVAL_MIN/MAX` | apps/kuaishou_spec.py | 5 / 10s | 翻页随机间隔 |
+| `NOVEL_NO_PROGRESS_PAGES` | apps/kuaishou_spec.py | 22 | 连续 N 页金币不变 → 换书 |
+| `NOVEL_MAX_MINUTES` | apps/kuaishou_spec.py | 60 | 累计阅读上限（0 = 不限） |

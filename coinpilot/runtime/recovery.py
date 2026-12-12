@@ -17,9 +17,9 @@ import logging
 from dataclasses import dataclass
 from enum import Enum
 
-from ..modules import ModuleId
 from .incident import IncidentRecorder
 from .watchdog import RecoveryRequested, Watchdog
+from ..tasks.base import resolve_home_module
 
 log = logging.getLogger(__name__)
 
@@ -147,7 +147,7 @@ class TaskExecutor:
             if attempt == 1:
                 step = "ensure_home"
                 ok = bool(nav is not None
-                          and nav.ensure(ModuleId.TASK_CENTER))
+                          and nav.ensure(resolve_home_module(self.ctx)))
             elif attempt == 2:
                 step = "restart_app"
                 ok = bool(session is not None and session.restart())
@@ -157,7 +157,7 @@ class TaskExecutor:
                     session.deactivate()
                     ok = bool(session.ensure_home())
                 if not ok and nav is not None:
-                    ok = bool(nav.ensure(ModuleId.TASK_CENTER))
+                    ok = bool(nav.ensure(resolve_home_module(self.ctx)))
         except (RecoveryRequested, Exception) as e:
             log.warning("恢复步骤 %s 异常: %s", step, e)
             ok = False

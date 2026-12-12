@@ -10,6 +10,7 @@ from unittest import mock
 from coinpilot.apps.base import AppProfile
 from coinpilot.apps.registry import APP_PROFILES
 from coinpilot.orchestrator import PlanRunner
+from coinpilot.modules import ModuleId
 from coinpilot.plan import (PlanError, format_plan, load_plan, plan_from_dict,
                          resolve_value)
 from coinpilot.runtime.checkpoint import RunState
@@ -26,6 +27,7 @@ FAKE_APP = AppProfile(
     key="fake",
     label="假应用",
     package="com.fake",
+    home_module=ModuleId.TASK_CENTER,
     aliases=("fk", "假"),
     build_modules=lambda: [],
     build_overlays=lambda device: None,
@@ -61,6 +63,7 @@ FAKE_STATE_APP = AppProfile(
     key="fake-state",
     label="假状态应用",
     package="com.fake.state",
+    home_module=ModuleId.TASK_CENTER,
     build_modules=lambda: [],
     build_overlays=lambda device: None,
     tasks={"fake-state-task": TaskSpec("fake-state-task", "状态假任务",

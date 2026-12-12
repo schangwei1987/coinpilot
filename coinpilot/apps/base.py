@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Mapping
+from typing import TYPE_CHECKING, Callable, Hashable, Mapping
 
 if TYPE_CHECKING:
     from ..modules.base import BaseModule
+    from ..screen import Screen
     from ..tasks.registry import TaskSpec
 
 
@@ -24,6 +25,13 @@ class AppProfile:
     vision: object = None            # 该应用的视觉识别模块
     build_modules: Callable[[], list["BaseModule"]] = None
     build_overlays: Callable[[object], object] = None
+    build_views: Callable[
+        [object, object, object], Mapping[Hashable, object]
+    ] | None = None
+    detect_overlays: Callable[["Screen"], set[str]] | None = None
+    home_module: Hashable | None = None
+    unknown_module: Hashable = "other"
+    transitional_modules: tuple[Hashable, ...] = ("other", "activity_page")
     tasks: Mapping[str, "TaskSpec"] = field(default_factory=dict)
     home_activity_hint: str = "HomeActivity"
     visual_skip_activity_hints: tuple[str, ...] = ()

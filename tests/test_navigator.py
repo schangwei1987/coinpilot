@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from coinpilot import config
-from coinpilot.modules import ModuleId, build_modules
+from coinpilot.modules import ModuleId, build_modules, build_views
 from coinpilot.navigator import Navigator
 from coinpilot.overlays import OverlayRegistry
 
@@ -152,8 +152,12 @@ class NavigatorTest(unittest.TestCase):
 
     def test_navigator_uses_app_package(self):
         class FakeApp:
+            key = "fake"
             package = "com.fake"
             label = "假应用"
+            home_module = ModuleId.TASK_CENTER
+            unknown_module = ModuleId.OTHER
+            transitional_modules = (ModuleId.OTHER, ModuleId.ACTIVITY_PAGE)
             home_activity_hint = "FakeHome"
             visual_skip_activity_hints = ()
 
@@ -163,11 +167,18 @@ class NavigatorTest(unittest.TestCase):
             def build_overlays(self, device):
                 return OverlayRegistry(device)
 
+            def build_views(self, device, nav, overlays):
+                return build_views(device, nav, overlays)
+
+            def detect_overlays(self, screen):
+                return set()
+
         device = FakeDevice(TASK_CENTER_XML, pkg="com.fake",
                             activity="com.fake.FakeHome")
         nav = Navigator(device, app=FakeApp())
         with mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.ensure(ModuleId.TASK_CENTER, timeout=1.0))
+        self.assertEqual(nav.recognizer.overlay_detector(None), set())
         self.assertEqual(device.launched, 0)
         self.assertEqual(device.restarted, 0)
 

@@ -16,7 +16,8 @@ import logging
 import random
 import time
 
-from . import config, timing
+from .apps.kuaishou import spec as config
+from . import timing
 
 log = logging.getLogger(__name__)
 

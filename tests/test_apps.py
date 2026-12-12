@@ -5,7 +5,16 @@ from unittest import mock
 
 from coinpilot.apps import (APP_PROFILES, AppProfile, AppSession,
                             UnknownAppError, format_app_list, get_app)
+from coinpilot.apps import kuaishou_spec as flat_kuaishou_spec
 from coinpilot.apps.kuaishou import KUAISHOU
+from coinpilot.apps.kuaishou import spec as kuaishou_spec
+from coinpilot import config as legacy_config
+from coinpilot.modules import ModuleId
+from coinpilot.apps.kuaishou.modules.ad_video import (
+    AdVideoModule as AppAdVideoModule,
+)
+from coinpilot.modules.ad_video import AdVideoModule as LegacyAdVideoModule
+from coinpilot.runtime.recognizer import Recognizer as AppRecognizer
 
 
 class AppRegistryTest(unittest.TestCase):
@@ -15,6 +24,31 @@ class AppRegistryTest(unittest.TestCase):
         self.assertIs(get_app("ks"), KUAISHOU)
         self.assertIs(get_app("快手"), KUAISHOU)
         self.assertIs(get_app("快手极速版"), KUAISHOU)
+
+    def test_kuaishou_spec_and_legacy_config_share_values(self):
+        self.assertIs(KUAISHOU.spec, kuaishou_spec)
+        self.assertEqual(
+            flat_kuaishou_spec.APP_PACKAGE, kuaishou_spec.APP_PACKAGE)
+        self.assertEqual(legacy_config.APP_PACKAGE, kuaishou_spec.APP_PACKAGE)
+        self.assertEqual(
+            legacy_config.CHEST_REWARD_TITLE,
+            kuaishou_spec.CHEST_REWARD_TITLE)
+        self.assertEqual(
+            legacy_config.NOVEL_AD_SKIP_TAP_OFFSET,
+            kuaishou_spec.NOVEL_AD_SKIP_TAP_OFFSET)
+
+    def test_kuaishou_implementations_are_app_owned(self):
+        modules = KUAISHOU.build_modules()
+
+        self.assertTrue(all(
+            type(module).__module__.startswith(
+                "coinpilot.apps.kuaishou.modules")
+            for module in modules))
+        self.assertIs(AppAdVideoModule, LegacyAdVideoModule)
+        self.assertEqual(KUAISHOU.vision.__name__,
+                         "coinpilot.apps.kuaishou.vision")
+        self.assertEqual(KUAISHOU.detect_overlays.__module__,
+                         "coinpilot.apps.kuaishou.overlays.detection")
 
     def test_unknown_app(self):
         with self.assertRaises(UnknownAppError):
@@ -47,6 +81,55 @@ class AppSessionTest(unittest.TestCase):
         self.assertIs(ctx.session, session)
         self.assertIs(ctx.nav, session.nav)
         self.assertIs(ctx.center, session.center)
+
+    def test_session_uses_profile_page_view_factory(self):
+        center = object()
+        feed = object()
+        home_module = "fake_home"
+        profile = AppProfile(
+            key="fake",
+            label="假应用",
+            package="com.fake",
+            home_module=home_module,
+            build_modules=lambda: [],
+            build_overlays=lambda device: object(),
+            build_views=lambda device, nav, overlays: {
+                home_module: center,
+                ModuleId.VIDEO_FEED: feed,
+            },
+            detect_overlays=lambda screen: {"fake_overlay"},
+        )
+
+        session = AppSession(object(), profile)
+
+        self.assertIs(session.center, center)
+        self.assertEqual(session.nav.home_module, home_module)
+        self.assertIs(session.nav.view(home_module), center)
+        self.assertIs(session.nav.view(ModuleId.VIDEO_FEED), feed)
+        self.assertIsInstance(session.recognizer, AppRecognizer)
+        self.assertEqual(
+            session.recognizer.overlay_detector(None), {"fake_overlay"})
+
+    def test_session_requires_task_center_view(self):
+        profile = AppProfile(
+            key="fake",
+            label="假应用",
+            package="com.fake",
+            home_module=ModuleId.TASK_CENTER,
+            build_modules=lambda: [],
+            build_overlays=lambda device: object(),
+            build_views=lambda device, nav, overlays: {},
+            detect_overlays=lambda screen: set(),
+        )
+
+        with self.assertRaisesRegex(ValueError, "未提供 home_module"):
+            AppSession(object(), profile)
+
+    def test_generic_recognizer_requires_app_implementations(self):
+        with self.assertRaises(ValueError):
+            AppRecognizer(object(), None, lambda screen: set())
+        with self.assertRaises(ValueError):
+            AppRecognizer(object(), [], None)
 
 
 if __name__ == "__main__":

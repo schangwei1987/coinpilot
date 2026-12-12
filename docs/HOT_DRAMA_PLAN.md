@@ -299,7 +299,7 @@ run:
 
 | 文件 | 改动 |
 |---|---|
-| `coinpilot/config.py` | `HOT_DRAMA_*` 常量 |
+| `coinpilot/apps/kuaishou_spec.py` | `HOT_DRAMA_*` 常量 |
 | `coinpilot/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
 | `coinpilot/overlays/__init__.py` | 注册 `hot_drama_countdown` |
 | `coinpilot/modules/short_drama.py` | 倒计时/已完成/最后一集识别、View 方法、detect 信号 |
@@ -411,7 +411,7 @@ python main.py -s 192.168.0.35:5555 --tasks watch-hot-drama
 
 | 文件 | 内容 |
 |---|---|
-| `coinpilot/config.py` | `HOT_DRAMA_*` 常量 |
+| `coinpilot/apps/kuaishou_spec.py` | `HOT_DRAMA_*` 常量 |
 | `coinpilot/overlays/hot_drama_countdown.py` | 新增：左上角 mm:ss 倒计时控件 |
 | `coinpilot/overlays/__init__.py` | 注册 `hot_drama_countdown` |
 | `coinpilot/modules/short_drama.py` | 倒计时/已完成/最后一集、View 方法、detect 72 分 |

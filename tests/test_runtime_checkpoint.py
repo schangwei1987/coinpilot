@@ -57,7 +57,7 @@ class FakeCtx:
         self.nav = FakeNav()
         self.center = None
         self.device = SimpleNamespace(serial="dev")
-        self.app = None
+        self.app = SimpleNamespace(home_module=ModuleId.TASK_CENTER)
         self.session = None
 
 

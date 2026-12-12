@@ -47,6 +47,15 @@ class RecognizerTest(unittest.TestCase):
         self.assertIs(match.module, ModuleId.TASK_CENTER)
         self.assertIn("text:日常任务", match.signals)
 
+    def test_overlay_detector_can_be_app_specific(self):
+        recognizer = Recognizer(
+            device=None, modules=[],
+            overlay_detector=lambda current_screen: {"app_overlay"})
+        match = recognizer.identify_screen(
+            screen(node(desc="tk_uge_red_packet")))
+
+        self.assertEqual(match.overlays, {"app_overlay"})
+
     def test_video_feed_by_red_packet(self):
         match = self.identify(node(desc="tk_uge_red_packet", clickable=True))
         self.assertIs(match.module, ModuleId.VIDEO_FEED)

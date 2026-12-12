@@ -46,7 +46,8 @@ class FakeCtx:
         self.device = FakeDevice()
         self.nav = FakeNav()
         self.session = FakeSession()
-        self.app = SimpleNamespace(key="kuaishou")
+        self.app = SimpleNamespace(key="kuaishou",
+                                   home_module="task_center")
         self.watchdog = None
 
 

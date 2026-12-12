@@ -24,6 +24,17 @@
 > **2026-12 P6 文档与真机回归**：完整分层、断点、多设备、恢复和日志见
 > 本文 §18；2026-12-11 真机结果见 [REGRESSION.md](REGRESSION.md)。
 >
+> **2026-12 应用代码隔离**：快手业务实现已归入
+> `coinpilot/apps/kuaishou/`，包括 `spec.py`、`vision.py`、`modules/`、
+> `overlays/` 与 `tasks/`。公共调度、设备、Screen、时间/等待工具、
+> 基类契约、TaskSpec、模块识别内核和调度仍由应用共享；模块 ID 定义在
+> 应用包内（快手为 `apps/kuaishou/modules/ids.py`），默认起始模块由
+> `AppProfile` 提供。原 `coinpilot.config`、
+> `coinpilot.modules.*`、`coinpilot.overlays.*`、`coinpilot.tasks.*`
+> 及 `coinpilot.vision` 路径保留为兼容入口；`coinpilot.recognizer`
+> 保留快手默认识别器，公共实现位于 `coinpilot/runtime/recognizer.py`。
+> 新增应用代码应直接使用各自 `apps/<app>/` 下的实现，避免依赖快手默认实现。
+>
 > **2026-11 真机更新**：日常任务新增独立任务「连续刷广告得金币」
 > （任务键 `watch-continuous-ad`），与本文的「刷广告视频赚金币」是两个不同的任务。
 > 新形态、入口条件、关闭流程与真机实测见
@@ -163,7 +174,7 @@ coinpilot/orchestrator.py → runner.py  调度：起点页 → 任务列表 →
 | `plan.py` | 编排配置加载（.toml/.json）、随机参数表达式、校验 | 不操作设备 |
 | `orchestrator.py` | 按配置逐项执行、应用分组、多轮循环、断点感知 | 不关心具体任务细节 |
 | `runner.py` | 按顺序执行任务，失败隔离，保证回到起点 | 不关心具体任务细节 |
-| `config.py` | 快手常量与可调参数（后续可拆到 apps/kuaishou/spec.py） | — |
+| `apps/kuaishou_spec.py` | 快手常量与可调参数（后续可拆到 apps/kuaishou/spec.py） | — |
 
 ## 3. 任务生命周期
 
@@ -514,67 +525,67 @@ python -m weditor --quit   # 停止
 
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
-| `SAMPLE_INTERVAL` | config.py | 5.0s | 进度采样间隔 |
-| `PROGRESS_EPSILON` | config.py | 1.0° | 无产出判定阈值（越小看得越久） |
-| `MAX_DEAD_VIDEOS` | config.py | 5 | 连续无产出视频数 → 结束 |
-| `VIDEO_LOAD_WAIT` | config.py | 3.0s | 滑动后加载等待 |
-| `MAX_WATCH_PER_VIDEO` | config.py | 120s | 单视频安全阀 |
-| `SWIPE_DELAY_MIN/MAX` | config.py | 1~5s | 切换视频前的随机延时 |
-| `TAP_JITTER_MAX_PX` | config.py | 24px | 点击点相对控件中心的最大偏移 |
-| `SWIPE_X_JITTER_RATIO` | config.py | 0.05 | 滑动横向随机幅度（占屏宽） |
-| `SWIPE_Y_JITTER_RATIO` | config.py | 0.02 | 滑动纵向随机幅度（占屏高） |
-| `SWIPE_DURATION_MIN/MAX` | config.py | 0.20~0.35s | 滑动时长随机范围 |
-| `LIKE_PROBABILITY` | config.py | 0.30 | 每视频点赞概率 |
-| `FAVORITE_PROBABILITY` | config.py | 0.15 | 每视频收藏概率 |
-| `COMMENT_PROBABILITY` | config.py | 0.05 | 每视频评论概率 |
-| `COMMENT_TEXTS` | config.py | 5 条短评 | 评论文案池 |
-| `WIDGET_WAIT` | config.py | 8s | 进入看视频页后等待挂件渲染 |
-| `RECOVER_ATTEMPTS` | config.py | 3 | 挂件缺失时重启应用重试次数 |
-| `FEED_HINTS` | config.py | 见源码 | 无挂件时用于识别视频流的特征控件 |
-| `START_PAGE_TIMEOUT` | config.py | 25s | 回起点页超时 |
-| `START_RESTART_ATTEMPTS` | config.py | 2 | 导航失败后重启应用的次数 |
-| `DEFAULT_RED_PACKET_BOX` | config.py | (60,459,210,609) | 挂件兜底 bounds |
-| `AD_TASK_TITLE` | config.py | 看广告得金币 | 日常任务行标题（text 定位） |
-| `AD_CLAIM_TEXT` | config.py | 领福利 | 行右侧按钮文案 |
-| `AD_COUNTDOWN_RID` | config.py | …/video_countdown | 广告倒计时文案控件 |
-| `AD_CLAIMED_PREFIX` | config.py | 已成功领取 | 领取完成后的文案前缀 |
-| `AD_CLOSE_DESC` | config.py | close_view | 「再看1个」弹窗关闭 X |
-| `AD_SAMPLE_INTERVAL` | config.py | 5.0s | 倒计时读取间隔 |
-| `AD_MAX_WAIT` | config.py | 180s | 单次广告等待安全阀 |
-| `AD_ENTER_TIMEOUT` | config.py | 12s | 点击领福利后等广告页 |
-| `AD_PROBE_TIMEOUT` | config.py | 10s | 进入后抓有效倒计时的等待 |
-| `AD_PROBE_INTERVAL` | config.py | 1.0s | 抓有效倒计时的轮询间隔 |
-| `AD_VALID_HINTS` | config.py | 后可领取 / 已成功领取 | 有效广告文案判据 |
-| `AD_POPUP_TIMEOUT` | config.py | 6s | 等弹窗 X |
-| `AD_BACK_TIMEOUT` | config.py | 12s | 关弹窗后等回任务中心 |
-| `AD_MAX_ROUNDS` | config.py | 0 | 调试轮数上限（0=不限） |
-| `AD_MAX_FAILURES` | config.py | 5 | 连续无效广告 → 结束 |
-| `AD_BACK_DELAY_MIN/MAX` | config.py | 1~5s | 领取完成后到返回键的随机延时 |
-| `AD_ROUND_DELAY_MIN/MAX` | config.py | 1~4s | 轮间随机间隔 |
-| `AD_VIDEO_TASK_TITLE` | config.py | 刷广告视频赚金币 | 日常任务行标题 |
-| `AD_VIDEO_ACTIVITY_HINT` | config.py | PhotoDetailActivity | 广告视频页 Activity |
-| `AD_VIDEO_WIDGET_RID` | config.py | …/icon_container | 左上角进度环 bounds |
-| `AD_VIDEO_COUNTER_RID` | config.py | …/award_shopping_count_text_view | X/Y 计数 |
-| `AD_VIDEO_SAMPLE_INTERVAL` | config.py | 5.0s | 进度采样间隔 |
-| `AD_VIDEO_PROGRESS_EPSILON` | config.py | 1.0° | 无进度 → 切换下一个的阈值 |
-| `AD_VIDEO_MAX_WATCH` | config.py | 120s | 单视频安全阀 |
-| `AD_VIDEO_MAX_DEAD` | config.py | 5 | 连续无进度 → 结束 |
-| `AD_VIDEO_ENTER_TIMEOUT` | config.py | 15s | 点击领福利后等页面 |
-| `CHEST_CLAIM_PREFIX` | config.py | 点击领 | 可领取宝箱的文案前缀 |
-| `CHEST_REWARD_TITLE` | config.py | 开宝箱奖励已到账 | 领取成功弹窗标题 |
-| `CHEST_CLOSE_CLASS` | config.py | android.widget.Image | 弹窗 X 的 class |
-| `CHEST_REWARD_TIMEOUT` | config.py | 8s | 点击后等奖励弹窗 |
-| `CHEST_CLOSE_TIMEOUT` | config.py | 6s | 等 X / 弹窗消失 |
-| `CHEST_CLOSE_*_RATIO` | config.py | 0.8 / 0.3 | X 位于屏幕右上角 |
-| `CHEST_CLOSE_MIN/MAX_PX` | config.py | 40~120px | X 按钮尺寸范围 |
-| `CHECKIN_TASK_TITLE` | config.py | 连续打卡白拿新款手机 | 任务中心行标题 |
-| `CHECKIN_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮文案（content-desc） |
-| `CHECKIN_PAGE_HINT` | config.py | 今日打卡任务 | 打卡活动页锚点 |
-| `CHECKIN_PENDING_PREFIX` | config.py | 去 | 子任务待完成按钮前缀 |
-| `CHECKIN_DONE_TEXT` | config.py | 已完成 | 子任务完成后的按钮文案 |
-| `CHECKIN_ENTRY_SCROLLS` | config.py | 30 | 任务中心入口最多下滑查找屏数 |
-| `CHECKIN_ACTION_TIMEOUT` | config.py | 15s | 点击子任务后等「已完成」 |
-| `CHECKIN_MAX_ROUNDS` | config.py | 20 | 单次运行子任务点击上限 |
+| `SAMPLE_INTERVAL` | apps/kuaishou_spec.py | 5.0s | 进度采样间隔 |
+| `PROGRESS_EPSILON` | apps/kuaishou_spec.py | 1.0° | 无产出判定阈值（越小看得越久） |
+| `MAX_DEAD_VIDEOS` | apps/kuaishou_spec.py | 5 | 连续无产出视频数 → 结束 |
+| `VIDEO_LOAD_WAIT` | apps/kuaishou_spec.py | 3.0s | 滑动后加载等待 |
+| `MAX_WATCH_PER_VIDEO` | apps/kuaishou_spec.py | 120s | 单视频安全阀 |
+| `SWIPE_DELAY_MIN/MAX` | apps/kuaishou_spec.py | 1~5s | 切换视频前的随机延时 |
+| `TAP_JITTER_MAX_PX` | apps/kuaishou_spec.py | 24px | 点击点相对控件中心的最大偏移 |
+| `SWIPE_X_JITTER_RATIO` | apps/kuaishou_spec.py | 0.05 | 滑动横向随机幅度（占屏宽） |
+| `SWIPE_Y_JITTER_RATIO` | apps/kuaishou_spec.py | 0.02 | 滑动纵向随机幅度（占屏高） |
+| `SWIPE_DURATION_MIN/MAX` | apps/kuaishou_spec.py | 0.20~0.35s | 滑动时长随机范围 |
+| `LIKE_PROBABILITY` | apps/kuaishou_spec.py | 0.30 | 每视频点赞概率 |
+| `FAVORITE_PROBABILITY` | apps/kuaishou_spec.py | 0.15 | 每视频收藏概率 |
+| `COMMENT_PROBABILITY` | apps/kuaishou_spec.py | 0.05 | 每视频评论概率 |
+| `COMMENT_TEXTS` | apps/kuaishou_spec.py | 5 条短评 | 评论文案池 |
+| `WIDGET_WAIT` | apps/kuaishou_spec.py | 8s | 进入看视频页后等待挂件渲染 |
+| `RECOVER_ATTEMPTS` | apps/kuaishou_spec.py | 3 | 挂件缺失时重启应用重试次数 |
+| `FEED_HINTS` | apps/kuaishou_spec.py | 见源码 | 无挂件时用于识别视频流的特征控件 |
+| `START_PAGE_TIMEOUT` | apps/kuaishou_spec.py | 25s | 回起点页超时 |
+| `START_RESTART_ATTEMPTS` | apps/kuaishou_spec.py | 2 | 导航失败后重启应用的次数 |
+| `DEFAULT_RED_PACKET_BOX` | apps/kuaishou_spec.py | (60,459,210,609) | 挂件兜底 bounds |
+| `AD_TASK_TITLE` | apps/kuaishou_spec.py | 看广告得金币 | 日常任务行标题（text 定位） |
+| `AD_CLAIM_TEXT` | apps/kuaishou_spec.py | 领福利 | 行右侧按钮文案 |
+| `AD_COUNTDOWN_RID` | apps/kuaishou_spec.py | …/video_countdown | 广告倒计时文案控件 |
+| `AD_CLAIMED_PREFIX` | apps/kuaishou_spec.py | 已成功领取 | 领取完成后的文案前缀 |
+| `AD_CLOSE_DESC` | apps/kuaishou_spec.py | close_view | 「再看1个」弹窗关闭 X |
+| `AD_SAMPLE_INTERVAL` | apps/kuaishou_spec.py | 5.0s | 倒计时读取间隔 |
+| `AD_MAX_WAIT` | apps/kuaishou_spec.py | 180s | 单次广告等待安全阀 |
+| `AD_ENTER_TIMEOUT` | apps/kuaishou_spec.py | 12s | 点击领福利后等广告页 |
+| `AD_PROBE_TIMEOUT` | apps/kuaishou_spec.py | 10s | 进入后抓有效倒计时的等待 |
+| `AD_PROBE_INTERVAL` | apps/kuaishou_spec.py | 1.0s | 抓有效倒计时的轮询间隔 |
+| `AD_VALID_HINTS` | apps/kuaishou_spec.py | 后可领取 / 已成功领取 | 有效广告文案判据 |
+| `AD_POPUP_TIMEOUT` | apps/kuaishou_spec.py | 6s | 等弹窗 X |
+| `AD_BACK_TIMEOUT` | apps/kuaishou_spec.py | 12s | 关弹窗后等回任务中心 |
+| `AD_MAX_ROUNDS` | apps/kuaishou_spec.py | 0 | 调试轮数上限（0=不限） |
+| `AD_MAX_FAILURES` | apps/kuaishou_spec.py | 5 | 连续无效广告 → 结束 |
+| `AD_BACK_DELAY_MIN/MAX` | apps/kuaishou_spec.py | 1~5s | 领取完成后到返回键的随机延时 |
+| `AD_ROUND_DELAY_MIN/MAX` | apps/kuaishou_spec.py | 1~4s | 轮间随机间隔 |
+| `AD_VIDEO_TASK_TITLE` | apps/kuaishou_spec.py | 刷广告视频赚金币 | 日常任务行标题 |
+| `AD_VIDEO_ACTIVITY_HINT` | apps/kuaishou_spec.py | PhotoDetailActivity | 广告视频页 Activity |
+| `AD_VIDEO_WIDGET_RID` | apps/kuaishou_spec.py | …/icon_container | 左上角进度环 bounds |
+| `AD_VIDEO_COUNTER_RID` | apps/kuaishou_spec.py | …/award_shopping_count_text_view | X/Y 计数 |
+| `AD_VIDEO_SAMPLE_INTERVAL` | apps/kuaishou_spec.py | 5.0s | 进度采样间隔 |
+| `AD_VIDEO_PROGRESS_EPSILON` | apps/kuaishou_spec.py | 1.0° | 无进度 → 切换下一个的阈值 |
+| `AD_VIDEO_MAX_WATCH` | apps/kuaishou_spec.py | 120s | 单视频安全阀 |
+| `AD_VIDEO_MAX_DEAD` | apps/kuaishou_spec.py | 5 | 连续无进度 → 结束 |
+| `AD_VIDEO_ENTER_TIMEOUT` | apps/kuaishou_spec.py | 15s | 点击领福利后等页面 |
+| `CHEST_CLAIM_PREFIX` | apps/kuaishou_spec.py | 点击领 | 可领取宝箱的文案前缀 |
+| `CHEST_REWARD_TITLE` | apps/kuaishou_spec.py | 开宝箱奖励已到账 | 领取成功弹窗标题 |
+| `CHEST_CLOSE_CLASS` | apps/kuaishou_spec.py | android.widget.Image | 弹窗 X 的 class |
+| `CHEST_REWARD_TIMEOUT` | apps/kuaishou_spec.py | 8s | 点击后等奖励弹窗 |
+| `CHEST_CLOSE_TIMEOUT` | apps/kuaishou_spec.py | 6s | 等 X / 弹窗消失 |
+| `CHEST_CLOSE_*_RATIO` | apps/kuaishou_spec.py | 0.8 / 0.3 | X 位于屏幕右上角 |
+| `CHEST_CLOSE_MIN/MAX_PX` | apps/kuaishou_spec.py | 40~120px | X 按钮尺寸范围 |
+| `CHECKIN_TASK_TITLE` | apps/kuaishou_spec.py | 连续打卡白拿新款手机 | 任务中心行标题 |
+| `CHECKIN_CLAIM_TEXT` | apps/kuaishou_spec.py | 去领取 | 行右侧按钮文案（content-desc） |
+| `CHECKIN_PAGE_HINT` | apps/kuaishou_spec.py | 今日打卡任务 | 打卡活动页锚点 |
+| `CHECKIN_PENDING_PREFIX` | apps/kuaishou_spec.py | 去 | 子任务待完成按钮前缀 |
+| `CHECKIN_DONE_TEXT` | apps/kuaishou_spec.py | 已完成 | 子任务完成后的按钮文案 |
+| `CHECKIN_ENTRY_SCROLLS` | apps/kuaishou_spec.py | 30 | 任务中心入口最多下滑查找屏数 |
+| `CHECKIN_ACTION_TIMEOUT` | apps/kuaishou_spec.py | 15s | 点击子任务后等「已完成」 |
+| `CHECKIN_MAX_ROUNDS` | apps/kuaishou_spec.py | 20 | 单次运行子任务点击上限 |
 
 颜色阈值集中在 `vision.py` 顶部，换机型时应优先调整这里。
 
@@ -617,7 +628,7 @@ class ExampleTask(BaseTask):
 - `can_start` 不得改动界面状态；
 - `run` 必须在结束条件满足时主动 `return`；
 - `finish` 必须保证界面回到起点页；
-- 新增视觉锚点时，颜色阈值写在 `vision.py`，参数放 `config.py`，不要散落在任务代码里。
+- 新增视觉锚点时，颜色阈值写在 `vision.py`，参数放 `apps/kuaishou_spec.py`，不要散落在任务代码里。
 
 ## 9. 标定与排障
 
@@ -977,26 +988,26 @@ finish:
 
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
-| `SHORT_DRAMA_TASK_TITLE` | config.py | 看短剧领金币 | 日常任务行标题 |
-| `SHORT_DRAMA_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮 |
-| `SHORT_DRAMA_WIDGET_TEXT` | config.py | 看短剧 | 左上角领金币控件文案 |
-| `SHORT_DRAMA_EARNINGS_TEXT` | config.py | 查看收益 | 红包变成该文案 → 任务完成，结束 |
-| `SHORT_DRAMA_EARNINGS_TEXTS` | config.py | 查看收益/查收益 | 完成态兼容的两种文案 |
-| `SHORT_DRAMA_CTA_HINT` | config.py | 完整短剧 | 「查看/观看完整短剧…」入口 |
-| `SHORT_DRAMA_FULL_SERIES_TEXT` | config.py | 看全集 | 信息流左下角全集入口 |
-| `SHORT_DRAMA_EPISODE_SECONDS_MIN/MAX` | config.py | 30/45s | 每集看多久后上滑下一集 |
-| `SHORT_DRAMA_ROTATE_MINUTES_MIN/MAX` | config.py | 30/40min | 一部短剧看多久后换下一部 |
-| `SHORT_DRAMA_AD_SKIP_WAIT` | config.py | 10s | 广告出现后多久尝试上滑跳过 |
-| `SHORT_DRAMA_DETAIL_TITLE_RID` | config.py | nasa_detail_title_serial_info | 详情页无控件时的锚点 |
-| `SHORT_DRAMA_CAPTION_RID` | config.py | element_caption_label | 详情页「第N集」 |
-| `SHORT_DRAMA_TOTAL_RID` | config.py | nasa_continue_title | 「全M集」 |
-| `SHORT_DRAMA_FEED_EPISODE_RID` | config.py | tube_panel_episode_name | 信息流「第N集」，用于排除 |
-| `SHORT_DRAMA_SHARE_PANEL_TEXT` | config.py | 分享给朋友 | 详情页分享浮层锚点（关闭后继续） |
-| `SHORT_DRAMA_SHARE_PANEL_RID` | config.py | share_to_layout | 分享浮层 rid |
-| `SHORT_DRAMA_LEFT_CONFIRM` | config.py | 3 | 连续 N 次读不到锚点才认定页面切换 |
-| `SHORT_DRAMA_SAMPLE_INTERVAL` | config.py | 5.0s | 集数/完成状态轮询间隔 |
-| `SHORT_DRAMA_MAX_DEAD` | config.py | 5 | 连续无短剧入口 → 结束 |
-| `SHORT_DRAMA_MAX_MINUTES` | config.py | 0 | 调试用总时长上限；0 = 不限 |
+| `SHORT_DRAMA_TASK_TITLE` | apps/kuaishou_spec.py | 看短剧领金币 | 日常任务行标题 |
+| `SHORT_DRAMA_CLAIM_TEXT` | apps/kuaishou_spec.py | 去领取 | 行右侧按钮 |
+| `SHORT_DRAMA_WIDGET_TEXT` | apps/kuaishou_spec.py | 看短剧 | 左上角领金币控件文案 |
+| `SHORT_DRAMA_EARNINGS_TEXT` | apps/kuaishou_spec.py | 查看收益 | 红包变成该文案 → 任务完成，结束 |
+| `SHORT_DRAMA_EARNINGS_TEXTS` | apps/kuaishou_spec.py | 查看收益/查收益 | 完成态兼容的两种文案 |
+| `SHORT_DRAMA_CTA_HINT` | apps/kuaishou_spec.py | 完整短剧 | 「查看/观看完整短剧…」入口 |
+| `SHORT_DRAMA_FULL_SERIES_TEXT` | apps/kuaishou_spec.py | 看全集 | 信息流左下角全集入口 |
+| `SHORT_DRAMA_EPISODE_SECONDS_MIN/MAX` | apps/kuaishou_spec.py | 30/45s | 每集看多久后上滑下一集 |
+| `SHORT_DRAMA_ROTATE_MINUTES_MIN/MAX` | apps/kuaishou_spec.py | 30/40min | 一部短剧看多久后换下一部 |
+| `SHORT_DRAMA_AD_SKIP_WAIT` | apps/kuaishou_spec.py | 10s | 广告出现后多久尝试上滑跳过 |
+| `SHORT_DRAMA_DETAIL_TITLE_RID` | apps/kuaishou_spec.py | nasa_detail_title_serial_info | 详情页无控件时的锚点 |
+| `SHORT_DRAMA_CAPTION_RID` | apps/kuaishou_spec.py | element_caption_label | 详情页「第N集」 |
+| `SHORT_DRAMA_TOTAL_RID` | apps/kuaishou_spec.py | nasa_continue_title | 「全M集」 |
+| `SHORT_DRAMA_FEED_EPISODE_RID` | apps/kuaishou_spec.py | tube_panel_episode_name | 信息流「第N集」，用于排除 |
+| `SHORT_DRAMA_SHARE_PANEL_TEXT` | apps/kuaishou_spec.py | 分享给朋友 | 详情页分享浮层锚点（关闭后继续） |
+| `SHORT_DRAMA_SHARE_PANEL_RID` | apps/kuaishou_spec.py | share_to_layout | 分享浮层 rid |
+| `SHORT_DRAMA_LEFT_CONFIRM` | apps/kuaishou_spec.py | 3 | 连续 N 次读不到锚点才认定页面切换 |
+| `SHORT_DRAMA_SAMPLE_INTERVAL` | apps/kuaishou_spec.py | 5.0s | 集数/完成状态轮询间隔 |
+| `SHORT_DRAMA_MAX_DEAD` | apps/kuaishou_spec.py | 5 | 连续无短剧入口 → 结束 |
+| `SHORT_DRAMA_MAX_MINUTES` | apps/kuaishou_spec.py | 0 | 调试用总时长上限；0 = 不限 |
 | `max_episodes` / `max_dramas` | 任务参数 | 0 | 调试：最多看 N 集/N 部 |
 
 任务不读进度弧，进度弧测量代码仅保留在 `ShortDramaRingOverlay` 中。
@@ -1071,35 +1082,35 @@ finish:
 
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
-| `CHECKIN_TASK_TITLE` | config.py | 连续打卡白拿新款手机 | 任务中心行标题 |
-| `CHECKIN_CLAIM_TEXT` | config.py | 去领取 | 行右侧按钮文案（在 content-desc） |
-| `CHECKIN_PAGE_HINT` | config.py | 今日打卡任务 | 活动页锚点（主） |
-| `CHECKIN_PAGE_TITLE_HINT` | config.py | 完成365天打卡任务 | H5 渲染中兜底锚点 |
-| `CHECKIN_PROGRESS_RE` | config.py | `(\d+)\s*/\s*(\d+)` | 今日进度 X/Y |
-| `CHECKIN_BUTTON_CLASS` | config.py | android.widget.Button | 子任务按钮 class |
-| `CHECKIN_PENDING_PREFIX` | config.py | 去 | 待完成按钮文案前缀 |
-| `CHECKIN_DONE_TEXT` | config.py | 已完成 | 子任务完成后的按钮文案 |
-| `CHECKIN_ACTIVITY_HINT` | config.py | KwaiYodaWebViewActivity | 活动页 Activity（跳过起点视觉识别） |
-| `CHECKIN_ENTER_TIMEOUT` | config.py | 15s | 点击去领取后等 H5 渲染 |
-| `CHECKIN_ENTRY_SCROLLS` | config.py | 30 | 任务中心最多下滑查找多少屏 |
-| `CHECKIN_ACTION_TIMEOUT` | config.py | 15s | 点击子任务后等按钮变「已完成」 |
-| `CHECKIN_ROUND_DELAY_MIN/MAX` | config.py | 1~3s | 子任务之间的随机间隔 |
-| `CHECKIN_MAX_ROUNDS` | config.py | 20 | 单次运行处理子任务次数上限（安全阀） |
-| `CHECKIN_MAX_ATTEMPTS` | config.py | 2 | 普通子任务（签到等）尝试上限 |
-| `CHECKIN_NAV_MAX_ATTEMPTS` | config.py | 3 | 视频/广告子任务尝试上限 |
-| `CHECKIN_SUBTASK_PROGRESS_RE` | config.py | `[（(](\d+)/(\d+)[）)]` | 行标题里的子任务进度 |
-| `CHECKIN_SUBTASK_TAP_Y_RATIO` | config.py | 0.75 | 点按钮下部中心，避开「快速通」 |
-| `CHECKIN_AD_MAX_ADS` | config.py | 15 | 广告子任务单次安全上限 |
-| `CHECKIN_AD_MAX_FAILURES` | config.py | 3 | 连续广告失败 → 放弃广告子任务 |
-| `CHECKIN_AD_PROGRESS_TIMEOUT` | config.py | 10s | 回 H5 后等行内进度增加 |
-| `CHECKIN_POPUP_HINT` | config.py | 可任选一方式完成任务 | 子任务弹窗锚点 |
-| `CHECKIN_POPUP_ACTION_VIDEO/AD` | config.py | 去看视频 / 去看广告 | 弹窗底部按钮 |
-| `CHECKIN_POPUP_BUTTON_Y_RATIO` | config.py | 0.89 | 弹窗按钮不在无障碍树时的兜底点 |
-| `CHECKIN_VIDEO_COUNTDOWN_RID` | config.py | `...:id/pendant_task_status` | 视频倒计时挂件 |
-| `CHECKIN_VIDEO_COUNTDOWN_RE` | config.py | `倒计时\s*(\d+):(\d+)` | 倒计时解析 |
-| `CHECKIN_VIDEO_STALL_POLLS` | config.py | 2 | 倒计时连续不变 → 上滑 |
-| `CHECKIN_VIDEO_POLL_INTERVAL` | config.py | 3s | 倒计时采样间隔 |
-| `CHECKIN_VIDEO_MAX_SECONDS` | config.py | 420s | 单次视频子任务安全上限 |
+| `CHECKIN_TASK_TITLE` | apps/kuaishou_spec.py | 连续打卡白拿新款手机 | 任务中心行标题 |
+| `CHECKIN_CLAIM_TEXT` | apps/kuaishou_spec.py | 去领取 | 行右侧按钮文案（在 content-desc） |
+| `CHECKIN_PAGE_HINT` | apps/kuaishou_spec.py | 今日打卡任务 | 活动页锚点（主） |
+| `CHECKIN_PAGE_TITLE_HINT` | apps/kuaishou_spec.py | 完成365天打卡任务 | H5 渲染中兜底锚点 |
+| `CHECKIN_PROGRESS_RE` | apps/kuaishou_spec.py | `(\d+)\s*/\s*(\d+)` | 今日进度 X/Y |
+| `CHECKIN_BUTTON_CLASS` | apps/kuaishou_spec.py | android.widget.Button | 子任务按钮 class |
+| `CHECKIN_PENDING_PREFIX` | apps/kuaishou_spec.py | 去 | 待完成按钮文案前缀 |
+| `CHECKIN_DONE_TEXT` | apps/kuaishou_spec.py | 已完成 | 子任务完成后的按钮文案 |
+| `CHECKIN_ACTIVITY_HINT` | apps/kuaishou_spec.py | KwaiYodaWebViewActivity | 活动页 Activity（跳过起点视觉识别） |
+| `CHECKIN_ENTER_TIMEOUT` | apps/kuaishou_spec.py | 15s | 点击去领取后等 H5 渲染 |
+| `CHECKIN_ENTRY_SCROLLS` | apps/kuaishou_spec.py | 30 | 任务中心最多下滑查找多少屏 |
+| `CHECKIN_ACTION_TIMEOUT` | apps/kuaishou_spec.py | 15s | 点击子任务后等按钮变「已完成」 |
+| `CHECKIN_ROUND_DELAY_MIN/MAX` | apps/kuaishou_spec.py | 1~3s | 子任务之间的随机间隔 |
+| `CHECKIN_MAX_ROUNDS` | apps/kuaishou_spec.py | 20 | 单次运行处理子任务次数上限（安全阀） |
+| `CHECKIN_MAX_ATTEMPTS` | apps/kuaishou_spec.py | 2 | 普通子任务（签到等）尝试上限 |
+| `CHECKIN_NAV_MAX_ATTEMPTS` | apps/kuaishou_spec.py | 3 | 视频/广告子任务尝试上限 |
+| `CHECKIN_SUBTASK_PROGRESS_RE` | apps/kuaishou_spec.py | `[（(](\d+)/(\d+)[）)]` | 行标题里的子任务进度 |
+| `CHECKIN_SUBTASK_TAP_Y_RATIO` | apps/kuaishou_spec.py | 0.75 | 点按钮下部中心，避开「快速通」 |
+| `CHECKIN_AD_MAX_ADS` | apps/kuaishou_spec.py | 15 | 广告子任务单次安全上限 |
+| `CHECKIN_AD_MAX_FAILURES` | apps/kuaishou_spec.py | 3 | 连续广告失败 → 放弃广告子任务 |
+| `CHECKIN_AD_PROGRESS_TIMEOUT` | apps/kuaishou_spec.py | 10s | 回 H5 后等行内进度增加 |
+| `CHECKIN_POPUP_HINT` | apps/kuaishou_spec.py | 可任选一方式完成任务 | 子任务弹窗锚点 |
+| `CHECKIN_POPUP_ACTION_VIDEO/AD` | apps/kuaishou_spec.py | 去看视频 / 去看广告 | 弹窗底部按钮 |
+| `CHECKIN_POPUP_BUTTON_Y_RATIO` | apps/kuaishou_spec.py | 0.89 | 弹窗按钮不在无障碍树时的兜底点 |
+| `CHECKIN_VIDEO_COUNTDOWN_RID` | apps/kuaishou_spec.py | `...:id/pendant_task_status` | 视频倒计时挂件 |
+| `CHECKIN_VIDEO_COUNTDOWN_RE` | apps/kuaishou_spec.py | `倒计时\s*(\d+):(\d+)` | 倒计时解析 |
+| `CHECKIN_VIDEO_STALL_POLLS` | apps/kuaishou_spec.py | 2 | 倒计时连续不变 → 上滑 |
+| `CHECKIN_VIDEO_POLL_INTERVAL` | apps/kuaishou_spec.py | 3s | 倒计时采样间隔 |
+| `CHECKIN_VIDEO_MAX_SECONDS` | apps/kuaishou_spec.py | 420s | 单次视频子任务安全上限 |
 | `max_rounds` / `action_timeout` / `max_attempts` | 任务参数 | 同上 | 配置文件和 `--max-checkin` 可覆盖 |
 | `nav_max_attempts` / `ad_max_ads` / `ad_max_failures` / `video_*` | 任务参数 | 同上 | 配置文件可直接覆盖 |
 
@@ -1172,32 +1183,32 @@ finish:
 
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
-| `NOVEL_TASK_TITLE` | config.py | 看小说领金币 | 任务中心行标题 |
-| `NOVEL_CLAIM_TEXT(S)` | config.py | 领福利 / 去领取 | 行右侧按钮文案，两种都尝试 |
-| `NOVEL_ENTRY_SCROLLS` | config.py | 30 | 任务中心最多下滑查找屏数 |
-| `NOVEL_CHANNEL_HINTS/RIDS` | config.py | 最近阅读、推荐小说… | 频道页锚点 |
-| `NOVEL_READER_HINTS/RIDS` | config.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
-| `NOVEL_READER_COIN_RID` | config.py | `...:id/coin_text` | 金币进度控件 |
-| `NOVEL_COIN_FRACTION_RE` | config.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
-| `NOVEL_COIN_NUMBER_RE` | config.py | 紧挨「金币」的数字 | 如 `+120金币` |
-| `NOVEL_END_HINTS` | config.py | 今日已完成 / 明天再来… | 任务完成提示 |
-| `NOVEL_END_EXCLUDE_RIDS` | config.py | task_item_title 等 | 签到卡片，不能当阅读完成 |
-| `NOVEL_END_CONTEXT_HINTS` | config.py | 小说/阅读/金币/任务 | 弱完成提示的上下文要求 |
-| `NOVEL_TURN_SWIPE_X1/X2/Y_RATIO` | config.py | 0.85 / 0.15 / 0.55 | 左滑翻页轨迹 |
-| `NOVEL_TURN_SWIPE_DURATION` | config.py | 0.45s | 左滑时长 |
-| `NOVEL_INTRO_RIDS` / `NOVEL_INTRO_ATTEMPTS` | config.py | tv_intro_text… / 2 | 介绍页识别与进入正文重试 |
-| `NOVEL_OPEN_SETTLE` | config.py | 2.0s | 点书后等待页面稳定 |
-| `NOVEL_LEFT_CONFIRM` | config.py | 3 | 连续 N 次读不到阅读页才认为离开 |
-| `NOVEL_AD_SKIP/LABEL/CLOSE_HINTS` | config.py | 跳过广告/广告/关闭… | 阅读页广告识别与关闭文案 |
-| `NOVEL_AD_MIN_AREA_RATIO` | config.py | 0.30 | 大面积广告层最小占比 |
-| `NOVEL_AD_MAX_FAILURES` | config.py | 10 | 连续关不掉广告 → 结束 |
-| `NOVEL_AD_SKIP_TAP_OFFSET` | config.py | 40px | 无关闭控件时点广告下沿下方 |
-| `NOVEL_AD_SKIP_MAX_Y_RATIO` | config.py | 0.88 | 下方点击最高位置，避开底部进度跳转 |
-| `NOVEL_PAGE_STALL_CONFIRM` | config.py | 3 | 正文指纹连续不变 → 判定被拦截 |
-| `NOVEL_PAGE_INTERVAL_MIN/MAX` | config.py | 5 / 10s | 翻页随机间隔 |
-| `NOVEL_NO_PROGRESS_PAGES` | config.py | 22 | 连续 N 页金币不变 → 换书 |
-| `NOVEL_MAX_DEAD_BOOKS` | config.py | 3 | 连续换书失败 → 结束 |
-| `NOVEL_MAX_MINUTES` | config.py | 60 | 累计阅读上限（0 = 不限） |
+| `NOVEL_TASK_TITLE` | apps/kuaishou_spec.py | 看小说领金币 | 任务中心行标题 |
+| `NOVEL_CLAIM_TEXT(S)` | apps/kuaishou_spec.py | 领福利 / 去领取 | 行右侧按钮文案，两种都尝试 |
+| `NOVEL_ENTRY_SCROLLS` | apps/kuaishou_spec.py | 30 | 任务中心最多下滑查找屏数 |
+| `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou_spec.py | 最近阅读、推荐小说… | 频道页锚点 |
+| `NOVEL_READER_HINTS/RIDS` | apps/kuaishou_spec.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
+| `NOVEL_READER_COIN_RID` | apps/kuaishou_spec.py | `...:id/coin_text` | 金币进度控件 |
+| `NOVEL_COIN_FRACTION_RE` | apps/kuaishou_spec.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
+| `NOVEL_COIN_NUMBER_RE` | apps/kuaishou_spec.py | 紧挨「金币」的数字 | 如 `+120金币` |
+| `NOVEL_END_HINTS` | apps/kuaishou_spec.py | 今日已完成 / 明天再来… | 任务完成提示 |
+| `NOVEL_END_EXCLUDE_RIDS` | apps/kuaishou_spec.py | task_item_title 等 | 签到卡片，不能当阅读完成 |
+| `NOVEL_END_CONTEXT_HINTS` | apps/kuaishou_spec.py | 小说/阅读/金币/任务 | 弱完成提示的上下文要求 |
+| `NOVEL_TURN_SWIPE_X1/X2/Y_RATIO` | apps/kuaishou_spec.py | 0.85 / 0.15 / 0.55 | 左滑翻页轨迹 |
+| `NOVEL_TURN_SWIPE_DURATION` | apps/kuaishou_spec.py | 0.45s | 左滑时长 |
+| `NOVEL_INTRO_RIDS` / `NOVEL_INTRO_ATTEMPTS` | apps/kuaishou_spec.py | tv_intro_text… / 2 | 介绍页识别与进入正文重试 |
+| `NOVEL_OPEN_SETTLE` | apps/kuaishou_spec.py | 2.0s | 点书后等待页面稳定 |
+| `NOVEL_LEFT_CONFIRM` | apps/kuaishou_spec.py | 3 | 连续 N 次读不到阅读页才认为离开 |
+| `NOVEL_AD_SKIP/LABEL/CLOSE_HINTS` | apps/kuaishou_spec.py | 跳过广告/广告/关闭… | 阅读页广告识别与关闭文案 |
+| `NOVEL_AD_MIN_AREA_RATIO` | apps/kuaishou_spec.py | 0.30 | 大面积广告层最小占比 |
+| `NOVEL_AD_MAX_FAILURES` | apps/kuaishou_spec.py | 10 | 连续关不掉广告 → 结束 |
+| `NOVEL_AD_SKIP_TAP_OFFSET` | apps/kuaishou_spec.py | 40px | 无关闭控件时点广告下沿下方 |
+| `NOVEL_AD_SKIP_MAX_Y_RATIO` | apps/kuaishou_spec.py | 0.88 | 下方点击最高位置，避开底部进度跳转 |
+| `NOVEL_PAGE_STALL_CONFIRM` | apps/kuaishou_spec.py | 3 | 正文指纹连续不变 → 判定被拦截 |
+| `NOVEL_PAGE_INTERVAL_MIN/MAX` | apps/kuaishou_spec.py | 5 / 10s | 翻页随机间隔 |
+| `NOVEL_NO_PROGRESS_PAGES` | apps/kuaishou_spec.py | 22 | 连续 N 页金币不变 → 换书 |
+| `NOVEL_MAX_DEAD_BOOKS` | apps/kuaishou_spec.py | 3 | 连续换书失败 → 结束 |
+| `NOVEL_MAX_MINUTES` | apps/kuaishou_spec.py | 60 | 累计阅读上限（0 = 不限） |
 | `max_minutes` / `max_pages` / `max_books` / `page_interval_*` | 任务参数 | 同上 | 配置文件与 CLI 可覆盖 |
 
 ## 18. 2026-12 架构升级（多应用 / 断点 / 多设备 / 恢复 / 日志）
@@ -1232,17 +1243,22 @@ main.py
 |---|---|
 | `key` / `label` / `package` | 应用键、中文名、Android 包名 |
 | `aliases` | CLI/配置别名，如 `ks` / `快手` |
-| `spec` | 应用常量命名空间（当前快手指向 `config.py`） |
+| `spec` | 应用常量命名空间（当前快手指向 `apps/kuaishou_spec.py`） |
 | `vision` | 视觉识别模块 |
-| `build_modules()` / `build_overlays()` | 页面模块、叠加控件工厂 |
+| `build_modules()` / `build_overlays()` / `build_views()` / `detect_overlays()` | 页面模块、叠加控件、页面门面工厂和控件识别器 |
 | `tasks` | 该应用的任务注册表 |
 | `home_activity_hint` / `visual_skip_activity_hints` | 起点页/广告页识别 |
 
 - `AppSession` 负责把设备 + 应用档案装配成 Navigator、Recognizer 和 `TaskContext`；
+- `AppSession` 要求每个应用提供 `detect_overlays()`，防止非快手页面使用快手控件识别规则；
+- `Navigator` 通过 `AppProfile.build_views()` 装配页面门面，要求提供
+  `ModuleId.TASK_CENTER`；公共导航器不再直接构造快手页面门面；
+- 快手业务配置源为 `apps/kuaishou_spec.py`；`coinpilot/config.py` 仅保留兼容导出，
+  新应用不应从该兼容模块读取快手常量；
 - `Navigator` 不再写死 `config.APP_PACKAGE`，前台判断/启动/重启都使用 `app.package`；
 - `AppSession.deactivate()` 用 force-stop 停用旧应用，供混合应用调度切换；
-- 当前只注册 `kuaishou`；新增应用只需增加 `apps/<key>/` 并在
-  `apps/registry.py` 注册，不需要改引擎。
+- 当前只注册 `kuaishou`；新增应用应提供自己的模块、控件、页面门面和任务工厂，
+  再在 `apps/registry.py` 注册。快手业务仍直接使用 `apps/kuaishou_spec.py`，应用隔离还需逐步完成。
 
 配置 `version = 2` 支持：
 
@@ -1363,7 +1379,7 @@ logs/<设备>/<日期>/<方案>/<run_id>/
 
 - `version = 1` 配置、`--tasks`、`--rounds`、`--dry-run`、`--list-tasks` 保持兼容；
 - `--tasks` 是临时模式，不读写断点状态；
-- 快手模块仍直接使用 `config.py` 常量；新增应用应使用自己的 `spec`；
+- 快手模块仍直接使用 `apps/kuaishou_spec.py` 常量；新增应用应使用自己的 `spec`；
 - 当前只接入快手极速版，河马剧场按规划在升级完成后再接入；
 - 多设备真实并行、部分任务入口缺失场景仍需在对应账号/版本上回归；
 - 视觉阈值仍强依赖分辨率和主题，换机型需重新标定。

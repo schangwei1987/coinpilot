@@ -2,9 +2,8 @@
 """应用会话：设备 + 应用档案 → 识别器 / 导航器 / 页面门面。"""
 from __future__ import annotations
 
-from ..modules import ModuleId
 from ..navigator import Navigator
-from ..recognizer import Recognizer
+from ..runtime.recognizer import Recognizer
 from ..tasks.base import TaskContext
 from .base import AppProfile
 
@@ -19,9 +18,14 @@ class AppSession:
     def __init__(self, device, profile: AppProfile):
         self.device = device
         self.profile = profile
+        if profile.detect_overlays is None:
+            raise ValueError(
+                f"应用 {profile.key!r} 未提供 detect_overlays 识别器")
         self.modules = list(profile.build_modules())
         self.overlays = profile.build_overlays(device)
-        self.recognizer = Recognizer(device, self.modules)
+        self.recognizer = Recognizer(
+            device, self.modules, overlay_detector=profile.detect_overlays,
+            unknown_module=profile.unknown_module)
         self.nav = Navigator(device, app=profile, recognizer=self.recognizer,
                              modules=self.modules, overlays=self.overlays)
         self.center = self.nav.center
@@ -31,10 +35,10 @@ class AppSession:
         return self.profile.package
 
     def ensure_home(self, timeout: float = None) -> bool:
-        return self.nav.ensure(ModuleId.TASK_CENTER, timeout=timeout)
+        return self.nav.ensure(timeout=timeout)
 
     def restart(self, timeout: float = None) -> bool:
-        return self.nav.restart(ModuleId.TASK_CENTER, timeout=timeout)
+        return self.nav.restart(timeout=timeout)
 
     def deactivate(self) -> None:
         """停用当前应用，避免它在后台继续播放/弹通知影响下一个应用。"""

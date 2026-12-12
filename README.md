@@ -72,6 +72,9 @@
 - 无线 adb 断开时自动重连
 
 > 架构与算法细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+>
+> 快手配置、视觉识别、页面模块、Overlay 和任务实现已隔离在
+> `coinpilot/apps/kuaishou/`；新增应用复用公共运行时并提供独立实现。
 
 ## 快速开始
 
@@ -547,7 +550,7 @@ python main.py -s 192.168.43.1:5555
 | 收藏 | `content-desc` 以 `未收藏` 开头 | 已收藏的视频自动跳过 |
 | 评论 | `content-desc` 以 `评论` 开头 | 打开评论区 → 输入随机短评 → 发送 → 关闭 |
 
-评论文案在 [coinpilot/config.py](coinpilot/config.py) 的 `COMMENT_TEXTS` 中修改，默认是
+评论文案在 [coinpilot/apps/kuaishou_spec.py](coinpilot/apps/kuaishou_spec.py) 的 `COMMENT_TEXTS` 中修改，默认是
 “不错不错 / 拍得真好 / 支持一下 / 学习了 / 666”。不想发评论就加 `--comment-prob 0` 或 `--no-interact`。
 
 ### 点击 / 滑动轨迹随机化
@@ -943,7 +946,7 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
   任务会排除签到卡片 RID（`task_item_title` / `stage_item_text` 等）；
   「明日再来/已领完/已达上限」这类弱提示还必须同时带「小说/阅读/金币/任务」
   上下文，只有「今日已完成/任务已完成/金币已达上限」是强提示；
-- 所有锚点集中在 `config.py` 的 `NOVEL_*`；换版本识别不到时先
+- 所有锚点集中在 `apps/kuaishou_spec.py` 的 `NOVEL_*`；换版本识别不到时先
   `python main.py --dump-ui debug/novel/` 抓控件树再调锚点。
 
 ## 领取宝箱任务
@@ -1005,7 +1008,7 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
 main.py                 CLI 入口（薄壳）
 requirements.txt        Python 依赖清单
 coinpilot/
-  config.py             常量与可调参数
+  apps/kuaishou_spec.py             常量与可调参数
   device.py             uiautomator2 / adb 双后端设备层
   vision.py             截图视觉识别（无 OCR）
   screen.py             统一界面快照 / 控件树解析

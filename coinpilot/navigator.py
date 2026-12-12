@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Hashable
 
 from . import config, timing
-from .modules import (AdVideoFeedView, AdVideoView, BaseModule, CheckinView,
-                      ModuleId, NovelView, ShortDramaView, TaskCenter,
-                      VideoFeedView)
-from .recognizer import Recognizer
+from .modules import BaseModule
+from .runtime.recognizer import Recognizer
 from .screen import Screen
 
 log = logging.getLogger(__name__)
@@ -28,25 +27,36 @@ class Navigator:
             from .apps.registry import get_app
             app = get_app()
         self.app = app
+        self.home_module = getattr(self.app, "home_module", None)
+        if self.home_module is None:
+            raise ValueError(
+                f"应用 {self.app.key!r} 未提供 home_module")
         self.modules = (list(modules) if modules is not None
                         else self.app.build_modules())
-        self.recognizer = (recognizer if recognizer is not None
-                           else Recognizer(device, self.modules))
+        if recognizer is None:
+            overlay_detector = getattr(self.app, "detect_overlays", None)
+            if overlay_detector is None:
+                raise ValueError(
+                    f"应用 {self.app.key!r} 未提供 detect_overlays 识别器")
+            recognizer = Recognizer(
+                device, self.modules, overlay_detector=overlay_detector,
+                unknown_module=self.app.unknown_module)
+        self.recognizer = recognizer
         self.overlays = (overlays if overlays is not None
                          else self.app.build_overlays(device))
         self._by_id = {m.id: m for m in self.modules}
 
-        # 页面门面：任务只依赖 nav / center / view / overlay
-        self.center = TaskCenter(device, self, self.overlays)
-        self._views = {
-            ModuleId.TASK_CENTER: self.center,
-            ModuleId.VIDEO_FEED: VideoFeedView(device, self),
-            ModuleId.AD_VIDEO: AdVideoView(device, self.overlays),
-            ModuleId.AD_VIDEO_FEED: AdVideoFeedView(device),
-            ModuleId.SHORT_DRAMA: ShortDramaView(device, self),
-            ModuleId.CHECKIN: CheckinView(device, self),
-            ModuleId.NOVEL: NovelView(device, self),
-        }
+        # 页面门面属于应用实现，由 Profile 构造并注入，避免调度器依赖快手页面。
+        if self.app.build_views is None:
+            raise ValueError(
+                f"应用 {self.app.key!r} 未提供 build_views 页面门面工厂")
+        self._views = dict(
+            self.app.build_views(device, self, self.overlays))
+        self.center = self._views.get(self.home_module)
+        if self.center is None:
+            raise ValueError(
+                f"应用 {self.app.key!r} 的 build_views "
+                f"未提供 home_module={self.home_module!r} 对应的页面门面")
 
     # ---------- 识别 ----------
     def identify(self, image: bool = False):
@@ -62,11 +72,11 @@ class Navigator:
         """按 key 取叠加控件（countdown / close_button / reward_modal / ...）。"""
         return self.overlays[key]
 
-    def view(self, module_id: ModuleId):
+    def view(self, module_id: Hashable):
         """按模块取页面门面（任务中心/视频流/广告/广告视频流）。"""
         return self._views.get(module_id)
 
-    def step_out(self, module_id: ModuleId) -> bool:
+    def step_out(self, module_id: Hashable) -> bool:
         """对当前模块执行一步「退出/关闭」动作（复用模块的 leave_step）。
 
         与 ``leave()`` 不同：只退一步、不等待目标模块。用于短剧详情页
@@ -77,17 +87,18 @@ class Navigator:
             return False
         return module.leave_step(self)
 
-    def at(self, target: ModuleId, screen: Screen = None, match=None) -> bool:
+    def at(self, target: Hashable, screen: Screen = None, match=None) -> bool:
         """当前界面是否已经是目标模块。"""
         screen = screen or self.snapshot()
         if match is None:
             match = self.identify_screen(screen)
-        if match.module is target:
+        if match.module == target:
             return True
-        if (target is ModuleId.TASK_CENTER
+        if (target == self.home_module
                 and self._visual_start_ok(screen)):
             try:
-                return self.center.is_start_page()
+                is_start_page = getattr(self.center, "is_start_page", None)
+                return bool(is_start_page is not None and is_start_page())
             except Exception as e:  # 视觉识别失败按未到达处理
                 log.debug("起点页视觉识别失败（忽略）: %s", e)
         return False
@@ -97,7 +108,7 @@ class Navigator:
         hints = getattr(self.app, "visual_skip_activity_hints", ())
         return not any(hint in screen.activity for hint in hints)
 
-    def wait_module(self, *ids: ModuleId, timeout: float = 15.0):
+    def wait_module(self, *ids: Hashable, timeout: float = 15.0):
         """等待识别结果命中任一模块；超时返回 None。"""
         def step():
             match = self.identify()
@@ -105,16 +116,18 @@ class Navigator:
 
         return timing.poll(step, timeout, interval=0.5, desc="等待模块")
 
-    def wait_target(self, target: ModuleId = ModuleId.TASK_CENTER,
+    def wait_target(self, target: Hashable = None,
                     timeout: float = 15.0) -> bool:
+        target = self.home_module if target is None else target
         return timing.wait_until(lambda: self.at(target), timeout,
                                  interval=0.5,
-                                 desc=f"等待模块 {target.value}")
+                                 desc=f"等待模块 {self._module_label(target)}")
 
     # ---------- 导航 ----------
-    def ensure(self, target: ModuleId = ModuleId.TASK_CENTER,
+    def ensure(self, target: Hashable = None,
                timeout: float = None, restarts: int = None) -> bool:
         """把界面恢复到目标模块；多次导航失败时重启应用兜底。"""
+        target = self.home_module if target is None else target
         timeout = config.START_PAGE_TIMEOUT if timeout is None else timeout
         restarts = config.START_RESTART_ATTEMPTS if restarts is None else restarts
 
@@ -123,7 +136,7 @@ class Navigator:
 
         # 起点页可能被滚动到下方，锚点和「日常任务」都不在屏幕内：
         # 先尝试回到顶部再重试一次，仍失败才重启应用。
-        if target is ModuleId.TASK_CENTER:
+        if target == self.home_module:
             log.info("导航超时，尝试回到页面顶部后重试")
             try:
                 self.center.scroll_to_top()
@@ -134,36 +147,40 @@ class Navigator:
 
         for attempt in range(1, restarts + 1):
             log.warning("多次导航后仍未到达 %s，重启应用（第 %d/%d 次）",
-                        target.value, attempt, restarts)
+                        self._module_label(target), attempt, restarts)
             if self.restart(target, timeout=timeout):
-                log.info("重启应用后已到达 %s", target.value)
+                log.info("重启应用后已到达 %s",
+                         self._module_label(target))
                 return True
 
         if restarts:
-            log.error("重启应用 %d 次后仍未到达 %s", restarts, target.value)
+            log.error("重启应用 %d 次后仍未到达 %s", restarts,
+                      self._module_label(target))
         else:
-            log.warning("未能到达 %s", target.value)
+            log.warning("未能到达 %s", self._module_label(target))
         return False
 
-    def restart(self, target: ModuleId = ModuleId.TASK_CENTER,
+    def restart(self, target: Hashable = None,
                 timeout: float = None) -> bool:
         """重启应用并恢复到目标模块。"""
+        target = self.home_module if target is None else target
         if not self.device.restart_app(self.app.package, name=self.app.label):
             return False
         return self._navigate(target,
                               config.START_PAGE_TIMEOUT if timeout is None else timeout)
 
-    def leave(self, target: ModuleId = ModuleId.TASK_CENTER,
+    def leave(self, target: Hashable = None,
               timeout: float = None) -> bool:
         """通过模块退出策略离开当前页面，直到到达目标模块。
 
         ``target`` 不是任务中心时，如果中途到达任务中心会立即返回 False：
         退出流程不负责「进入某个任务」，由上层决定是否重新进入。
         """
+        target = self.home_module if target is None else target
         return self._navigate(
             target, config.NAV_LEAVE_TIMEOUT if timeout is None else timeout)
 
-    def _navigate(self, target: ModuleId, timeout: float) -> bool:
+    def _navigate(self, target: Hashable, timeout: float) -> bool:
         deadline = time.time() + timeout
         launched = False
 
@@ -184,20 +201,20 @@ class Navigator:
                 continue
 
             match = self.recognizer.identify_screen(screen)
-            if match.module is target:
+            if match.module == target:
                 return True
-            if target is ModuleId.TASK_CENTER and self.at(target, screen, match):
+            if target == self.home_module and self.at(target, screen, match):
                 log.info("已回到起点页（去赚钱）")
                 return True
 
-            if (match.module is ModuleId.TASK_CENTER
-                    and target is not ModuleId.TASK_CENTER):
+            if (match.module == self.home_module
+                    and target != self.home_module):
                 # 已在任务中心：再按返回会退出应用，交给上层重新进入任务
                 return False
 
             # 首页转场期间识别不到视频流时先等稳定，避免返回键退出应用
             if (self._is_home(screen)
-                    and match.module in (ModuleId.OTHER, ModuleId.ACTIVITY_PAGE)):
+                    and match.module in self.app.transitional_modules):
                 time.sleep(2.0)
                 continue
 
@@ -208,8 +225,12 @@ class Navigator:
 
             time.sleep(0.5)
 
-        log.info("导航超时，暂未到达 %s", target.value)
+        log.info("导航超时，暂未到达 %s", self._module_label(target))
         return False
+
+    @staticmethod
+    def _module_label(module_id) -> str:
+        return str(getattr(module_id, "value", module_id))
 
     def _is_home(self, screen: Screen) -> bool:
         home_hint = getattr(self.app, "home_activity_hint", "HomeActivity")

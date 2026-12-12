@@ -13,28 +13,16 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from enum import Enum
+from typing import Hashable
 
 from ..screen import Screen
 
-
-class ModuleId(str, Enum):
-    TASK_CENTER = "task_center"
-    VIDEO_FEED = "video_feed"
-    AD_VIDEO = "ad_video"
-    LIVE = "live"
-    AD_VIDEO_FEED = "ad_video_feed"
-    SURPRISE_ACTIVITY = "surprise_activity"
-    ACTIVITY_PAGE = "activity_page"
-    SHORT_DRAMA = "short_drama"
-    CHECKIN = "checkin"
-    NOVEL = "novel"
-    OTHER = "other"
+__all__ = ["BaseModule", "ModuleId", "ModuleMatch"]
 
 
 @dataclass
 class ModuleMatch:
-    module: ModuleId
+    module: Hashable
     score: int = 0
     signals: list[str] = field(default_factory=list)
     overlays: set[str] = field(default_factory=set)
@@ -45,7 +33,7 @@ class ModuleMatch:
 
 
 class BaseModule(ABC):
-    id: ModuleId
+    id: Hashable
     priority: int = 0
 
     @abstractmethod
@@ -61,3 +49,10 @@ class BaseModule(ABC):
         nav.device.press_back()
         time.sleep(1.5)
         return True
+
+
+def __getattr__(name):
+    if name == "ModuleId":
+        from ..apps.kuaishou.modules.ids import ModuleId
+        return ModuleId
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

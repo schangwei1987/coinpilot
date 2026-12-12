@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
-"""快手极速版应用档案：包装现有 config / modules / overlays / tasks。"""
+"""快手极速版应用档案及实现装配。"""
 from __future__ import annotations
 
-from .. import config, vision
-from ..modules import build_modules
-from ..overlays import OverlayRegistry
-from ..tasks.registry import TASK_SPECS
-from .base import AppProfile
+from . import vision
+from .modules import build_modules, build_views
+from .overlays import OverlayRegistry
+from .overlays.detection import detect_overlays
+from .tasks.registry import TASK_SPECS
+from ..base import AppProfile
+from .modules.ids import ModuleId
+from . import spec as config
 
 
 def _build_overlays(device):
@@ -22,6 +25,11 @@ KUAISHOU = AppProfile(
     vision=vision,
     build_modules=build_modules,
     build_overlays=_build_overlays,
+    build_views=build_views,
+    detect_overlays=detect_overlays,
+    home_module=ModuleId.TASK_CENTER,
+    unknown_module=ModuleId.OTHER,
+    transitional_modules=(ModuleId.OTHER, ModuleId.ACTIVITY_PAGE),
     tasks=TASK_SPECS,
     home_activity_hint="HomeActivity",
     visual_skip_activity_hints=(

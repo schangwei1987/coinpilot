@@ -8,13 +8,12 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import config
+from .apps.kuaishou import spec as config
 from .apps.registry import UnknownAppError, format_app_list, get_app
 from .apps.session import AppSession
 from .device import Device, DeviceError
 from .orchestrator import PlanRunner
 from .plan import PlanError, format_plan, load_plan, plan_fingerprint
-from .recognizer import Recognizer
 from .runner import TaskRunner
 from .runtime.checkpoint import RunState
 from .runtime.context import bind_context, update_context

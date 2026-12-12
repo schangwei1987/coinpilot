@@ -6,8 +6,8 @@
 """
 import logging
 
-from .modules import ModuleId
 from .runtime.recovery import TaskExecutor, TaskOutcome
+from .tasks.base import resolve_home_module
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ class TaskRunner:
 
     def _ensure_start(self) -> bool:
         if self.ctx.nav is not None:
-            return self.ctx.nav.ensure(ModuleId.TASK_CENTER)
+            return self.ctx.nav.ensure(resolve_home_module(self.ctx))
         return self.ctx.center.ensure()
 
     def run(self) -> bool:
