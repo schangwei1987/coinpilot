@@ -232,6 +232,46 @@ def find_coin_nodes(screen: Screen):
     return result
 
 
+def find_reward_claim_button(screen: Screen, title_hints):
+    """只在最前面的小说福利卡片中找指定「立即领取」按钮。"""
+    cards = [
+        node for node in screen.nodes
+        if node.rid == config.NOVEL_REWARD_CLAIM_CARD_RID and node.bounds
+    ]
+    if not cards:
+        return None
+    card = min(cards, key=lambda node: node.bounds[0])
+    cx1, cy1, cx2, cy2 = card.bounds
+
+    def inside_front_card(node):
+        x1, y1, x2, y2 = node.bounds
+        return cx1 <= x1 and y1 >= cy1 and x2 <= cx2 and y2 <= cy2
+
+    titles = [
+        node for node in screen.nodes
+        if node.rid == config.NOVEL_REWARD_CLAIM_TITLE_RID
+        and node.bounds
+        and inside_front_card(node)
+        and any(hint in node.text.replace(" ", "")
+                for hint in title_hints)
+    ]
+    buttons = [
+        node for node in screen.nodes
+        if node.rid == config.NOVEL_REWARD_CLAIM_BUTTON_RID
+        and node.text.strip() == config.NOVEL_REWARD_CLAIM_BUTTON_TEXT
+        and node.bounds
+        and inside_front_card(node)
+    ]
+    for title in titles:
+        _, ty1, tx2, ty2 = title.bounds
+        for button in buttons:
+            bx1, by1, _, by2 = button.bounds
+            # 标题在对应按钮左侧且纵向对齐，排除相邻卡片露出的标题。
+            if tx2 <= bx1 and max(ty1, by1) <= min(ty2, by2):
+                return title, button
+    return None
+
+
 def parse_coin_value(texts):
     """从金币文案里解析进度值；解析不到返回 None。
 
@@ -470,6 +510,47 @@ class NovelView:
         timeout = config.NOVEL_READER_TIMEOUT if timeout is None else timeout
         return timing.wait_until(self.is_reader, timeout, interval=0.5,
                                  desc="等待小说阅读页")
+
+    def claim_ready_rewards(self) -> set[str]:
+        """领取前置福利卡片中已完成的指定项目。"""
+        if not self.is_channel():
+            log.warning("当前不在小说频道，跳过福利领取")
+            return set()
+
+        claimed = set()
+        for pass_index in range(2):
+            for _ in config.NOVEL_REWARD_CLAIM_TARGETS:
+                screen = self.snapshot()
+                if not is_novel_channel(screen):
+                    log.warning("领取期间已离开小说频道，停止继续点击")
+                    break
+
+                clicked = False
+                for name, hints in config.NOVEL_REWARD_CLAIM_TARGETS:
+                    if name in claimed:
+                        continue
+                    match = find_reward_claim_button(screen, hints)
+                    if match is None:
+                        continue
+                    title, button = match
+                    log.info("第 %d 轮领取小说福利「%s」(%s) @ %s",
+                             pass_index + 1, name, title.text, button.bounds)
+                    self.device.click_bounds(button.bounds)
+                    claimed.add(name)
+                    clicked = True
+                    time.sleep(1.0)
+                    break
+                if not clicked:
+                    log.info("第 %d 轮首卡没有新的目标“立即领取”项",
+                             pass_index + 1)
+                    break
+            if pass_index == 0:
+                log.info("第一轮完成，等待刷新后从首卡再检查一轮")
+                time.sleep(1.0)
+
+        log.info("小说福利领取完成：%s",
+                 "、".join(sorted(claimed)) if claimed else "没有可领取项")
+        return claimed
 
     # ---------- 频道页：选书 ----------
     def recent_book(self, screen: Screen = None):

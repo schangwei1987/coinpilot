@@ -321,6 +321,19 @@ NOVEL_TASK_TITLE = "看小说领金币"
 NOVEL_CLAIM_TEXT = "领福利"              # 实测 2026-12（旧版本可能是「去领取」）
 NOVEL_CLAIM_TEXTS = ("领福利", "去领取")
 NOVEL_ENTRY_SCROLLS = 30                 # 任务中心列表很长，最多下滑查找多少屏
+# 小说频道顶部的横向福利卡片，只领取这三类已完成任务。
+NOVEL_REWARD_CLAIM_TITLE_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title"
+NOVEL_REWARD_CLAIM_BUTTON_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_button"
+NOVEL_REWARD_CLAIM_CARD_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_root"
+NOVEL_REWARD_CLAIM_BUTTON_TEXT = "立即领取"
+NOVEL_REWARD_CLAIM_TARGETS = (
+    ("今日签到", ("今日签到",)),
+    ("已看120分钟", ("已看120分钟", "已阅读120分钟")),
+    ("边看小说边赚金币", ("边看小说边赚金币",)),
+)
 # 小说频道锚点（必须够具体，避免把任务中心里的入口行当成小说页）
 NOVEL_CHANNEL_HINTS = ("最近阅读", "推荐小说", "小说书城", "猜你喜欢")
 NOVEL_CHANNEL_RIDS = (

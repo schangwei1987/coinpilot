@@ -11,7 +11,8 @@ from coinpilot.apps.kuaishou.modules.novel import (
                                   find_ad_container, find_ad_label_node,
                                   find_ad_skip_node, find_coin_nodes,
                                   find_end_hint, find_large_ad_overlay,
-                                  find_section_book, is_intro_page,
+                                  find_reward_claim_button, find_section_book,
+                                  is_intro_page,
                                   is_novel_channel, is_novel_reader,
                                   parse_coin_value)
 from coinpilot.apps.kuaishou.overlays import OverlayRegistry
@@ -129,6 +130,149 @@ class NovelParsingTest(unittest.TestCase):
     def test_find_coin_nodes(self):
         nodes = find_coin_nodes(reader_screen(coin="金币 88"))
         self.assertEqual([n.text for n in nodes], ["金币 88"])
+
+    def test_find_reward_claim_button_matches_target_card(self):
+        prefix = "com.kuaishou.nebula.growth_novel_plugin:id/"
+        screen = make_screen(
+            node("", rid=prefix + "task_item_root",
+                 bounds="[57,456][927,786]"),
+            node("", rid=prefix + "task_item_root",
+                 bounds="[964,456][1080,786]"),
+            node("已看120分钟可领80金币",
+                 rid=prefix + "task_item_title",
+                 bounds="[105,513][612,579]"),
+            node("立即领取", rid=prefix + "task_item_button",
+                 bounds="[651,564][879,678]"),
+            node("今日签到领88金币",
+                 rid=prefix + "task_item_title",
+                 bounds="[1012,513][1080,579]"),
+        )
+        found = find_reward_claim_button(screen, ("120分钟",))
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0].text, "已看120分钟可领80金币")
+        self.assertEqual(found[1].bounds, (651, 564, 879, 678))
+
+    def test_find_reward_claim_button_ignores_target_in_next_card(self):
+        prefix = "com.kuaishou.nebula.growth_novel_plugin:id/"
+        screen = make_screen(
+            node("", rid=prefix + "task_item_root",
+                 bounds="[57,456][927,786]"),
+            node("", rid=prefix + "task_item_root",
+                 bounds="[964,456][1834,786]"),
+            node("其他福利任务",
+                 rid=prefix + "task_item_title",
+                 bounds="[105,513][612,579]"),
+            node("立即领取", rid=prefix + "task_item_button",
+                 bounds="[651,564][879,678]"),
+            node("今日签到领88金币",
+                 rid=prefix + "task_item_title",
+                 bounds="[1012,513][1519,579]"),
+            node("立即领取", rid=prefix + "task_item_button",
+                 bounds="[1558,564][1786,678]"),
+        )
+        self.assertIsNone(find_reward_claim_button(screen, ("今日签到",)))
+
+    def test_claim_ready_rewards_uses_reordered_front_cards_without_swiping(self):
+        prefix = "com.kuaishou.nebula.growth_novel_plugin:id/"
+
+        def reward_screen(title, button_text="立即领取"):
+            return make_screen(
+                node("最近阅读"),
+                node("", rid=prefix + "task_item_root",
+                     bounds="[57,456][927,786]"),
+                node(title, rid=prefix + "task_item_title",
+                     bounds="[105,513][612,579]"),
+                node(button_text, rid=prefix + "task_item_button",
+                     bounds="[651,564][879,678]"),
+            )
+
+        class FakeRewardDevice:
+            def __init__(self):
+                self.screens = [
+                    reward_screen("今日签到领88金币"),
+                    reward_screen("已看120分钟可领80金币"),
+                    reward_screen("边看小说边赚金币"),
+                ]
+                self.screen_index = 0
+                self.taps = []
+                self.swipes = []
+
+            def app_current(self):
+                return PKG, "NovelHomeActivity"
+
+            def dump(self):
+                return self.screens[self.screen_index].xml
+
+            def click_bounds(self, bounds):
+                self.taps.append(bounds)
+                self.screen_index = min(self.screen_index + 1,
+                                        len(self.screens) - 1)
+
+            def swipe(self, x1, y1, x2, y2, duration=None):
+                raise AssertionError("领奖流程不得横向滑动")
+
+        device = FakeRewardDevice()
+        page = NovelView(device, None)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
+            claimed = page.claim_ready_rewards()
+        self.assertEqual(claimed, {
+            "今日签到", "已看120分钟", "边看小说边赚金币"
+        })
+        self.assertEqual(len(device.taps), 3)
+
+    def test_second_pass_checks_front_card_again_after_refresh(self):
+        prefix = "com.kuaishou.nebula.growth_novel_plugin:id/"
+        screens = [
+            make_screen(
+                node("最近阅读"),
+                node("", rid=prefix + "task_item_root",
+                     bounds="[57,456][927,786]"),
+                node("其他福利任务", rid=prefix + "task_item_title",
+                     bounds="[105,513][612,579]"),
+                node("去阅读", rid=prefix + "task_item_button",
+                     bounds="[651,564][879,678]"),
+            ),
+            make_screen(
+                node("最近阅读"),
+                node("", rid=prefix + "task_item_root",
+                     bounds="[57,456][927,786]"),
+                node("今日签到领88金币",
+                     rid=prefix + "task_item_title",
+                     bounds="[105,513][612,579]"),
+                node("立即领取", rid=prefix + "task_item_button",
+                     bounds="[651,564][879,678]"),
+            ),
+        ]
+
+        class FakeRewardDevice:
+            def __init__(self):
+                self.screen_index = 0
+                self.taps = []
+
+            def app_current(self):
+                return PKG, "NovelHomeActivity"
+
+            def dump(self):
+                return screens[self.screen_index].xml
+
+            def click_bounds(self, bounds):
+                self.taps.append(bounds)
+
+            def swipe(self, *args, **kwargs):
+                raise AssertionError("领奖流程不得横向滑动")
+
+        device = FakeRewardDevice()
+        page = NovelView(device, None)
+
+        def reveal_reward(_):
+            device.screen_index = 1
+
+        with mock.patch(
+                "coinpilot.apps.kuaishou.modules.novel.time.sleep",
+                side_effect=reveal_reward):
+            claimed = page.claim_ready_rewards()
+        self.assertEqual(claimed, {"今日签到"})
+        self.assertEqual(len(device.taps), 1)
 
     def test_end_hint(self):
         screen = make_screen(node("今日已完成，明天再来"))
@@ -295,6 +439,10 @@ class FakeNav:
     def view(self, module_id):
         return self._view
 
+    def step_out(self, module_id):
+        self._view.index = min(self._view.index + 1,
+                               len(self._view.states) - 1)
+
 
 class FakeNovelView:
     """按状态脚本推进：每次翻页/开书前进一格。"""
@@ -306,6 +454,7 @@ class FakeNovelView:
         self.turns = 0
         self.opened = 0
         self.ads_dismissed = 0
+        self.claimed_rewards = False
 
     def _cur(self):
         return self.states[min(self.index, len(self.states) - 1)]
@@ -321,6 +470,9 @@ class FakeNovelView:
 
     def is_channel(self, screen=None):
         return not self.is_reader(screen)
+
+    def claim_ready_rewards(self):
+        self.claimed_rewards = True
 
     def is_intro_page(self, screen=None):
         return False
@@ -376,12 +528,30 @@ class NovelTaskTest(unittest.TestCase):
                               center=FakeCenter(in_center=False))
         self.assertTrue(task.can_start(ctx))
 
-    def test_skip_when_page_finished(self):
+    def test_can_start_to_claim_when_page_finished(self):
         task = WatchNovelTask(max_minutes=0)
         ctx = SimpleNamespace(
             nav=FakeNav(FakeNovelView([state(finished=True)])),
             center=FakeCenter(in_center=False))
-        self.assertFalse(task.can_start(ctx))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_finish_claims_rewards_when_already_on_channel(self):
+        task = WatchNovelTask(max_minutes=0)
+        view = FakeNovelView([state(reader=False)])
+        ctx = SimpleNamespace(nav=FakeNav(view))
+        with mock.patch("coinpilot.tasks.base.BaseTask.finish"):
+            task.finish(ctx)
+        self.assertTrue(view.claimed_rewards)
+
+    def test_finish_returns_from_reader_before_claiming_rewards(self):
+        task = WatchNovelTask(max_minutes=0)
+        view = FakeNovelView([state(reader=True), state(reader=False)])
+        ctx = SimpleNamespace(nav=FakeNav(view))
+        with mock.patch("coinpilot.tasks.base.BaseTask.finish"), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.sleep"):
+            task.finish(ctx)
+        self.assertEqual(view.index, 1)
+        self.assertTrue(view.claimed_rewards)
 
     def test_can_start_in_task_center(self):
         task = WatchNovelTask(max_minutes=0)

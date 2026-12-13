@@ -89,8 +89,7 @@ class WatchNovelTask(BaseTask):
         page = ctx.nav.view(ModuleId.NOVEL)
         if page.is_novel_page():
             if page.finished():
-                log.info("页面提示今日小说任务已完成，跳过「%s」", self.name)
-                return False
+                log.info("页面提示今日小说任务已完成，将检查待领取福利")
             return True
         if not ctx.center.is_task_center():
             return False
@@ -345,9 +344,23 @@ class WatchNovelTask(BaseTask):
 
     def finish(self, ctx) -> None:
         page = ctx.nav.view(ModuleId.NOVEL)
-        if page is not None and page.is_novel_page():
-            log.info("收尾：按模块策略退出小说页")
-        super().finish(ctx)
+        try:
+            if page is not None and page.is_novel_page():
+                for _ in range(3):
+                    screen = page.snapshot()
+                    if page.is_channel(screen):
+                        page.claim_ready_rewards()
+                        break
+                    if not page.is_novel_page(screen):
+                        log.warning("收尾时无法确认小说频道，跳过福利领取")
+                        break
+                    log.info("收尾：从阅读页返回小说频道")
+                    ctx.nav.step_out(ModuleId.NOVEL)
+                    time.sleep(1.2)
+                else:
+                    log.warning("多次返回后仍未到小说频道，跳过福利领取")
+        finally:
+            super().finish(ctx)
 
     # ---------- 选书 / 换书 ----------
     @staticmethod
