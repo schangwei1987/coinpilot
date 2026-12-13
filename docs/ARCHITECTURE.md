@@ -2,9 +2,9 @@
 
 > **2026-12 应用边界**：顶层包已改名为 `coinpilot`，新增
 > `coinpilot/apps/`（`AppProfile` / `AppSession` / 应用注册表）。
-> 当前只注册快手档案 `kuaishou`；`daily.toml` 的 `version = 2`
+> 当前注册快手档案 `kuaishou` 与河马剧场 `hema`（实验性看剧任务）；`daily.toml` 的 `version = 2`
 > 已支持 `app` / `default_app` / `app_grouping` / `app_switch_interval`，
-> 为后续接入河马剧场等应用预留。详见 `coinpilot/apps/base.py` 与
+> 为后续接入更多应用预留。详见 `coinpilot/apps/base.py` 与
 > `configs/daily.toml` 的注释。
 >
 > **2026-12 P2 断点续跑**：`daily.toml` 支持 `[resume]` / `[logging]`
@@ -1290,7 +1290,7 @@ main.py
   新应用不应从该兼容模块读取快手常量；
 - `Navigator` 不再写死 `config.APP_PACKAGE`，前台判断/启动/重启都使用 `app.package`；
 - `AppSession.deactivate()` 用 force-stop 停用旧应用，供混合应用调度切换；
-- 当前只注册 `kuaishou`；新增应用应提供自己的模块、控件、页面门面和任务工厂，
+- 当前注册 `kuaishou` 与 `hema`；新增应用应提供自己的模块、控件、页面门面和任务工厂，
   再在 `apps/registry.py` 注册。快手业务仍直接使用 `apps/kuaishou/spec.py`，应用隔离还需逐步完成。
 
 配置 `version = 2` 支持：
@@ -1413,7 +1413,7 @@ logs/<设备>/<日期>/<方案>/<run_id>/
 - `version = 1` 配置、`--tasks`、`--rounds`、`--dry-run`、`--list-tasks` 保持兼容；
 - `--tasks` 是临时模式，不读写断点状态；
 - 快手模块仍直接使用 `apps/kuaishou/spec.py` 常量；新增应用应使用自己的 `spec`；
-- 当前只接入快手极速版，河马剧场按规划在升级完成后再接入；
+- 当前接入快手极速版与河马剧场（实验性看剧任务）；河马剧场的领奖/广告任务尚未接入；
 - 多设备真实并行、部分任务入口缺失场景仍需在对应账号/版本上回归；
 - 视觉阈值仍强依赖分辨率和主题，换机型需重新标定。
 

@@ -1,0 +1,27 @@
+"""河马剧场页面模块和页面门面。"""
+from __future__ import annotations
+
+from .drama import DramaModule, DramaView
+from .ids import ModuleId
+from .other import OtherModule
+from ....modules.base import BaseModule, ModuleMatch
+
+__all__ = [
+    "BaseModule",
+    "DramaModule",
+    "DramaView",
+    "ModuleId",
+    "ModuleMatch",
+    "build_modules",
+    "build_views",
+]
+
+
+def build_modules() -> list[BaseModule]:
+    return [DramaModule(), OtherModule()]
+
+
+def build_views(device, nav, overlays) -> dict[ModuleId, object]:
+    return {
+        ModuleId.DRAMA: DramaView(device, nav, overlays),
+    }

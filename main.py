@@ -22,6 +22,8 @@
     python main.py --list-tasks        # 列出可用任务
     python main.py --list-apps         # 列出可用应用
     python main.py --app kuaishou --tasks watch-ad  # 指定应用跑临时任务
+    python main.py --app hema --tasks watch-drama       # 河马剧场看剧（v1）
+    python main.py --config configs/hema.toml           # 河马剧场看剧配置
     python main.py --config configs/daily.toml          # 按配置逐项执行并循环
     python main.py --config configs/daily.toml --fleet configs/devices.toml  # 多设备
     python main.py --config configs/daily.toml --devices 192.168.1.5:5555,192.168.1.6:5555

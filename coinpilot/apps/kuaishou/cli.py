@@ -80,6 +80,7 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "page_interval_max": "novel_page_interval_max",
     },
     "claim-chest": {},
+    "gold-challenge": {},
 }
 
 INTERACTION_PARAMS = ("like_prob", "comment_prob", "favorite_prob")

@@ -1,0 +1,69 @@
+# -*- coding: utf-8 -*-
+"""河马剧场任务的命令行参数。"""
+from __future__ import annotations
+
+import argparse
+
+from . import spec as config
+
+
+# 构造函数参数名 -> argparse dest
+TASK_PARAM_CLI: dict[str, dict[str, str]] = {
+    "watch-drama": {
+        "min_watch_seconds": "hema_watch_min",
+        "max_watch_seconds": "hema_watch_max",
+        "sample_interval_min": "hema_sample_min",
+        "sample_interval_max": "hema_sample_max",
+        "max_samples": "hema_max_samples",
+        "max_dead_videos": "hema_max_dead",
+        "max_missing_videos": "hema_max_missing",
+        "epsilon": "hema_epsilon",
+        "max_episodes": "hema_max_episodes",
+        "max_minutes": "hema_max_minutes",
+    },
+}
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("河马剧场看剧任务")
+    group.add_argument(
+        "--hema-watch-min", dest="hema_watch_min", type=float,
+        default=config.WATCH_MIN_SECONDS, metavar="SEC",
+        help=f"每集最少观看秒数（默认 {config.WATCH_MIN_SECONDS:g}）")
+    group.add_argument(
+        "--hema-watch-max", dest="hema_watch_max", type=float,
+        default=config.WATCH_MAX_SECONDS, metavar="SEC",
+        help=f"每集最多观看秒数（默认 {config.WATCH_MAX_SECONDS:g}）")
+    group.add_argument(
+        "--hema-sample-min", dest="hema_sample_min", type=float,
+        default=config.SAMPLE_INTERVAL_MIN, metavar="SEC",
+        help=f"观看窗口内环采样最小间隔（默认 {config.SAMPLE_INTERVAL_MIN:g}）")
+    group.add_argument(
+        "--hema-sample-max", dest="hema_sample_max", type=float,
+        default=config.SAMPLE_INTERVAL_MAX, metavar="SEC",
+        help=f"观看窗口内环采样最大间隔（默认 {config.SAMPLE_INTERVAL_MAX:g}）")
+    group.add_argument(
+        "--hema-max-samples", dest="hema_max_samples", type=int,
+        default=config.MAX_SAMPLES, metavar="N",
+        help=f"单集最多采样次数（默认 {config.MAX_SAMPLES}）")
+    group.add_argument(
+        "--hema-max-dead", dest="hema_max_dead", type=int,
+        default=config.MAX_DEAD_VIDEOS, metavar="N",
+        help=f"连续 N 集金币进度不变 → 结束（默认 {config.MAX_DEAD_VIDEOS}）")
+    group.add_argument(
+        "--hema-max-missing", dest="hema_max_missing", type=int,
+        default=config.MAX_MISSING_VIDEOS, metavar="N",
+        help=f"连续 N 次金币控件丢失 → 异常结束"
+             f"（默认 {config.MAX_MISSING_VIDEOS}）")
+    group.add_argument(
+        "--hema-epsilon", dest="hema_epsilon", type=float,
+        default=config.PROGRESS_EPSILON, metavar="DEG",
+        help=f"进度增长判定阈值（默认 {config.PROGRESS_EPSILON:g}°）")
+    group.add_argument(
+        "--hema-max-episodes", dest="hema_max_episodes", type=int,
+        default=config.MAX_EPISODES, metavar="N",
+        help="调试：最多看 N 集；0 = 不限")
+    group.add_argument(
+        "--hema-max-minutes", dest="hema_max_minutes", type=float,
+        default=config.MAX_MINUTES, metavar="MIN",
+        help="调试：最多运行 N 分钟；0 = 不限")

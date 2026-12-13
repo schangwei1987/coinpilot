@@ -1,0 +1,147 @@
+# -*- coding: utf-8 -*-
+"""河马剧场看剧页（默认首页信息流 / 播放页）。
+
+两种形态共用同一个模块：只要带金币控件、且是首页或播放 Activity，
+就认为处于「看剧」状态。福利中心（WelfareActivity 或 MainActivity 上的
+残留福利中心）不算看剧页，交给 OtherModule 退出。
+"""
+from __future__ import annotations
+
+import logging
+
+from .. import spec as config
+from ..rids import find_rid, has_rid
+from .... import timing
+from ....screen import Screen
+from ....modules.base import BaseModule, ModuleMatch
+from .ids import ModuleId
+
+log = logging.getLogger(__name__)
+
+
+def _is_rid(node, rid: str) -> bool:
+    if not rid:
+        return False
+    if node.rid == rid:
+        return True
+    short = rid.rsplit("/", 1)[-1]
+    return bool(short) and (node.rid == short
+                            or node.rid.endswith(":id/" + short))
+
+
+def _bottom_tabs(screen: Screen) -> set[str]:
+    tabs: set[str] = set()
+    for node in screen.nodes:
+        if not _is_rid(node, config.BOTTOM_TAB_RID):
+            continue
+        text = node.text.strip()
+        if text in config.BOTTOM_TAB_TEXTS:
+            tabs.add(text)
+    return tabs
+
+
+class DramaModule(BaseModule):
+    id = ModuleId.DRAMA
+    priority = 60
+
+    def detect(self, screen: Screen) -> ModuleMatch | None:
+        if screen is None or screen.pkg != config.APP_PACKAGE:
+            return None
+
+        activity = screen.activity or ""
+        if config.PLAYER_ACTIVITY in activity:
+            return self._detect_player(screen)
+        if config.HOME_ACTIVITY in activity:
+            return self._detect_home(screen)
+        return None
+
+    def _detect_player(self, screen: Screen) -> ModuleMatch:
+        signals = [f"activity:{config.PLAYER_ACTIVITY}"]
+        score = 70
+        if has_rid(screen, config.EPISODE_RID):
+            score = 78
+            signals.append(f"rid:{config.EPISODE_RID}")
+        if has_rid(screen, config.WELFARE_TEXT_RID):
+            score = 80
+            signals.append(f"rid:{config.WELFARE_TEXT_RID}")
+        return ModuleMatch(self.id, score, signals)
+
+    def _detect_home(self, screen: Screen) -> ModuleMatch | None:
+        # MainActivity 同时承载首页信息流和福利中心；福利中心有底栏但
+        # 文案是「福利中心 / 日常任务」，必须排除，交给 OtherModule 退出。
+        if screen.contains_text(*config.WELFARE_CENTER_HINTS):
+            return None
+
+        signals = [f"activity:{config.HOME_ACTIVITY}"]
+        score = 0
+        tabs = _bottom_tabs(screen)
+        if len(tabs) >= 3:
+            score = 74
+            signals.append("tabs:" + ",".join(sorted(tabs)))
+
+        anchors = [rid for rid in config.HOME_FEED_ANCHOR_RIDS
+                   if has_rid(screen, rid)]
+        if anchors:
+            score = max(score, 68)
+            signals.extend(f"rid:{rid}" for rid in anchors)
+
+        if has_rid(screen, config.WELFARE_TEXT_RID):
+            score = max(score, 62)
+            signals.append(f"rid:{config.WELFARE_TEXT_RID}")
+
+        if score == 0:
+            return None
+        return ModuleMatch(self.id, score, signals)
+
+    def leave_step(self, nav) -> bool:
+        """看剧页是起点：不主动按返回，避免退出 App。"""
+        return False
+
+
+class DramaView:
+    """看剧页门面：等待控件、读剧集、上滑下一集。"""
+
+    def __init__(self, device, nav, overlays=None):
+        self.device = device
+        self.nav = nav
+        self.ring = (getattr(overlays, "welfare_ring", None)
+                     if overlays is not None
+                     else nav.overlays.welfare_ring)
+
+    # ---------- 对齐到看剧页 ----------
+    def ensure(self, timeout: float = None, restarts: int = None) -> bool:
+        return self.nav.ensure(ModuleId.DRAMA, timeout=timeout,
+                               restarts=restarts)
+
+    def restart(self, timeout: float = None) -> bool:
+        return self.nav.restart(ModuleId.DRAMA, timeout=timeout)
+
+    # ---------- 只读状态 ----------
+    def is_visible(self) -> bool:
+        return self.nav.identify().module is ModuleId.DRAMA
+
+    def is_start_page(self) -> bool:
+        """首页/播放页就是本应用的起点；无需视觉识别。"""
+        return self.is_visible()
+
+    def scroll_to_top(self, times: int = 1) -> None:
+        """看剧页没有任务列表；保留空实现，兼容 Navigator.ensure 的重试路径。"""
+        return None
+
+    def wait_widget(self, timeout: float = None) -> bool:
+        timeout = config.WIDGET_WAIT if timeout is None else timeout
+        return timing.wait_until(
+            lambda: self.ring.find(self.nav.snapshot()) is not None,
+            timeout, interval=0.5, desc="等待金币控件")
+
+    def has_widget(self, screen: Screen = None) -> bool:
+        return self.ring.find(screen or self.nav.snapshot()) is not None
+
+    def episode_text(self, screen: Screen = None) -> str:
+        node = find_rid(screen or self.nav.snapshot(), config.EPISODE_RID)
+        return node.text.strip() if node is not None else ""
+
+    # ---------- 动作 ----------
+    def swipe_next(self) -> None:
+        """上滑下一集（Device.swipe_up 已做随机轨迹，adb 优先）。"""
+        self.device.swipe_up()

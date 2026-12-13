@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from .base import AppProfile
+from .hema import HEMA
 from .kuaishou import KUAISHOU
 
 DEFAULT_APP_KEY = "kuaishou"
 
 # 应用登记表；新应用接入时在这里增加一行（或由测试临时 patch）。
-APP_PROFILES: dict[str, AppProfile] = {KUAISHOU.key: KUAISHOU}
+APP_PROFILES: dict[str, AppProfile] = {
+    KUAISHOU.key: KUAISHOU,
+    HEMA.key: HEMA,
+}
 
 
 class UnknownAppError(ValueError):

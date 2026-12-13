@@ -1,7 +1,7 @@
 # coinpilot — Android 金币任务自动化
 
 通过 adb / uiautomator2 控制 Android 手机，按**应用档案**执行金币任务。
-当前接入 **快手极速版**（`kuaishou`）；应用边界已就绪，后续可增加河马剧场等应用。
+当前接入 **快手极速版**（`kuaishou`）和 **河马剧场**（`hema`，实验性看剧任务）。
 
 主要能力：多应用档案、任务级断点续跑、多设备 worker、卡死恢复与事故现场、运行日志。
 
@@ -36,6 +36,10 @@
    1000 金币），每日打卡目前仅允许在 `.1`；
    领奖仅在明确识别到活动页领奖按钮时点击一次并核验结果。目前尚未遇到领奖阶段。
 10. **领取宝箱**：选择视频高奖励，跟随挂件倒计时看完视频，点「已完成」回任务中心后再次领箱；每分钟检查冷却，直到当天宝箱领完。
+11. **河马剧场看剧**（应用 `hema`，任务键 `watch-drama`）：默认首页/播放页看剧，
+    每集随机看 30~45 秒后上滑下一集；窗口内多次采样金币环动画，
+    连续 5 集角度不变或连续 5 次控件丢失时记录异常并结束；不点击金币控件、
+    不领奖、不点广告，详见 [docs/HEMA_WATCH_DRAMA.md](docs/HEMA_WATCH_DRAMA.md)。
 
 > 第 3、4 项是两个**独立任务**，入口文案不同；哪个入口不存在就跳过哪个。
 
@@ -138,6 +142,12 @@ python main.py --tasks claim-chest
 
 # 只跑「看视频任务」
 python main.py --tasks watch-video
+
+# 河马剧场 v1：默认首页/播放页看剧，监测金币控件环形动画。
+# 每集随机看 30~45 秒后上滑下一集；不点击金币控件、不领奖、不点广告。
+python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama
+python main.py -s 192.168.0.27:5555 --config configs/hema.toml
+python main.py -s 192.168.0.27:5555 --app hema --inspect   # 识别调试
 
 # 列出可用任务：任务参数对应的命令行选项，以及仅能在配置文件中设置的参数
 python main.py --list-tasks
@@ -611,6 +621,31 @@ python main.py -s 192.168.43.1:5555
 
 > 页面识别不只看红包挂件：挂件偶尔不渲染，此时用视频流特征控件
 >（点赞/评论/分享/暂停等）判断是否已进入看视频页，再触发重启恢复。
+
+## 河马剧场看剧任务（watch-drama）
+
+> 详细标定、实测与限制见 [docs/HEMA_WATCH_DRAMA.md](docs/HEMA_WATCH_DRAMA.md)。
+
+v1 只做默认首页/播放页看剧，不碰福利中心、广告和领奖：
+
+- 启动后直接停在当前剧集（实测 `HotSplashActivity` → `NewPlayDetailActivity`）；
+- 右上角金币控件有红色礼包 + 黄色环形动画；**环形是快速填充/重置的动画**，
+  不是从 12 点线性增长的进度条；暂停时圆弧会静止；
+- 每集随机看 30~45 秒，窗口内每 3.5~5.0 秒采样一次环角度；
+- 角度跨度 ≥ 3° → 本集有产出；连续 5 集跨度都接近 0 → 记录异常并结束；
+- 金币控件丢失 → 上滑下一集；连续 5 次丢失 → 记录异常并结束；
+- 不点击金币控件、不领奖、不点广告/跳过广告，异常现场写入
+  `debug/incidents/`。
+
+```bash
+python main.py -s 192.168.0.27:5555 --app hema --inspect
+python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama
+python main.py -s 192.168.0.27:5555 --config configs/hema.toml
+
+# 调试：短窗口 + 只看 2 集
+python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
+  --hema-watch-min 10 --hema-watch-max 12 --hema-max-episodes 2
+```
 
 ## 看广告得金币任务
 

@@ -1,0 +1,55 @@
+# 河马剧场「默认首页看剧」v1
+#
+# 用法：
+#   python main.py -s 192.168.0.27:5555 --config configs/hema.toml
+#
+# v1 只做：
+#   - 打开 App，停在默认剧集（实测启动后直接进入播放页）；
+#   - 每集随机看 30~45 秒后上滑下一集；
+#   - 观看窗口内多次采样金币环角度：圆弧是旋转动画，角度变化即视为有产出；
+#   - 连续 5 集金币环角度不变 → 结束；
+#   - 金币控件丢失 → 上滑；连续 5 次丢失 → 记录异常并结束。
+# 不点击金币控件、不领奖、不操作广告/福利中心。
+
+version = 2
+name = "hema-watch-drama"
+default_app = "hema"
+rounds = 1
+task_interval = 0
+
+[resume]
+enabled = false
+
+[logging]
+dir = "logs"
+level = "INFO"
+console = true
+file = true
+jsonl = true
+keep_days = 14
+
+[recovery]
+io_timeout = 120
+progress_timeout = 600
+max_recoveries = 2
+incident_dir = "debug/incidents"
+capture_on_start_end = false
+screenshot_on_error = true
+keep_days = 14
+
+[[tasks]]
+id = "hema-drama"
+app = "hema"
+task = "watch-drama"
+[tasks.params]
+# 默认 30~45 秒；如需调试可改小
+# min_watch_seconds = 30
+# max_watch_seconds = 45
+# sample_interval_min = 3.5
+# sample_interval_max = 5.0
+# max_samples = 20
+max_dead_videos = 5
+max_missing_videos = 5
+epsilon = 3.0
+max_episodes = 0
+max_minutes = 0
