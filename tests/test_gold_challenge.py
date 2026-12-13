@@ -153,7 +153,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         task = GoldChallengeTask()
         success = event_screen(extra_text="报名成功")
         ctx = make_context(
-            task, serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            task, serial="192.168.0.16:5555",
             action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
             image=signup_image(),
             screens=[
@@ -169,15 +169,21 @@ class GoldChallengeTaskTest(unittest.TestCase):
             _signup_button_bounds(signup_image()),
         ])
 
-    def test_daily_checkin_stage_remains_bound_to_the_authorized_device(self):
+    def test_daily_checkin_stage_is_available_on_each_device(self):
         task = GoldChallengeTask()
         ctx = make_context(
-            task, serial="192.168.43.250:5555",
-            action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial="192.168.43.250:5555",
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                daily_screen(0, 1), daily_screen(1, 1),
+            ])
 
-        self.assertTrue(task.can_start(ctx))
-        self.assertFalse(task.start(ctx))
-        self.assertEqual(ctx.device.clicks, [])
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
 
     def test_go_view_entry_means_today_is_done_and_is_not_clicked(self):
         task = GoldChallengeTask()
@@ -200,7 +206,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         target = task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            serial="192.168.0.16:5555",
             screens=[empty_screen, empty_screen, empty_screen, empty_screen,
                      target])
 
@@ -215,7 +221,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         popup = SimpleNamespace(kind="label", bounds=(931, 685, 1004, 758))
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            serial="192.168.0.16:5555",
             close_candidates=(popup, None))
 
         self.assertTrue(task.start(ctx))
@@ -228,7 +234,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         popup = SimpleNamespace(kind="label", bounds=(931, 685, 1004, 758))
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            serial="192.168.0.16:5555",
             close_candidates=(popup, popup))
 
         with self.assertRaisesRegex(GoldChallengeStageError, "仍被弹窗遮挡"):
@@ -245,11 +251,24 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertFalse(task.start(ctx))
         self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
 
+    def test_finished_task_can_reenter_after_recovery(self):
+        # 恢复重试会对同一实例再次调用 start；finish 后必须允许重新进入。
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
+        self.assertTrue(task.start(ctx))
+        task.finish(ctx)
+
+        retry = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
+        self.assertTrue(task.start(retry))
+        self.assertEqual(retry.device.clicks, [(165, 960, 385, 1019)])
+
     def test_daily_checkin_is_detected_and_verified_once(self):
         task = GoldChallengeTask()
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            serial="192.168.0.16:5555",
             screens=[
                 task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
                 task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
@@ -267,7 +286,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         task = GoldChallengeTask()
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            serial="192.168.0.16:5555",
             screens=[
                 task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
                 task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
@@ -281,7 +300,8 @@ class GoldChallengeTaskTest(unittest.TestCase):
     def test_claim_stage_is_detected_and_confirmed(self):
         task = GoldChallengeTask()
         claim_screen = event_screen((
-            Node(text="立即领取", bounds=(350, 1900, 730, 1980)),
+            Node(text="立即领取", clickable=True,
+                 bounds=(350, 1900, 730, 1980)),
         ))
         success = event_screen(extra_text="奖励已到账")
         ctx = make_context(
@@ -299,17 +319,78 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertEqual(_claim_button_bounds(claim_screen),
                          (350, 1900, 730, 1980))
 
+    def test_claim_button_inside_clickable_container_is_recognized(self):
+        screen = event_screen((
+            Node(text="去领取", bounds=(822, 1916, 930, 1965)),
+            Node(clickable=True, bounds=(782, 1894, 969, 1987)),
+        ))
+        self.assertEqual(_claim_button_bounds(screen),
+                         (822, 1916, 930, 1965))
+
+    def test_claim_stage_label_is_not_mistaken_for_claim_button(self):
+        # 页面顶部阶段进度条的「领奖」只是阶段名：不可点击、也没有可点击容器。
+        screen = event_screen((
+            Node(text="领奖", bounds=(788, 471, 854, 515)),
+        ))
+        self.assertIsNone(_claim_button_bounds(screen))
+
+    def test_full_screen_clickable_overlay_does_not_make_label_a_button(self):
+        # 打卡成功弹窗会加一层整屏可点击遮罩；遮罩盖住了阶段标签，但它不是按钮。
+        screen = event_screen((
+            Node(text="领奖", bounds=(788, 471, 854, 515)),
+            Node(clickable=True, bounds=(0, 0, 1080, 2340)),
+        ))
+        self.assertIsNone(_claim_button_bounds(screen))
+
+    def test_daily_completion_with_success_popup_does_not_trigger_claim(self):
+        task = GoldChallengeTask()
+        popup = event_screen(daily_screen(1, 1).nodes + (
+            Node(text="领奖", bounds=(788, 471, 854, 515)),
+            Node(clickable=True, bounds=(0, 0, 1080, 2340)),
+        ))
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                daily_screen(0, 1), daily_screen(1, 1), popup,
+            ])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+
+    def test_daily_checkin_ignores_claim_stage_label(self):
+        task = GoldChallengeTask()
+        event = event_screen(daily_screen(0, 1).nodes + (
+            Node(text="领奖", bounds=(788, 471, 854, 515)),
+        ))
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                event, daily_screen(1, 1),
+            ])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+
     def test_ambiguous_claim_buttons_fail_closed(self):
         screen = event_screen((
-            Node(text="领奖", bounds=(100, 100, 200, 150)),
-            Node(text="领奖", bounds=(300, 100, 400, 150)),
+            Node(text="领奖", clickable=True, bounds=(100, 100, 200, 150)),
+            Node(text="领奖", clickable=True, bounds=(300, 100, 400, 150)),
         ))
         with self.assertRaisesRegex(GoldChallengeStageError, "多个领奖控件"):
             _claim_button_bounds(screen)
 
     def test_claim_button_can_be_identified_by_accessibility_description(self):
         screen = event_screen((
-            Node(desc="立即领取", bounds=(350, 1900, 730, 1980)),
+            Node(desc="立即领取", clickable=True,
+                 bounds=(350, 1900, 730, 1980)),
         ))
         self.assertEqual(_claim_button_bounds(screen),
                          (350, 1900, 730, 1980))
@@ -341,7 +422,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
             "<hierarchy/>", ())
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            serial="192.168.0.16:5555",
             screens=[
                 task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
                 task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),

@@ -85,9 +85,6 @@ class GoldChallengeTask(BaseTask):
             if stage is None:
                 raise GoldChallengeStageError(
                     "无法安全识别金币大挑战当前环节，停止操作")
-            if not self._stage_allowed(stage, ctx):
-                raise GoldChallengeStageError(
-                    f"当前设备未获授权执行「{stage}」环节")
             if stage in self._attempted_stages:
                 raise GoldChallengeStageError(
                     f"「{stage}」动作已尝试过，不重复点击")
@@ -106,6 +103,13 @@ class GoldChallengeTask(BaseTask):
             "金币大挑战环节发生变化过多，停止本次执行")
 
     def finish(self, ctx) -> None:
+        # 执行结束（含失败后的恢复）要清空入口/环节状态：恢复重试会再次
+        # 调用 start，必须允许重新进入活动页，否则重试只会得到
+        # 「start returned False」。start 自身抛异常时不会走到 finish，
+        # 入口点击仍然只发生一次。
+        self._entry_attempted = False
+        self._entry_stage = None
+        self._attempted_stages.clear()
         if not ctx.nav.ensure(ModuleId.TASK_CENTER):
             log.warning("金币大挑战结束后未能返回任务中心")
 
@@ -137,24 +141,8 @@ class GoldChallengeTask(BaseTask):
                 bounds = overlay.find(self.title, button_text, screen=screen)
                 if bounds is None:
                     continue
-                if not self._stage_allowed(stage, ctx):
-                    continue
                 return stage, button_text, bounds, screen
         return None
-
-    @staticmethod
-    def _stage_allowed(stage, ctx) -> bool:
-        expected_serial = {
-            "daily": config.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
-        }.get(stage)
-        if expected_serial is None:
-            return True
-        serial = getattr(ctx.device, "serial", "")
-        if serial == expected_serial:
-            return True
-        log.info("金币大挑战「%s」环节仅允许设备 %s，当前设备为 %s，跳过",
-                 stage, expected_serial, serial or "未知")
-        return False
 
     def _event_screen(self, ctx):
         deadline = time.monotonic() + config.GOLD_CHALLENGE_PAGE_WAIT
@@ -277,17 +265,51 @@ class GoldChallengeTask(BaseTask):
 
 
 def _claim_button_bounds(screen):
-    matches = {
-        node.bounds for node in screen.nodes
-        if node.bounds is not None
-        and (node.text.strip() in config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS
-             or node.desc.strip()
-             in config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS)
-    }
+    matches = set()
+    for node in screen.nodes:
+        if node.bounds is None:
+            continue
+        if (node.text.strip() not in config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS
+                and node.desc.strip()
+                not in config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS):
+            continue
+        # 页面顶部阶段进度条里的「领奖」只是阶段名（不可点击、也没有可点击
+        # 容器），不能当成领奖按钮；否则打卡阶段一进活动页就会误点阶段标签。
+        if not _has_clickable_target(screen, node):
+            continue
+        matches.add(node.bounds)
     if len(matches) > 1:
         raise GoldChallengeStageError(
             "活动页出现多个领奖控件，无法安全确定目标")
     return next(iter(matches), None)
+
+
+def _has_clickable_target(screen, node) -> bool:
+    """节点本身可点击，或被一个按钮级可点击容器包住。
+
+    按钮文案常放在不可点击的 TextView 里，所以要向上找可点击容器。但弹窗
+    遮罩、页面根容器同样 ``clickable=true`` 且覆盖整屏，此时按坐标包含关系
+    会把页面里的普通标签也算成按钮；按钮容器只占屏幕一小部分，用面积排除。
+    """
+    if node.clickable:
+        return True
+    x1, y1, x2, y2 = node.bounds
+    screen_area = _screen_area(screen)
+    for other in screen.nodes:
+        if not other.clickable or not other.bounds:
+            continue
+        if (screen_area and other.area > screen_area * 0.25):
+            continue
+        ox1, oy1, ox2, oy2 = other.bounds
+        if ox1 <= x1 and oy1 <= y1 and x2 <= ox2 and y2 <= oy2:
+            return True
+    return False
+
+
+def _screen_area(screen) -> int:
+    width = max((n.bounds[2] for n in screen.nodes if n.bounds), default=0)
+    height = max((n.bounds[3] for n in screen.nodes if n.bounds), default=0)
+    return width * height
 
 
 def _screen_has_any(screen, hints):
