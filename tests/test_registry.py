@@ -4,6 +4,7 @@ import unittest
 
 from coinpilot.apps.kuaishou.tasks.claim_chest import ClaimChestTask
 from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
+from coinpilot.apps.kuaishou.tasks.gold_challenge import GoldChallengeTask
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
 from coinpilot.apps.kuaishou.tasks.watch_ad import WatchAdTask
 from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
@@ -30,7 +31,8 @@ class RegistryTest(unittest.TestCase):
             list(TASK_SPECS),
             ["watch-video", "watch-ad", "watch-ad-video",
              "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
-             "checkin-phone", "watch-novel", "claim-chest"])
+             "checkin-phone", "gold-challenge", "watch-novel",
+             "claim-chest"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(self.parse_tasks(None), list(TASK_SPECS))
@@ -89,6 +91,13 @@ class RegistryTest(unittest.TestCase):
         novel = self.build_task("watch-novel", {"max_pages": 3})
         self.assertIsInstance(novel, WatchNovelTask)
         self.assertEqual(novel.max_pages, 3)
+
+        challenge = self.build_task("gold-challenge")
+        self.assertIsInstance(challenge, GoldChallengeTask)
+        self.assertEqual(self.parse_tasks(
+            "\u91d1\u5e01\u5927\u6311\u6218\u62a5\u540d,"
+            "gold-challenge-daily-open"),
+            ["gold-challenge"])
 
     def test_build_task_rejects_unknown_param(self):
         with self.assertRaisesRegex(TaskRegistryError, "不支持参数"):

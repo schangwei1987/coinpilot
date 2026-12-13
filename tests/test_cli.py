@@ -101,6 +101,11 @@ class TaskParamMapTest(unittest.TestCase):
         self.assertIsInstance(task, WatchAdVideoTask)
         self.assertEqual(task.sample_interval, 3)
 
+    def test_watch_ad_min_reward_flag(self):
+        args = self.parser.parse_args(["--ad-min-reward-coins", "40"])
+        self.assertEqual(
+            build_task_params(args)["watch-ad"]["min_reward_coins"], 40)
+
     def test_format_lists_cli_option_and_config_only(self):
         text = format_task_list(self.parser)
         self.assertIn("--novel-minutes (max_minutes)", text)

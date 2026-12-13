@@ -102,6 +102,54 @@ class AdVideoView:
         """进入广告页后等待抓到有效倒计时文案。"""
         return self.countdown.wait_valid(timeout, interval, still=self.is_visible)
 
+    def find_continue_action(self, screen: Screen = None):
+        """完成一条广告后定位「领取奖励/继续看广告」控件。"""
+        screen = screen or Screen.capture(self.device)
+        for node in screen.nodes:
+            if (node.bounds
+                    and any(hint in node.label
+                            for hint in config.AD_CONTINUE_HINTS)):
+                return node.bounds
+        return None
+
+    def wait_continue_state(self, timeout: float = None):
+        """等待继续按钮、广告组完成提示或广告页自行退出。"""
+        timeout = config.AD_CONTINUE_WAIT if timeout is None else timeout
+
+        def step():
+            screen = Screen.capture(self.device)
+            joined = screen.joined_text()
+            if any(hint in joined for hint in config.AD_GROUP_END_HINTS):
+                return "finished", None
+            bounds = self.find_continue_action(screen)
+            if bounds is not None:
+                return "continue", bounds
+            if not self.is_visible():
+                return "left", None
+            return None
+
+        return timing.poll(step, timeout, interval=0.5,
+                           desc="等待广告组继续/完成状态")
+
+    def wait_next_countdown(self, timeout: float = None):
+        """点继续后等待下一条广告的「Xs后可领取」倒计时，而非旧领取文案。"""
+        timeout = config.AD_NEXT_AD_TIMEOUT if timeout is None else timeout
+
+        def step():
+            screen = Screen.capture(self.device)
+            text = self.countdown.text(screen)
+            if "后可领取" in text:
+                return "next", text
+            if any(hint in screen.joined_text()
+                   for hint in config.AD_GROUP_END_HINTS):
+                return "finished", ""
+            if not self.is_visible():
+                return "left", ""
+            return None
+
+        return timing.poll(step, timeout, interval=0.5,
+                           desc="等待下一条广告倒计时")
+
     def wait_claimed(self, timeout: float = None, interval: float = None) -> bool:
         """每 interval 秒读一次倒计时文案，直到出现「已成功领取」。"""
         return self.countdown.wait_claimed(timeout, interval,
@@ -273,14 +321,15 @@ class AdSession:
                                if probe_interval is None else probe_interval)
         self.live_wait = config.AD_LIVE_WAIT if live_wait is None else live_wait
 
-    def watch_one(self) -> AdWatchResult:
+    def watch_one(self, countdown_text: str = None) -> AdWatchResult:
         """看完当前广告页。调用前应确认已经进入广告页。"""
         ad = self.ad_view
 
         # 先快速识别「惊喜活动 金币不停」页：无倒计时，点胶囊关闭即可。
         surprise = ad.is_surprise_form()
-        text = ("" if surprise
-                else ad.wait_countdown(self.probe_timeout, self.probe_interval))
+        text = ("" if surprise else
+                countdown_text or ad.wait_countdown(
+                    self.probe_timeout, self.probe_interval))
         if not text and not surprise:
             surprise = ad.is_surprise_form()
 

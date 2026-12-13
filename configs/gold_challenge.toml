@@ -1,0 +1,36 @@
+# 金币大挑战单一任务；运行时识别报名、每日打卡或领奖阶段。
+version = 2
+name = "金币大挑战"
+default_app = "kuaishou"
+state_key = "gold-challenge"
+day_reset_hour = 0
+rounds = 1
+task_interval = 0
+app_grouping = "none"
+
+[resume]
+enabled = true
+state_dir = "state"
+verify_done = true
+max_attempts = 1
+
+[logging]
+dir = "logs"
+level = "INFO"
+console = true
+file = true
+jsonl = true
+
+[recovery]
+io_timeout = 120
+progress_timeout = 60
+max_recoveries = 0
+incident_dir = "debug/incidents"
+capture_on_start_end = false
+screenshot_on_error = true
+
+[[tasks]]
+# Keep the prior signup checkpoint ID to avoid repeating today's paid signup.
+id = "gold-challenge-signup"
+app = "kuaishou"
+task = "gold-challenge"

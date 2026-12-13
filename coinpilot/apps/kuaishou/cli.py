@@ -24,6 +24,7 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_wait": "ad_max_wait",
         "max_rounds": "max_ads",
         "max_failures": "ad_max_failures",
+        "min_reward_coins": "ad_min_reward_coins",
         "probe_timeout": "ad_probe_timeout",
         "probe_interval": "ad_probe_interval",
         "back_delay_min": "ad_back_delay_min",
@@ -116,6 +117,9 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    help=f"读取倒计时文案的间隔秒数，默认 {config.AD_SAMPLE_INTERVAL}")
     a.add_argument("--ad-max-wait", type=float, default=config.AD_MAX_WAIT,
                    help=f"单次广告最长等待秒数，默认 {config.AD_MAX_WAIT}")
+    a.add_argument("--ad-min-reward-coins", type=int,
+                   default=config.AD_MIN_REWARD_COINS,
+                   help=f"低于该金币奖励时结束广告组，默认 {config.AD_MIN_REWARD_COINS}")
     a.add_argument("--ad-probe-timeout", type=float, default=config.AD_PROBE_TIMEOUT,
                    help=f"进入广告页后抓取有效倒计时的等待秒数，默认 {config.AD_PROBE_TIMEOUT}")
     a.add_argument("--ad-probe-interval", type=float, default=config.AD_PROBE_INTERVAL,

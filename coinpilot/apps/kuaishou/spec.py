@@ -10,6 +10,30 @@ START_TAB_DESC = "去赚钱"          # 底部「去赚钱」标签
 HOME_TAB_DESC = "首页"             # 底部「首页」标签（看视频任务直接由此进入）
 RED_PACKET_DESC = "tk_uge_red_packet"  # 看视频页左上角红包进度挂件
 
+# ---- 金币大挑战 ----
+GOLD_CHALLENGE_TASK_TITLE = "金币大挑战"
+GOLD_CHALLENGE_SIGNUP_TEXT = "去报名"
+GOLD_CHALLENGE_DAILY_OPEN_TEXT = "去打卡"
+GOLD_CHALLENGE_COMPLETE_TEXT = "去查看"
+GOLD_CHALLENGE_DAILY_OPEN_DEVICE = "192.168.43.1:5555"
+GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS = (
+    "领奖", "去领奖", "立即领奖", "领取奖励", "去领取", "立即领取", "领取",
+)
+GOLD_CHALLENGE_CLAIMED_HINTS = (
+    "领奖成功", "已领奖", "奖励已到账", "已获得奖励",
+)
+GOLD_CHALLENGE_SIGNUP_HINTS = ("投币报名", "立即报名")
+GOLD_CHALLENGE_SIGNUP_DONE_HINTS = ("报名成功", "已报名", "已参与")
+GOLD_CHALLENGE_EVENT_HINT = "报名后，完成5日挑战任务，瓜分金币奖池"
+GOLD_CHALLENGE_DAILY_TASK_TITLE = "打卡任务"
+GOLD_CHALLENGE_DAILY_CLAIM_TEXT = "去签到"
+GOLD_CHALLENGE_PAGE_WAIT = 20.0
+GOLD_CHALLENGE_PAGE_POLL_INTERVAL = 0.5
+GOLD_CHALLENGE_DAILY_POLL_TIMEOUT = 12.0
+GOLD_CHALLENGE_DAILY_POLL_INTERVAL = 1.0
+GOLD_CHALLENGE_POST_ACTION_WAIT = 1.0
+GOLD_CHALLENGE_ENTRY_SCROLLS = 8
+
 # 视频流页面的特征控件。红包挂件偶尔不渲染，用这些兜底判断"在看视频页"
 FEED_HINTS = ("暂停视频", "未点赞", "评论", "分享", "音乐转盘", "作者头像")
 
@@ -54,6 +78,12 @@ AD_ENTER_TIMEOUT = 12.0             # 点击领福利后等待广告页出现
 AD_PROBE_TIMEOUT = 10.0             # 进入广告页后抓取有效倒计时文案的等待时间
 AD_PROBE_INTERVAL = 1.0             # 抓取有效文案的轮询间隔
 AD_VALID_HINTS = ("后可领取", "已成功领取")  # 命中任一即认为抓到了有效广告
+AD_REWARD_RE = r"(?:后可领取|已成功领取)\s*(\d+)\s*金币"
+AD_MIN_REWARD_COINS = 50            # 奖励低于该值时结束本组广告
+AD_CONTINUE_HINTS = ("领取奖励", "继续看广告")
+AD_GROUP_END_HINTS = ("本组广告已完成", "已完成全部广告", "广告已全部看完")
+AD_CONTINUE_WAIT = 8.0              # 等待广告完成页的继续/组结束状态
+AD_NEXT_AD_TIMEOUT = 15.0           # 点击继续后等待下一条广告倒计时
 AD_POPUP_TIMEOUT = 6.0              # 回退后等待关闭弹窗的 X
 AD_BACK_TIMEOUT = 12.0              # 关闭弹窗后等待回到任务中心
 AD_MAX_ROUNDS = 0                   # 调试用：最多执行 N 轮（含无效广告）；0 = 直到入口消失

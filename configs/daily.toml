@@ -33,7 +33,7 @@ app_grouping = "consecutive"
 app_switch_interval = "random(10, 30)"
 
 # 整个任务列表循环几轮；0 = 无限循环（Ctrl+C 停止）
-# 三个任务本身都会跑满当日额度，默认 1 轮即可
+# 主要任务按当日额度运行，默认 1 轮即可
 rounds = 1
 # 每轮之间随机等待（秒）
 round_interval = "random(60, 180)"
@@ -97,3 +97,18 @@ app = "kuaishou"
 task = "watch-novel"
 [tasks.params]
 max_minutes = 200
+
+# 4. 金币大挑战：单一任务自动识别报名、每日打卡或领奖阶段；
+#    每台设备可独立报名（每次投入 1000 金币），「去查看」代表今日完成。
+[[tasks]]
+id = "ks-gold-challenge"
+app = "kuaishou"
+task = "gold-challenge"
+
+# 5. 看广告得金币：当前广告组内连续看；组完成或奖励低于配置阈值时关闭退出。
+[[tasks]]
+id = "ks-watch-ad"
+app = "kuaishou"
+task = "watch-ad"
+[tasks.params]
+min_reward_coins = 50

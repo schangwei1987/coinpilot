@@ -9,9 +9,8 @@
     左上角 video_countdown 文案从「Xs后可领取XXX金币」变成「已成功领取XXX金币」。
 
 单轮流程：
-    点「领福利」→ 进入后先确认能抓到有效倒计时（如「24s后可领取327金币」）→
-    每 AD_SAMPLE_INTERVAL 秒读一次 → 领取完成 → 随机停留 → 按返回键 →
-    「再看1个」弹窗点 X 关闭 → 回到任务中心 → 继续下一轮。
+    点「领福利」→ 连续观看当前广告组；完成后点击「领取奖励/继续看广告」进入
+    下一条。整组结束或奖励低于阈值时，直接关闭广告页退出。
 
 进入后抓不到有效广告（倒计时读不到 / 页面没加载出来）：
     1. 「惊喜活动 金币不停」页：点右上角「广告 | ✕」→ 点确认弹窗的
@@ -21,9 +20,12 @@
     3. 都不是：立即退出（有弹窗就关闭），继续下一轮。
 
 结束条件：
-    入口消失（当日次数用尽）或连续 AD_MAX_FAILURES 次没抓到有效广告。
+    广告组结束、广告奖励低于阈值、入口消失（当日次数用尽），或连续
+    AD_MAX_FAILURES 次没抓到有效广告。
 """
 import logging
+import re
+import time
 
 from .. import spec as config
 from .... import timing
@@ -42,7 +44,8 @@ class WatchAdTask(BaseTask):
                  probe_timeout: float = None, probe_interval: float = None,
                  back_delay_min: float = None, back_delay_max: float = None,
                  round_delay_min: float = None, round_delay_max: float = None,
-                 live_wait: float = None):
+                 live_wait: float = None,
+                 min_reward_coins: int = None):
         """
         sample_interval: 读取倒计时文案的间隔（秒）
         max_wait: 单次广告最长等待时间（安全阀）
@@ -53,6 +56,7 @@ class WatchAdTask(BaseTask):
         back_delay_min / back_delay_max: 领取完成后到退出广告页的随机延时
         round_delay_min / round_delay_max: 两轮之间的随机间隔
         live_wait: 直播形式广告（无倒计时）等待关闭按钮出现的秒数
+        min_reward_coins: 广告奖励低于该值时结束本组广告
         """
         self.sample_interval = (config.AD_SAMPLE_INTERVAL if sample_interval is None
                                 else sample_interval)
@@ -64,6 +68,9 @@ class WatchAdTask(BaseTask):
         self.probe_interval = (config.AD_PROBE_INTERVAL if probe_interval is None
                                else probe_interval)
         self.live_wait = config.AD_LIVE_WAIT if live_wait is None else live_wait
+        self.min_reward_coins = (
+            config.AD_MIN_REWARD_COINS if min_reward_coins is None
+            else min_reward_coins)
         self.back_delay_min = (config.AD_BACK_DELAY_MIN if back_delay_min is None
                                else back_delay_min)
         self.back_delay_max = (config.AD_BACK_DELAY_MAX if back_delay_max is None
@@ -151,6 +158,7 @@ class WatchAdTask(BaseTask):
         )
         rounds = 0
         invalid = 0  # 连续没抓到有效广告的次数
+        next_countdown_text = None
 
         while True:
             if self.max_rounds and rounds >= self.max_rounds:
@@ -178,14 +186,42 @@ class WatchAdTask(BaseTask):
                 self._recover_task_center(ctx)
                 continue
 
+            # 奖励在倒计时文案里可提前读取；奖励低于阈值就直接关闭广告组。
+            countdown_text = next_countdown_text or ad.countdown_text()
+            next_countdown_text = None
+            if not ad.is_valid_ad_text(countdown_text):
+                countdown_text = None
+            if countdown_text:
+                reward = self._reward_coins(countdown_text)
+                if reward is not None and reward < self.min_reward_coins:
+                    log.info("本条广告奖励 %d 金币，低于阈值 %d，结束广告组",
+                             reward, self.min_reward_coins)
+                    return
+
             # 读广告形态、等待领取的公共流程在 AdSession 里，打卡子任务共用。
-            result = session.watch_one()
+            result = session.watch_one(countdown_text=countdown_text)
 
             if result.kind == "claimed":
                 invalid = 0  # 抓到有效广告，失败计数清零
-                # 广告看完后不立刻关闭，随机停留 1~5 秒，模拟真实观看节奏
-                timing.pause(self.back_delay_min, self.back_delay_max,
-                             "  %.1fs 后返回")
+                reward = self._reward_coins(result.text)
+                if reward is not None and reward < self.min_reward_coins:
+                    log.info("本条广告奖励 %d 金币，低于阈值 %d，结束广告组",
+                             reward, self.min_reward_coins)
+                    return
+
+                if self.max_rounds and rounds >= self.max_rounds:
+                    log.info("达到调试上限 %d 个广告，结束「%s」",
+                             self.max_rounds, self.name)
+                    return
+
+                next_state = self._continue_after_claim(ctx, ad)
+                if next_state is None or next_state[0] != "next":
+                    log.info("广告组已全部看完或没有后续广告，结束「%s」",
+                             self.name)
+                    return
+
+                next_countdown_text = next_state[1]
+                continue
             elif result.kind == "unclaimed":
                 invalid = 0
                 log.warning("本轮未确认领取成功")
@@ -248,6 +284,27 @@ class WatchAdTask(BaseTask):
                          "  %.1fs 后开始下一个广告")
 
     # ---------- 工具 ----------
+    @staticmethod
+    def _continue_after_claim(ctx, ad):
+        state = ad.wait_continue_state(timeout=1.5)
+        if state is None:
+            log.info("广告页没有直接继续入口，打开退出提示检查广告组按钮")
+            ctx.device.press_back()
+            time.sleep(1.0)
+            state = ad.wait_continue_state(timeout=config.AD_POPUP_TIMEOUT)
+
+        if state is None or state[0] != "continue":
+            return state
+
+        log.info("点击广告组继续/领奖入口 @ %s", state[1])
+        ctx.device.click_bounds(state[1])
+        return ad.wait_next_countdown()
+
+    @staticmethod
+    def _reward_coins(text: str):
+        match = re.search(config.AD_REWARD_RE, text or "")
+        return int(match.group(1)) if match else None
+
     def _open_entry(self, ctx) -> bool:
         if not ctx.center.ensure():
             return False

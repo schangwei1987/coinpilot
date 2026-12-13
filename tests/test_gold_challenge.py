@@ -1,0 +1,395 @@
+"""金币大挑战流程和编排的安全条件测试。"""
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from PIL import Image, ImageDraw
+
+from coinpilot.apps.kuaishou import spec
+from coinpilot.apps.kuaishou.tasks.gold_challenge import (
+    GoldChallengeStageError, GoldChallengeTask, _claim_button_bounds,
+    _signup_button_bounds, _today_progress)
+from coinpilot.plan import load_plan
+from coinpilot.screen import Node, Screen
+
+
+class FakeCenter:
+    def __init__(self, in_center=True):
+        self.in_center = in_center
+        self.scrolls = 0
+
+    def is_task_center(self):
+        return self.in_center
+
+    def scroll_to_top(self):
+        self.scrolls += 1
+
+    def scroll_up_once(self):
+        self.scrolls += 1
+
+
+class FakeDevice:
+    def __init__(self, serial, *, image=None, fail_click=False):
+        self.serial = serial
+        self.image = image
+        self.clicks = []
+        self.fail_click = fail_click
+
+    def click_bounds(self, bounds):
+        self.clicks.append(bounds)
+        if self.fail_click:
+            raise RuntimeError("click result uncertain")
+
+    def screenshot(self):
+        return self.image
+
+
+class FakeCloseButton:
+    def __init__(self, candidates=()):
+        self.candidates = list(candidates)
+        self.clicks = []
+
+    def find(self, kinds=None):
+        if self.candidates:
+            return self.candidates.pop(0)
+        return None
+
+    def click(self, candidate):
+        self.clicks.append(candidate)
+
+
+class FakeNav:
+    def __init__(self, screens, close_candidates=()):
+        self.screens = list(screens)
+        self.snapshots = 0
+        self.ensures = []
+        self.overlays = SimpleNamespace(
+            close_button=FakeCloseButton(close_candidates))
+
+    def snapshot(self):
+        self.snapshots += 1
+        if len(self.screens) > 1:
+            return self.screens.pop(0)
+        return self.screens[0]
+
+    def ensure(self, module_id):
+        self.ensures.append(module_id)
+        return True
+
+
+def event_screen(nodes=(), *, activity="com.kwai.kds.krn.api.page.KwaiRnActivity",
+                 extra_text=""):
+    nodes = tuple(nodes)
+    if extra_text:
+        nodes += (Node(text=extra_text),)
+    return Screen(
+        spec.APP_PACKAGE, activity,
+        "<hierarchy>" + spec.GOLD_CHALLENGE_EVENT_HINT + "</hierarchy>",
+        nodes)
+
+
+def task_center_screen(action):
+    return Screen(
+        spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+        "<hierarchy>任务中心</hierarchy>",
+        (
+            Node(text=spec.GOLD_CHALLENGE_TASK_TITLE,
+                 bounds=(165, 960, 385, 1019)),
+            Node(text=action, bounds=(822, 960, 930, 1019)),
+        ))
+
+
+def make_context(task, *, action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
+                 serial="192.168.43.250:5555",
+                 screens=None, image=None, fail_click=False,
+                 close_candidates=(), in_center=True):
+    center_screen = task_center_screen(action)
+    device = FakeDevice(serial, image=image, fail_click=fail_click)
+    center = FakeCenter(in_center)
+    nav = FakeNav(screens or [center_screen, center_screen, event_screen()],
+                  close_candidates)
+    return SimpleNamespace(device=device, center=center, nav=nav)
+
+
+def daily_screen(current, total):
+    return event_screen((
+        Node(text="今日任务", bounds=(113, 1734, 288, 1796)),
+        Node(text=f"{current}/{total}", bounds=(288, 1734, 371, 1796)),
+        Node(text=spec.GOLD_CHALLENGE_DAILY_TASK_TITLE,
+             bounds=(113, 1883, 289, 1942)),
+        Node(text=spec.GOLD_CHALLENGE_DAILY_CLAIM_TEXT,
+             bounds=(822, 1916, 930, 1965)),
+    ))
+
+
+def signup_image(*, orange_button=True):
+    image = Image.new("RGB", (1080, 2310), (111, 81, 194))
+    if orange_button:
+        ImageDraw.Draw(image).rectangle(
+            (150, 1350, 930, 1490), fill=(255, 140, 0))
+    return image
+
+
+class GoldChallengeTaskTest(unittest.TestCase):
+    def test_one_task_detects_signup_and_submits_once(self):
+        task = GoldChallengeTask()
+        success = event_screen(extra_text="报名成功")
+        ctx = make_context(
+            task, image=signup_image(),
+            screens=[task_center_screen(spec.GOLD_CHALLENGE_SIGNUP_TEXT),
+                     task_center_screen(spec.GOLD_CHALLENGE_SIGNUP_TEXT),
+                     event_screen(), success, success])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks[0], (165, 960, 385, 1019))
+        self.assertEqual(ctx.device.clicks[1], _signup_button_bounds(
+            signup_image()))
+        self.assertEqual(len(ctx.device.clicks), 2)
+
+    def test_signup_stage_is_available_on_each_device(self):
+        task = GoldChallengeTask()
+        success = event_screen(extra_text="报名成功")
+        ctx = make_context(
+            task, serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
+            image=signup_image(),
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_SIGNUP_TEXT),
+                event_screen(), success, success,
+            ])
+
+        self.assertTrue(task.can_start(ctx))
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 385, 1019),
+            _signup_button_bounds(signup_image()),
+        ])
+
+    def test_daily_checkin_stage_remains_bound_to_the_authorized_device(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, serial="192.168.43.250:5555",
+            action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
+
+        self.assertTrue(task.can_start(ctx))
+        self.assertFalse(task.start(ctx))
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_go_view_entry_means_today_is_done_and_is_not_clicked(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_COMPLETE_TEXT,
+            screens=[task_center_screen(spec.GOLD_CHALLENGE_COMPLETE_TEXT)])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        task.finish(ctx)
+
+        self.assertEqual(ctx.device.clicks, [])
+        self.assertEqual(len(ctx.nav.ensures), 1)
+
+    def test_start_finds_challenge_entry_after_bounded_scroll(self):
+        task = GoldChallengeTask()
+        empty_screen = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy>任务中心</hierarchy>", ())
+        target = task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            screens=[empty_screen, empty_screen, empty_screen, empty_screen,
+                     target])
+
+        self.assertTrue(task.can_start(ctx))
+        self.assertEqual(ctx.nav.snapshots, 0)
+        self.assertTrue(task.start(ctx))
+        self.assertEqual(ctx.center.scrolls, 4)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+
+    def test_start_dismisses_chest_popup_and_rechecks_entry(self):
+        task = GoldChallengeTask()
+        popup = SimpleNamespace(kind="label", bounds=(931, 685, 1004, 758))
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            close_candidates=(popup, None))
+
+        self.assertTrue(task.start(ctx))
+
+        self.assertEqual(ctx.nav.overlays.close_button.clicks, [popup])
+        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+
+    def test_start_stops_if_chest_popup_remains(self):
+        task = GoldChallengeTask()
+        popup = SimpleNamespace(kind="label", bounds=(931, 685, 1004, 758))
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            close_candidates=(popup, popup))
+
+        with self.assertRaisesRegex(GoldChallengeStageError, "仍被弹窗遮挡"):
+            task.start(ctx)
+
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_uncertain_entry_click_is_not_repeated(self):
+        task = GoldChallengeTask()
+        ctx = make_context(task, fail_click=True)
+
+        with self.assertRaisesRegex(RuntimeError, "uncertain"):
+            task.start(ctx)
+        self.assertFalse(task.start(ctx))
+        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+
+    def test_daily_checkin_is_detected_and_verified_once(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                daily_screen(0, 1), daily_screen(1, 1),
+            ])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+        self.assertEqual(ctx.nav.snapshots, 5)
+
+    def test_daily_checkin_already_done_is_not_clicked_again(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                daily_screen(1, 1),
+            ])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+
+    def test_claim_stage_is_detected_and_confirmed(self):
+        task = GoldChallengeTask()
+        claim_screen = event_screen((
+            Node(text="立即领取", bounds=(350, 1900, 730, 1980)),
+        ))
+        success = event_screen(extra_text="奖励已到账")
+        ctx = make_context(
+            task, action="去领奖",
+            screens=[
+                task_center_screen("去领奖"),
+                task_center_screen("去领奖"),
+                claim_screen, success,
+            ])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 385, 1019), (350, 1900, 730, 1980)])
+        self.assertEqual(_claim_button_bounds(claim_screen),
+                         (350, 1900, 730, 1980))
+
+    def test_ambiguous_claim_buttons_fail_closed(self):
+        screen = event_screen((
+            Node(text="领奖", bounds=(100, 100, 200, 150)),
+            Node(text="领奖", bounds=(300, 100, 400, 150)),
+        ))
+        with self.assertRaisesRegex(GoldChallengeStageError, "多个领奖控件"):
+            _claim_button_bounds(screen)
+
+    def test_claim_button_can_be_identified_by_accessibility_description(self):
+        screen = event_screen((
+            Node(desc="立即领取", bounds=(350, 1900, 730, 1980)),
+        ))
+        self.assertEqual(_claim_button_bounds(screen),
+                         (350, 1900, 730, 1980))
+
+    def test_unknown_event_stage_is_not_clicked(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action="去领奖",
+            screens=[
+                task_center_screen("去领奖"),
+                task_center_screen("去领奖"),
+                event_screen(),
+            ])
+
+        self.assertTrue(task.start(ctx))
+        with self.assertRaisesRegex(GoldChallengeStageError, "无法安全识别"):
+            task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+
+    def test_signup_button_detector_requires_orange_cta_region(self):
+        self.assertIsNotNone(_signup_button_bounds(signup_image()))
+        self.assertIsNone(
+            _signup_button_bounds(signup_image(orange_button=False)))
+
+    def test_daily_stage_waits_for_event_page_to_load(self):
+        task = GoldChallengeTask()
+        loading = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy/>", ())
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial=spec.GOLD_CHALLENGE_DAILY_OPEN_DEVICE,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                loading, daily_screen(0, 1), daily_screen(1, 1),
+                daily_screen(1, 1),
+            ])
+
+        self.assertTrue(task.start(ctx))
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+
+    def test_unknown_or_wrong_event_page_does_not_click_stage_action(self):
+        task = GoldChallengeTask()
+        loading = Screen(
+            spec.APP_PACKAGE, "HomeActivity", "<hierarchy/>", ())
+        ctx = make_context(
+            task, screens=[task_center_screen("去报名"),
+                           task_center_screen("去报名"), loading],
+            image=signup_image())
+
+        self.assertTrue(task.start(ctx))
+        with mock.patch.object(spec, "GOLD_CHALLENGE_PAGE_WAIT", 0):
+            with self.assertRaisesRegex(GoldChallengeStageError, "活动页超时"):
+                task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+
+    def test_today_progress_uses_the_row_adjacent_to_its_title(self):
+        self.assertEqual(_today_progress(daily_screen(0, 1)), (0, 1))
+        self.assertIsNone(_today_progress(event_screen()))
+
+    def test_single_task_config_covers_all_stages(self):
+        plan = load_plan("configs/gold_challenge.toml")
+        self.assertEqual([item.key for item in plan.items], ["gold-challenge"])
+        self.assertEqual(plan.items[0].item_id, "gold-challenge-signup")
+        self.assertEqual(plan.resume.max_attempts, 1)
+        self.assertEqual(plan.recovery.max_recoveries, 0)
+        self.assertEqual(plan.rounds, 1)
+
+    def test_daily_plan_includes_the_unified_challenge_once(self):
+        plan = load_plan("configs/daily.toml")
+        challenge_items = [
+            item for item in plan.items if item.key == "gold-challenge"]
+        self.assertEqual(len(challenge_items), 1)
+        self.assertEqual(challenge_items[0].item_id, "ks-gold-challenge")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,7 @@ from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
 from .checkin_phone import CheckinPhoneTask
 from .claim_chest import ClaimChestTask
+from .gold_challenge import GoldChallengeTask
 from .watch_ad import WatchAdTask
 from .watch_ad_video import WatchAdVideoTask
 from .watch_continuous_ad import WatchContinuousAdTask
@@ -40,6 +41,13 @@ TASK_SPECS: dict[str, TaskSpec] = {
                  aliases=("checkin_phone", "checkin", "打卡",
                           "连续打卡", "打卡白拿新款手机",
                           "连续打卡白拿新款手机")),
+        TaskSpec("gold-challenge", "金币大挑战", GoldChallengeTask,
+                 aliases=("gold_challenge", "金币大挑战报名",
+                          "金币大挑战每日打开", "gold-challenge-signup",
+                          "gold_challenge_signup", "challenge-signup",
+                          "gold-challenge-daily-open",
+                          "gold_challenge_daily_open", "challenge-daily-open"),
+                 resume_policy="checkpoint"),
         TaskSpec("watch-novel", "看小说领金币", WatchNovelTask,
                  aliases=("watch_novel", "novel", "小说", "看小说",
                           "看小说领金币")),
