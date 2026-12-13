@@ -488,12 +488,48 @@ NOVEL_MAX_DEAD_BOOKS = 3                 # 连续 N 次打不开/换不成书 �
 NOVEL_MAX_IDLE = 3                       # 连续 N 次不在小说页 → 尝试重进/结束
 
 # ---- 领取宝箱任务 ----
-# 宝箱挂件在任务中心右侧。可领取时文案「点击领176」且 clickable=true；
-# 倒计时中则是「19:55 领58」，此时开始条件不满足。
+# 宝箱挂件在任务中心右侧。可领取时文案为「点击领176」；部分版本把文案拆成
+# 「点击」「领」「176」且节点不可点击。冷却时显示「19:55 领58」。
 CHEST_CLAIM_PREFIX = "点击领"       # 可领取状态文案前缀
+CHEST_COUNTDOWN_RE = r"^\s*\d{1,2}:\d{2}\s*(?:领|后开|后可开)"
+CHEST_CHOICE_TITLE_HINTS = ("请选择奖励", "请选择宝箱奖励")
 CHEST_REWARD_TITLE = "开宝箱奖励已到账"  # 领取成功弹窗标题
+CHEST_COOLDOWN_TITLE = "倒计时结束，才能开宝箱"  # 冷却时点击宝箱的提示
+CHEST_MODAL_TITLES = (CHEST_REWARD_TITLE, CHEST_COOLDOWN_TITLE)
 CHEST_REWARD_TIMEOUT = 8.0          # 点击后等待奖励弹窗
-CHEST_CLOSE_TIMEOUT = 6.0           # 等待关闭 X / 弹窗消失
+CHEST_CLOSE_TIMEOUT = 10.0          # 等待关闭 X / 弹窗消失（dump 较慢时留足时间）
+CHEST_POLL_INTERVAL = 60.0          # 冷却期间每分钟重新检查
+CHEST_CLOSE_DESC = "关闭弹窗"        # 新版弹窗 X 的 content-desc
+# 新版宝箱挂件是纯图片：文字不进入无障碍树，只能按浮动位置识别。
+# 实测 1080x2340：容器 [836,1136][1044,1344]（右上、日常任务区块顶部），
+# 内部有一个等大的 ImageView；冷却时截图显示「09:33领115」，但树里没有文本。
+CHEST_WIDGET_MIN_X_RATIO = 0.70     # 容器左边缘至少到屏宽 70%
+CHEST_WIDGET_MIN_X2_RATIO = 0.90    # 容器右边缘至少到屏宽 90%
+CHEST_WIDGET_MIN_Y_RATIO = 0.42     # 容器顶边在屏高 42%~62% 之间
+CHEST_WIDGET_MAX_Y_RATIO = 0.62
+CHEST_WIDGET_MIN_WIDTH_RATIO = 0.12
+CHEST_WIDGET_MAX_WIDTH_RATIO = 0.30
+CHEST_WIDGET_MIN_HEIGHT_RATIO = 0.06
+CHEST_WIDGET_MAX_HEIGHT_RATIO = 0.16
+
+# 宝箱「看视频领更多」：选择后进入 HomeActivity 视频流，右侧任务挂件
+# kem_activity_task_pendant 内的 pendant_task_status 显示「mm:ss」倒计时
+# （实测「00:17」），倒计时结束变成「已完成」；点挂件回到任务中心，再次
+# 点宝箱时不再出现奖励选择，直接弹「开宝箱奖励已到账」。
+CHEST_VIDEO_PENDANT_RID = "com.kuaishou.nebula:id/pendant_task_status"
+CHEST_VIDEO_PENDANT_CONTAINER_RID = (
+    "com.kuaishou.nebula:id/kem_activity_task_pendant"
+)
+CHEST_VIDEO_COUNTDOWN_RE = r"(?:倒计时)?(\d{1,2}):(\d{2})"
+CHEST_VIDEO_DONE_TEXTS = ("已完成", "已领取")
+CHEST_VIDEO_ENTER_TIMEOUT = 15.0    # 选择视频奖励后等待挂件出现
+CHEST_VIDEO_SAMPLE_INTERVAL = 2.0   # 倒计时采样间隔
+# 连续 N 次采样倒计时不变就上滑，保证视频继续播放、计时继续走
+# （真机行为待验证：部分视频停帧后倒计时会暂停）。
+CHEST_VIDEO_STALL_POLLS = 3
+CHEST_VIDEO_MAX_WAIT = 180.0        # 单个奖励视频的安全上限
+CHEST_VIDEO_EXTRA_BUFFER = 60.0     # 首次倒计时之外额外等待的缓冲
+CHEST_VIDEO_RETURN_TIMEOUT = 10.0   # 点「已完成」后等待回到任务中心
 
 # ---- 兜底 ----
 # 1080x2310 实测的红包挂件 bounds；无障碍取不到时使用

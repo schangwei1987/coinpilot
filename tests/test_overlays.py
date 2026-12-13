@@ -133,6 +133,26 @@ class RewardModalTest(unittest.TestCase):
             self.assertTrue(overlay.dismiss(timeout=1.0))
         self.assertEqual(len(device.clicks), 1)
 
+    def test_dismiss_uses_labeled_close_button(self):
+        # 新版冷却/奖励弹窗的 X 是 content-desc="关闭弹窗" 的 Button
+        device = FakeDevice(
+            "<hierarchy>" + node(text=config.CHEST_COOLDOWN_TITLE)
+            + node(desc=config.CHEST_CLOSE_DESC, clickable=True,
+                   cls="android.widget.Button", bounds="[936,428][1009,501]")
+            + "</hierarchy>")
+        overlay = RewardModalOverlay(device, CloseButtonOverlay(device))
+        self.assertTrue(overlay.visible())
+
+        def click(bounds):
+            device.clicks.append(bounds)
+            device.xml = "<hierarchy></hierarchy>"
+
+        device.click_bounds = click
+        with mock.patch("coinpilot.apps.kuaishou.overlays.reward_modal.time.sleep"), \
+                mock.patch("coinpilot.timing.time.sleep"):
+            self.assertTrue(overlay.dismiss(timeout=1.0))
+        self.assertEqual(device.clicks, [(936, 428, 1009, 501)])
+
 
 class DailyTaskEntryTest(unittest.TestCase):
     def test_pairs_title_with_same_row_button(self):
@@ -211,12 +231,84 @@ class ChestTest(unittest.TestCase):
         self.assertEqual(chest.find_claim(), (780, 1251, 1023, 1320))
         self.assertEqual(chest.claim_text(), "点击领176")
 
+    def test_find_claim_split_across_right_side_nodes(self):
+        xml = ("<hierarchy>"
+               + node(text="点击", bounds="[852,1147][918,1199]")
+               + node(text="领", bounds="[918,1147][951,1199]")
+               + node(text="204", bounds="[951,1147][1029,1199]")
+               + "</hierarchy>")
+        chest = ChestOverlay(FakeDevice(xml))
+        self.assertEqual(chest.find_claim(), (852, 1147, 1029, 1199))
+        self.assertEqual(chest.claim_text(), "点击领204")
+
+    def test_find_non_clickable_claim_label_in_chest_area(self):
+        xml = ("<hierarchy>"
+               + node(text="点击领204", bounds="[852,1147][1029,1199]")
+               + "</hierarchy>")
+        chest = ChestOverlay(FakeDevice(xml))
+        self.assertEqual(chest.find_claim(), (852, 1147, 1029, 1199))
+        self.assertEqual(chest.claim_text(), "点击领204")
+
     def test_no_claim_during_countdown(self):
         xml = ("<hierarchy>"
                + node(text="19:55 领58", clickable=True)
                + "</hierarchy>")
         chest = ChestOverlay(FakeDevice(xml))
         self.assertIsNone(chest.find_claim())
+        self.assertEqual(chest.find_countdown(), "19:55 领58")
+
+    def test_find_higher_video_reward_choice(self):
+        xml = ("<hierarchy>"
+               + node(text="开宝箱奖励 52金币")
+               + node(text="再看30秒视频")
+               + node(text="直接领")
+               + node(text="看视频领更多", clickable=True,
+                      bounds="[540,500][980,600]")
+               + "</hierarchy>")
+        chest = ChestOverlay(FakeDevice(xml))
+        self.assertEqual(chest.find_video_choice(), (540, 500, 980, 600))
+
+    def test_choice_without_accessible_title_is_detected(self):
+        xml = ("<hierarchy>"
+               + node(text="开宝箱奖励", bounds="[100,500][500,600]")
+               + node(text="直接领", bounds="[100,700][500,800]")
+               + node(text="再看30秒视频", bounds="[540,500][980,600]")
+               + "</hierarchy>")
+        chest = ChestOverlay(FakeDevice(xml))
+        self.assertEqual(chest.find_video_choice(), (540, 500, 980, 600))
+
+    def test_video_text_without_reward_dialog_is_not_a_choice(self):
+        xml = ("<hierarchy>"
+               + node(text="看更多视频 领金币", clickable=True,
+                      bounds="[540,500][980,600]")
+               + "</hierarchy>")
+        chest = ChestOverlay(FakeDevice(xml))
+        self.assertIsNone(chest.find_video_choice())
+
+    def test_find_image_only_chest_widget(self):
+        # 新版宝箱是纯图片：文字不进无障碍树，只能按位置/结构识别。
+        xml = ("<hierarchy>"
+               # 顶部「看广告」红包：y 太靠上，排除
+               + node(cls="android.view.ViewGroup", clickable=True,
+                      bounds="[806,339][1048,545]")
+               # 「领福利」按钮：高度不够，排除
+               + node(text="领福利", clickable=True,
+                      bounds="[852,1299][1039,1392]")
+               # 宝箱浮层：匿名可点击容器 + 等大 ImageView
+               + node(cls="android.view.ViewGroup", clickable=True,
+                      bounds="[836,1136][1044,1344]")
+               + node(cls="android.widget.ImageView",
+                      bounds="[836,1136][1044,1344]")
+               + "</hierarchy>")
+        chest = ChestOverlay(FakeDevice(xml, size=(1080, 2340)))
+        self.assertEqual(chest.find_claim(), (836, 1136, 1044, 1344))
+
+    def test_wait_claim_response_detects_cooling(self):
+        xml = ("<hierarchy>"
+               + node(text=config.CHEST_COOLDOWN_TITLE)
+               + "</hierarchy>")
+        chest = ChestOverlay(FakeDevice(xml))
+        self.assertEqual(chest.wait_claim_response(timeout=0.2), "cooling")
 
 
 class ShortDramaRingTest(unittest.TestCase):

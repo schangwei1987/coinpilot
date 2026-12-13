@@ -34,20 +34,32 @@ class RewardModalOverlay(BaseOverlay):
 
     def visible(self, screen: Screen = None) -> bool:
         screen = screen or Screen.capture(self.device)
-        return config.CHEST_REWARD_TITLE in screen.xml
+        return any(title in screen.xml for title in config.CHEST_MODAL_TITLES)
 
     def dismiss(self, timeout: float = None) -> bool:
-        """点右上角 X 直到奖励弹窗标题消失。"""
+        """点右上角 X 直到奖励/冷却弹窗标题消失。
+
+        新版弹窗的 X 是 ``content-desc="关闭弹窗"`` 的 Button；旧版是
+        匿名 Image，因此候选链同时启用 ``label`` 和 ``anonymous``。
+        """
         timeout = config.CHEST_CLOSE_TIMEOUT if timeout is None else timeout
+        clicked = [False]
 
         def step():
             if not self.visible():
                 return True
-            cand = self.close_button.find(kinds=("anonymous",))
+            cand = self.close_button.find(kinds=("label", "anonymous"))
             if cand is not None:
                 self.close_button.click(cand)
+                clicked[0] = True
                 time.sleep(config.CLOSE_TAP_WAIT)
             return None
 
-        return bool(timing.poll(step, timeout, interval=0.5,
-                                desc="关闭奖励弹窗"))
+        if timing.poll(step, timeout, interval=0.5, desc="关闭奖励弹窗"):
+            return True
+        # 设备 dump 较慢时，弹窗可能刚点完还没从层级里消失；只要点过 X
+        # 就再确认一次，避免把已关闭的弹窗误报成失败。
+        if clicked[0]:
+            time.sleep(1.0)
+            return not self.visible()
+        return False

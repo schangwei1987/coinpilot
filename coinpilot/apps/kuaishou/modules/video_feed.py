@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from .. import spec as config
@@ -115,6 +116,41 @@ class VideoFeedView:
     def progress(self, bounds=None):
         """当前红包进度（圆弧角度 0~360）；进度环不可见返回 None。"""
         return self.ring.measure(bounds)
+
+    # ---------- 活动任务挂件（宝箱奖励视频等） ----------
+    def task_pendant_text(self, screen: Screen = None) -> str:
+        """右侧任务挂件 ``pendant_task_status`` 的文案（已去空白）。
+
+        实测宝箱奖励视频显示 ``00:17``；部分版本会显示 ``倒计时 04:55``。
+        挂件不存在时返回空字符串。
+        """
+        screen = screen or self.nav.snapshot()
+        node = screen.find_rid(config.CHEST_VIDEO_PENDANT_RID)
+        if node is None:
+            return ""
+        return re.sub(r"\s+", "", node.text or "")
+
+    def task_pendant_seconds(self, screen: Screen = None):
+        """挂件倒计时 ``mm:ss`` → 剩余秒数；不是倒计时返回 None。"""
+        m = re.fullmatch(config.CHEST_VIDEO_COUNTDOWN_RE,
+                         self.task_pendant_text(screen))
+        if not m:
+            return None
+        return int(m.group(1)) * 60 + int(m.group(2))
+
+    def task_pendant_done(self, screen: Screen = None) -> bool:
+        """倒计时结束后的「已完成」状态。"""
+        text = self.task_pendant_text(screen)
+        return any(text.startswith(hint)
+                   for hint in config.CHEST_VIDEO_DONE_TEXTS)
+
+    def task_pendant_bounds(self, screen: Screen = None):
+        """可点击的任务挂件容器 bounds；挂件不存在返回 None。"""
+        screen = screen or self.nav.snapshot()
+        node = screen.find_rid(config.CHEST_VIDEO_PENDANT_CONTAINER_RID)
+        if node is None or not node.bounds:
+            node = screen.find_rid(config.CHEST_VIDEO_PENDANT_RID)
+        return node.bounds if node is not None else None
 
     def swipe_next(self) -> bool:
         """上滑切换下一个视频，并在转场/误入其它页面后恢复视频流。

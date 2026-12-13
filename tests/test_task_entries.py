@@ -68,12 +68,19 @@ class FakeFeed(FakePage):
 
 
 class FakeChest(FakePage):
-    def __init__(self, claim=None):
+    def __init__(self, claim=None, countdown=""):
         super().__init__()
         self._claim = claim
+        self._countdown = countdown
 
     def find_claim(self):
         return self._claim
+
+    def find_countdown(self):
+        return self._countdown
+
+    def find_video_choice(self):
+        return None
 
 
 class FakeCenter:
@@ -195,6 +202,12 @@ class TaskEntryTest(unittest.TestCase):
         task = ClaimChestTask()
         ctx = FakeCtx(FakeCenter(in_center=True),
                       chest_page=FakeChest((1, 2, 3, 4)))
+        self.assertTrue(task.can_start(ctx))
+
+    def test_claim_chest_starts_while_cooling_down(self):
+        task = ClaimChestTask()
+        ctx = FakeCtx(FakeCenter(in_center=True),
+                      chest_page=FakeChest(countdown="00:56 领58"))
         self.assertTrue(task.can_start(ctx))
 
     def test_watch_video_skips_without_home_tab(self):
