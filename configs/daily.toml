@@ -116,7 +116,8 @@ min_reward_coins = 50
 # 6. 领取宝箱：出现奖励选择时选「看视频领更多」，跟随视频流挂件倒计时，
 #    点「已完成」回任务中心后再点宝箱领取；冷却期间每分钟检查，
 #    直到当天宝箱都领取完。
-[[tasks]]
-id = "ks-claim-chest"
-app = "kuaishou"
-task = "claim-chest"
+#    暂时停用，需要时取消注释即可。
+# [[tasks]]
+# id = "ks-claim-chest"
+# app = "kuaishou"
+# task = "claim-chest"
