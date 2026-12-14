@@ -56,6 +56,12 @@ missing_grace = 6.0
 ad_wait = 45
 # 累计被广告带到其它应用 N 次后结束并保存现场
 max_app_jumps = 5
+# 恢复失败时关闭并重启河马重新进入；累计 N 次仍失败才结束
+max_app_restarts = 5
+# 连续 N 集金币环满（360° 不动）→ 自动去福利中心领「看剧领金币」
+full_ring_episodes = 2
+# 满环时最多连续领取几步（防止死循环；通常几步就领完）
+max_claim_steps = 30
 epsilon = 3.0
 max_episodes = 0
 max_minutes = 0

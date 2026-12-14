@@ -107,4 +107,20 @@ AD_WAIT = 45.0                # 广告/看视频页最长处理时间
 AD_SETTLE = 1.5               # 命中广告后先等画面/关闭按钮渲染
 AD_BACK_INTERVAL = 1.5        # 广告页两次返回之间的间隔
 MAX_AD_BACKS = 3              # 单次广告处理最多按返回次数
+MAX_APP_RESTARTS = 5          # 恢复失败时关闭并重启河马的累计上限
 MAX_APP_JUMPS = 5             # 累计被切到其它应用 N 次后结束并保存现场
+
+# ---- 金币环满 / 自动领取 ----
+FULL_RING_MIN_DEG = 355       # 环角度 >= 该值视为满环（测量噪声约 ±2°）
+FULL_RING_EPISODES = 2        # 连续 N 集满环 → 视为奖励可领取
+MAX_CLAIM_STEPS = 30          # 单次满环最多连续领取步数（防止死循环）
+WELFARE_ENTER_WAIT = 5.0      # 点击金币控件后等待福利中心
+WELFARE_RENDER_WAIT = 1.5     # 福利中心 H5 渲染等待
+WELFARE_CLAIM_WAIT = 2.0      # 点击领取后的弹窗等待
+WELFARE_CLAIM_INTERVAL = 0.8  # 两次领取之间的间隔
+WELFARE_CLAIM_FAIL_LIMIT = 2  # 连续 N 次金额不变 → 认为领完
+WELFARE_SCROLL_FROM_RATIO = 0.78
+WELFARE_SCROLL_TO_RATIO = 0.50
+WELFARE_LEAVE_BACKS = 3       # 领取后最多按几次返回退出福利中心
+WELFARE_DRAMA_ROW_TEXT = "看剧领金币"
+WELFARE_CLAIM_TEXT = "去领取"

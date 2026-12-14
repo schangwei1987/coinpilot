@@ -62,13 +62,19 @@ class HemaProfileTest(unittest.TestCase):
                                   "--hema-watch-min", "12",
                                   "--hema-missing-grace", "2",
                                   "--hema-ad-wait", "10",
-                                  "--hema-max-jumps", "2"])
+                                  "--hema-max-jumps", "2",
+                                  "--hema-max-restarts", "4",
+                                  "--hema-full-ring-episodes", "3",
+                                  "--hema-max-claim-steps", "1"])
         params = build_task_params(args, HEMA)["watch-drama"]
         self.assertEqual(params["max_episodes"], 3)
         self.assertEqual(params["min_watch_seconds"], 12)
         self.assertEqual(params["missing_grace"], 2)
         self.assertEqual(params["ad_wait"], 10)
         self.assertEqual(params["max_app_jumps"], 2)
+        self.assertEqual(params["max_app_restarts"], 4)
+        self.assertEqual(params["full_ring_episodes"], 3)
+        self.assertEqual(params["max_claim_steps"], 1)
         self.assertEqual(params["max_dead_videos"],
                          config.MAX_DEAD_VIDEOS)
 
@@ -469,14 +475,16 @@ class FakeIncident:
 class FakeNav:
     def __init__(self, ring, module=ModuleId.DRAMA, ensure_ok=True,
                  pkg=config.APP_PACKAGE, swipe_ok=True,
-                 swipe_module=None):
+                 swipe_module=None, restart_ok=True):
         self.ring = ring
         self.module = module
         self.ensure_ok = ensure_ok
         self.pkg = pkg
         self.swipe_ok = swipe_ok
         self.swipe_module = swipe_module
+        self.restart_ok = restart_ok
         self.ensure_calls = 0
+        self.restart_calls = 0
         self.device = None
         self.overlays = type("O", (), {"welfare_ring": ring})()
 
@@ -514,6 +522,13 @@ class FakeNav:
             self.device.swipe_up(**kwargs)
         return self.swipe_ok
 
+    def restart(self, target=None, timeout=None):
+        self.restart_calls += 1
+        if self.restart_ok:
+            self.module = target if target is not None else self.module
+            self.pkg = config.APP_PACKAGE
+        return self.restart_ok
+
 
 class FakeCtx:
     def __init__(self, nav, incident=None):
@@ -537,8 +552,9 @@ def make_task(**kwargs) -> WatchDramaTask:
                     post_swipe_min=0, post_swipe_max=0,
                     outside_wait=0, settle_seconds=0,
                     missing_grace=0, ad_wait=10, max_app_jumps=5,
-                    grace_interval=0, ad_settle=0, ad_back_interval=0,
-                    max_ad_backs=3)
+                    max_app_restarts=5, full_ring_episodes=2,
+                    max_claim_steps=30, grace_interval=0, ad_settle=0,
+                    ad_back_interval=0, max_ad_backs=3)
     defaults.update(kwargs)
     return WatchDramaTask(**defaults)
 
@@ -556,18 +572,27 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(incident.calls[0]["extra"]["dead"], 5)
         self.assertEqual(ctx.device.swipes, 4)
 
-    def test_missing_exits_after_five(self):
-        ring = FakeRing([False] * 5, [])
-        incident = FakeIncident()
-        ctx = FakeCtx(FakeNav(ring), incident)
-        task = make_task()
+    def test_missing_triggers_restart(self):
+        ring = FakeRing([False, True, True], [10, 20])
+        nav = FakeNav(ring)
+        ctx = FakeCtx(nav)
+        task = make_task(max_missing_videos=1, max_episodes=1)
         task.run(ctx)
 
+        self.assertEqual(task._episodes, 1)
+        self.assertEqual(nav.restart_calls, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+
+    def test_missing_restart_budget_ends(self):
+        ring = FakeRing([False, False], [])
+        incident = FakeIncident()
+        nav = FakeNav(ring, restart_ok=False)
+        ctx = FakeCtx(nav, incident)
+        make_task(max_missing_videos=1, max_app_restarts=1).run(ctx)
+
+        self.assertEqual(nav.restart_calls, 1)
         self.assertEqual(len(incident.calls), 1)
-        self.assertIn("丢失", incident.calls[0]["reason"])
-        self.assertEqual(incident.calls[0]["extra"]["missing"], 5)
-        # 每次丢失宽限期后带保护地上滑一次；第 5 次直接结束
-        self.assertEqual(ctx.device.swipes, 4)
+        self.assertIn("重启", incident.calls[0]["reason"])
 
     def test_foreign_app_recovers_then_continues(self):
         ring = FakeRing([True] * 4, [10, 20, 10, 20])
@@ -592,6 +617,17 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(ctx.device.swipes, 0)
         self.assertEqual(nav.ensure_calls, 1)
 
+    def test_left_page_restarts_when_ensure_fails(self):
+        ring = FakeRing([True, True], [10, 20])
+        nav = FakeNav(ring, module=ModuleId.OTHER, ensure_ok=False)
+        ctx = FakeCtx(nav)
+        task = make_task(max_episodes=1)
+        task.run(ctx)
+
+        self.assertEqual(task._episodes, 1)
+        self.assertEqual(nav.ensure_calls, 1)
+        self.assertEqual(nav.restart_calls, 1)
+
     def test_ad_page_back_to_continue(self):
         # 河马插屏广告：返回键关闭后应回到 DRAMA 继续采样
         ring = FakeRing([True, True, True], [10, 20])
@@ -605,15 +641,27 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(ctx.device.backs, 1)
         self.assertEqual(ctx.device.swipes, 0)
 
-    def test_ad_backs_are_bounded(self):
+    def test_ad_failure_restarts_app(self):
+        ring = FakeRing([True, True], [10, 20])
+        nav = FakeNav(ring, module=ModuleId.AD)
+        ctx = FakeCtx(nav)
+        task = make_task(max_episodes=1, max_ad_backs=1)
+        task.run(ctx)
+
+        self.assertEqual(task._episodes, 1)
+        self.assertEqual(ctx.device.backs, 1)
+        self.assertEqual(nav.restart_calls, 1)
+
+    def test_ad_restart_budget_ends(self):
         ring = FakeRing([], [])
         incident = FakeIncident()
-        ctx = FakeCtx(FakeNav(ring, module=ModuleId.AD), incident)
-        make_task(max_missing_videos=1, max_ad_backs=1).run(ctx)
+        nav = FakeNav(ring, module=ModuleId.AD, restart_ok=False)
+        ctx = FakeCtx(nav, incident)
+        make_task(max_ad_backs=1, max_app_restarts=1).run(ctx)
 
-        self.assertEqual(ctx.device.backs, 1)
+        self.assertEqual(nav.restart_calls, 1)
         self.assertEqual(len(incident.calls), 1)
-        self.assertIn("无法关闭", incident.calls[0]["reason"])
+        self.assertIn("重启", incident.calls[0]["reason"])
 
     def test_too_many_jumps_ends_with_incident(self):
         ring = FakeRing([], [])
@@ -626,6 +674,78 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(ctx.device.swipes, 0)
         self.assertEqual(len(incident.calls), 1)
         self.assertIn("切换到其它应用", incident.calls[0]["reason"])
+
+    def test_full_ring_claims_and_continues(self):
+        ring = FakeRing([True, True, True, True], [360, 360, 10, 20])
+        nav = FakeNav(ring)
+        ctx = FakeCtx(nav)
+        task = make_task(full_ring_episodes=1, max_episodes=2)
+        with mock.patch.object(task, "_claim_rewards",
+                               return_value=1) as claim:
+            task.run(ctx)
+
+        self.assertEqual(task._episodes, 2)
+        self.assertEqual(claim.call_count, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+
+    def test_full_ring_claim_failure_ends_normally(self):
+        ring = FakeRing([True, True], [360, 360])
+        incident = FakeIncident()
+        ctx = FakeCtx(FakeNav(ring), incident)
+        task = make_task(full_ring_episodes=1)
+        with mock.patch.object(task, "_claim_rewards",
+                               return_value=0) as claim:
+            task.run(ctx)
+
+        self.assertEqual(claim.call_count, 1)
+        self.assertFalse(incident.calls)
+        self.assertEqual(task._episodes, 0)
+
+    def test_claim_rewards_loops_until_no_button(self):
+        task = make_task(max_claim_steps=5)
+        ctx = FakeCtx(FakeNav(FakeRing([], [])))
+        ctx.device.click_bounds = mock.Mock()
+        claim_node = type("N", (), {"bounds": (807, 1335, 1017, 1434)})()
+        with mock.patch.object(task, "_enter_welfare", return_value=True), \
+                mock.patch.object(task, "_scroll_welfare"), \
+                mock.patch.object(task, "_leave_welfare"), \
+                mock.patch.object(task, "_widget_amount",
+                                  side_effect=[13040, 12050, 12050]), \
+                mock.patch.object(task, "_find_drama_claim",
+                                  side_effect=[claim_node, claim_node, None]), \
+                mock.patch("coinpilot.apps.hema.tasks.watch_drama.time.sleep"):
+            claimed = task._claim_rewards(ctx)
+
+        self.assertEqual(claimed, 2)
+        self.assertEqual(ctx.device.click_bounds.call_count, 2)
+
+    def test_claim_rewards_stops_when_amount_unchanged(self):
+        task = make_task(max_claim_steps=10)
+        ctx = FakeCtx(FakeNav(FakeRing([], [])))
+        ctx.device.click_bounds = mock.Mock()
+        claim_node = type("N", (), {"bounds": (807, 1335, 1017, 1434)})()
+        with mock.patch.object(task, "_enter_welfare", return_value=True), \
+                mock.patch.object(task, "_scroll_welfare"), \
+                mock.patch.object(task, "_leave_welfare"), \
+                mock.patch.object(task, "_widget_amount",
+                                  side_effect=[13040, 13040, 13040]), \
+                mock.patch.object(task, "_find_drama_claim",
+                                  return_value=claim_node), \
+                mock.patch("coinpilot.apps.hema.tasks.watch_drama.time.sleep"):
+            claimed = task._claim_rewards(ctx)
+
+        self.assertEqual(claimed, 2)
+
+    def test_find_drama_claim_button(self):
+        xml = (node("看剧领金币 13700", bounds="[63,1323][789,1389]")
+               + node("去领取", bounds="[807,1335][1017,1434]",
+                      clickable=True)
+               + node("开红包领金币 最高5万", bounds="[63,1974][789,2040]")
+               + node("去领取", bounds="[807,1974][1017,2073]",
+                      clickable=True))
+        claim = WatchDramaTask._find_drama_claim(make_screen(xml))
+        self.assertIsNotNone(claim)
+        self.assertEqual(claim.bounds, (807, 1335, 1017, 1434))
 
     def test_growth_resets_dead(self):
         ring = FakeRing([True] * 8, [10, 10, 10, 20, 20, 20, 30, 40])

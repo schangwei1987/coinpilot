@@ -20,6 +20,9 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "missing_grace": "hema_missing_grace",
         "ad_wait": "hema_ad_wait",
         "max_app_jumps": "hema_max_jumps",
+        "max_app_restarts": "hema_max_restarts",
+        "full_ring_episodes": "hema_full_ring_episodes",
+        "max_claim_steps": "hema_max_claim_steps",
         "epsilon": "hema_epsilon",
         "max_episodes": "hema_max_episodes",
         "max_minutes": "hema_max_minutes",
@@ -73,6 +76,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=config.MAX_APP_JUMPS, metavar="N",
         help=f"累计被切到其它应用 N 次后结束并保存现场"
              f"（默认 {config.MAX_APP_JUMPS}）")
+    group.add_argument(
+        "--hema-max-restarts", dest="hema_max_restarts", type=int,
+        default=config.MAX_APP_RESTARTS, metavar="N",
+        help=f"恢复失败时关闭并重启河马 N 次后仍失败才结束"
+             f"（默认 {config.MAX_APP_RESTARTS}）")
+    group.add_argument(
+        "--hema-full-ring-episodes", dest="hema_full_ring_episodes",
+        type=int, default=config.FULL_RING_EPISODES, metavar="N",
+        help=f"连续 N 集满环视为奖励可领取（默认 {config.FULL_RING_EPISODES}）")
+    group.add_argument(
+        "--hema-max-claim-steps", dest="hema_max_claim_steps",
+        type=int, default=config.MAX_CLAIM_STEPS, metavar="N",
+        help=f"满环时最多连续领取「看剧领金币」几步"
+             f"（默认 {config.MAX_CLAIM_STEPS}）")
     group.add_argument(
         "--hema-epsilon", dest="hema_epsilon", type=float,
         default=config.PROGRESS_EPSILON, metavar="DEG",
