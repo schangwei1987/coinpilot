@@ -8,6 +8,7 @@ from ....modules.base import BaseModule, ModuleMatch
 from .ids import ModuleId
 from .checkin import CheckinModule, CheckinView
 from .live import LiveModule
+from .meal import MealModule, MealView
 from .novel import NovelModule, NovelView
 from .other import OtherModule
 from .search import SearchModule, SearchView
@@ -15,6 +16,7 @@ from .short_drama import ShortDramaModule, ShortDramaView
 from .surprise_activity import SurpriseActivityModule
 from .task_center import TaskCenter, TaskCenterModule
 from .video_feed import VideoFeedModule, VideoFeedView
+from .walk import WalkModule, WalkView
 
 __all__ = [
     "AdSession",
@@ -24,6 +26,7 @@ __all__ = [
     "BaseModule",
     "CheckinView",
     "FeedState",
+    "MealView",
     "ModuleId",
     "ModuleMatch",
     "NovelView",
@@ -31,6 +34,7 @@ __all__ = [
     "ShortDramaView",
     "TaskCenter",
     "VideoFeedView",
+    "WalkView",
     "build_modules",
     "build_views",
 ]
@@ -47,6 +51,8 @@ def build_modules() -> list[BaseModule]:
         ActivityPageModule(),
         ShortDramaModule(),
         CheckinModule(),
+        MealModule(),
+        WalkModule(),
         NovelModule(),
         SearchModule(),
         OtherModule(),
@@ -62,6 +68,8 @@ def build_views(device, nav, overlays) -> dict[ModuleId, object]:
         ModuleId.AD_VIDEO_FEED: AdVideoFeedView(device),
         ModuleId.SHORT_DRAMA: ShortDramaView(device, nav),
         ModuleId.CHECKIN: CheckinView(device, nav),
+        ModuleId.MEAL: MealView(device, nav),
+        ModuleId.WALK: WalkView(device, nav),
         ModuleId.NOVEL: NovelView(device, nav),
         ModuleId.SEARCH: SearchView(device, nav),
     }

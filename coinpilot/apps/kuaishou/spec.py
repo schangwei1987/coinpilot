@@ -564,6 +564,66 @@ CHEST_VIDEO_MAX_WAIT = 180.0        # 单个奖励视频的安全上限
 CHEST_VIDEO_EXTRA_BUFFER = 60.0     # 首次倒计时之外额外等待的缓冲
 CHEST_VIDEO_RETURN_TIMEOUT = 10.0   # 点「已完成」后等待回到任务中心
 
+# ---- 到饭点领饭补（2026-12 真机实测，1080×2340 / 1080×2310）----
+# 任务中心入口：日常任务行「到饭点领饭补」，描述「错过饭点也能领，点击立得！」，
+# 有可补签时段时右侧按钮为「去补签」（全部处理完可能是「去查看」）。点击后进入
+# KwaiYodaWebViewActivity 的 H5 活动页（与打卡页同 Activity，靠页面文案区分）。
+# 活动页四个时段：早饭 05:00-09:00、午饭、晚饭、夜宵 21:00-24:00。
+#   已过的时段未领显示 android.widget.Button「<时段>待补签」；
+#   已补签显示「已补签」/「已领」；
+#   未到时段只显示时段名，底部主按钮为可点击倒计时「mm:ss后领<时段>补贴」，
+#   不能提前点击；到点后主按钮变为可领取文案。
+# 点击「待补签」会打开奖励视频页 AwardVideoPlayActivity（与看广告任务同款），
+# 看完广告返回 H5，该时段变为「已补签」，然后继续处理下一个可点时段。
+MEAL_TASK_TITLE = "到饭点领饭补"
+MEAL_ENTRY_TEXTS = ("去补签", "去领取", "去领", "去看看", "去查看")
+MEAL_ACTIVITY_HINT = "KwaiYodaWebViewActivity"
+MEAL_PAGE_HINTS = ("补贴", "饭补", "待补签", "已补签")
+MEAL_BUTTON_CLASS = "android.widget.Button"
+MEAL_SLOT_KEYWORDS = ("早饭", "午饭", "晚饭", "夜宵",
+                      "早餐", "午餐", "晚餐", "宵夜")
+MEAL_PENDING_HINTS = ("待补签", "待领取", "领取", "去领", "领补贴")
+MEAL_DONE_HINTS = ("已补签", "已领取", "已领", "已完成", "已领完")
+MEAL_CLAIM_HINT = "补贴"
+MEAL_COUNTDOWN_RE = r"\d{1,2}:\d{2}"
+MEAL_COUNTDOWN_HINT = "后"
+MEAL_POPUP_OK_TEXTS = ("开心收下", "知道了", "好的", "确定", "完成")
+MEAL_ENTRY_SCROLLS = 30               # 任务中心列表很长，最多下滑查找多少屏
+MEAL_ENTER_TIMEOUT = 15.0             # 点击入口后等待 H5 页面出现
+MEAL_CLICK_WAIT = 10.0                # 点击时段按钮后等待广告页/状态变化
+MEAL_SLOT_UPDATE_TIMEOUT = 10.0       # 广告结束后等待时段变为已补签
+MEAL_POLL_INTERVAL = 0.5
+MEAL_MAX_ROUNDS = 8                   # 单次运行点击时段上限（安全阀）
+MEAL_MAX_FAILURES = 3                 # 连续 N 次未确认完成 → 结束
+MEAL_ROUND_DELAY_MIN = 1.0
+MEAL_ROUND_DELAY_MAX = 3.0
+
+# ---- 走路赚金币（2026-12 真机实测，1080×2340 / 1080×2310）----
+# 任务中心入口：日常任务行「走路赚金币」，描述「走1步，即可获得奖励」
+# （领取后变为「已领取X金币」），右侧按钮「去走路」。点击后进入
+# KwaiYodaWebViewActivity 的 H5 活动页（与打卡/饭补同 Activity，靠「今日步数」
+# 文案区分）。页面展示今日步数与 1 步/1 千步/3 千步/1 万步里程碑奖励。
+# 达到步数里程碑后可点主按钮「领取X金币」（一次性领取已达标的全部奖励），
+# 点击后**直接到账**（无广告），按钮变成「再走N步领X金币」，页面提示
+# 「已领取X金币」，连续打卡天数 +1；未达到下一里程碑时没有可领按钮。
+WALK_TASK_TITLE = "走路赚金币"
+WALK_ENTRY_TEXTS = ("去走路", "去领取", "去查看")
+WALK_ACTIVITY_HINT = "KwaiYodaWebViewActivity"
+WALK_PAGE_HINTS = ("今日步数", "连续打卡7天领大奖")
+WALK_BUTTON_CLASS = "android.widget.Button"
+WALK_CLAIM_PREFIXES = ("领取", "立即领取", "去领取")
+WALK_NOT_CLAIMABLE_HINTS = ("已领取", "已领", "再走", "未达到", "不可领取",
+                            "明日再来", "已达上限")
+WALK_POPUP_OK_TEXTS = ("开心收下", "知道了", "好的", "确定", "完成")
+WALK_ENTRY_SCROLLS = 30
+WALK_ENTER_TIMEOUT = 15.0
+WALK_ACTION_TIMEOUT = 10.0            # 点击领取后等待按钮变为「再走...」
+WALK_POLL_INTERVAL = 0.5
+WALK_MAX_ROUNDS = 5                   # 单次运行领取次数上限（安全阀）
+WALK_MAX_FAILURES = 3                 # 连续 N 次未确认领取 → 结束
+WALK_ROUND_DELAY_MIN = 1.0
+WALK_ROUND_DELAY_MAX = 3.0
+
 # ---- 兜底 ----
 # 1080x2310 实测的红包挂件 bounds；无障碍取不到时使用
 DEFAULT_RED_PACKET_BOX = (60, 459, 210, 609)

@@ -7,7 +7,9 @@ from ....tasks.spec import TaskSpec
 from .checkin_phone import CheckinPhoneTask
 from .claim_chest import ClaimChestTask
 from .gold_challenge import GoldChallengeTask
+from .meal_subsidy import MealSubsidyTask
 from .search_coin import SearchCoinTask
+from .walk_coin import WalkCoinTask
 from .watch_ad import WatchAdTask
 from .watch_ad_video import WatchAdVideoTask
 from .watch_continuous_ad import WatchContinuousAdTask
@@ -58,6 +60,12 @@ TASK_SPECS: dict[str, TaskSpec] = {
         TaskSpec("claim-chest", "领取宝箱", ClaimChestTask,
                  aliases=("claim_chest", "chest", "宝箱", "领取宝箱"),
                  resume_policy="always"),
+        TaskSpec("meal-subsidy", "到饭点领饭补", MealSubsidyTask,
+                 aliases=("meal_subsidy", "meal", "饭补", "领饭补",
+                          "到饭点领饭补", "到饭店领饭补")),
+        TaskSpec("walk-coin", "走路赚金币", WalkCoinTask,
+                 aliases=("walk_coin", "walk", "走路", "走路赚金币",
+                          "走路赚钱", "去走路")),
     )
 }
 

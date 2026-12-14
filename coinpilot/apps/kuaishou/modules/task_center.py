@@ -119,6 +119,41 @@ class TaskCenter:
                 return bounds
         return None
 
+    def find_task_entry_any(self, title: str, button_texts, scrolls: int = 0):
+        """按多个候选按钮文案找任务行入口。
+
+        返回 ``(button_text, bounds)``；找不到返回 ``None``。任务行按钮文案会
+        随状态变化（如「去补签」/「去查看」），一次快照内依次尝试候选文案，
+        避免为每个候选重复 dump。滚动策略与 ``find_task_entry`` 一致。
+        """
+        button_texts = tuple(button_texts)
+
+        def find(screen):
+            for text in button_texts:
+                bounds = self.overlays.daily_task_entry.find(
+                    title, text, screen=screen)
+                if bounds is not None:
+                    return text, bounds
+            return None
+
+        screen = Screen.capture(self.device)
+        found = find(screen)
+        if found is not None or scrolls <= 0:
+            return found
+        for _ in range(3):
+            self.scroll_to_top()
+            screen = Screen.capture(self.device)
+            found = find(screen)
+            if found is not None:
+                return found
+        for _ in range(scrolls):
+            self.scroll_up_once()
+            screen = Screen.capture(self.device)
+            found = find(screen)
+            if found is not None:
+                return found
+        return None
+
     def find_task_progress(self, title: str, scrolls: int = 0):
         """读任务行 ``X/Y`` 进度；当前屏没有时回顶后逐屏下滑查找。
 

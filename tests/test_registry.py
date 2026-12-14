@@ -5,8 +5,10 @@ import unittest
 from coinpilot.apps.kuaishou.tasks.claim_chest import ClaimChestTask
 from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
 from coinpilot.apps.kuaishou.tasks.gold_challenge import GoldChallengeTask
+from coinpilot.apps.kuaishou.tasks.meal_subsidy import MealSubsidyTask
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
 from coinpilot.apps.kuaishou.tasks.search_coin import SearchCoinTask
+from coinpilot.apps.kuaishou.tasks.walk_coin import WalkCoinTask
 from coinpilot.apps.kuaishou.tasks.watch_ad import WatchAdTask
 from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
 from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
@@ -33,7 +35,7 @@ class RegistryTest(unittest.TestCase):
             ["watch-video", "watch-ad", "watch-ad-video",
              "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
              "checkin-phone", "gold-challenge", "watch-novel",
-             "search-coin", "claim-chest"])
+             "search-coin", "claim-chest", "meal-subsidy", "walk-coin"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(self.parse_tasks(None), list(TASK_SPECS))
@@ -104,6 +106,18 @@ class RegistryTest(unittest.TestCase):
             "\u91d1\u5e01\u5927\u6311\u6218\u62a5\u540d,"
             "gold-challenge-daily-open"),
             ["gold-challenge"])
+
+        meal = self.build_task("meal-subsidy", {"max_rounds": 2})
+        self.assertIsInstance(meal, MealSubsidyTask)
+        self.assertEqual(meal.max_rounds, 2)
+        self.assertEqual(self.resolve_key("\u5230\u996d\u70b9\u9886\u996d\u8865"), "meal-subsidy")
+        self.assertEqual(self.resolve_key("\u5230\u996d\u5e97\u9886\u996d\u8865"), "meal-subsidy")
+
+        walk = self.build_task("walk-coin", {"max_rounds": 2})
+        self.assertIsInstance(walk, WalkCoinTask)
+        self.assertEqual(walk.max_rounds, 2)
+        self.assertEqual(self.resolve_key("\u8d70\u8def\u8d5a\u91d1\u5e01"), "walk-coin")
+        self.assertEqual(self.resolve_key("\u8d70\u8def"), "walk-coin")
 
     def test_build_task_rejects_unknown_param(self):
         with self.assertRaisesRegex(TaskRegistryError, "不支持参数"):

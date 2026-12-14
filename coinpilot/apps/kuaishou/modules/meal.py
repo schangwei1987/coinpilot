@@ -1,0 +1,164 @@
+# -*- coding: utf-8 -*-
+"""到饭点领饭补：H5 活动页识别与可点击时段解析。
+
+入口
+    任务中心「日常任务」行「到饭点领饭补」→ 右侧「去补签」（有可补签时段
+    时）/「去查看」，点击后在 ``KwaiYodaWebViewActivity`` 打开 H5 活动页
+    （与「连续打卡白拿新款手机」同 Activity，靠页面文案区分）。
+
+页面结构（1080×2340 真机实测）
+    四个时段卡横排：早饭、午饭、晚饭、夜宵。
+    - 可补签：``android.widget.Button``，文案「<时段>待补签」；
+    - 已处理：普通 TextView，文案「已补签」/「已领」；
+    - 未到时段：普通 TextView 只显示时段名，底部主按钮是**可点击的倒计时**
+      「mm:ss后领<时段>补贴」——不能提前签，必须排除；
+    - 当前时段到点后主按钮变为可领取文案（如「领夜宵补贴」），按可点击
+      且不含倒计时/「后」字识别；
+    - 底部固定的「看广告 / 看视频」入口不是 ``Button`` 且文案不含「补贴」，
+      不会误点。
+
+点击任一可领取/待补签按钮都会进入奖励视频页（``AwardVideoPlayActivity``），
+看完广告返回 H5 后该时段变为「已补签」/「已领」。
+"""
+from __future__ import annotations
+
+import logging
+import re
+
+from .. import spec as config
+from .... import timing
+from ....screen import Screen
+from ....modules.base import BaseModule, ModuleMatch
+from .ids import ModuleId
+
+log = logging.getLogger(__name__)
+
+
+def is_meal_page(screen: Screen) -> bool:
+    """是否是「到饭点领饭补」H5 活动页。"""
+    if screen.pkg != config.APP_PACKAGE:
+        return False
+    if screen.contains_text("待补签", "已补签"):
+        return True
+    return (config.MEAL_ACTIVITY_HINT in screen.activity
+            and screen.contains_text(*config.MEAL_PAGE_HINTS))
+
+
+def slot_key(text: str) -> str:
+    """从按钮/文案里取时段 key（早饭/午饭/晚饭/夜宵）。"""
+    text = (text or "").strip()
+    for keyword in config.MEAL_SLOT_KEYWORDS:
+        if keyword in text:
+            return keyword
+    return text
+
+
+def _is_done_text(text: str) -> bool:
+    return any(hint in text for hint in config.MEAL_DONE_HINTS)
+
+
+def _is_actionable(node) -> bool:
+    """节点是不是可点击的「领/补签」按钮（含未到点的倒计时按钮需排除）。"""
+    if not node or not node.clickable or not node.bounds:
+        return False
+    text = (node.text or node.desc or "").strip()
+    if not text or _is_done_text(text):
+        return False
+
+    has_slot = any(k in text for k in config.MEAL_SLOT_KEYWORDS)
+
+    if node.cls == config.MEAL_BUTTON_CLASS:
+        if not (has_slot or any(h in text for h in config.MEAL_PENDING_HINTS)):
+            return False
+        return (any(h in text for h in config.MEAL_PENDING_HINTS)
+                or "补签" in text or "领" in text)
+
+    # 底部主按钮（非 Button）：只有包含时段且含「领」的才考虑。
+    # 倒计时文案「mm:ss后领XX补贴」必须排除（不能早签）；
+    # 顶部标题「21:00领夜宵补贴」不可点击，已被 clickable 过滤。
+    if "领" not in text:
+        return False
+    if not (has_slot or config.MEAL_CLAIM_HINT in text):
+        return False
+    if (config.MEAL_COUNTDOWN_HINT in text
+            or re.search(config.MEAL_COUNTDOWN_RE, text)):
+        return False
+    return True
+
+
+def find_slot_actions(screen: Screen):
+    """当前页所有可点击的饭补时段按钮，按从上到下、从左到右排序。"""
+    actions = [node for node in screen.nodes if _is_actionable(node)]
+    actions.sort(key=lambda n: (n.bounds[1], n.bounds[0]))
+    return actions
+
+
+class MealModule(BaseModule):
+    id = ModuleId.MEAL
+    priority = 64
+
+    def detect(self, screen: Screen) -> ModuleMatch | None:
+        if not is_meal_page(screen):
+            return None
+        signals = []
+        if screen.contains_text("待补签"):
+            signals.append("text:待补签")
+        elif screen.contains_text("补贴"):
+            signals.append("text:补贴")
+        else:
+            signals.append("text:饭补")
+        if find_slot_actions(screen):
+            signals.append("meal_pending")
+        return ModuleMatch(self.id, 66, signals)
+
+    def leave_step(self, nav) -> bool:
+        """退出饭补 H5：返回一次即回到任务中心。"""
+        log.info("从饭补活动页返回任务中心")
+        nav.device.press_back()
+        timing.pause(1.0, 1.5)
+        return True
+
+
+class MealView:
+    """饭补活动页操作门面：识别、待处理时段列表、点击、返回等待。"""
+
+    def __init__(self, device, nav=None):
+        self.device = device
+        self.nav = nav
+
+    def snapshot(self) -> Screen:
+        return Screen.capture(self.device)
+
+    # ---------- 识别 ----------
+    def is_visible(self, screen: Screen = None) -> bool:
+        return is_meal_page(screen or self.snapshot())
+
+    def wait_visible(self, timeout: float = None) -> bool:
+        timeout = (config.MEAL_ENTER_TIMEOUT
+                   if timeout is None else timeout)
+        return timing.wait_until(self.is_visible, timeout, interval=0.5,
+                                 desc="等待饭补活动页")
+
+    # ---------- 时段 ----------
+    def slot_actions(self, screen: Screen = None):
+        return find_slot_actions(screen or self.snapshot())
+
+    def is_pending(self, screen: Screen, key: str) -> bool:
+        """指定时段（早饭/午饭/晚饭/夜宵）是否仍有可点击按钮。"""
+        return any(slot_key(_node_text(node)) == key
+                   for node in self.slot_actions(screen))
+
+    def wait_slot_done(self, key: str, timeout: float = None) -> bool:
+        timeout = (config.MEAL_SLOT_UPDATE_TIMEOUT
+                   if timeout is None else timeout)
+
+        def done():
+            screen = self.snapshot()
+            return self.is_visible(screen) and not self.is_pending(screen, key)
+
+        return timing.wait_until(done, timeout, interval=0.5,
+                                 desc=f"等待饭补「{key}」变为已补签")
+
+
+def _node_text(node) -> str:
+    return ((node.text or "") + " " + (node.desc or "")).strip()
