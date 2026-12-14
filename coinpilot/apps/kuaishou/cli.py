@@ -79,6 +79,7 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "page_interval_min": "novel_page_interval_min",
         "page_interval_max": "novel_page_interval_max",
     },
+    "search-coin": {},
     "claim-chest": {},
     "gold-challenge": {},
 }

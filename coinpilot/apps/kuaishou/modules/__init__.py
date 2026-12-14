@@ -10,6 +10,7 @@ from .checkin import CheckinModule, CheckinView
 from .live import LiveModule
 from .novel import NovelModule, NovelView
 from .other import OtherModule
+from .search import SearchModule, SearchView
 from .short_drama import ShortDramaModule, ShortDramaView
 from .surprise_activity import SurpriseActivityModule
 from .task_center import TaskCenter, TaskCenterModule
@@ -26,6 +27,7 @@ __all__ = [
     "ModuleId",
     "ModuleMatch",
     "NovelView",
+    "SearchView",
     "ShortDramaView",
     "TaskCenter",
     "VideoFeedView",
@@ -46,6 +48,7 @@ def build_modules() -> list[BaseModule]:
         ShortDramaModule(),
         CheckinModule(),
         NovelModule(),
+        SearchModule(),
         OtherModule(),
     ]
 
@@ -60,4 +63,5 @@ def build_views(device, nav, overlays) -> dict[ModuleId, object]:
         ModuleId.SHORT_DRAMA: ShortDramaView(device, nav),
         ModuleId.CHECKIN: CheckinView(device, nav),
         ModuleId.NOVEL: NovelView(device, nav),
+        ModuleId.SEARCH: SearchView(device, nav),
     }

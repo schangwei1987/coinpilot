@@ -13,4 +13,5 @@ class ModuleId(str, Enum):
     SHORT_DRAMA = "short_drama"
     CHECKIN = "checkin"
     NOVEL = "novel"
+    SEARCH = "search"
     OTHER = "other"

@@ -119,6 +119,28 @@ class TaskCenter:
                 return bounds
         return None
 
+    def find_task_progress(self, title: str, scrolls: int = 0):
+        """读任务行 ``X/Y`` 进度；当前屏没有时回顶后逐屏下滑查找。
+
+        与 ``find_task_entry`` 同样处理懒加载长列表。``scrolls=0`` 时只读
+        当前屏（不改变界面状态），适合作 ``is_done``/``can_start`` 的只读
+        探测；任务主体可以传入较大的 ``scrolls`` 以便在列表任意位置取进度。
+        """
+        progress = self.daily_task_progress(title)
+        if progress is not None or scrolls <= 0:
+            return progress
+        for _ in range(3):
+            self.scroll_to_top()
+            progress = self.daily_task_progress(title)
+            if progress is not None:
+                return progress
+        for _ in range(scrolls):
+            self.scroll_up_once()
+            progress = self.daily_task_progress(title)
+            if progress is not None:
+                return progress
+        return None
+
     def find_ad_entry(self, scrolls: int = 3):
         """找「看广告得金币」行的「领福利」按钮；找不到时上滑页面继续找。"""
         for i in range(scrolls + 1):

@@ -58,5 +58,11 @@ max_minutes = 0
 page_interval_min = 0.2
 page_interval_max = 0.5
 
+# 搜索赚金币：最多做 1 次搜索（入口 + 放大镜倒计时冒烟）
+[[tasks]]
+task = "search-coin"
+[tasks.params]
+max_rounds = 1
+
 [[tasks]]
 task = "claim-chest"

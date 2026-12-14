@@ -6,6 +6,7 @@ from coinpilot.apps.kuaishou.tasks.claim_chest import ClaimChestTask
 from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
 from coinpilot.apps.kuaishou.tasks.gold_challenge import GoldChallengeTask
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
+from coinpilot.apps.kuaishou.tasks.search_coin import SearchCoinTask
 from coinpilot.apps.kuaishou.tasks.watch_ad import WatchAdTask
 from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
 from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
@@ -32,7 +33,7 @@ class RegistryTest(unittest.TestCase):
             ["watch-video", "watch-ad", "watch-ad-video",
              "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
              "checkin-phone", "gold-challenge", "watch-novel",
-             "claim-chest"])
+             "search-coin", "claim-chest"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(self.parse_tasks(None), list(TASK_SPECS))
@@ -91,6 +92,11 @@ class RegistryTest(unittest.TestCase):
         novel = self.build_task("watch-novel", {"max_pages": 3})
         self.assertIsInstance(novel, WatchNovelTask)
         self.assertEqual(novel.max_pages, 3)
+
+        search = self.build_task("search-coin", {"max_rounds": 1})
+        self.assertIsInstance(search, SearchCoinTask)
+        self.assertEqual(search.max_rounds, 1)
+        self.assertEqual(self.resolve_key("搜索赚金币"), "search-coin")
 
         challenge = self.build_task("gold-challenge")
         self.assertIsInstance(challenge, GoldChallengeTask)

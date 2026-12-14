@@ -158,6 +158,7 @@ class ModuleId(str, Enum):
     ACTIVITY_PAGE = "activity_page"      # 通用 H5/WebView 活动页
     SHORT_DRAMA = "short_drama"
     NOVEL = "novel"                      # 小说频道 / 阅读页
+    SEARCH = "search"                    # 搜索入口页 / 结果页
     OTHER = "other"
 
 @dataclass
@@ -233,6 +234,8 @@ class Navigator:
 | 70 | `NOVEL`（阅读页） | `ReaderActivityV2` / 小说 Activity | `pageTitleTv`、`pageContentTextView`，或 `上一章/下一章/目录/加入书架` |
 | 68 | `NOVEL`（频道页） | `NovelHomeActivity` | `最近阅读`、`推荐小说`，或 `growth_novel_plugin:id/book_name` |
 | 66 | `NOVEL`（书籍介绍页） | `ReaderActivityV2` | `tv_intro_text`，无 `pageTitleTv`/`pageContentTextView`；左滑进正文 |
+| 66 | `SEARCH`（结果页） | `SearchActivity` | `rid=…/search_result_text` 或 `rid=…/pendant_task_status`（放大镜「倒计时 mm:ss」） |
+| 62 | `SEARCH`（入口页） | `SearchActivity` | `历史搜索` / `搜索发现` + 顶部 `right_tv`「搜索」 |
 | 40 | `ACTIVITY_PAGE` | 快手前台 + 非以上 | WebView 占主导、无视频流/任务中心锚点 |
 | 0 | `OTHER` | 任意 | 兜底 |
 
@@ -274,6 +277,7 @@ class Interactable: def interact(self, nav) -> list[str]: ...
 | `ActivityPage`（H5） | 任意跳转 | `close_button` 控件 | 先找右上角/`close_view` → 再返回键 → 失败重启 |
 | `ShortDrama` | 任务中心「看短剧领金币 → 去领取」 | `swipe_next` / 集数轮询 / 结束 CTA | 顶部返回 → 「确定要离开吗」→ 点「狠心离开」 |
 | `Novel` | 任务中心「看小说领金币 → 领福利」 | `open_book` / `turn_page` / `coin_state` | 阅读页返回 → 频道 → 任务中心；有退出确认时点确认 |
+| `Search` | 任务中心「搜索赚金币 → 去搜索」 | `tap_search` / `browse_until_done`（放大镜倒计时） | 结果页返回 → 入口页返回（键盘先收）→ 任务中心 |
 | `Other` | — | 无 | 返回键直到 `TaskCenter`，失败重启 |
 
 统一原则：

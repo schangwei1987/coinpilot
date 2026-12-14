@@ -35,12 +35,16 @@
    活动页识别报名、每日打卡或领奖阶段；每台设备均可独立报名（每次投入
    1000 金币），每日打卡不限设备，任意 IP 均可执行；
    领奖仅在明确识别到活动页领奖按钮时点击一次并核验结果。目前尚未遇到领奖阶段。
-10. **领取宝箱**：选择视频高奖励，跟随挂件倒计时看完视频，点「已完成」回任务中心后再次领箱；每分钟检查冷却，直到当天宝箱领完。
-11. **河马剧场看剧**（应用 `hema`，任务键 `watch-drama`）：默认首页/播放页看剧，
+10. **搜索赚金币**（任务键 `search-coin`）：任务中心「搜索赚金币」→
+    「去搜索」→ 搜索框已预置词，点右上角「搜索」→ 结果页右侧放大镜
+    倒计时（约 15 秒），上滑浏览到倒计时结束；返回任务页重复，直到当天
+    `2/2`。
+11. **领取宝箱**：选择视频高奖励，跟随挂件倒计时看完视频，点「已完成」回任务中心后再次领箱；每分钟检查冷却，直到当天宝箱领完。
+12. **河马剧场看剧**（应用 `hema`，任务键 `watch-drama`）：默认首页/播放页看剧，
     每集随机看 30~45 秒后上滑下一集；窗口内多次采样金币环动画，
     连续 5 集角度不变或连续 5 次控件丢失时记录异常并结束；不点击金币控件、
     不领奖、不点广告，详见 [docs/HEMA_WATCH_DRAMA.md](docs/HEMA_WATCH_DRAMA.md)。
-12. **河马剧场今日签到**（应用 `hema`，任务键 `daily-signin`）：福利中心 →
+13. **河马剧场今日签到**（应用 `hema`，任务键 `daily-signin`）：福利中心 →
     日常任务「去签到」→「立即签到」；今日已签到则直接跳过，详见
     [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
 
@@ -79,6 +83,11 @@
   阅读中途被广告盖住时自动找「跳过/关闭」或按返回恢复；结束时检查并领取
   小说频道内上述三类“立即领取”福利，不点其他任务卡片；只检查前置卡片，
   第一轮后从首卡再检查一轮，不横向翻卡
+- 搜索赚金币：任务中心「去搜索」→ 搜索框已预置词，点右上角「搜索」→
+  结果页右侧放大镜挂件「倒计时 mm:ss」（实测约 15 秒），倒计时期间每 3 秒
+  上滑浏览结果；挂件消失后返回任务中心核对行进度，未满 `2/2` 就重复。
+  结果页一直有动效，`adb shell uiautomator dump` 会报 idle 失败，任务统一
+  走 uiautomator2 的 HTTP dump
 - 领取宝箱：奖励选择弹窗优先选右侧视频高奖励，跟随视频流挂件倒计时看完；
   倒计时停滞时上滑保持播放（待真机验证），点「已完成」回任务中心后再领箱；
   冷却期间每分钟检查，直到没有可领宝箱和倒计时
@@ -504,7 +513,7 @@ python main.py -s 192.168.43.1:5555
 | `--start-lead SEC` | `15` | 同步启动前的准备时间（秒） |
 | `--require-all` | 关闭 | 任一设备预连接失败则整体退出 |
 | `--only-apps LIST` | — | 只执行指定应用；多设备请用 `devices.toml` 的 `apps` |
-| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `watch-novel` / `claim-chest` / `all`，也接受中文名；与 `--config` 二选一 |
+| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `watch-novel` / `search-coin` / `claim-chest` / `all`，也接受中文名；与 `--config` 二选一 |
 | `--app APP` | `kuaishou` | 应用键或别名（`ks` / `快手`）；只能与 `--tasks` 一起使用 |
 | `--list-apps` | 关闭 | 列出可用应用后退出 |
 | `--list-tasks` | 关闭 | 列出可用任务、每个参数对应的命令行选项（括号内为配置文件参数名），以及仅能在 `--config` 中设置的参数后退出 |
@@ -1022,6 +1031,51 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
 - 所有锚点集中在 `coinpilot/apps/kuaishou/spec.py` 的 `NOVEL_*`；换版本识别不到时先
   `python main.py --dump-ui debug/novel/` 抓控件树再调锚点。
 
+## 搜索赚金币任务（search-coin）
+
+「搜索」是独立的基础模块（`modules/search.py`）：模块负责识别入口页/
+结果页、点「搜索」、跟随放大镜倒计时和退出，任务只负责轮次与进度判定。
+
+```
+任务中心「搜索赚金币」→「去搜索」（行描述：框内搜多得奖励 已完成1/2）
+      │
+      ▼
+搜索入口页（SearchActivity）
+      ├─ 搜索框已预置本次搜索词（无需输入）
+      └─ 点右上角「搜索」
+      │
+      ▼
+搜索结果页
+      ├─ 右侧放大镜挂件 pendant_task_status：「倒计时 mm:ss」（约 15 秒）
+      ├─ 每 3 秒上滑一次浏览结果/商品
+      └─ 倒计时结束挂件消失 →（返回）入口页 →（返回）任务中心
+      │
+      ▼
+任务中心行进度 +1；未满 2/2 就重复，满 2/2 结束
+```
+
+要点（2026-12 真机实测，1080×2310 / 1080×2340）：
+
+- 入口标题 `搜索赚金币`，按钮 `去搜索`，完成后按钮变 `已完成`、
+  行描述变 `框内搜多得奖励 已完成2/2`；
+- 点击入口后 `SearchActivity` 的搜索框**已经填好**搜索词，直接点右上角
+  `right_tv`（text=`搜索`）即可；不要点输入法自带的「搜索」键；
+- 结果页锚点 `search_result_text`（顶部搜索框）；放大镜挂件 rid 是
+  `pendant_task_status`，文案实测 `倒计时 00:15`，约 15 秒归零后消失；
+- **结果页持续播放动效**（倒计时、右下角「继续提问」），
+  `adb shell uiautomator dump` 会返回
+  `ERROR: could not get idle state`；必须用本仓库 `Device.dump()`
+  （优先 uiautomator2 的 HTTP dump），不要直接用 `adbutils.dump_hierarchy()`；
+- 退出路径：结果页 →（返回）入口页 →（返回）任务中心；键盘展开时第一次
+  返回只收键盘。`SearchModule.leave_step` 每次只退一步，由 Navigator
+  循环到任务中心；
+- 每日 2 次；`can_start`/`is_done` 只读当前屏的任务行进度，行在列表下方
+  时返回 `None`，由任务启动后回顶/逐屏查找；
+- 任务结束前会返回任务中心核对行进度；连续 `max_failures`（默认 3）次
+  未确认完成才放弃。
+
+所有锚点集中在 `coinpilot/apps/kuaishou/spec.py` 的 `SEARCH_*`。
+
 ## 领取宝箱任务
 
 入口是任务中心右侧的宝箱挂件，文案会变化：
@@ -1132,6 +1186,7 @@ coinpilot/
     watch_hot_drama.py      看热门短剧得海量金币任务
     checkin_phone.py        连续打卡白拿新款手机（组合任务）
     watch_novel.py      看小说领金币任务
+    search_coin.py      搜索赚金币任务
     claim_chest.py      领取宝箱任务
   runner.py             单项任务调度（可插入任务间隔回调）
   runtime/              运行基础设施：日志 / 事件 / 状态 / 卡死检测 / 事故包

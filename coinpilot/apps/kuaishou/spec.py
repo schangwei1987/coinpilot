@@ -486,6 +486,40 @@ NOVEL_NO_PROGRESS_PAGES = 22             # 连续 N 页金币无变化 → 换�
 NOVEL_MAX_DEAD_BOOKS = 3                 # 连续 N 次打不开/换不成书 → 结束
 NOVEL_MAX_IDLE = 3                       # 连续 N 次不在小说页 → 尝试重进/结束
 
+# ---- 搜索赚金币（2026-12 真机实测，1080×2310 / 1080×2340）----
+# 入口：任务中心「日常任务」行「搜索赚金币」+ 右侧「去搜索」，行描述
+# 形如「框内搜多得奖励 已完成1/2」。点击后进入 SearchActivity，搜索框里
+# 已经预置了本次搜索词；点右上角「搜索」进入结果页，屏幕右侧出现放大镜
+# 挂件（pendant_task_status，文案「倒计时 mm:ss」，实测约 15 秒），
+# 倒计时结束挂件消失即完成一次；返回任务中心后行进度 +1，每天 2 次。
+#
+# 结果页一直在播放动效，`adb shell uiautomator dump` 会报
+# 「could not get idle state」；Device.dump() 优先走 uiautomator2 的 HTTP
+# dump，不受影响，所以倒计时期间仍可正常采样。
+SEARCH_TASK_TITLE = "搜索赚金币"
+SEARCH_CLAIM_TEXT = "去搜索"          # 入口按钮；完成后变成「已完成」
+SEARCH_DONE_TEXT = "已完成"
+SEARCH_ACTIVITY_HINT = "SearchActivity"
+SEARCH_HISTORY_HINT = "历史搜索"      # 入口页锚点
+SEARCH_DISCOVER_HINT = "搜索发现"     # 入口页锚点（历史为空时的兜底）
+SEARCH_BUTTON_TEXT = "搜索"
+SEARCH_BUTTON_RID = "com.kuaishou.nebula:id/right_tv"
+SEARCH_QUERY_RID = "com.kuaishou.nebula:id/search_result_text"  # 结果页顶部
+SEARCH_PENDANT_RID = "com.kuaishou.nebula:id/pendant_task_status"
+SEARCH_COUNTDOWN_RE = r"(?:倒计时\s*)?(\d{1,2}):(\d{2})"
+SEARCH_ENTRY_SCROLLS = 30             # 任务中心列表很长，最多下滑查找多少屏
+SEARCH_ENTER_TIMEOUT = 15.0           # 点击去搜索后等待 SearchActivity
+SEARCH_RESULT_TIMEOUT = 15.0          # 点击搜索后等待结果页
+SEARCH_COUNTDOWN_WAIT = 20.0          # 结果页等待放大镜挂件出现的上限
+SEARCH_COUNTDOWN_MAX = 45.0           # 单次搜索倒计时最长等待（安全阀）
+SEARCH_POLL_INTERVAL = 1.0            # 倒计时采样间隔
+SEARCH_MISSING_CONFIRM = 2            # 连续 N 次读不到挂件即判定完成
+SEARCH_SWIPE_INTERVAL = 3.0           # 等待倒计时期间上滑浏览结果
+SEARCH_MAX_ROUNDS = 6                 # 单次运行搜索次数上限（每日实际 2 次）
+SEARCH_MAX_FAILURES = 3               # 连续 N 次未确认完成 → 结束任务
+SEARCH_ROUND_DELAY_MIN = 1.0          # 两次搜索之间的随机间隔
+SEARCH_ROUND_DELAY_MAX = 3.0
+
 # ---- 领取宝箱任务 ----
 # 宝箱挂件在任务中心右侧。可领取时文案为「点击领176」；部分版本把文案拆成
 # 「点击」「领」「176」且节点不可点击。冷却时显示「19:55 领58」。

@@ -42,5 +42,6 @@ KUAISHOU = AppProfile(
         config.AD_VIDEO_ACTIVITY_HINT,
         config.CHECKIN_ACTIVITY_HINT,
         *config.NOVEL_ACTIVITY_HINTS,
+        config.SEARCH_ACTIVITY_HINT,
     ),
 )
