@@ -143,5 +143,9 @@ class DramaView:
 
     # ---------- 动作 ----------
     def swipe_next(self) -> None:
-        """上滑下一集（Device.swipe_up 已做随机轨迹，adb 优先）。"""
+        """上滑下一集；由 Navigator 保证上滑发生在应用内。"""
+        swipe = getattr(self.nav, "swipe_up_in_app", None)
+        if swipe is not None:
+            swipe()
+            return
         self.device.swipe_up()

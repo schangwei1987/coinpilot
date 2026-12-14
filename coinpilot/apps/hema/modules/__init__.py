@@ -1,12 +1,14 @@
 """河马剧场页面模块和页面门面。"""
 from __future__ import annotations
 
+from .ad import AdModule
 from .drama import DramaModule, DramaView
 from .ids import ModuleId
 from .other import OtherModule
 from ....modules.base import BaseModule, ModuleMatch
 
 __all__ = [
+    "AdModule",
     "BaseModule",
     "DramaModule",
     "DramaView",
@@ -18,7 +20,7 @@ __all__ = [
 
 
 def build_modules() -> list[BaseModule]:
-    return [DramaModule(), OtherModule()]
+    return [AdModule(), DramaModule(), OtherModule()]
 
 
 def build_views(device, nav, overlays) -> dict[ModuleId, object]:

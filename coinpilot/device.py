@@ -415,21 +415,50 @@ class Device:
         if self._u2 is not None:
             self._u2.swipe(x1, y1, x2, y2, duration=duration)
 
-    def swipe_up(self) -> None:
+    def swipe_up(self, start_ratio=None, end_ratio=None,
+                 x_range=None, duration_range=None) -> None:
         """基础函数：一次随机起点/时长的上滑（切换下一个视频）。
 
         视频流和广告视频流都用它，避免各任务重复写坐标抖动代码。
+
+        ``start_ratio`` / ``end_ratio`` 可以是单个比例，也可以是
+        ``(min, max)`` 区间：传区间时在区间内均匀取点（起点、终点、时长
+        都随机，减少固定手势特征）；传单值时保留原来的小抖动。
+        ``x_range`` 为 ``(min, max)`` 横向起点区间，默认屏幕中线 ±5%；
+        传了 ``x_range`` 会附加 ±2% 屏宽的横向漂移，让轨迹略微倾斜。
         """
         w, h = self.window_size()
-        jx = int(w * defaults.SWIPE_X_JITTER_RATIO)
         jy = int(h * defaults.SWIPE_Y_JITTER_RATIO)
-        x = w // 2 + random.randint(-jx, jx)
-        y1 = int(h * defaults.SWIPE_START_RATIO) + random.randint(-jy, jy)
-        y2 = int(h * defaults.SWIPE_END_RATIO) + random.randint(-jy, jy)
-        duration = random.uniform(
-            defaults.SWIPE_DURATION_MIN, defaults.SWIPE_DURATION_MAX)
-        log.debug("上滑 (%d,%d) -> (%d,%d)，时长 %.2fs", x, y1, x, y2, duration)
-        self.swipe(x, y1, x, y2, duration=duration)
+
+        if x_range is None:
+            jx = int(w * defaults.SWIPE_X_JITTER_RATIO)
+            x1 = w // 2 + random.randint(-jx, jx)
+            x2 = x1
+        else:
+            x1 = int(w * random.uniform(*x_range))
+            drift = int(w * defaults.SWIPE_X_DRIFT_RATIO)
+            x2 = x1 + random.randint(-drift, drift) if drift else x1
+
+        y1 = self._swipe_coord(h, start_ratio,
+                               defaults.SWIPE_START_RATIO, jy)
+        y2 = self._swipe_coord(h, end_ratio,
+                               defaults.SWIPE_END_RATIO, jy)
+        if duration_range is None:
+            duration = random.uniform(
+                defaults.SWIPE_DURATION_MIN, defaults.SWIPE_DURATION_MAX)
+        else:
+            duration = random.uniform(*duration_range)
+        log.debug("上滑 (%d,%d) -> (%d,%d)，时长 %.2fs",
+                  x1, y1, x2, y2, duration)
+        self.swipe(x1, y1, x2, y2, duration=duration)
+
+    @staticmethod
+    def _swipe_coord(size: int, value, default: float, jitter: int) -> int:
+        if value is None:
+            value = default
+        if isinstance(value, (tuple, list)):
+            return int(size * random.uniform(*value))
+        return int(size * value) + random.randint(-jitter, jitter)
 
     def press_back(self) -> None:
         self._touch_io()

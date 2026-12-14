@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 from coinpilot.apps.hema import HEMA
 from coinpilot.apps.hema import spec as config
 from coinpilot.apps.hema import vision
-from coinpilot.apps.hema.modules import DramaModule
+from coinpilot.apps.hema.modules import AdModule, DramaModule
 from coinpilot.apps.hema.modules.drama import DramaView
 from coinpilot.apps.hema.modules.ids import ModuleId
 from coinpilot.apps.hema.modules.other import OtherModule
@@ -17,7 +17,9 @@ from coinpilot.apps.hema.tasks.watch_drama import WatchDramaTask
 from coinpilot.apps.registry import get_app
 from coinpilot.apps.session import AppSession
 from coinpilot.cli import build_parser, build_task_params
+from coinpilot.device import Device
 from coinpilot.modules.base import ModuleMatch
+from coinpilot.navigator import Navigator
 from coinpilot.screen import Screen, parse_nodes
 
 
@@ -57,10 +59,16 @@ class HemaProfileTest(unittest.TestCase):
     def test_cli_params(self):
         parser = build_parser(HEMA)
         args = parser.parse_args(["--hema-max-episodes", "3",
-                                  "--hema-watch-min", "12"])
+                                  "--hema-watch-min", "12",
+                                  "--hema-missing-grace", "2",
+                                  "--hema-ad-wait", "10",
+                                  "--hema-max-jumps", "2"])
         params = build_task_params(args, HEMA)["watch-drama"]
         self.assertEqual(params["max_episodes"], 3)
         self.assertEqual(params["min_watch_seconds"], 12)
+        self.assertEqual(params["missing_grace"], 2)
+        self.assertEqual(params["ad_wait"], 10)
+        self.assertEqual(params["max_app_jumps"], 2)
         self.assertEqual(params["max_dead_videos"],
                          config.MAX_DEAD_VIDEOS)
 
@@ -278,6 +286,135 @@ class VisionTest(unittest.TestCase):
         self.assertIsNone(vision.measure_ring_hits([False] * 360))
 
 
+class AdModuleTest(unittest.TestCase):
+    def setUp(self):
+        self.module = AdModule()
+
+    def test_pangle_activity(self):
+        screen = make_screen(
+            "<hierarchy/>",
+            "com.bytedance.sdk.openadsdk.RewardVideoActivity")
+        match = self.module.detect(screen)
+        self.assertIsNotNone(match)
+        self.assertIs(match.module, ModuleId.AD)
+        self.assertGreaterEqual(match.score, 85)
+
+    def test_in_feed_ad_without_ring(self):
+        xml = node("跳过 5") + node("查看详情")
+        match = self.module.detect(make_screen(xml, config.HOME_ACTIVITY))
+        self.assertIsNotNone(match)
+        self.assertIs(match.module, ModuleId.AD)
+
+    def test_normal_drama_with_ring_is_not_ad(self):
+        xml = (node("", config.WELFARE_RING_RID)
+               + node("查看详情"))
+        self.assertIsNone(
+            self.module.detect(make_screen(xml, config.HOME_ACTIVITY)))
+
+    def test_other_package_is_not_ad(self):
+        screen = make_screen(node("跳过"), config.HOME_ACTIVITY,
+                             pkg="com.ss.android.ugc.aweme.lite")
+        self.assertIsNone(self.module.detect(screen))
+
+    def test_leave_step_presses_back(self):
+        nav = type("N", (), {})()
+        nav.device = FakeDevice()
+        with mock.patch("coinpilot.apps.hema.modules.ad.time.sleep"):
+            self.assertTrue(self.module.leave_step(nav))
+        self.assertEqual(nav.device.backs, 1)
+        self.assertEqual(nav.device.swipes, 0)
+
+    def test_beizi_landing_activity(self):
+        screen = make_screen(
+            "<hierarchy/>",
+            "com.beizi.ad.v2.activity.BeiZiLandingPageActivity")
+        match = self.module.detect(screen)
+        self.assertIsNotNone(match)
+        self.assertIs(match.module, ModuleId.AD)
+
+
+class NavigatorSwipeTest(unittest.TestCase):
+    """共享上滑保护：任何一次上滑前/后都确认还在本应用。"""
+
+    def _nav(self, foreground_seq):
+        device = mock.Mock()
+        device.is_foreground.side_effect = list(foreground_seq)
+        device.app_current.return_value = (
+            "com.ss.android.ugc.aweme.lite", "BulletContainerActivity")
+        app = mock.Mock()
+        app.label = "河马剧场"
+        app.package = config.APP_PACKAGE
+
+        nav = Navigator.__new__(Navigator)
+        nav.device = device
+        nav.app = app
+        nav.home_module = ModuleId.DRAMA
+        nav.ensure = mock.Mock(return_value=True)
+        return nav, device
+
+    def test_swipe_inside_app(self):
+        nav, device = self._nav([True, True])
+        self.assertTrue(nav.swipe_up_in_app(settle=0))
+        device.swipe_up.assert_called_once()
+        device.launch.assert_not_called()
+
+    def test_not_foreground_before_swipe(self):
+        nav, device = self._nav([False])
+        self.assertFalse(nav.swipe_up_in_app(settle=0))
+        device.swipe_up.assert_not_called()
+        device.launch.assert_called_once_with(
+            config.APP_PACKAGE, name="河马剧场")
+
+    def test_jumped_after_swipe(self):
+        nav, device = self._nav([True, False])
+        self.assertFalse(nav.swipe_up_in_app(settle=0))
+        device.swipe_up.assert_called_once()
+        device.launch.assert_called_once_with(
+            config.APP_PACKAGE, name="河马剧场")
+
+    def test_swipe_ratios_are_forwarded(self):
+        nav, device = self._nav([True, True])
+        nav.swipe_up_in_app(settle=0, start_ratio=0.6, end_ratio=0.22,
+                            x_range=(0.35, 0.65),
+                            duration_range=(0.18, 0.45))
+        device.swipe_up.assert_called_once_with(
+            start_ratio=0.6, end_ratio=0.22,
+            x_range=(0.35, 0.65), duration_range=(0.18, 0.45))
+
+
+class DeviceSwipeTest(unittest.TestCase):
+    """手势随机化：起点/终点/时长都在安全区间内。"""
+
+    def test_swipe_up_ranges_are_respected(self):
+        device = Device.__new__(Device)
+        device.window_size = lambda: (1000, 2000)
+        calls = []
+        device.swipe = lambda x1, y1, x2, y2, duration=0.25: calls.append(
+            (x1, y1, x2, y2, duration))
+
+        for _ in range(20):
+            device.swipe_up(start_ratio=(0.56, 0.68),
+                            end_ratio=(0.12, 0.24),
+                            x_range=(0.35, 0.65),
+                            duration_range=(0.18, 0.45))
+
+        self.assertEqual(len(calls), 20)
+        for x1, y1, x2, y2, duration in calls:
+            self.assertTrue(350 <= x1 <= 650, (x1, y1))
+            self.assertTrue(1120 <= y1 <= 1360, (x1, y1))
+            self.assertTrue(240 <= y2 <= 480, (x2, y2))
+            self.assertLess(y2, y1)
+            self.assertLessEqual(abs(x2 - x1), 20)
+            self.assertTrue(0.18 <= duration <= 0.45, duration)
+
+
+class FakeScreen:
+    def __init__(self, pkg=config.APP_PACKAGE,
+                 activity=config.HOME_ACTIVITY):
+        self.pkg = pkg
+        self.activity = activity
+
+
 class FakeRing:
     def __init__(self, finds, progresses):
         self.finds = iter(finds)
@@ -299,12 +436,25 @@ class FakeDevice:
     def __init__(self):
         self.swipes = 0
         self.backs = 0
+        self.swipe_kwargs = []
+        self.launches = 0
+        self.nav = None
+        self.back_module = None
 
-    def swipe_up(self):
+    def swipe_up(self, **kwargs):
         self.swipes += 1
+        self.swipe_kwargs.append(kwargs)
+
+    def launch(self, package, name=None):
+        self.launches += 1
+        if self.nav is not None:
+            self.nav.pkg = package
+        return True
 
     def press_back(self):
         self.backs += 1
+        if self.nav is not None and self.back_module is not None:
+            self.nav.module = self.back_module
 
 
 class FakeIncident:
@@ -317,21 +467,30 @@ class FakeIncident:
 
 
 class FakeNav:
-    def __init__(self, ring, module=ModuleId.DRAMA, ensure_ok=True):
+    def __init__(self, ring, module=ModuleId.DRAMA, ensure_ok=True,
+                 pkg=config.APP_PACKAGE, swipe_ok=True,
+                 swipe_module=None):
         self.ring = ring
         self.module = module
         self.ensure_ok = ensure_ok
+        self.pkg = pkg
+        self.swipe_ok = swipe_ok
+        self.swipe_module = swipe_module
         self.ensure_calls = 0
+        self.device = None
         self.overlays = type("O", (), {"welfare_ring": ring})()
 
     def snapshot(self):
-        return object()
+        return FakeScreen(self.pkg)
 
     def identify(self):
-        return ModuleMatch(self.module, 80 if self.module is ModuleId.DRAMA else 0)
+        return ModuleMatch(self.module,
+                           80 if self.module is ModuleId.DRAMA else 0)
 
     def identify_screen(self, screen):
-        return self.identify()
+        module = (self.module if screen.pkg == config.APP_PACKAGE
+                  else ModuleId.OTHER)
+        return ModuleMatch(module, 80 if module is ModuleId.DRAMA else 0)
 
     def overlay(self, key):
         if key != "welfare_ring":
@@ -343,13 +502,25 @@ class FakeNav:
 
     def ensure(self, target=None, timeout=None, restarts=None):
         self.ensure_calls += 1
+        if self.ensure_ok:
+            self.module = target if target is not None else self.module
+            self.pkg = config.APP_PACKAGE
         return self.ensure_ok
+
+    def swipe_up_in_app(self, **kwargs):
+        if self.swipe_ok and self.swipe_module is not None:
+            self.module = self.swipe_module
+        if self.device is not None and self.swipe_ok:
+            self.device.swipe_up(**kwargs)
+        return self.swipe_ok
 
 
 class FakeCtx:
     def __init__(self, nav, incident=None):
         self.nav = nav
         self.device = FakeDevice()
+        nav.device = self.device
+        self.device.nav = nav
         self.incident = incident
         self.center = None
 
@@ -364,7 +535,10 @@ def make_task(**kwargs) -> WatchDramaTask:
                     max_dead_videos=5, max_missing_videos=5,
                     epsilon=3.0, max_episodes=0, max_minutes=0,
                     post_swipe_min=0, post_swipe_max=0,
-                    outside_wait=0, settle_seconds=0)
+                    outside_wait=0, settle_seconds=0,
+                    missing_grace=0, ad_wait=10, max_app_jumps=5,
+                    grace_interval=0, ad_settle=0, ad_back_interval=0,
+                    max_ad_backs=3)
     defaults.update(kwargs)
     return WatchDramaTask(**defaults)
 
@@ -392,7 +566,66 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(len(incident.calls), 1)
         self.assertIn("丢失", incident.calls[0]["reason"])
         self.assertEqual(incident.calls[0]["extra"]["missing"], 5)
+        # 每次丢失宽限期后带保护地上滑一次；第 5 次直接结束
         self.assertEqual(ctx.device.swipes, 4)
+
+    def test_foreign_app_recovers_then_continues(self):
+        ring = FakeRing([True] * 4, [10, 20, 10, 20])
+        nav = FakeNav(ring, pkg="com.ss.android.ugc.aweme.lite")
+        ctx = FakeCtx(nav)
+        task = make_task(max_episodes=2)
+        task.run(ctx)
+
+        self.assertEqual(task._episodes, 2)
+        self.assertEqual(task._jumps, 1)
+        self.assertEqual(ctx.device.swipes, 1)
+        self.assertEqual(ctx.device.launches, 1)
+
+    def test_left_page_recovers_without_swiping(self):
+        ring = FakeRing([True, True], [10, 20])
+        nav = FakeNav(ring, module=ModuleId.OTHER, ensure_ok=True)
+        ctx = FakeCtx(nav)
+        task = make_task(max_episodes=1)
+        task.run(ctx)
+
+        self.assertEqual(task._episodes, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertEqual(nav.ensure_calls, 1)
+
+    def test_ad_page_back_to_continue(self):
+        # 河马插屏广告：返回键关闭后应回到 DRAMA 继续采样
+        ring = FakeRing([True, True, True], [10, 20])
+        nav = FakeNav(ring, module=ModuleId.AD)
+        ctx = FakeCtx(nav)
+        ctx.device.back_module = ModuleId.DRAMA
+        task = make_task(max_episodes=1)
+        task.run(ctx)
+
+        self.assertEqual(task._episodes, 1)
+        self.assertEqual(ctx.device.backs, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+
+    def test_ad_backs_are_bounded(self):
+        ring = FakeRing([], [])
+        incident = FakeIncident()
+        ctx = FakeCtx(FakeNav(ring, module=ModuleId.AD), incident)
+        make_task(max_missing_videos=1, max_ad_backs=1).run(ctx)
+
+        self.assertEqual(ctx.device.backs, 1)
+        self.assertEqual(len(incident.calls), 1)
+        self.assertIn("无法关闭", incident.calls[0]["reason"])
+
+    def test_too_many_jumps_ends_with_incident(self):
+        ring = FakeRing([], [])
+        incident = FakeIncident()
+        nav = FakeNav(ring, pkg="com.ss.android.ugc.aweme.lite",
+                      ensure_ok=False)
+        ctx = FakeCtx(nav, incident)
+        make_task(max_app_jumps=1).run(ctx)
+
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertEqual(len(incident.calls), 1)
+        self.assertIn("切换到其它应用", incident.calls[0]["reason"])
 
     def test_growth_resets_dead(self):
         ring = FakeRing([True] * 8, [10, 10, 10, 20, 20, 20, 30, 40])
@@ -435,6 +668,12 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertFalse(incident.calls)
         self.assertEqual(task._episodes, 2)
         self.assertEqual(ctx.device.swipes, 1)
+        self.assertEqual(ctx.device.swipe_kwargs[0], {
+            "start_ratio": config.SWIPE_START_RANGE,
+            "end_ratio": config.SWIPE_END_RANGE,
+            "x_range": config.SWIPE_X_RANGE,
+            "duration_range": config.SWIPE_DURATION_RANGE,
+        })
 
     def test_start_requires_drama(self):
         ring = FakeRing([True], [10])

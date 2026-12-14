@@ -17,6 +17,9 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_samples": "hema_max_samples",
         "max_dead_videos": "hema_max_dead",
         "max_missing_videos": "hema_max_missing",
+        "missing_grace": "hema_missing_grace",
+        "ad_wait": "hema_ad_wait",
+        "max_app_jumps": "hema_max_jumps",
         "epsilon": "hema_epsilon",
         "max_episodes": "hema_max_episodes",
         "max_minutes": "hema_max_minutes",
@@ -55,6 +58,21 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=config.MAX_MISSING_VIDEOS, metavar="N",
         help=f"连续 N 次金币控件丢失 → 异常结束"
              f"（默认 {config.MAX_MISSING_VIDEOS}）")
+    group.add_argument(
+        "--hema-missing-grace", dest="hema_missing_grace", type=float,
+        default=config.MISSING_GRACE, metavar="SEC",
+        help=f"金币控件消失后先等待恢复的秒数，超时才计一次丢失"
+             f"（默认 {config.MISSING_GRACE:g}）")
+    group.add_argument(
+        "--hema-ad-wait", dest="hema_ad_wait", type=float,
+        default=config.AD_WAIT, metavar="SEC",
+        help=f"广告/看视频页最长等待秒数，期间不滑不点"
+             f"（默认 {config.AD_WAIT:g}）")
+    group.add_argument(
+        "--hema-max-jumps", dest="hema_max_jumps", type=int,
+        default=config.MAX_APP_JUMPS, metavar="N",
+        help=f"累计被切到其它应用 N 次后结束并保存现场"
+             f"（默认 {config.MAX_APP_JUMPS}）")
     group.add_argument(
         "--hema-epsilon", dest="hema_epsilon", type=float,
         default=config.PROGRESS_EPSILON, metavar="DEG",

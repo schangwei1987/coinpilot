@@ -12,9 +12,12 @@
 `watch-drama` 只做：
 
 - 打开 App，停在默认剧集（实测启动后 `HotSplashActivity` → `NewPlayDetailActivity`）；
-- 每集随机看 30~45 秒后上滑下一集；
+- 每集随机看 30~45 秒后上滑下一集（只有确认在 DRAMA 且金币环存在时才上滑）；
 - 观看窗口内多次采样右上角金币控件的外圈黄色圆弧；
-- 金币控件丢失 → 上滑下一集；连续 5 次丢失 → 记录异常并结束；
+- 金币控件短暂消失 → 先等它回来；宽限期后仍缺失 → 计一次丢失，带保护地上滑一次；
+- 广告 / 看视频页 → 按返回键关闭（上滑会被广告当成「打开详情」）；
+- 被广告带到其它应用（如抖音极速版、闲鱼、百度网盘）→ 立刻把河马拉回前台；
+- 累计 5 次被切到其它应用、或连续 5 次恢复失败 → 记录异常并结束；
 - 连续 5 个剧集金币环**角度不变** → 记录异常并结束。
 
 明确不做：
@@ -89,8 +92,9 @@ coinpilot/apps/hema/
   vision.py                  # 黄色圆弧采样与角度合并
   cli.py                     # --hema-* 调试参数
   modules/
-    ids.py                   # ModuleId.DRAMA / OTHER
+    ids.py                   # ModuleId.DRAMA / AD / OTHER
     drama.py                 # DramaModule + DramaView
+    ad.py                    # AdModule：广告/看视频页按返回关闭
     other.py                 # 转场等待 / 退出福利中心 / 退广告
   overlays/
     ring.py                  # WelfareRingOverlay
@@ -104,6 +108,10 @@ coinpilot/apps/hema/
   「福利中心 / 日常任务」）不算看剧页。
 - `OtherModule`：启动页/播放页转场只等待不按返回；福利中心按一次返回；
   广告/H5 按一次返回；非本应用交给 Navigator 重新拉起。
+- `AdModule`：穿山甲/BeiZi 等广告 Activity（含 `openadsdk`/`bytedance`/
+  `adsdk`/`beizi`），或「金币控件消失 + 跳过/查看详情/立即下载等文案」时
+  命中；`leave_step` 按一次返回（落地页 → 插屏广告 → 信息流，一般两次）。
+  上滑会被广告当成「打开详情」，实测 75%/60% 起滑都会打开闲鱼/BeiZi 落地页。
 - `WelfareRingOverlay`：优先 `circle_progress`，缺失时用
   `iv_welfare_progress_bkg` 的 bounds 兜底；`progress()` 返回角度
   `RingProgress(degrees, uncertain)`。
@@ -125,22 +133,33 @@ start:
     仍不在 → 跳过
 
 run:
-    dead = missing = episodes = 0
+    dead = missing = episodes = jumps = 0
     while True:
-        若不在 DRAMA:
-            等 10s 恢复；失败 → missing+1；5 次 → 异常结束；上滑
-        金币控件缺失:
-            missing+1；5 次 → 异常结束；上滑
+        不在本应用（广告落地页等）:
+            jumps+1；超过 max_app_jumps → 记录异常结束
+            launch(河马)，把河马拉回前台；成功则 missing=0，页面交给下一轮识别
+        识别为广告/看视频页:
+            按返回关闭；每次返回后重新识别
+            落地页 → 插屏广告 → 信息流，一般两次；仍关不掉 → missing+1
+        在本应用但不在 DRAMA:
+            ensure(DRAMA, timeout=outside_wait)；失败 → missing+1
+        在 DRAMA 但金币控件缺失:
+            等 missing_grace 秒（每 0.5s 重新看 pkg/模块/控件）
+            控件回来 → missing=0 继续
+            跳走/广告/离开页面 → 走对应恢复
+            宽限期后仍缺 → missing+1，然后带保护地上滑一次
         missing = 0
         等 1.5s 画面稳定，重新确认控件仍在
         窗口 = random(30, 45) 秒
         首采样 + 每 random(3.5, 5.0) 秒采样一次，最多 20 次
-        采样期间控件丢失/离开看剧页 → 按 missing 处理
+        采样期间跳走/进广告/控件丢失 → 按当前状态恢复，不上滑
         跨度 = max(角度) - min(角度)
         跨度 >= 3° → dead = 0
         否则 dead+1；5 次 → 记录异常并结束
         episodes+1；达到 max_episodes/max_minutes → 结束
-        上滑下一集；等 1.5~3.0s
+        上滑（Navigator.swipe_up_in_app：安全矩形内随机，前后校验前台）
+        上滑后跳出应用 → 立即恢复，本次不重复上滑
+        等 1.5~3.0s
 
 finish:
     已在 DRAMA → 直接结束，不重启
@@ -164,7 +183,10 @@ finish:
 | `min_samples` | 2 | 少于 2 个有效样本无法判断 |
 | `max_samples` | 20 | 单集采样安全上限 |
 | `max_dead_videos` | 5 | 连续 N 集角度不变 → 结束 |
-| `max_missing_videos` | 5 | 连续 N 次控件丢失 → 异常结束 |
+| `max_missing_videos` | 5 | 连续 N 次丢失/恢复失败 → 结束 |
+| `missing_grace` | 6.0s | 控件消失后先等它回来，超时才计一次丢失并上滑 |
+| `ad_wait` | 45.0s | 广告/看视频页最长处理时间（期间可多次按返回） |
+| `max_app_jumps` | 5 | 累计被切到其它应用 N 次 → 结束并保存现场 |
 | `epsilon` | 3.0° | 角度跨度小于该值视为“不变” |
 | `max_episodes` | 0 | 调试上限，0 = 不限 |
 | `max_minutes` | 0 | 调试总时长上限，0 = 不限 |
@@ -179,6 +201,7 @@ python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
   --hema-watch-min 30 --hema-watch-max 45 \
   --hema-sample-min 3.5 --hema-sample-max 5.0 --hema-max-samples 20 \
   --hema-max-dead 5 --hema-max-missing 5 \
+  --hema-missing-grace 6 --hema-ad-wait 45 --hema-max-jumps 5 \
   --hema-max-episodes 0 --hema-max-minutes 0
 ```
 
@@ -186,9 +209,9 @@ python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
 
 ---
 
-## 7. 真机验证（2026-12-13）
+## 7. 真机验证
 
-短窗口冒烟（10~12 秒/集，2 集）：
+短窗口冒烟（2026-12-13，10~12 秒/集，2 集）：
 
 ```text
 第 1 集采样窗口 11.2s（最多 6 次）
@@ -198,6 +221,39 @@ python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
 第 2 集金币环采样 5 次，角度 54°~292°（跨度 238°）
 达到调试上限 max_episodes=2，结束看剧任务
 ```
+
+跳走恢复冒烟（2026-12-14，`192.168.43.250:5555`，8~10 秒/集，3 集）：
+任务进入第 1 集采样窗口后，手动把抖音极速版切到前台，日志如下：
+
+```text
+10:20:57 第 1 集采样窗口 8.7s（最多 20 次）
+10:21:08 河马剧场不在前台（当前 com.ss.android.ugc.aweme.lite/...SplashActivity），
+         第 1/5 次被切走
+10:21:08 启动 河马剧场 ...
+10:21:09 河马剧场 已进入前台
+10:21:12 已拉回河马剧场前台，继续看剧
+```
+
+即：上滑/广告把页面带到抖音后，任务不再在抖音里继续滑，而是立刻
+`launch(河马)` 把河马拉回前台，再由主循环重新判断页面（广告就按返回关闭）并继续采样。
+
+插屏广告关闭标定（2026-12-14，`192.168.43.250:5555`，满屏广告）：
+
+```text
+起点 75%（默认轨迹）→ 广告按点击处理，打开闲鱼 landing（com.taobao.idlefish）
+起点 60%，终点 22%   → BeiZi 广告同样打开落地页（BeiZiLandingPageActivity）
+按返回一次           → 落地页 → 插屏广告（NewPlayDetailActivity）
+再按返回一次         → 回到首页信息流（MainActivity），金币控件恢复
+```
+
+结论：整屏广告会把上滑当成「打开详情」，起滑点高低都不可靠；返回键
+才是可靠的关闭方式（一般两次：落地页 → 插屏 → 信息流）。因此 AD 处理
+改为按返回（`max_ad_backs=3`），不再在广告页上滑。
+
+普通信息流标定：62% → 20% 的 adb 上滑能正常切集（实测第 15 集 → 下一部
+剧第 1 集，控件一直在）。为避免固定手势特征，实际坐标在安全矩形内随机：
+横向 35%~65%，纵向起点 56%~68%、终点 12%~24%，时长 0.18~0.45s，并带
+±2% 屏宽横向漂移；上下边界都避开了顶部标签栏和底部「全集/选集」+ 横幅广告。
 
 识别调试：
 
@@ -209,8 +265,9 @@ signals=['activity:...NewPlayDetailActivity', 'rid:...tv_chapter_index',
 overlays=['welfare_ring']
 ```
 
-广告/转场：播放页出现全屏广告时没有金币控件，任务按“丢失”上滑；
-广告自带的「上滑继续观看短剧」会把页面带回剧集，下一轮控件出现后 `missing` 清零。
+广告/转场：广告页没有金币控件，任务按 AD 处理，按返回关闭；
+若广告自身（摇一摇/倒计时）或误触把页面带到抖音极速版/闲鱼/百度网盘，
+任务会检测到非本应用前台并立即拉回。不再出现“连续 5 次在其它应用里上滑”的失败。
 
 ---
 
@@ -220,9 +277,14 @@ overlays=['welfare_ring']
 |---|---|
 | 环末端被礼包图标遮挡 | 约 130°~230°；测量返回 `uncertain`，但多采样跨度仍能判断动画是否在动 |
 | 动画周期与采样间隔混叠 | 采样间隔 3.5~5.0 秒随机，且窗口内多次采样；跨度通常 >200° |
-| 广告页无控件 | 按“丢失”计数并上滑；不点广告、不按返回、不重启 |
+| 广告页无控件 | 识别为 AD 后按返回关闭（一般两次）；关不掉则计丢失 |
+| 广告拦截上滑 | 整屏广告会把上滑当「打开详情」；因此广告页只用返回键，不用上滑 |
+| 广告自动跳转（摇一摇/倒计时） | 无法在广告层阻止；跳走后由 `swipe_up_in_app` / 主循环恢复，累计 `max_app_jumps` 次才结束 |
+| 控件被手动关闭 | 宽限期后按丢失计数，并带保护地上滑一次；仍无产出则连续丢失结束 |
+| 播放页底部横幅广告 | 上滑起点 ≤68%、终点 ≥12%，避开底部「全集/选集」和横幅广告 |
 | 启动落到福利中心 | `OtherModule` 识别「福利中心 / 日常任务」后按一次返回 |
-| 风控 | 不点击任何可点控件；只上滑；随机 30~45 秒；异常即停 |
+| 风控 | 不点击广告；切集只上滑，且起终点/时长/横坐标随机；广告只按返回关闭；异常即停 |
+| 固定手势特征 | 上滑在安全矩形内均匀随机（横向 35%~65%、起点 56%~68%、终点 12%~24%、时长 0.18~0.45s、±2% 横向漂移），避免每次同一坐标 |
 | 版本变化 | RID/颜色/遮挡角度集中在 `apps/hema/spec.py`；用 `--inspect` / `--dump-ui` 重新标定 |
 
 ---

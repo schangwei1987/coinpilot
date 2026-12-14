@@ -50,6 +50,12 @@ task = "watch-drama"
 # max_samples = 20
 max_dead_videos = 5
 max_missing_videos = 5
+# 金币控件消失后先等它回来（广告/转场），超时才计一次丢失；不会上滑
+missing_grace = 6.0
+# 广告/看视频页处理时限（插屏广告按返回关闭，上滑会被广告当成打开详情）
+ad_wait = 45
+# 累计被广告带到其它应用 N 次后结束并保存现场
+max_app_jumps = 5
 epsilon = 3.0
 max_episodes = 0
 max_minutes = 0

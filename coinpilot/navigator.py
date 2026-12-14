@@ -231,6 +231,43 @@ class Navigator:
         log.info("导航超时，暂未到达 %s", self._module_label(target))
         return False
 
+    # ---------- 手势 ----------
+    def swipe_up_in_app(self, settle: float = 0.8,
+                        start_ratio=None, end_ratio=None,
+                        x_range=None, duration_range=None) -> bool:
+        """在应用前台上滑；若上滑前/后离开本应用，先拉回并返回 False。
+
+        广告页上的上滑有时会被广告当成「点击查看详情」，直接跳到抖音、
+        浏览器等其它应用。任务不应该在别的应用里继续滑，所以上滑前先
+        确认前台，上滑后再确认一次：任何一次发现离开本应用，就用
+        ``launch`` 把应用拉回前台（不在这里等页面识别，具体页面由任务
+        自己判断）。
+
+        ``start_ratio`` / ``end_ratio`` / ``x_range`` / ``duration_range``
+        原样传给 ``Device.swipe_up``，支持传入区间做手势随机化。
+
+        返回 True 表示这次上滑确实发生在本应用内；False 表示没有滑或
+        滑完后跳出应用（已尝试拉回）。
+        """
+        if not self.device.is_foreground(self.app.package):
+            log.warning("上滑前 %s 不在前台，跳过上滑并拉回前台",
+                        self.app.label)
+            self.device.launch(self.app.package, name=self.app.label)
+            return False
+
+        self.device.swipe_up(start_ratio=start_ratio, end_ratio=end_ratio,
+                             x_range=x_range, duration_range=duration_range)
+        if settle > 0:
+            time.sleep(settle)
+
+        if not self.device.is_foreground(self.app.package):
+            pkg, activity = self.device.app_current()
+            log.warning("上滑后跳到其它应用（%s/%s），拉回 %s ...",
+                        pkg, activity, self.app.label)
+            self.device.launch(self.app.package, name=self.app.label)
+            return False
+        return True
+
     @staticmethod
     def _module_label(module_id) -> str:
         return str(getattr(module_id, "value", module_id))

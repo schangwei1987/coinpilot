@@ -8,7 +8,9 @@
 
 - 环角度最大-最小 >= epsilon → 本集有产出；
 - 连续 5 个剧集环角度都不变 → 记录异常并结束；
-- 金币控件丢失 → 上滑下一集；连续 5 次丢失 → 记录异常并结束。
+- 金币控件丢失 → 先等它回来；宽限期后只恢复页面，绝不上滑；
+- 出现广告/看视频页 → 只等待广告结束，不滑、不点；
+- 被广告带到其它应用 → 立刻把河马拉回前台；累计 5 次才异常结束。
 
 不点击金币控件、不领奖、不点广告。
 """
@@ -46,7 +48,14 @@ class WatchDramaTask(BaseTask):
                  post_swipe_min: float = config.POST_SWIPE_MIN,
                  post_swipe_max: float = config.POST_SWIPE_MAX,
                  outside_wait: float = config.OUTSIDE_WAIT,
-                 settle_seconds: float = config.P0_SETTLE_SECONDS):
+                 settle_seconds: float = config.P0_SETTLE_SECONDS,
+                 missing_grace: float = config.MISSING_GRACE,
+                 ad_wait: float = config.AD_WAIT,
+                 max_app_jumps: int = config.MAX_APP_JUMPS,
+                 grace_interval: float = config.GRACE_INTERVAL,
+                 ad_settle: float = config.AD_SETTLE,
+                 ad_back_interval: float = config.AD_BACK_INTERVAL,
+                 max_ad_backs: int = config.MAX_AD_BACKS):
         if min_watch_seconds < 0 or max_watch_seconds < min_watch_seconds:
             raise ValueError("观看时长需满足 0 <= min <= max")
         if (sample_interval_min < 0
@@ -62,6 +71,13 @@ class WatchDramaTask(BaseTask):
             raise ValueError("max_episodes / max_minutes 不能为负数")
         if settle_seconds < 0:
             raise ValueError("settle_seconds 不能为负数")
+        if missing_grace < 0 or ad_wait < 0:
+            raise ValueError("missing_grace / ad_wait 不能为负数")
+        if grace_interval < 0 or ad_settle < 0 or ad_back_interval < 0:
+            raise ValueError("grace_interval / ad_settle / ad_back_interval "
+                             "不能为负数")
+        if max_app_jumps < 1 or max_ad_backs < 1:
+            raise ValueError("max_app_jumps / max_ad_backs 必须 >= 1")
 
         self.min_watch_seconds = min_watch_seconds
         self.max_watch_seconds = max_watch_seconds
@@ -78,10 +94,18 @@ class WatchDramaTask(BaseTask):
         self.post_swipe_max = post_swipe_max
         self.outside_wait = outside_wait
         self.settle_seconds = settle_seconds
+        self.missing_grace = missing_grace
+        self.ad_wait = ad_wait
+        self.max_app_jumps = max_app_jumps
+        self.grace_interval = grace_interval
+        self.ad_settle = ad_settle
+        self.ad_back_interval = ad_back_interval
+        self.max_ad_backs = max_ad_backs
 
         self._dead = 0
         self._missing = 0
         self._episodes = 0
+        self._jumps = 0
         self._started = 0.0
 
     # ---------- 生命周期 ----------
@@ -106,6 +130,7 @@ class WatchDramaTask(BaseTask):
         self._dead = 0
         self._missing = 0
         self._episodes = 0
+        self._jumps = 0
         self._started = time.monotonic()
 
         while True:
@@ -114,41 +139,52 @@ class WatchDramaTask(BaseTask):
             task_progress(ctx, "看剧")
 
             screen = ctx.nav.snapshot()
-            if ctx.nav.identify_screen(screen).module is not ModuleId.DRAMA:
-                if self._wait_drama(ctx):
-                    continue
-                if not self._on_missing(ctx, "离开看剧页", screen=screen):
+            if screen.pkg != config.APP_PACKAGE:
+                if not self._recover_from_jump(ctx, screen):
                     return
-                self._swipe_next(ctx)
+                continue
+
+            module = ctx.nav.identify_screen(screen).module
+            if module is ModuleId.AD:
+                if not self._handle_ad(ctx, screen):
+                    return
+                continue
+            if module is not ModuleId.DRAMA:
+                if not self._recover_page(ctx, screen, "离开看剧页"):
+                    return
                 continue
 
             ring = self._ring(ctx)
             widget = ring.find(screen)
             if widget is None:
-                if not self._on_missing(ctx, "金币控件丢失", screen=screen):
+                if not self._recover_missing_ring(ctx, ring, screen):
                     return
-                self._swipe_next(ctx)
                 continue
             self._missing = 0
             if self.settle_seconds > 0:
                 # 刚切集/刚跳过广告时画面还在转场，先等稳定再取基线。
                 time.sleep(self.settle_seconds)
                 screen = ctx.nav.snapshot()
-                if (ctx.nav.identify_screen(screen).module
-                        is not ModuleId.DRAMA
-                        or ring.find(screen) is None):
-                    if not self._on_missing(
-                            ctx, "取基线前控件消失", screen=screen):
+                if screen.pkg != config.APP_PACKAGE:
+                    if not self._recover_from_jump(ctx, screen):
                         return
-                    self._swipe_next(ctx)
+                    continue
+                module = ctx.nav.identify_screen(screen).module
+                if module is ModuleId.AD:
+                    if not self._handle_ad(ctx, screen):
+                        return
+                    continue
+                if (module is not ModuleId.DRAMA
+                        or ring.find(screen) is None):
+                    if not self._recover_missing_ring(
+                            ctx, ring, screen, "取基线前控件消失"):
+                        return
                     continue
 
             values, uncertain, reason = self._sample_window(ctx, ring, screen)
             if values is None:
-                if not self._on_missing(
-                        ctx, reason or "金币环无法测量", screen=screen):
+                if not self._recover_after_sample(ctx, ring, reason):
                     return
-                self._swipe_next(ctx)
                 continue
 
             spread = max(values) - min(values)
@@ -158,7 +194,8 @@ class WatchDramaTask(BaseTask):
             self._episodes += 1
             if self._caps_reached():
                 return
-            self._swipe_next(ctx)
+            if not self._swipe_next(ctx):
+                return
 
     def finish(self, ctx) -> None:
         if self._at_drama(ctx):
@@ -173,7 +210,8 @@ class WatchDramaTask(BaseTask):
         """在随机观看窗口内多次采样环角度。
 
         返回 ``(values, uncertain, reason)``；``values is None`` 表示控件丢失/
-        页面离开/有效样本不足，调用方按“控件丢失”处理并上滑。
+        页面离开/有效样本不足，调用方按当前页面状态恢复（广告/缺控件时
+        带保护地上滑），不会在别的应用里上滑。
         """
         values = []
         uncertain = False
@@ -202,9 +240,9 @@ class WatchDramaTask(BaseTask):
             task_progress(ctx, "采样剧集")
 
             snap = ctx.nav.snapshot()
+            if snap.pkg != config.APP_PACKAGE:
+                return None, uncertain, "采样期间离开本应用"
             if ctx.nav.identify_screen(snap).module is not ModuleId.DRAMA:
-                if self._wait_drama(ctx):
-                    continue
                 return None, uncertain, "采样期间离开看剧页"
             if ring.find(snap) is None:
                 return None, uncertain, "采样期间金币控件丢失"
@@ -247,17 +285,132 @@ class WatchDramaTask(BaseTask):
             return False
         return True
 
+    # ---------- 恢复 ----------
+    def _note_jump(self, ctx, screen) -> bool:
+        """记一次「被切到其它应用」；超过上限则保存现场并结束。"""
+        self._jumps += 1
+        log.warning("河马剧场不在前台（当前 %s/%s），第 %d/%d 次被切走",
+                    getattr(screen, "pkg", "?"),
+                    getattr(screen, "activity", "?"),
+                    self._jumps, self.max_app_jumps)
+        if self._jumps < self.max_app_jumps:
+            return True
+        self._record_anomaly(
+            ctx,
+            f"累计 {self._jumps} 次被切换到其它应用",
+            screen=screen,
+            jumps=self._jumps,
+        )
+        return False
+
+    def _recover_from_jump(self, ctx, screen) -> bool:
+        """其它应用跑到前台（广告落地页等）：把河马拉回来。
+
+        只做 ``launch``，不等页面识别：拉回后由主循环重新判断当前是
+        广告、看剧页还是别的页面，避免在系统选择器/广告页上干等 25 秒。
+        """
+        if not self._note_jump(ctx, screen):
+            return False
+        if ctx.device.launch(config.APP_PACKAGE, name=config.APP_NAME):
+            log.info("已拉回河马剧场前台，继续看剧")
+            self._missing = 0
+            return True
+        log.error("拉回河马剧场失败（%s/%s）",
+                  screen.pkg, screen.activity)
+        return self._on_missing(ctx, "拉回河马剧场失败", screen=screen)
+
+    def _recover_page(self, ctx, screen, reason: str) -> bool:
+        """河马在前台但不在看剧页（福利中心/H5/转场）：交给导航退出。"""
+        if ctx.nav.ensure(ModuleId.DRAMA,
+                          timeout=config.OUTSIDE_WAIT,
+                          restarts=0):
+            self._missing = 0
+            return True
+        return self._on_missing(ctx, reason, screen=screen)
+
+    def _recover_missing_ring(self, ctx, ring, screen,
+                              reason: str = "金币控件丢失") -> bool:
+        """控件暂时消失时先等它回来；宽限期后计一次丢失并上滑一次。"""
+        deadline = time.monotonic() + self.missing_grace
+        snap = screen
+        while time.monotonic() < deadline:
+            task_progress(ctx, "等待金币控件")
+            time.sleep(self.grace_interval)
+            snap = ctx.nav.snapshot()
+            if snap.pkg != config.APP_PACKAGE:
+                return self._recover_from_jump(ctx, snap)
+            module = ctx.nav.identify_screen(snap).module
+            if module is ModuleId.AD:
+                return self._handle_ad(ctx, snap)
+            if module is not ModuleId.DRAMA:
+                return self._recover_page(ctx, snap, "等待期间离开看剧页")
+            if ring.find(snap) is not None:
+                log.info("金币控件恢复显示，继续观看")
+                self._missing = 0
+                return True
+
+        if not self._on_missing(ctx, reason, screen=snap):
+            return False
+        # 控件一直没回来：带保护地上滑，尝试切到下一集。
+        return self._swipe_next(ctx)
+
+    def _handle_ad(self, ctx, screen) -> bool:
+        """广告/看视频页：按返回键关闭。
+
+        整屏广告会把上滑当成「打开详情」（实测 75%/60% 起滑都会打开
+        闲鱼/BeiZi 落地页），返回键才可靠：落地页 → 插屏广告 → 信息流，
+        一般按两次返回；返回后若退出 App，主循环会重新拉起河马。
+        """
+        log.info("检测到广告/看视频页（%s/%s），按返回关闭",
+                 screen.pkg, screen.activity)
+        deadline = time.monotonic() + self.ad_wait
+        backs = 0
+        snap = screen
+        while time.monotonic() < deadline:
+            task_progress(ctx, "关闭广告")
+            time.sleep(self.ad_settle if backs == 0
+                       else self.ad_back_interval)
+            snap = ctx.nav.snapshot()
+            if snap.pkg != config.APP_PACKAGE:
+                if not self._recover_from_jump(ctx, snap):
+                    return False
+                continue
+            module = ctx.nav.identify_screen(snap).module
+            if (module is ModuleId.DRAMA
+                    and self._ring(ctx).find(snap) is not None):
+                log.info("广告已关闭，回到看剧页")
+                self._missing = 0
+                return True
+            if module is not ModuleId.AD:
+                return self._recover_page(ctx, snap, "广告后离开看剧页")
+            if backs >= self.max_ad_backs:
+                break
+            backs += 1
+            ctx.device.press_back()
+        log.warning("广告/看视频页处理 %.0fs 仍未关闭", self.ad_wait)
+        return self._on_missing(ctx, "广告/看视频页无法关闭", screen=snap)
+
+    def _recover_after_sample(self, ctx, ring, reason) -> bool:
+        """采样中断后按当前页面状态恢复；未知页面不直接上滑。"""
+        screen = ctx.nav.snapshot()
+        if screen.pkg != config.APP_PACKAGE:
+            return self._recover_from_jump(ctx, screen)
+        module = ctx.nav.identify_screen(screen).module
+        if module is ModuleId.AD:
+            return self._handle_ad(ctx, screen)
+        if module is not ModuleId.DRAMA:
+            return self._recover_page(ctx, screen, reason or "离开看剧页")
+        if ring.find(screen) is None:
+            return self._recover_missing_ring(ctx, ring, screen,
+                                              reason or "金币控件丢失")
+        # 控件还在，只是截图失败/有效样本不足：稍等再重采，不滑动。
+        time.sleep(config.PROGRESS_RETRY_WAIT)
+        return self._on_missing(ctx, reason or "有效采样不足", screen=screen)
+
     # ---------- 辅助 ----------
     def _at_drama(self, ctx) -> bool:
         try:
             return ctx.nav.identify().module is ModuleId.DRAMA
-        except Exception:
-            return False
-
-    def _wait_drama(self, ctx) -> bool:
-        try:
-            return ctx.nav.wait_module(
-                ModuleId.DRAMA, timeout=self.outside_wait) is not None
         except Exception:
             return False
 
@@ -296,22 +449,29 @@ class WatchDramaTask(BaseTask):
 
     def _on_missing(self, ctx, reason: str, screen=None) -> bool:
         self._missing += 1
-        log.warning("%s（连续丢失 %d/%d）",
+        log.warning("%s（连续失败 %d/%d）",
                     reason, self._missing, self.max_missing_videos)
         if self._missing >= self.max_missing_videos:
             self._record_anomaly(
                 ctx,
-                f"金币控件连续 {self.max_missing_videos} 次丢失：{reason}",
+                f"连续 {self.max_missing_videos} 次恢复失败：{reason}",
                 screen=screen,
                 missing=self._missing,
             )
             return False
         return True
 
-    def _swipe_next(self, ctx) -> None:
+    def _swipe_next(self, ctx) -> bool:
         log.info("上滑下一集")
-        ctx.device.swipe_up()
+        if not ctx.nav.swipe_up_in_app(
+                start_ratio=config.SWIPE_START_RANGE,
+                end_ratio=config.SWIPE_END_RANGE,
+                x_range=config.SWIPE_X_RANGE,
+                duration_range=config.SWIPE_DURATION_RANGE):
+            log.warning("上滑时离开看剧页，已拉回；本次不再重复上滑")
+            return self._note_jump(ctx, ctx.nav.snapshot())
         timing.pause(self.post_swipe_min, self.post_swipe_max)
+        return True
 
     def _caps_reached(self) -> bool:
         if self.max_episodes and self._episodes >= self.max_episodes:
@@ -332,6 +492,7 @@ class WatchDramaTask(BaseTask):
             "completed_episodes": self._episodes,
             "dead": self._dead,
             "missing": self._missing,
+            "jumps": self._jumps,
             "params": {
                 "min_watch_seconds": self.min_watch_seconds,
                 "max_watch_seconds": self.max_watch_seconds,
@@ -342,6 +503,9 @@ class WatchDramaTask(BaseTask):
                 "max_dead_videos": self.max_dead_videos,
                 "max_missing_videos": self.max_missing_videos,
                 "epsilon": self.epsilon,
+                "missing_grace": self.missing_grace,
+                "ad_wait": self.ad_wait,
+                "max_app_jumps": self.max_app_jumps,
             },
             **extra,
         }
