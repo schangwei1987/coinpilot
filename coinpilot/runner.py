@@ -29,6 +29,9 @@ class TaskRunner:
 
     def _ensure_start(self) -> bool:
         if self.ctx.nav is not None:
+            incident = getattr(self.ctx, "incident", None)
+            if incident is not None:
+                self.ctx.nav.incident = incident
             return self.ctx.nav.ensure(resolve_home_module(self.ctx))
         return self.ctx.center.ensure()
 

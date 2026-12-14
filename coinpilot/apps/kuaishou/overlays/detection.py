@@ -5,6 +5,7 @@ import re
 
 from .. import spec as config
 from ....screen import Screen
+from .task_center_popups import match_xml_rules
 
 
 def detect_overlays(screen: Screen) -> set[str]:
@@ -47,6 +48,8 @@ def detect_overlays(screen: Screen) -> set[str]:
             keys.add("novel_coin")
     if screen.find_text(config.AD_CLAIM_TEXT) is not None:
         keys.add("daily_task_entry")
+    if match_xml_rules(screen) is not None:
+        keys.add("task_center_popup")
     for node in screen.nodes:
         text = node.text.strip()
         if node.clickable and text.startswith(config.CHEST_CLAIM_PREFIX):

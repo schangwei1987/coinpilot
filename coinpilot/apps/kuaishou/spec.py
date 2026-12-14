@@ -624,6 +624,44 @@ WALK_MAX_FAILURES = 3                 # 连续 N 次未确认领取 → 结束
 WALK_ROUND_DELAY_MIN = 1.0
 WALK_ROUND_DELAY_MAX = 3.0
 
+# ---- 任务中心入口弹窗（2026-12 真机截图：1080x2310）----
+# 进入任务中心时可能盖在页面上方的活动弹窗（自绘卡片 + 右上角圆形 X）：
+#   限时邀1位好友立得现金 / 今日打卡待完成 / 连续签到14天得5.4元。
+# 已知弹窗按「规则表」声明（见 overlays/task_center_popups.py）：
+#   - XML 文案锚点优先（需用弹窗独有文案，避免命中背景任务行）；
+#   - 无可读文案时用截图标题模板匹配（assets/popups/*.png）；
+#   - 通用兜底识别右上角圆形 X；关闭候选链统一复用 CloseButtonOverlay。
+# 注意：返回键关闭任务中心弹窗默认禁用（可能直接退出任务中心），
+# 只有规则显式 back_safe=True 且前后校验通过才使用。
+TASK_CENTER_POPUP_INVITE_HINTS = (
+    "限时邀1位好友", "去微信邀请好友",
+)
+TASK_CENTER_POPUP_CHECKIN_HINTS = (
+    "今日打卡待完成", "立即打卡",
+)
+TASK_CENTER_POPUP_SIGNIN_HINTS = (
+    # 背景任务行也会出现「连续签到14天得5.4元」，这里用弹窗独有文案
+    "断签将无法得到最终大奖", "明日签到可领",
+)
+TASK_CENTER_POPUP_TEMPLATE_DIR = "assets/popups"
+TASK_CENTER_POPUP_TEMPLATE_THRESHOLD = 20.0  # 缩略灰度图平均绝对差（0~255）
+TASK_CENTER_POPUP_DIM_MIN_RATIO = 0.25  # 无标准 X 时模板兜底的压暗像素占比门槛
+TASK_CENTER_POPUP_CLOSE_STRATEGIES = (
+    "label", "anonymous", "visual_x", "relative_tap",
+)
+TASK_CENTER_POPUP_SETTLE = 0.6          # 到达任务中心后等待延迟弹窗的稳定期
+TASK_CENTER_POPUP_CLICK_WAIT = 0.8      # 点击关闭控件后等待界面反应
+TASK_CENTER_POPUP_VERIFY_TIMEOUT = 2.0  # 单次关闭策略后等待弹窗消失
+TASK_CENTER_POPUP_POLL_INTERVAL = 0.4
+TASK_CENTER_POPUP_CLEAR_TIMEOUT = 12.0  # 一轮弹窗清理的总上限
+TASK_CENTER_POPUP_MAX_ROUNDS = 5        # 连续关闭弹窗的个数上限（安全阀）
+TASK_CENTER_POPUP_VISUAL_MIN_RATIO = 0.025  # 圆形 X 最小边长（占屏宽）
+TASK_CENTER_POPUP_VISUAL_MAX_RATIO = 0.12   # 圆形 X 最大边长（占屏宽）
+TASK_CENTER_POPUP_VISUAL_SCAN_X = 0.78      # 视觉扫描区域：右侧 22%
+TASK_CENTER_POPUP_VISUAL_SCAN_Y = (0.06, 0.30)  # 视觉扫描区域：顶部
+TASK_CENTER_POPUP_VISUAL_BRIGHT = (140, 235)   # 圆形底灰度范围
+TASK_CENTER_POPUP_VISUAL_SATURATION = 40       # 中性灰容差（max-min）
+
 # ---- 兜底 ----
 # 1080x2310 实测的红包挂件 bounds；无障碍取不到时使用
 DEFAULT_RED_PACKET_BOX = (60, 459, 210, 609)

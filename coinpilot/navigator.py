@@ -52,6 +52,7 @@ class Navigator:
                 f"应用 {self.app.key!r} 未提供 build_views 页面门面工厂")
         self._views = dict(
             self.app.build_views(device, self, self.overlays))
+        self.incident = None  # Optional[IncidentRecorder]，由任务执行器挂载
         self.center = self._views.get(self.home_module)
         if self.center is None:
             raise ValueError(
@@ -93,6 +94,9 @@ class Navigator:
         if match is None:
             match = self.identify_screen(screen)
         if match.module == target:
+            if (target == self.home_module
+                    and self._home_popup_xml_present(screen)):
+                return False
             return True
         if (target == self.home_module
                 and self._visual_start_ok(screen)):
@@ -205,8 +209,32 @@ class Navigator:
 
             match = self.recognizer.identify_screen(screen)
             if match.module == target:
+                if target == self.home_module:
+                    ok, cleared = self._clear_home_popups(screen)
+                    if not ok:
+                        log.warning("任务中心入口弹窗未能清除")
+                        return False
+                    if cleared:
+                        # 关闭弹窗后确认没有连带离开目标页
+                        screen = self.snapshot()
+                        match = self.recognizer.identify_screen(screen)
+                        if (match.module != target
+                                and not self.at(target, screen, match)):
+                            time.sleep(0.5)
+                            continue
                 return True
             if target == self.home_module and self.at(target, screen, match):
+                ok, cleared = self._clear_home_popups(screen)
+                if not ok:
+                    log.warning("任务中心入口弹窗未能清除")
+                    return False
+                if cleared:
+                    screen = self.snapshot()
+                    match = self.recognizer.identify_screen(screen)
+                    if (match.module != target
+                            and not self.at(target, screen, match)):
+                        time.sleep(0.5)
+                        continue
                 log.info("已回到起点页（去赚钱）")
                 return True
 
@@ -275,3 +303,30 @@ class Navigator:
     def _is_home(self, screen: Screen) -> bool:
         home_hint = getattr(self.app, "home_activity_hint", "HomeActivity")
         return screen.pkg == self.app.package and home_hint in screen.activity
+
+    # ---------- 任务中心入口弹窗 ----------
+    def _home_popup_xml_present(self, screen: Screen) -> bool:
+        """只读判断任务中心上是否有 XML 可读的入口弹窗。"""
+        clear = getattr(self.overlays, "clear_task_center_popups", None)
+        guard = getattr(self.overlays, "task_center_popups", None)
+        if clear is None or guard is None:
+            return False
+        try:
+            return guard.detect(screen, visual=False) is not None
+        except Exception:
+            return False
+
+    def _clear_home_popups(self, screen: Screen):
+        """清空任务中心入口弹窗，返回 ``(是否已无阻塞弹窗, 关闭个数)``。"""
+        clear = getattr(self.overlays, "clear_task_center_popups", None)
+        if clear is None:
+            return True, 0
+        guard = getattr(self.overlays, "task_center_popups", None)
+        try:
+            ok = bool(clear(screen=screen, incident=self.incident))
+        except Exception as e:
+            log.warning("清理任务中心入口弹窗异常: %s", e)
+            return False, 0
+        cleared = (getattr(guard, "last_cleared_count", 0)
+                   if guard is not None else 0)
+        return ok, int(cleared or 0)

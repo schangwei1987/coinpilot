@@ -13,7 +13,9 @@
 import math
 import random
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
+
+from . import spec as config
 
 # ---- 颜色阈值（RGB）----
 def _is_track(p):
@@ -307,3 +309,154 @@ def measure_capsule_arc(img: Image.Image, bounds, count: int = 360,
             if gap > 3:                   # 允许 3° 的采样小缺口
                 break
     return int(round((last + 1) / count * 360))
+
+
+# ---------- 任务中心入口弹窗 ----------
+def _is_neutral_gray(p) -> bool:
+    r, g, b = p
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx - mn > config.TASK_CENTER_POPUP_VISUAL_SATURATION:
+        return False
+    lo, hi = config.TASK_CENTER_POPUP_VISUAL_BRIGHT
+    return lo <= (r + g + b) / 3.0 <= hi
+
+
+def find_close_circle(img: Image.Image):
+    """在截图右上区域找「灰色圆底 + 深色/白色 ×」的关闭按钮。
+
+    任务中心入口弹窗的 X 是同款自绘组件：约 71x71 px 的中性灰圆，
+    圆内嵌深色（或高亮）的 ×。无障碍树里通常读不到它，因此按像素连通域
+    识别：中性灰、近似方形、尺寸占屏宽 2.5%~12%、填充率 45%~95%、
+    内部至少有 4% 的明暗对比像素（× 笔画）。
+
+    命中返回边界框 ``(x1, y1, x2, y2)``（可点击中心）；没有返回 None。
+    """
+    img = img.convert("RGB")
+    W, H = img.size
+    px = img.load()
+    scan_y0, scan_y1 = config.TASK_CENTER_POPUP_VISUAL_SCAN_Y
+    x0 = int(W * config.TASK_CENTER_POPUP_VISUAL_SCAN_X)
+    y0, y1 = int(H * scan_y0), int(H * scan_y1)
+    if x0 >= W or y0 >= y1:
+        return None
+
+    min_px = max(1, int(W * config.TASK_CENTER_POPUP_VISUAL_MIN_RATIO))
+    max_px = max(min_px + 1,
+                 int(W * config.TASK_CENTER_POPUP_VISUAL_MAX_RATIO))
+
+    mask = set()
+    for y in range(y0, y1):
+        for x in range(x0, W):
+            if _is_neutral_gray(px[x, y]):
+                mask.add((x, y))
+
+    best = None
+    while mask:
+        seed = mask.pop()
+        stack = [seed]
+        comp = [seed]
+        while stack:
+            x, y = stack.pop()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    q = (x + dx, y + dy)
+                    if q in mask:
+                        mask.remove(q)
+                        stack.append(q)
+                        comp.append(q)
+
+        if len(comp) < min_px * min_px * 0.35:
+            continue
+        xs = [p[0] for p in comp]
+        ys = [p[1] for p in comp]
+        bx1, by1, bx2, by2 = min(xs), min(ys), max(xs) + 1, max(ys) + 1
+        bw, bh = bx2 - bx1, by2 - by1
+        if not (min_px <= bw <= max_px and min_px <= bh <= max_px):
+            continue
+        ratio = bw / float(bh)
+        if not (0.65 <= ratio <= 1.55):
+            continue
+        fill = len(comp) / float(bw * bh)
+        if not (0.45 <= fill <= 0.95):
+            continue
+
+        # 圆内的 × 笔画：与灰色底形成明显明暗对比（深色或高亮）
+        contrast = 0
+        for y in range(by1, by2):
+            for x in range(bx1, bx2):
+                r, g, b = px[x, y]
+                lum = (r + g + b) / 3.0
+                if lum < 90 or lum > 235:
+                    contrast += 1
+        if contrast < (bw * bh) * 0.04:
+            continue
+
+        cand = (len(comp), -abs(bw - bh), (bx1, by1, bx2, by2))
+        if best is None or cand > best:
+            best = cand
+
+    return None if best is None else best[2]
+
+
+_TEMPLATE_THUMB_WIDTH = 270
+
+
+def _to_gray_thumb(img: Image.Image) -> Image.Image:
+    """把整屏截图缩到宽 270 的灰度图（模板资产按同一比例裁剪保存）。"""
+    w, h = img.size
+    scale = min(1.0, _TEMPLATE_THUMB_WIDTH / float(w))
+    if scale < 1.0:
+        img = img.resize((max(1, int(w * scale)),
+                          max(1, int(h * scale))),
+                         Image.Resampling.BILINEAR)
+    return img.convert("L")
+
+
+def match_template_score(screen_img: Image.Image, template) -> float:
+    """模板匹配得分：缩略灰度图上的平均绝对差（0 最好，0~255）。
+
+    ``template`` 可以是路径或 PIL Image，且应当已经按「整屏宽 270 缩略图」
+    的比例裁剪（assets/popups/*.png 即如此保存）。在屏幕中上部按步长 2
+    粗搜，再在最佳点邻域按步长 1 精修，平衡纯 PIL 环境下的耗时与精度。
+    """
+    if isinstance(template, Image.Image):
+        tpl = template.convert("L")
+    else:
+        tpl = Image.open(template).convert("L")
+    scr = _to_gray_thumb(screen_img)
+    W, H = scr.size
+    tw, th = tpl.size
+    if tw <= 0 or th <= 0 or tw > W or th > H:
+        return 255.0
+
+    def score_at(x, y):
+        diff = ImageChops.difference(
+            scr.crop((x, y, x + tw, y + th)), tpl)
+        return ImageStat.Stat(diff).mean[0]
+
+    best = (255.0, 0, 0)
+    y_start = int(H * 0.12)
+    y_end = max(y_start, int(H * 0.85) - th)
+    x_start = 2
+    x_end = W - tw - 2
+    for y in range(y_start, y_end + 1, 2):
+        for x in range(x_start, x_end + 1, 2):
+            s = score_at(x, y)
+            if s < best[0]:
+                best = (s, x, y)
+
+    _, bx, by = best
+    for y in range(max(0, by - 2), min(H - th, by + 2) + 1):
+        for x in range(max(0, bx - 2), min(W - tw, bx + 2) + 1):
+            s = score_at(x, y)
+            if s < best[0]:
+                best = (s, x, y)
+    return best[0]
+
+
+def match_template(screen_img: Image.Image, template,
+                   threshold: float = None) -> bool:
+    """检查截图里是否出现模板标题；命中返回 True。"""
+    threshold = (config.TASK_CENTER_POPUP_TEMPLATE_THRESHOLD
+                 if threshold is None else threshold)
+    return match_template_score(screen_img, template) <= threshold

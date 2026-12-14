@@ -1,0 +1,445 @@
+# -*- coding: utf-8 -*-
+"""任务中心入口弹窗测试：检测（XML/视觉/模板）→ 关闭策略 → 验证升级。"""
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image, ImageDraw
+
+from coinpilot.apps.kuaishou import spec as config
+from coinpilot.apps.kuaishou import vision
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
+from coinpilot.apps.kuaishou.overlays import (
+    DEFAULT_POPUP_RULES, OverlayRegistry, PopupRule,
+    TaskCenterPopupGuard)
+from coinpilot.apps.kuaishou.overlays.detection import detect_overlays
+from coinpilot.navigator import Navigator
+from coinpilot.screen import Screen, parse_nodes
+
+PKG = "com.kuaishou.nebula"
+HOME = "com.kuaishou.nebula.HomeActivity"
+ASSET_DIR = (Path(__file__).resolve().parent.parent
+             / "coinpilot/apps/kuaishou/assets/popups")
+
+
+def node(text="", desc="", rid="", cls="android.widget.TextView",
+         clickable=False, bounds="[0,0][100,100]"):
+    return (f'<node text="{text}" resource-id="{rid}" class="{cls}" '
+            f'content-desc="{desc}" '
+            f'clickable="{"true" if clickable else "false"}" '
+            f'bounds="{bounds}"/>')
+
+
+def hierarchy(*parts):
+    return "<hierarchy>" + "".join(parts) + "</hierarchy>"
+
+
+def popup_image(with_close=True, size=(1080, 2310)):
+    img = Image.new("RGB", size, (20, 20, 20))
+    if with_close:
+        draw = ImageDraw.Draw(img)
+        cx, cy, r = int(size[0] * 0.915), int(size[1] * 0.16), int(size[0] * 0.032)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r],
+                     fill=(170, 165, 165))
+        draw.line([cx - r // 2, cy - r // 2, cx + r // 2, cy + r // 2],
+                  fill=(30, 30, 30), width=max(2, r // 5))
+        draw.line([cx - r // 2, cy + r // 2, cx + r // 2, cy - r // 2],
+                  fill=(30, 30, 30), width=max(2, r // 5))
+    return img
+
+
+class FakeDevice:
+    def __init__(self, xml="<hierarchy></hierarchy>", image=None,
+                 activity=HOME, pkg=PKG, size=(1080, 2310)):
+        self.xml = xml
+        self.image = image
+        self.activity = activity
+        self.pkg = pkg
+        self.size = size
+        self.clicks = []
+        self.taps = []
+        self.backs = 0
+        self.on_click = None
+        self.on_tap = None
+        self.on_back = None
+        self.launched = 0
+        self.restarted = 0
+
+    def app_current(self):
+        return self.pkg, self.activity
+
+    def dump(self):
+        return self.xml
+
+    def window_size(self):
+        return self.size
+
+    def screenshot(self):
+        if self.image is None:
+            raise AssertionError("不应截图")
+        return self.image
+
+    def is_foreground(self, package=None):
+        return self.pkg == (package or PKG)
+
+    def launch(self, package=None, name=None):
+        self.launched += 1
+        return True
+
+    def restart_app(self, package=None, name=None):
+        self.restarted += 1
+        return True
+
+    def click_bounds(self, bounds):
+        self.clicks.append(bounds)
+        if self.on_click is not None:
+            self.on_click(bounds)
+
+    def tap(self, x, y):
+        self.taps.append((x, y))
+        if self.on_tap is not None:
+            self.on_tap(x, y)
+
+    def press_back(self):
+        self.backs += 1
+        if self.on_back is not None:
+            self.on_back()
+
+
+def screen(xml):
+    return Screen(PKG, HOME, xml, parse_nodes(xml))
+
+
+class GuardTestBase:
+    def setUp(self):
+        sleep_patch = mock.patch(
+            "coinpilot.apps.kuaishou.overlays.task_center_popups.time.sleep")
+        sleep_patch.start()
+        self.addCleanup(sleep_patch.stop)
+
+
+class CleanTest(GuardTestBase, unittest.TestCase):
+    def test_no_popup_returns_true(self):
+        device = FakeDevice("<hierarchy></hierarchy>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(guard.last_cleared_count, 0)
+
+
+class DetectTest(GuardTestBase, unittest.TestCase):
+    def test_xml_anchors_detect_three_known_popups(self):
+        cases = (
+            ("invite_friend", "限时邀1位好友立得现金"),
+            ("checkin_pending", "今日打卡待完成"),
+            ("continuous_signin", "断签将无法得到最终大奖"),
+        )
+        for key, anchor in cases:
+            with self.subTest(key=key):
+                device = FakeDevice(hierarchy(node(text=anchor)))
+                guard = TaskCenterPopupGuard(device)
+                match = guard.detect(visual=False)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.key, key)
+                self.assertEqual(match.source, "xml")
+
+    def test_background_task_row_does_not_false_match(self):
+        # 背景任务行里有「连续签到14天得5.4元」，但它不是弹窗独有文案
+        device = FakeDevice(hierarchy(
+            node(text="连续签到14天得5.4元"),
+            node(text="立即签到", clickable=True)))
+        guard = TaskCenterPopupGuard(device)
+        self.assertIsNone(guard.detect(visual=False))
+
+    def test_detect_overlays_marks_task_center_popup(self):
+        screen_ = screen(hierarchy(node(text="今日打卡待完成")))
+        self.assertIn("task_center_popup", detect_overlays(screen_))
+
+    def test_visual_close_circle_detected(self):
+        img = popup_image(with_close=True)
+        bounds = vision.find_close_circle(img)
+        self.assertIsNotNone(bounds)
+        x1, y1, x2, y2 = bounds
+        self.assertAlmostEqual((x1 + x2) / 2, 1080 * 0.915, delta=8)
+        self.assertAlmostEqual((y1 + y2) / 2, 2310 * 0.16, delta=8)
+        self.assertIsNone(vision.find_close_circle(popup_image(False)))
+
+    def test_visual_only_popup_is_detected(self):
+        # 无障碍树读不到任何弹窗文案，仅凭截图里的圆形 X 识别
+        device = FakeDevice("<hierarchy></hierarchy>",
+                            image=popup_image(with_close=True))
+        rules = (PopupRule(key="only_x", close=("visual_x",)),)
+        guard = TaskCenterPopupGuard(device, rules=rules)
+        match = guard.detect(visual=True)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.source, "visual_close")
+        self.assertIsNotNone(match.close_bounds)
+
+    def test_template_identifies_known_popup(self):
+        # 270 宽缩略图坐标系：把标题裁片贴到深色背景上
+        bg = Image.new("RGB", (270, 578), (10, 10, 10))
+        tpl = Image.open(ASSET_DIR / "invite_friend.png").convert("RGB")
+        bg.paste(tpl, (45, 175))
+        self.assertTrue(vision.match_template(
+            bg, str(ASSET_DIR / "invite_friend.png"), 20.0))
+        self.assertFalse(vision.match_template(
+            bg, str(ASSET_DIR / "checkin_pending.png"), 20.0))
+
+    def test_template_only_popup_detected_without_close_circle(self):
+        bg = Image.new("RGB", (270, 578), (10, 10, 10))
+        tpl = Image.open(ASSET_DIR / "checkin_pending.png").convert("RGB")
+        bg.paste(tpl, (73, 137))
+        device = FakeDevice("<hierarchy></hierarchy>", image=bg)
+        rules = (
+            PopupRule(
+                key="checkin_pending",
+                template="checkin_pending.png",
+                close=("relative_tap",),
+                relative_tap=(0.9, 0.12),
+            ),
+        )
+        guard = TaskCenterPopupGuard(device, rules=rules)
+        match = guard.detect(visual=True)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.key, "checkin_pending")
+        self.assertEqual(match.source, "template")
+
+
+class DismissTest(GuardTestBase, unittest.TestCase):
+    def test_label_close_button(self):
+        popup_xml = hierarchy(
+            node(text="限时邀1位好友立得现金"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        )
+        device = FakeDevice(popup_xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(900, 300, 980, 380)])
+        self.assertEqual(guard.last_cleared_count, 1)
+
+    def test_anonymous_top_right_close_button(self):
+        popup_xml = hierarchy(
+            node(text="今日打卡待完成"),
+            node(cls="android.widget.Image", clickable=True,
+                 bounds="[960,290][1030,360]"),
+        )
+        device = FakeDevice(popup_xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(960, 290, 1030, 360)])
+
+    def test_visual_x_click_closes_popup(self):
+        device = FakeDevice(
+            "<hierarchy></hierarchy>", image=popup_image(with_close=True))
+        rules = (PopupRule(key="only_x", close=("visual_x",)),)
+
+        def close(_bounds):
+            device.image = popup_image(with_close=False)
+
+        device.on_click = close
+        guard = TaskCenterPopupGuard(device, rules=rules)
+        self.assertTrue(guard.clear(settle=0.0))
+        self.assertEqual(len(device.clicks), 1)
+        x1, y1, x2, y2 = device.clicks[0]
+        self.assertAlmostEqual((x1 + x2) / 2, 1080 * 0.915, delta=8)
+        self.assertEqual(guard.last_cleared_count, 1)
+
+    def test_relative_tap_after_label_ineffective(self):
+        rule = PopupRule(
+            key="invite_friend",
+            xml_anchors=config.TASK_CENTER_POPUP_INVITE_HINTS,
+            close=("label", "relative_tap"),
+            relative_tap=(991 / 1080.0, 387 / 2310.0),
+        )
+        device = FakeDevice(hierarchy(
+            node(text="限时邀1位好友立得现金"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        ))
+        # label 点击无效（文案不消失），relative_tap 才关闭
+        device.on_tap = lambda x, y: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device, rules=(rule,))
+        with mock.patch.object(config, "TASK_CENTER_POPUP_VERIFY_TIMEOUT", 0.05), \
+                mock.patch("coinpilot.timing.time.sleep"):
+            self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(len(device.clicks), 1)
+        self.assertEqual(device.taps, [(991, 387)])
+
+    def test_template_popup_closes_via_relative_tap(self):
+        bg = Image.new("RGB", (270, 578), (10, 10, 10))
+        tpl = Image.open(ASSET_DIR / "invite_friend.png").convert("RGB")
+        bg.paste(tpl, (45, 175))
+        device = FakeDevice("<hierarchy></hierarchy>", image=bg)
+        rules = (
+            PopupRule(
+                key="invite_friend",
+                template="invite_friend.png",
+                close=("relative_tap",),
+                relative_tap=(991 / 1080.0, 387 / 2310.0),
+            ),
+        )
+
+        def tapped(_x, _y):
+            device.image = Image.new("RGB", (270, 578), (10, 10, 10))
+
+        device.on_tap = tapped
+        guard = TaskCenterPopupGuard(device, rules=rules)
+        self.assertTrue(guard.clear(settle=0.0))
+        self.assertEqual(device.taps, [(991, 387)])
+
+    def test_back_disabled_by_default(self):
+        rule = PopupRule(
+            key="invite_friend",
+            xml_anchors=config.TASK_CENTER_POPUP_INVITE_HINTS,
+            close=("back",),
+            back_safe=False,
+        )
+        device = FakeDevice(hierarchy(node(text="限时邀1位好友")))
+        incident = mock.Mock()
+        guard = TaskCenterPopupGuard(device, rules=(rule,), incident=incident)
+        self.assertFalse(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.backs, 0)
+        incident.capture.assert_called_once()
+        _, kwargs = incident.capture.call_args
+        self.assertEqual(kwargs["extra"]["popup_key"], "invite_friend")
+
+    def test_back_safe_only_when_stays_in_task_center(self):
+        def make_dev(stays):
+            xml = hierarchy(
+                node(text=config.TASK_CENTER_HINT),
+                node(text="限时邀1位好友立得现金"),
+            )
+            dev = FakeDevice(xml)
+
+            def back():
+                if stays:
+                    dev.xml = hierarchy(node(text=config.TASK_CENTER_HINT))
+                else:
+                    dev.xml = hierarchy(node(text="首页"))
+
+            dev.on_back = back
+            return dev
+
+        rule = PopupRule(
+            key="invite_friend",
+            xml_anchors=config.TASK_CENTER_POPUP_INVITE_HINTS,
+            close=("back",),
+            back_safe=True,
+        )
+        safe_dev = make_dev(True)
+        guard = TaskCenterPopupGuard(safe_dev, rules=(rule,))
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(safe_dev.backs, 1)
+
+        unsafe_dev = make_dev(False)
+        incident = mock.Mock()
+        guard2 = TaskCenterPopupGuard(unsafe_dev, rules=(rule,),
+                                      incident=incident)
+        self.assertFalse(guard2.clear(settle=0.0, visual=False))
+        self.assertEqual(unsafe_dev.backs, 1)
+        self.assertIn(rule.key, guard2._back_disabled)
+        incident.capture.assert_called_once()
+
+    def test_multiple_popups_closed_sequentially(self):
+        first = hierarchy(
+            node(text="限时邀1位好友立得现金"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        )
+        second = hierarchy(
+            node(text="今日打卡待完成"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        )
+        device = FakeDevice(first)
+        states = [second, "<hierarchy/>"]
+
+        def clicked(_bounds):
+            device.xml = states.pop(0)
+
+        device.on_click = clicked
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(len(device.clicks), 2)
+        self.assertEqual(guard.last_cleared_count, 2)
+
+    def test_max_rounds_bounds_endless_new_popups(self):
+        first = hierarchy(
+            node(text="限时邀1位好友立得现金"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        )
+        second = hierarchy(
+            node(text="今日打卡待完成"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        )
+        device = FakeDevice(first)
+        device.on_click = lambda b: setattr(device, "xml", second)
+        incident = mock.Mock()
+        guard = TaskCenterPopupGuard(device, incident=incident)
+        self.assertFalse(guard.clear(settle=0.0, visual=False, max_rounds=1))
+        self.assertEqual(guard.last_cleared_count, 1)
+        incident.capture.assert_called_once()
+
+
+class NavigatorIntegrationTest(GuardTestBase, unittest.TestCase):
+    TASK_CENTER = hierarchy(
+        node(text=config.TASK_CENTER_HINT),
+        node(text="连续签到14天得5.4元"),
+    )
+
+    def test_ensure_clears_popup_before_arriving(self):
+        popup = hierarchy(
+            node(text=config.TASK_CENTER_HINT),
+            node(text="限时邀1位好友立得现金"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        )
+        clean = hierarchy(node(text=config.TASK_CENTER_HINT),
+                          node(text="日常任务"))
+        device = FakeDevice(popup)
+        device.on_click = lambda b: setattr(device, "xml", clean)
+        nav = Navigator(device)
+        with mock.patch("coinpilot.navigator.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.overlays."
+                           "task_center_popups.time.sleep"):
+            self.assertTrue(nav.ensure(ModuleId.TASK_CENTER, timeout=2.0,
+                                       restarts=0))
+        self.assertEqual(device.clicks, [(900, 300, 980, 380)])
+        self.assertEqual(device.backs, 0)
+
+    def test_unresolved_popup_blocks_arrival(self):
+        popup = hierarchy(
+            node(text=config.TASK_CENTER_HINT),
+            node(text="限时邀1位好友立得现金"),
+        )
+        device = FakeDevice(popup)
+        nav = Navigator(device)
+        with mock.patch("coinpilot.navigator.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.overlays."
+                           "task_center_popups.time.sleep"):
+            self.assertFalse(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
+        self.assertEqual(device.backs, 0)
+
+    def test_at_rejects_task_center_with_xml_popup(self):
+        device = FakeDevice(hierarchy(
+            node(text=config.TASK_CENTER_HINT),
+            node(text="今日打卡待完成"),
+        ))
+        nav = Navigator(device)
+        self.assertFalse(nav.at(ModuleId.TASK_CENTER))
+
+    def test_overlay_registry_unified_entry(self):
+        popup = hierarchy(
+            node(text=config.TASK_CENTER_HINT),
+            node(text="今日打卡待完成"),
+            node(desc="关闭", clickable=True, bounds="[900,300][980,380]"),
+        )
+        device = FakeDevice(popup)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        registry = OverlayRegistry(device)
+        with mock.patch("coinpilot.apps.kuaishou.overlays."
+                        "task_center_popups.time.sleep"):
+            self.assertTrue(registry.dismiss_blocking(
+                screen(popup), task_center=True, visual=False))
+        self.assertEqual(registry.task_center_popups.last_cleared_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

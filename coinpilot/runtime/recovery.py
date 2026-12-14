@@ -173,6 +173,10 @@ class TaskExecutor:
         device = getattr(self.ctx, "device", None)
         if device is not None:
             setattr(device, "watchdog", watchdog)
+        nav = getattr(self.ctx, "nav", None)
+        if (nav is not None and self.incident is not None
+                and hasattr(nav, "incident")):
+            nav.incident = self.incident
 
     def _detach(self, watchdog: Watchdog) -> None:
         if getattr(self.ctx, "watchdog", None) is watchdog:

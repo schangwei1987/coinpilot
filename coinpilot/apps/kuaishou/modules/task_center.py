@@ -96,13 +96,21 @@ class TaskCenter:
         """读指定日常任务行描述里的 ``(X, Y)`` 进度（不滚动）。"""
         return self.overlays.daily_task_entry.progress(title)
 
+    def clear_popups(self, visual: bool = False, timeout: float = None) -> bool:
+        """关闭任务中心上的入口弹窗（默认只做 XML 轻量检测）。"""
+        clear = getattr(self.overlays, "clear_task_center_popups", None)
+        if clear is None:
+            return True
+        return bool(clear(visual=visual, timeout=timeout, settle=0.0))
+
     def find_task_entry(self, title: str, button_text: str, scrolls: int = 0):
         """找任务行右侧按钮；就地找不到时回顶，再逐屏下滑查找。
 
         任务中心列表很长且是懒加载，入口位置会随版本/账号变化
-        （实测「连续打卡白拿新款手机」有时在第 1 屏、有时在列表底部）。
+        （实测「连续打卡白拿新款手机」有时在 1 屏、有时在列表底部）。
         ``scrolls`` 控制最多向下翻几屏。
         """
+        self.clear_popups(visual=False)
         bounds = self.find_daily_task_action(title, button_text)
         if bounds is not None or scrolls <= 0:
             return bounds
@@ -127,6 +135,7 @@ class TaskCenter:
         避免为每个候选重复 dump。滚动策略与 ``find_task_entry`` 一致。
         """
         button_texts = tuple(button_texts)
+        self.clear_popups(visual=False)
 
         def find(screen):
             for text in button_texts:

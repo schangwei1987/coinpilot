@@ -17,6 +17,8 @@ from .hot_drama_countdown import HotDramaCountdownOverlay
 from .progress_ring import ProgressRingOverlay
 from .reward_modal import RewardModalOverlay
 from .short_drama_ring import ShortDramaRingOverlay
+from .task_center_popups import (
+    DEFAULT_POPUP_RULES, PopupRule, TaskCenterPopupGuard, UNKNOWN_POPUP_RULE)
 
 log = logging.getLogger(__name__)
 
@@ -29,9 +31,13 @@ __all__ = [
     "DailyTaskEntryOverlay",
     "HotDramaCountdownOverlay",
     "OverlayRegistry",
+    "DEFAULT_POPUP_RULES",
+    "PopupRule",
     "ProgressRingOverlay",
     "RewardModalOverlay",
     "ShortDramaRingOverlay",
+    "TaskCenterPopupGuard",
+    "UNKNOWN_POPUP_RULE",
 ]
 
 
@@ -48,6 +54,8 @@ class OverlayRegistry:
             default_bounds=config.DEFAULT_RED_PACKET_BOX)
         self.drama_ring = ShortDramaRingOverlay(device)
         self.hot_drama_countdown = HotDramaCountdownOverlay(device)
+        self.task_center_popups = TaskCenterPopupGuard(
+            device, self.close_button)
 
     def __getitem__(self, key: str):
         for value in vars(self).values():
@@ -59,10 +67,32 @@ class OverlayRegistry:
                 return value
         raise KeyError(key)
 
-    def dismiss_blocking(self, screen=None) -> bool:
-        """关闭会挡住后续操作的弹窗（目前是宝箱奖励弹窗）。"""
-        if not self.reward_modal.visible(screen):
+    def dismiss_blocking(self, screen=None, task_center: bool = False,
+                         visual: bool = True) -> bool:
+        """关闭会挡住后续操作的弹窗。
+
+        - 宝箱奖励弹窗：全局兜底，返回 True 表示曾尝试关闭并应重新快照；
+        - ``task_center=True``：额外清理任务中心入口弹窗（调用方确认当前
+          处于任务中心上下文时才开启，避免误关其它页面的弹窗）。
+        """
+        if self.reward_modal.visible(screen):
+            log.info("检测到宝箱奖励弹窗，点 X 关闭")
+            self.reward_modal.dismiss()
+            return True
+        if not task_center:
             return False
-        log.info("检测到宝箱奖励弹窗，点 X 关闭")
-        self.reward_modal.dismiss()
-        return True
+        guard = self.task_center_popups
+        match = guard.detect(screen, visual=visual)
+        if match is None:
+            return False
+        guard.clear(screen=screen, settle=0.0, visual=visual)
+        return guard.last_cleared_count > 0
+
+    def clear_task_center_popups(self, screen=None, timeout: float = None,
+                                 settle: float = None,
+                                 visual: bool = True,
+                                 incident=None) -> bool:
+        """清空任务中心入口弹窗；返回是否已无阻塞弹窗。"""
+        return self.task_center_popups.clear(
+            screen=screen, timeout=timeout, settle=settle,
+            visual=visual, incident=incident)
