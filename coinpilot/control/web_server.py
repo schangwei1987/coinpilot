@@ -1,0 +1,1170 @@
+# -*- coding: utf-8 -*-
+"""控制面 HTTP 服务：登录、接口、日志读取和静态网页托管。
+
+只使用标准库 ThreadingHTTPServer，避免给运行环境增加 Web 框架依赖。
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import logging
+import queue
+import threading
+from collections import Counter
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from ..apps.registry import UnknownAppError, get_app
+from ..plan import PlanError, plan_from_dict
+from ..version import API_VERSION, APP_VERSION, BUILD_ID
+from ..tasks.catalog import (build_catalog, get_declaration,
+                             validate_task_params)
+from ..tasks.declaration import TaskCatalogError
+from ..tasks.registry import resolve_task_key
+from .compat import agent_compatibility_detail
+from .scheduling import (ScheduleRuleError, create_schedule as create_rule,
+                         preview_rule,
+                         update_schedule as update_rule)
+from .screen_hub import ScreenUnavailable
+from .store import (ControlError, ControlStore, IdempotencyConflict,
+                    InvalidTransition, LeaseMismatch, NotFoundError)
+
+log = logging.getLogger(__name__)
+
+_SESSION_COOKIE = "coinpilot_session"
+_ACTIVE_STATUSES = ("leased", "running", "unknown")
+_STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+_SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Content-Security-Policy",
+     "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
+     "style-src 'self'; script-src 'self'; base-uri 'none'; "
+     "form-action 'self'; frame-ancestors 'none'"),
+)
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = int(status)
+        self.code = code
+        self.message = message
+
+
+class WebApp:
+    def __init__(self, store: ControlStore, *, dispatcher=None, log_store=None,
+                 web_root: str | Path | None = None,
+                 session_ttl: float = 43200,
+                 secure_cookies: bool = False,
+                 stop_event: threading.Event | None = None,
+                 screenshot_provider=None, screen_hub=None):
+        self.store = store
+        self.dispatcher = dispatcher
+        self.log_store = log_store
+        self.screenshot_provider = screenshot_provider
+        self.screen_hub = screen_hub
+        self._screenshot_cache: dict[str, dict] = {}
+        self._screenshot_lock = threading.Lock()
+        self.web_root = (Path(web_root) if web_root is not None
+                         else Path(__file__).resolve().parents[2] / "web")
+        self.session_ttl = float(session_ttl)
+        self.secure_cookies = bool(secure_cookies)
+        self.stop_event = stop_event or threading.Event()
+
+
+class CoinpilotHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, app: WebApp):
+        self.app = app
+        super().__init__(address, CoinpilotRequestHandler)
+
+
+def create_http_server(app: WebApp, host: str = "127.0.0.1",
+                       port: int = 8080) -> CoinpilotHTTPServer:
+    return CoinpilotHTTPServer((host, int(port)), app)
+
+
+def _job_summary(job: dict) -> dict:
+    keys = ("id", "device_id", "template_id", "resume", "source",
+            "schedule_id", "scheduled_for", "priority", "status",
+            "cancel_requested_at", "error", "created_by", "created_at",
+            "updated_at", "started_at", "finished_at", "result")
+    return {key: job.get(key) for key in keys}
+
+
+def _job_detail(store: ControlStore, job: dict) -> dict:
+    detail = _job_summary(job)
+    detail["plan_snapshot"] = job.get("plan_snapshot")
+    detail["attempts"] = store.list_attempts(job["id"])
+    detail["events"] = store.list_events(job_id=job["id"], limit=500)
+    return detail
+
+
+def _is_plan_expression(value) -> bool:
+    if isinstance(value, dict):
+        return True
+    if isinstance(value, str):
+        text = value.strip().lower()
+        return text.startswith(("random(", "randint(", "uniform(",
+                                "choice("))
+    if isinstance(value, list):
+        return any(_is_plan_expression(item) for item in value)
+    return False
+
+
+def _build_template_snapshot(body: dict, name: str) -> dict:
+    raw_tasks = body.get("tasks")
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        raise ApiError(400, "bad_request", "模板至少需要一个任务")
+    rounds = body.get("rounds", 1)
+    if (isinstance(rounds, bool) or not isinstance(rounds, int)
+            or not (1 <= rounds <= 100)):
+        raise ApiError(400, "bad_request", "rounds 必须是 1~100 的整数")
+    interval = body.get("task_interval", 0)
+    if (isinstance(interval, bool)
+            or not isinstance(interval, (int, float)) or interval < 0):
+        raise ApiError(400, "bad_request", "task_interval 必须是非负数字")
+    tasks = []
+    apps = []
+    for index, item in enumerate(raw_tasks):
+        if not isinstance(item, dict):
+            raise ApiError(400, "bad_request", f"tasks[{index}] 必须是对象")
+        app_name = item.get("app")
+        task_name = item.get("task")
+        params = item.get("params", {})
+        if not isinstance(app_name, str) or not app_name:
+            raise ApiError(400, "bad_request", "任务缺少应用")
+        if not isinstance(task_name, str) or not task_name:
+            raise ApiError(400, "bad_request", "任务缺少任务键")
+        if not isinstance(params, dict):
+            raise ApiError(400, "bad_request", "参数必须是对象")
+        try:
+            profile = get_app(app_name)
+        except UnknownAppError as e:
+            raise ApiError(400, "invalid_params", str(e))
+        key_name = resolve_task_key(task_name, profile.tasks)
+        if key_name is None:
+            raise ApiError(
+                400, "invalid_params",
+                f"应用 {profile.key} 未知任务 {task_name!r}")
+        declaration = get_declaration(profile, key_name)
+        unknown = sorted(set(params) - set(declaration.param_names))
+        if unknown:
+            raise ApiError(
+                400, "invalid_params",
+                f"任务 {key_name} 不支持参数 {', '.join(unknown)}")
+        for param_name, value in params.items():
+            if _is_plan_expression(value):
+                continue
+            declaration.param(param_name).validate(value)
+        apps.append(profile.key)
+        tasks.append({"app": profile.key, "task": key_name,
+                      "params": dict(params)})
+    plan = {
+        "version": 2,
+        "name": name,
+        "default_app": apps[0],
+        "rounds": rounds,
+        "task_interval": interval,
+        "tasks": tasks,
+    }
+    try:
+        plan_from_dict(plan, source=f"<template:{name}>")
+    except PlanError as e:
+        raise ApiError(400, "invalid_params", str(e))
+    return {"plan": plan}
+
+
+def _device_dto(device: dict, active_job: dict | None,
+                queued: int) -> dict:
+    keys = ("id", "agent_id", "name", "transport", "address", "port",
+            "model", "android_version", "connection_status",
+            "dispatch_paused", "paused_reason", "blocked_by_job_id",
+            "blocked_reason", "last_seen_at")
+    data = {key: device.get(key) for key in keys}
+    data["active_job"] = _job_summary(active_job) if active_job else None
+    data["queued_jobs"] = queued
+    return data
+
+
+class CoinpilotRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "coinpilot"
+
+    @property
+    def app(self) -> WebApp:
+        return self.server.app
+
+    def log_message(self, fmt, *args):
+        log.debug("http: " + fmt, *args)
+
+    # ------------------------------------------------------------ 基础响应
+    def _send_bytes(self, status: int, body: bytes, content_type: str,
+                    headers: list[tuple[str, str]] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Coinpilot-Build", BUILD_ID)
+        self.send_header("X-Coinpilot-API", str(API_VERSION))
+        for key, value in _SECURITY_HEADERS:
+            self.send_header(key, value)
+        for key, value in headers or []:
+            self.send_header(key, value)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionError):
+            pass
+
+    def _send_json(self, status: int, data, headers=None) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8",
+                         headers)
+
+    def _error(self, status: int, code: str, message: str) -> None:
+        self._send_json(status, {"error": {"code": code,
+                                           "message": message}})
+
+    def _cookie_token(self) -> str:
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return ""
+        cookie = SimpleCookie()
+        try:
+            cookie.load(raw)
+        except Exception:
+            return ""
+        morsel = cookie.get(_SESSION_COOKIE)
+        return morsel.value if morsel is not None else ""
+
+    def _session_cookie(self, token: str, *, clear: bool = False) -> tuple[str, str]:
+        parts = [f"{_SESSION_COOKIE}={'' if clear else token}",
+                 "Path=/", "HttpOnly", "SameSite=Strict"]
+        if clear:
+            parts.append("Max-Age=0")
+        else:
+            parts.append(f"Max-Age={int(self.app.session_ttl)}")
+        if self.app.secure_cookies:
+            parts.append("Secure")
+        return "Set-Cookie", "; ".join(parts)
+
+    def _session(self, *, required: bool = True) -> tuple[dict | None, str]:
+        token = self._cookie_token()
+        session = self.app.store.get_session(token) if token else None
+        if session is None and required:
+            raise ApiError(401, "unauthorized", "请先登录")
+        return session, token
+
+    def _require_writer(self) -> tuple[dict, str]:
+        session, token = self._session(required=True)
+        supplied = self.headers.get("X-CSRF-Token", "")
+        if not self.app.store.session_csrf_valid(token, supplied):
+            raise ApiError(403, "csrf_invalid", "请求校验失败，请刷新页面")
+        return session, token
+
+    def _json_body(self) -> dict:
+        length_header = self.headers.get("Content-Length", "0")
+        try:
+            length = int(length_header)
+        except ValueError:
+            raise ApiError(400, "bad_request", "Content-Length 无效")
+        if length <= 0:
+            return {}
+        if length > 1024 * 1024:
+            raise ApiError(413, "payload_too_large", "请求体过大")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ApiError(400, "bad_json", "请求体不是合法 JSON")
+        if not isinstance(data, dict):
+            raise ApiError(400, "bad_json", "请求体必须是 JSON 对象")
+        return data
+
+    def _query(self) -> dict[str, list[str]]:
+        return parse_qs(urlsplit(self.path).query)
+
+    @staticmethod
+    def _query_one(query: dict, name: str, default: str = "") -> str:
+        values = query.get(name)
+        return values[0] if values else default
+
+    # ------------------------------------------------------------ 路由
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def _dispatch(self, method: str) -> None:
+        try:
+            self._route(method)
+        except ApiError as e:
+            self._error(e.status, e.code, e.message)
+        except NotFoundError as e:
+            self._error(404, "not_found", str(e))
+        except IdempotencyConflict as e:
+            self._error(409, "idempotency_conflict", str(e))
+        except (InvalidTransition, LeaseMismatch) as e:
+            self._error(409, "conflict", str(e))
+        except TaskCatalogError as e:
+            self._error(400, "invalid_params", str(e))
+        except ControlError as e:
+            self._error(400, "bad_request", str(e))
+        except Exception:
+            log.exception("HTTP 请求处理失败: %s %s", method, self.path)
+            self._error(500, "internal_error", "服务器内部错误")
+
+    def _route(self, method: str) -> None:
+        parsed = urlsplit(self.path)
+        path = unquote(parsed.path)
+        if method == "GET" and path in _STATIC:
+            self._static(path)
+            return
+        if path == "/api/session" and method == "GET":
+            self._api_session()
+            return
+        if path == "/api/login" and method == "POST":
+            self._api_login()
+            return
+        if path.startswith("/api/"):
+            if method == "GET":
+                self._route_get_api(path)
+            elif method == "POST":
+                self._route_post_api(path)
+            else:
+                raise ApiError(405, "method_not_allowed", "不支持的请求方法")
+            return
+        raise ApiError(404, "not_found", "页面不存在")
+
+    def _static(self, path: str) -> None:
+        filename, content_type = _STATIC[path]
+        file_path = self.app.web_root / filename
+        try:
+            body = file_path.read_bytes()
+        except OSError:
+            raise ApiError(404, "not_found", "静态文件不存在")
+        if filename == "index.html":
+            body = body.replace(b"__BUILD_ID__", BUILD_ID.encode("utf-8"))
+        self._send_bytes(200, body, content_type)
+
+    # ------------------------------------------------------------ 登录
+    def _api_session(self):
+        session, _ = self._session(required=False)
+        if session is None:
+            self._send_json(200, {
+                "authenticated": False,
+                "build_id": BUILD_ID,
+                "server_version": APP_VERSION,
+            })
+            return
+        self._send_json(200, {
+            "authenticated": True,
+            "user": {"id": session["user_id"],
+                     "username": session["username"]},
+            "csrf_token": session["csrf_token"],
+            "expires_at": session["expires_at"],
+            "build_id": BUILD_ID,
+            "server_version": APP_VERSION,
+        })
+
+    def _api_login(self):
+        body = self._json_body()
+        username = body.get("username")
+        password = body.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            raise ApiError(400, "bad_request", "请输入用户名和密码")
+        user = self.app.store.verify_user(username, password)
+        if user is None:
+            self.app.store.record_event(
+                "web_login_failed", actor=username[:80])
+            raise ApiError(401, "invalid_credentials", "用户名或密码错误")
+        session = self.app.store.create_session(
+            user["id"], ttl_seconds=self.app.session_ttl)
+        self.app.store.record_event(
+            "web_login", actor=user["username"])
+        header = self._session_cookie(session["token"])
+        self._send_json(200, {
+            "authenticated": True,
+            "user": {"id": user["id"], "username": user["username"]},
+            "csrf_token": session["csrf_token"],
+            "expires_at": session["expires_at"],
+            "build_id": BUILD_ID,
+            "server_version": APP_VERSION,
+        }, headers=[header])
+
+    def _api_logout(self):
+        session, token = self._require_writer()
+        self.app.store.delete_session(token)
+        self.app.store.record_event(
+            "web_logout", actor=session["username"])
+        self._send_json(200, {"ok": True},
+                        headers=[self._session_cookie("", clear=True)])
+
+    # ------------------------------------------------------------ GET
+    def _route_get_api(self, path: str) -> None:
+        query = self._query()
+        if path == "/api/catalog":
+            self._session(required=True)
+            self._send_json(200, build_catalog())
+            return
+        if path == "/api/agents":
+            self._session(required=True)
+            agents = []
+            for agent in self.app.store.list_agents():
+                detail = agent_compatibility_detail(agent)
+                agents.append({
+                    "id": agent["id"], "name": agent["name"],
+                    "version": agent["version"],
+                    "protocol_version": agent["protocol_version"],
+                    "status": agent["status"],
+                    "last_seen_at": agent["last_seen_at"],
+                    "token_revoked_at": agent.get("token_revoked_at"),
+                    "capabilities": agent.get("capabilities") or {},
+                    "compatible": detail["compatible"],
+                    "upgrade_reasons": detail["reasons"],
+                })
+            self._send_json(200, {"agents": agents})
+            return
+        if path == "/api/devices":
+            self._session(required=True)
+            self._api_devices()
+            return
+        if path.startswith("/api/devices/") and path.endswith("/screenshot"):
+            device_id = path[len("/api/devices/"):-len("/screenshot")]
+            if not device_id or "/" in device_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_device_screenshot(device_id)
+            return
+        if (path.startswith("/api/devices/")
+                and path.endswith("/screen/stream")):
+            device_id = path[len("/api/devices/"):-len("/screen/stream")]
+            if not device_id or "/" in device_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_screen_stream(device_id)
+            return
+        if path == "/api/templates":
+            self._session(required=True)
+            self._send_json(200, {"templates": self.app.store.list_templates()})
+            return
+        if path.startswith("/api/templates/"):
+            template_id = path[len("/api/templates/"):]
+            if not template_id or "/" in template_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._send_json(200, {
+                "template": self.app.store.get_template(template_id)})
+            return
+        if path == "/api/groups":
+            self._session(required=True)
+            self._send_json(200, {
+                "groups": self.app.store.list_device_groups()})
+            return
+        if path.startswith("/api/groups/"):
+            group_id = path[len("/api/groups/"):]
+            if not group_id or "/" in group_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._send_json(200, {
+                "group": self.app.store.get_device_group(group_id)})
+            return
+        if path == "/api/schedules":
+            self._session(required=True)
+            self._send_json(200, {
+                "schedules": self.app.store.list_schedules()})
+            return
+        if path == "/api/schedules/preview":
+            self._session(required=True)
+            self._api_schedule_preview(query)
+            return
+        if path.startswith("/api/schedules/") and path.endswith("/preview"):
+            schedule_id = path[len("/api/schedules/"):-len("/preview")]
+            self._session(required=True)
+            schedule = self.app.store.get_schedule(schedule_id)
+            count = self._preview_count(query)
+            try:
+                times = preview_rule(
+                    schedule["cron"], schedule["timezone"], count)
+            except ScheduleRuleError as e:
+                raise ApiError(400, "invalid_schedule", str(e))
+            self._send_json(200, {"times": times})
+            return
+        if path.startswith("/api/schedules/") and path.endswith("/occurrences"):
+            schedule_id = path[len("/api/schedules/"):-len("/occurrences")]
+            self._session(required=True)
+            self.app.store.get_schedule(schedule_id)
+            limit_text = self._query_one(query, "limit", "200")
+            try:
+                limit = max(1, min(1000, int(limit_text)))
+            except ValueError:
+                raise ApiError(400, "bad_request", "limit 必须是整数")
+            self._send_json(200, {"occurrences":
+                                  self.app.store.list_schedule_occurrences(
+                                      schedule_id, limit=limit)})
+            return
+        if path.startswith("/api/schedules/"):
+            schedule_id = path[len("/api/schedules/"):]
+            if not schedule_id or "/" in schedule_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._send_json(200, {
+                "schedule": self.app.store.get_schedule(schedule_id)})
+            return
+        if path == "/api/jobs":
+            self._session(required=True)
+            self._api_jobs(query)
+            return
+        if path.startswith("/api/jobs/"):
+            job_id = path[len("/api/jobs/"):]
+            if "/" in job_id or not job_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            job = self.app.store.get_job(job_id)
+            self._send_json(200, {"job": _job_detail(self.app.store, job)})
+            return
+        if path.startswith("/api/attempts/") and path.endswith("/log"):
+            attempt_id = path[len("/api/attempts/"):-len("/log")]
+            if not attempt_id or "/" in attempt_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_attempt_log(attempt_id, query)
+            return
+        if path == "/api/events":
+            self._session(required=True)
+            self._api_events(query)
+            return
+        if path == "/api/stream":
+            self._session(required=True)
+            self._api_stream(query)
+            return
+        raise ApiError(404, "not_found", "接口不存在")
+
+    def _api_devices(self):
+        jobs = self.app.store.list_jobs(limit=5000)
+        active: dict[str, dict] = {}
+        queued: Counter = Counter()
+        for job in jobs:
+            if job["status"] in _ACTIVE_STATUSES:
+                active.setdefault(job["device_id"], job)
+            elif job["status"] == "queued":
+                queued[job["device_id"]] += 1
+        agents = {agent["id"]: agent
+                  for agent in self.app.store.list_agents()}
+        devices = []
+        for device in self.app.store.list_devices():
+            dto = _device_dto(device, active.get(device["id"]),
+                              queued.get(device["id"], 0))
+            agent = agents.get(device["agent_id"])
+            dto["agent_version"] = agent["version"] if agent else ""
+            dto["agent_upgrade_required"] = bool(
+                agent and not agent_compatibility_detail(agent)["compatible"])
+            devices.append(dto)
+        self._send_json(200, {"devices": devices})
+
+    def _api_device_screenshot(self, device_id: str):
+        self.app.store.get_device(device_id)
+        provider = self.app.screenshot_provider
+        error_message = "未配置设备截图通道"
+        if provider is not None:
+            try:
+                payload = provider(device_id)
+                image = base64.b64decode(
+                    payload["image_base64"], validate=True)
+                if not image:
+                    raise ValueError("截图内容为空")
+                mime = str(payload.get("mime_type") or "image/jpeg")
+                captured_at = str(payload.get("captured_at") or "")
+                record = {"image": image, "mime": mime,
+                          "captured_at": captured_at}
+                with self.app._screenshot_lock:
+                    self.app._screenshot_cache[device_id] = record
+                self._send_bytes(
+                    200, image, mime, headers=[
+                        ("X-Screenshot-Captured-At", captured_at),
+                        ("X-Screenshot-Cached", "0"),
+                    ])
+                return
+            except (KeyError, ValueError, binascii.Error, TypeError) as e:
+                error_message = f"截图数据无效: {e}"
+            except Exception as e:
+                error_message = str(e) or type(e).__name__
+        with self.app._screenshot_lock:
+            cached = self.app._screenshot_cache.get(device_id)
+            if cached is not None:
+                cached = dict(cached)
+        if cached is not None:
+            self._send_bytes(
+                200, cached["image"], cached["mime"], headers=[
+                    ("X-Screenshot-Captured-At", cached["captured_at"]),
+                    ("X-Screenshot-Cached", "1"),
+                ])
+            return
+        raise ApiError(503, "screenshot_unavailable",
+                       f"暂时无法获取设备画面: {error_message}")
+
+    def _api_screen_stream(self, device_id: str):
+        self.app.store.get_device(device_id)
+        hub = self.app.screen_hub
+        if hub is None:
+            raise ApiError(503, "screen_unavailable", "未配置实时屏幕服务")
+        try:
+            meta, subscriber = hub.subscribe(device_id)
+        except ScreenUnavailable as e:
+            raise ApiError(503, "screen_unavailable", str(e))
+        except NotFoundError:
+            raise
+        except Exception as e:
+            raise ApiError(503, "screen_unavailable",
+                           str(e) or type(e).__name__)
+
+        def encode(item: dict) -> bytes:
+            return (json.dumps(item, ensure_ascii=False,
+                               separators=(",", ":")) + "\n").encode("utf-8")
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            for key, value in _SECURITY_HEADERS:
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(encode({"type": "meta", **meta}))
+            self.wfile.flush()
+            while not self.app.stop_event.is_set():
+                hub.touch(subscriber)
+                try:
+                    item = subscriber.queue.get(timeout=1.0)
+                except queue.Empty:
+                    self.wfile.write(b'{"type":"ping"}\n')
+                    self.wfile.flush()
+                    continue
+                hub.touch(subscriber)
+                self.wfile.write(encode(item))
+                self.wfile.flush()
+                if item.get("type") == "end":
+                    break
+        except (BrokenPipeError, ConnectionError, OSError):
+            pass
+        finally:
+            hub.unsubscribe(device_id, subscriber)
+
+    def _api_jobs(self, query):
+        try:
+            limit = max(1, min(1000, int(self._query_one(query, "limit",
+                                                          "200"))))
+        except ValueError:
+            raise ApiError(400, "bad_request", "limit 必须是整数")
+        statuses = {item for item in
+                    self._query_one(query, "status").split(",") if item}
+        device_id = self._query_one(query, "device_id") or None
+        jobs = self.app.store.list_jobs(device_id=device_id, limit=limit)
+        if statuses:
+            jobs = [job for job in jobs if job["status"] in statuses]
+        jobs.sort(key=lambda item: (item["created_at"], item["id"]),
+                  reverse=True)
+        self._send_json(200, {"jobs": [_job_summary(job) for job in jobs]})
+
+    def _api_attempt_log(self, attempt_id: str, query):
+        attempt = self.app.store.get_attempt(attempt_id)
+        if self.app.log_store is None:
+            raise ApiError(503, "log_store_unavailable", "未配置日志存储")
+        try:
+            after = max(0, int(self._query_one(query, "after_seq", "0")))
+        except ValueError:
+            raise ApiError(400, "bad_request", "after_seq 必须是整数")
+        meta = self.app.log_store.get_meta(
+            attempt["agent_id"], attempt_id)
+        entries = self.app.log_store.read_log(
+            attempt["agent_id"], attempt_id)
+        entries = [item for item in entries
+                   if int(item.get("seq", 0)) > after]
+        self._send_json(200, {
+            "attempt_id": attempt_id,
+            "attempt_status": attempt["status"],
+            "acked_seq": meta.get("acked_seq", 0),
+            "gaps": meta.get("gaps", []),
+            "entries": entries,
+        })
+
+    def _api_events(self, query):
+        try:
+            after_id = max(0, int(self._query_one(query, "after_id", "0")))
+            limit = max(1, min(500, int(self._query_one(query, "limit",
+                                                       "100"))))
+        except ValueError:
+            raise ApiError(400, "bad_request", "分页参数必须是整数")
+        events = self.app.store.list_events(
+            job_id=self._query_one(query, "job_id") or None,
+            device_id=self._query_one(query, "device_id") or None,
+            after_id=after_id, limit=limit)
+        self._send_json(200, {
+            "events": events,
+            "last_id": events[-1]["id"] if events else after_id,
+        })
+
+    def _api_stream(self, query):
+        try:
+            last = max(0, int(self._query_one(query, "after_event", "0")))
+        except ValueError:
+            raise ApiError(400, "bad_request", "after_event 必须是整数")
+        job_id = self._query_one(query, "job_id") or None
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        for key, value in _SECURITY_HEADERS:
+            self.send_header(key, value)
+        self.end_headers()
+        try:
+            while not self.app.stop_event.is_set():
+                events = self.app.store.list_events(
+                    job_id=job_id, after_id=last, limit=100)
+                for event in events:
+                    last = event["id"]
+                    payload = json.dumps(event, ensure_ascii=False)
+                    chunk = (f"id: {last}\nevent: update\ndata: {payload}\n\n")
+                    self.wfile.write(chunk.encode("utf-8"))
+                if events:
+                    self.wfile.flush()
+                else:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    self.app.stop_event.wait(0.5)
+        except (BrokenPipeError, ConnectionError, OSError):
+            return
+
+    # ------------------------------------------------------------ POST
+    def _route_post_api(self, path: str) -> None:
+        if path == "/api/logout":
+            self._api_logout()
+            return
+        if path == "/api/templates":
+            self._api_template_create()
+            return
+        if path.startswith("/api/templates/"):
+            template_id = path[len("/api/templates/"):]
+            if not template_id or "/" in template_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._api_template_update(template_id)
+            return
+        if path == "/api/groups":
+            self._api_group_create()
+            return
+        if path.startswith("/api/groups/"):
+            group_id = path[len("/api/groups/"):]
+            if not group_id or "/" in group_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._api_group_update(group_id)
+            return
+        if path == "/api/schedules/preview":
+            self._api_schedule_preview_post()
+            return
+        if path == "/api/schedules":
+            self._api_schedule_create()
+            return
+        if path.startswith("/api/schedules/"):
+            schedule_id = path[len("/api/schedules/"):]
+            if not schedule_id or "/" in schedule_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._api_schedule_update(schedule_id)
+            return
+        if path == "/api/jobs":
+            self._api_submit_job()
+            return
+        if path.startswith("/api/jobs/"):
+            parts = [part for part in path[len("/api/jobs/"):].split("/")
+                     if part]
+            if len(parts) == 2:
+                job_id, action = parts
+                if action == "cancel":
+                    self._api_cancel_job(job_id)
+                    return
+                if action == "retry":
+                    self._api_retry_job(job_id)
+                    return
+                if action == "resolve":
+                    self._api_resolve_job(job_id)
+                    return
+        raise ApiError(404, "not_found", "接口不存在")
+
+    # ------------------------------------------------------------ 模板/设备组/定时
+    def _api_template_create(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ApiError(400, "bad_request", "模板名称不能为空")
+        name = name.strip()
+        snapshot = _build_template_snapshot(body, name)
+        template = self.app.store.create_template(name, snapshot)
+        self.app.store.record_event(
+            "template_created", actor=session["username"],
+            detail={"template_id": template["id"],
+                    "revision": template["revision"]})
+        self._send_json(201, {"template": template})
+
+    def _api_template_update(self, template_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        existing = self.app.store.get_template(template_id)
+        name = body.get("name", existing["name"])
+        if not isinstance(name, str) or not name.strip():
+            raise ApiError(400, "bad_request", "模板名称不能为空")
+        name = name.strip()
+        snapshot = None
+        if "tasks" in body:
+            snapshot = _build_template_snapshot(body, name)
+        template = self.app.store.update_template(
+            template_id, name=name, definition=snapshot)
+        self.app.store.record_event(
+            "template_updated", actor=session["username"],
+            detail={"template_id": template_id,
+                    "revision": template["revision"]})
+        self._send_json(200, {"template": template})
+
+    def _validate_devices(self, device_ids) -> list[str]:
+        if not isinstance(device_ids, list):
+            raise ApiError(400, "bad_request", "device_ids 必须是数组")
+        clean = []
+        for item in device_ids:
+            if not isinstance(item, str) or not item.strip():
+                raise ApiError(400, "bad_request", "device_ids 包含无效值")
+            self.app.store.get_device(item.strip())
+            clean.append(item.strip())
+        return list(dict.fromkeys(clean))
+
+    def _api_group_create(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ApiError(400, "bad_request", "设备组名称不能为空")
+        device_ids = self._validate_devices(body.get("device_ids", []))
+        group = self.app.store.create_device_group(name.strip())
+        if device_ids:
+            group = self.app.store.update_device_group(
+                group["id"], device_ids=device_ids)
+        self.app.store.record_event(
+            "group_created", actor=session["username"],
+            detail={"group_id": group["id"]})
+        self._send_json(201, {"group": group})
+
+    def _api_group_update(self, group_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        name = body.get("name")
+        if name is not None and (not isinstance(name, str)
+                                 or not name.strip()):
+            raise ApiError(400, "bad_request", "设备组名称不能为空")
+        device_ids = None
+        if "device_ids" in body:
+            device_ids = self._validate_devices(body["device_ids"])
+        group = self.app.store.update_device_group(
+            group_id, name=(name.strip() if isinstance(name, str) else None),
+            device_ids=device_ids)
+        self.app.store.record_event(
+            "group_updated", actor=session["username"],
+            detail={"group_id": group_id})
+        self._send_json(200, {"group": group})
+
+    def _preview_count(self, query) -> int:
+        try:
+            return max(1, min(20, int(self._query_one(query, "count", "5"))))
+        except ValueError:
+            raise ApiError(400, "bad_request", "count 必须是整数")
+
+    def _preview_response(self, cron, timezone_name, count, after=None):
+        if not isinstance(cron, str) or not cron.strip():
+            raise ApiError(400, "bad_request", "cron 不能为空")
+        if not isinstance(timezone_name, str) or not timezone_name.strip():
+            raise ApiError(400, "bad_request", "timezone 不能为空")
+        try:
+            times = preview_rule(cron.strip(), timezone_name.strip(),
+                                 count, after)
+        except ScheduleRuleError as e:
+            raise ApiError(400, "invalid_schedule", str(e))
+        return {"times": times}
+
+    def _api_schedule_preview(self, query):
+        cron = self._query_one(query, "cron")
+        timezone_name = self._query_one(query, "timezone", "Asia/Shanghai")
+        after = self._query_one(query, "after") or None
+        self._send_json(200, self._preview_response(
+            cron, timezone_name, self._preview_count(query), after))
+
+    def _api_schedule_preview_post(self):
+        self._require_writer()
+        body = self._json_body()
+        count = body.get("count", 5)
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise ApiError(400, "bad_request", "count 必须是整数")
+        self._send_json(200, self._preview_response(
+            body.get("cron"), body.get("timezone", "Asia/Shanghai"),
+            max(1, min(20, count)), body.get("after")))
+
+    def _schedule_common_fields(self, body: dict, *, defaults: bool) -> dict:
+        fields: dict = {}
+
+        def take_text(name, default=None):
+            if name not in body:
+                if default is not None:
+                    fields[name] = default
+                return
+            value = body[name]
+            if not isinstance(value, str) or not value.strip():
+                raise ApiError(400, "bad_request", f"{name} 必须是非空字符串")
+            fields[name] = value.strip()
+
+        take_text("name")
+        take_text("cron")
+        if "timezone" in body or defaults:
+            take_text("timezone", "Asia/Shanghai")
+        take_text("target_type")
+        take_text("target_id")
+        if "target_type" in fields and fields["target_type"] not in (
+                "device", "group"):
+            raise ApiError(400, "bad_request",
+                           "target_type 只能是 device 或 group")
+        if "resume" in body or defaults:
+            resume = body.get("resume", "continue")
+            if resume not in ("continue", "fresh"):
+                raise ApiError(400, "bad_request", "resume 参数无效")
+            fields["resume"] = resume
+        if "busy_policy" in body or defaults:
+            policy = body.get("busy_policy", "skip")
+            if policy not in ("skip", "queue"):
+                raise ApiError(400, "bad_request",
+                               "busy_policy 只能是 skip 或 queue")
+            fields["busy_policy"] = policy
+        if "misfire_policy" in body or defaults:
+            policy = body.get("misfire_policy", "skip")
+            if policy not in ("skip", "latest"):
+                raise ApiError(400, "bad_request",
+                               "misfire_policy 只能是 skip 或 latest")
+            fields["misfire_policy"] = policy
+        for name, default, minimum in (("grace_seconds", 300, 0),
+                                       ("priority", 0, -1000000)):
+            if name in body or defaults:
+                value = body.get(name, default)
+                if (isinstance(value, bool) or not isinstance(value, int)
+                        or value < minimum):
+                    raise ApiError(400, "bad_request",
+                                   f"{name} 参数无效")
+                fields[name] = value
+        if "enabled" in body or defaults:
+            value = body.get("enabled", True)
+            if not isinstance(value, bool):
+                raise ApiError(400, "bad_request", "enabled 必须是布尔值")
+            fields["enabled"] = value
+        if "template_id" in body:
+            template_id = body.get("template_id")
+            if not isinstance(template_id, str) or not template_id:
+                raise ApiError(400, "bad_request", "template_id 无效")
+            template = self.app.store.get_template(template_id)
+            fields["plan_snapshot"] = template["definition"]
+            fields["template_id"] = template_id
+        return fields
+
+    def _api_schedule_create(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        fields = self._schedule_common_fields(body, defaults=True)
+        for required in ("name", "cron", "target_type", "target_id"):
+            if required not in fields:
+                raise ApiError(400, "bad_request", f"缺少 {required}")
+        if "plan_snapshot" not in fields:
+            raise ApiError(400, "bad_request", "请选择模板")
+        try:
+            schedule = create_rule(
+                self.app.store, fields["name"], fields["cron"],
+                fields["timezone"], fields["target_type"],
+                fields["target_id"], fields["plan_snapshot"],
+                resume=fields["resume"], busy_policy=fields["busy_policy"],
+                misfire_policy=fields["misfire_policy"],
+                grace_seconds=fields["grace_seconds"],
+                priority=fields["priority"], enabled=fields["enabled"],
+                template_id=fields.get("template_id"),
+                created_by=session["username"])
+        except ScheduleRuleError as e:
+            raise ApiError(400, "invalid_schedule", str(e))
+        self.app.store.record_event(
+            "schedule_created", actor=session["username"],
+            detail={"schedule_id": schedule["id"]})
+        self._send_json(201, {"schedule": schedule})
+
+    def _api_schedule_update(self, schedule_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        changes = self._schedule_common_fields(body, defaults=False)
+        if "timezone" in changes:
+            changes["timezone_name"] = changes.pop("timezone")
+        if "template_id" in body and "plan_snapshot" in changes:
+            pass
+        try:
+            schedule = update_rule(self.app.store, schedule_id, **changes)
+        except ScheduleRuleError as e:
+            raise ApiError(400, "invalid_schedule", str(e))
+        self.app.store.record_event(
+            "schedule_updated", actor=session["username"],
+            detail={"schedule_id": schedule_id})
+        self._send_json(200, {"schedule": schedule})
+
+    def _api_submit_job(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        selector_count = sum(
+            1 for name in ("device_id", "device_ids", "group_id")
+            if name in body)
+        if selector_count != 1:
+            raise ApiError(400, "bad_request",
+                           "device_id、device_ids、group_id 只能选择一个")
+        targets: list[str] = []
+        if "group_id" in body:
+            group_id = body.get("group_id")
+            if not isinstance(group_id, str) or not group_id.strip():
+                raise ApiError(400, "bad_request", "group_id 无效")
+            group = self.app.store.get_device_group(group_id.strip())
+            targets = list(group["device_ids"])
+            if not targets:
+                raise ApiError(400, "bad_request", "设备组没有成员")
+        elif "device_ids" in body:
+            targets = self._validate_devices(body.get("device_ids"))
+            if not targets:
+                raise ApiError(400, "bad_request", "请选择至少一台设备")
+        else:
+            device_id = body.get("device_id")
+            if not isinstance(device_id, str) or not device_id.strip():
+                raise ApiError(400, "bad_request", "请选择设备")
+            targets = [device_id.strip()]
+        for device_id in targets:
+            self.app.store.get_device(device_id)
+        key = self.headers.get("Idempotency-Key")
+        if not key:
+            key = body.get("idempotency_key")
+        if not isinstance(key, str) or not key.strip():
+            raise ApiError(400, "idempotency_key_required",
+                           "提交请求缺少 Idempotency-Key")
+        key = key.strip()
+        if len(key) > 200:
+            raise ApiError(400, "bad_request", "Idempotency-Key 过长")
+        resume = body.get("resume", "continue")
+        if resume not in ("continue", "fresh"):
+            raise ApiError(400, "bad_request", "resume 参数无效")
+        priority = body.get("priority", 0)
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise ApiError(400, "bad_request", "priority 必须是整数")
+
+        template_id = None
+        if "template_id" in body:
+            if "tasks" in body:
+                raise ApiError(400, "bad_request",
+                               "template_id 与 tasks 只能二选一")
+            template_id = body.get("template_id")
+            if not isinstance(template_id, str) or not template_id:
+                raise ApiError(400, "bad_request", "template_id 无效")
+            template = self.app.store.get_template(template_id)
+            snapshot = template["definition"]
+            if not isinstance(snapshot, dict) or not (
+                    "tasks" in snapshot or "plan" in snapshot):
+                raise ApiError(400, "bad_request", "模板定义无效")
+            source = "manual"
+        else:
+            raw_tasks = body.get("tasks")
+            if not isinstance(raw_tasks, list) or not raw_tasks:
+                raise ApiError(400, "bad_request", "请选择至少一个任务")
+            if resume == "fresh":
+                raise ApiError(400, "bad_request",
+                               "任务模式没有断点，不能选择 fresh")
+            tasks = []
+            apps = set()
+            for index, item in enumerate(raw_tasks):
+                if not isinstance(item, dict):
+                    raise ApiError(400, "bad_request",
+                                   f"tasks[{index}] 必须是对象")
+                app_name = item.get("app")
+                task_name = item.get("task")
+                params = item.get("params", {})
+                if not isinstance(app_name, str) or not app_name:
+                    raise ApiError(400, "bad_request", "任务缺少应用")
+                if not isinstance(task_name, str) or not task_name:
+                    raise ApiError(400, "bad_request", "任务缺少任务键")
+                if not isinstance(params, dict):
+                    raise ApiError(400, "bad_request", "参数必须是对象")
+                try:
+                    profile = get_app(app_name)
+                except UnknownAppError as e:
+                    raise ApiError(400, "invalid_params", str(e))
+                key_name = resolve_task_key(task_name, profile.tasks)
+                if key_name is None:
+                    raise ApiError(
+                        400, "invalid_params",
+                        f"应用 {profile.key} 未知任务 {task_name!r}")
+                clean_params = validate_task_params(
+                    profile, key_name, params)
+                apps.add(profile.key)
+                tasks.append({"app": profile.key, "task": key_name,
+                              "params": clean_params})
+            if len(apps) != 1:
+                raise ApiError(400, "bad_request",
+                               "单任务作业只能使用一个应用")
+            snapshot = {"tasks": tasks}
+            source = "manual"
+
+        jobs = []
+        for device_id in targets:
+            job_key = key if len(targets) == 1 else f"{key}:{device_id}"
+            jobs.append(self.app.store.create_job(
+                device_id, snapshot, template_id=template_id, resume=resume,
+                idempotency_key=job_key, priority=priority, source=source,
+                created_by=session["username"]))
+        self._send_json(201, {
+            "job": (_job_detail(self.app.store, jobs[0])
+                    if len(jobs) == 1 else None),
+            "jobs": [_job_summary(job) for job in jobs],
+        })
+
+    def _cancel_store_call(self, job_id: str, actor: str) -> dict:
+        if self.app.dispatcher is not None:
+            return self.app.dispatcher.cancel_job(job_id, actor=actor)
+        return self.app.store.cancel_job(job_id, actor=actor)
+
+    def _api_cancel_job(self, job_id: str):
+        session, _ = self._require_writer()
+        job = self._cancel_store_call(job_id, session["username"])
+        self._send_json(200, {"job": _job_summary(job)})
+
+    def _api_retry_job(self, job_id: str):
+        session, _ = self._require_writer()
+        job = self.app.store.retry_job(job_id, actor=session["username"])
+        self._send_json(200, {"job": _job_summary(job)})
+
+    def _api_resolve_job(self, job_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        decision = body.get("decision")
+        note = body.get("note", "")
+        if decision not in ("complete", "requeue", "abandon"):
+            raise ApiError(400, "bad_request", "decision 参数无效")
+        if not isinstance(note, str):
+            raise ApiError(400, "bad_request", "note 必须是字符串")
+        job = self.app.store.resolve_unknown_job(
+            job_id, decision, note=note[:1000], actor=session["username"])
+        self._send_json(200, {"job": _job_summary(job)})

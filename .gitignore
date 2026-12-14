@@ -87,3 +87,5 @@ htmlcov/
 # 运行日志与任务级断点状态
 /logs/
 /state/
+# 控制面本地运行数据（SQLite、日志、备份）
+/data/

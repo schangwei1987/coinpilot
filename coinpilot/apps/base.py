@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Callable, Hashable, Mapping
 if TYPE_CHECKING:
     from ..modules.base import BaseModule
     from ..screen import Screen
+    from ..tasks.declaration import TaskDeclaration
     from ..tasks.spec import TaskSpec
 
 
@@ -40,6 +41,8 @@ class AppProfile:
     unknown_module: Hashable = "other"
     transitional_modules: tuple[Hashable, ...] = ("other", "activity_page")
     tasks: Mapping[str, "TaskSpec"] = field(default_factory=dict)
+    task_declarations: Mapping[str, "TaskDeclaration"] = field(
+        default_factory=dict)
     home_activity_hint: str = "HomeActivity"
     visual_skip_activity_hints: tuple[str, ...] = ()
 

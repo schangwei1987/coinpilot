@@ -1,0 +1,395 @@
+# -*- coding: utf-8 -*-
+"""SQLite 连接、结构迁移和在线备份。"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+class MigrationError(RuntimeError):
+    """数据库结构迁移失败。"""
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# 第一条迁移包含控制面的全部基础表。后续修改只追加新迁移，不改这里。
+_INITIAL = (
+    """
+    CREATE TABLE agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        token_hash TEXT NOT NULL DEFAULT '',
+        version TEXT NOT NULL DEFAULT '',
+        protocol_version INTEGER NOT NULL DEFAULT 0,
+        capabilities TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'offline',
+        last_seen_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE job_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        definition TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE devices (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL REFERENCES agents(id),
+        name TEXT NOT NULL DEFAULT '',
+        transport TEXT NOT NULL DEFAULT 'wireless'
+            CHECK (transport IN ('wireless', 'usb')),
+        address TEXT NOT NULL DEFAULT '',
+        port INTEGER,
+        model TEXT NOT NULL DEFAULT '',
+        android_version TEXT NOT NULL DEFAULT '',
+        connection_status TEXT NOT NULL DEFAULT 'offline',
+        dispatch_paused INTEGER NOT NULL DEFAULT 0,
+        paused_reason TEXT,
+        blocked_by_job_id TEXT,
+        blocked_reason TEXT,
+        last_seen_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX idx_devices_agent ON devices(agent_id)",
+    """
+    CREATE TABLE device_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE device_group_members (
+        group_id TEXT NOT NULL REFERENCES device_groups(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (group_id, device_id)
+    )
+    """,
+    """
+    CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        template_id TEXT REFERENCES job_templates(id),
+        plan_snapshot TEXT NOT NULL,
+        resume TEXT NOT NULL DEFAULT 'continue'
+            CHECK (resume IN ('continue', 'fresh')),
+        catalog_version TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'manual'
+            CHECK (source IN ('manual', 'schedule', 'retry')),
+        schedule_id TEXT,
+        scheduled_for TEXT,
+        parent_job_id TEXT REFERENCES jobs(id),
+        idempotency_key TEXT,
+        priority INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL
+            CHECK (status IN ('queued', 'leased', 'running',
+                              'succeeded', 'failed', 'cancelled', 'unknown')),
+        cancel_requested_at TEXT,
+        result TEXT,
+        error TEXT,
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX idx_jobs_active_device ON jobs(device_id)
+        WHERE status IN ('leased', 'running', 'unknown')
+    """,
+    """
+    CREATE UNIQUE INDEX idx_jobs_idempotency ON jobs(idempotency_key)
+        WHERE idempotency_key IS NOT NULL
+    """,
+    """
+    CREATE INDEX idx_jobs_queue ON jobs(device_id, status, priority,
+                                        created_at)
+    """,
+    """
+    CREATE TABLE attempts (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        number INTEGER NOT NULL,
+        agent_id TEXT NOT NULL REFERENCES agents(id),
+        lease_token INTEGER NOT NULL UNIQUE,
+        status TEXT NOT NULL
+            CHECK (status IN ('offered', 'accepted', 'running',
+                              'succeeded', 'failed', 'cancelled',
+                              'unknown', 'rejected', 'expired')),
+        lease_expires_at TEXT NOT NULL,
+        accepted_at TEXT,
+        started_at TEXT,
+        finished_at TEXT,
+        result TEXT,
+        error TEXT,
+        resolution TEXT,
+        resolved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (job_id, number)
+    )
+    """,
+    """
+    CREATE INDEX idx_attempts_status ON attempts(status, lease_expires_at)
+    """,
+    """
+    CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        cron TEXT NOT NULL,
+        timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        target_type TEXT NOT NULL CHECK (target_type IN ('device', 'group')),
+        target_id TEXT NOT NULL,
+        plan_snapshot TEXT NOT NULL,
+        resume TEXT NOT NULL DEFAULT 'continue'
+            CHECK (resume IN ('continue', 'fresh')),
+        busy_policy TEXT NOT NULL DEFAULT 'skip'
+            CHECK (busy_policy IN ('skip', 'queue')),
+        misfire_policy TEXT NOT NULL DEFAULT 'skip'
+            CHECK (misfire_policy IN ('skip', 'latest')),
+        grace_seconds INTEGER NOT NULL DEFAULT 0,
+        priority INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE schedule_occurrences (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        schedule_id TEXT NOT NULL
+            REFERENCES schedules(id) ON DELETE CASCADE,
+        scheduled_for TEXT NOT NULL,
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        outcome TEXT NOT NULL CHECK (outcome IN ('queued', 'skipped')),
+        reason TEXT NOT NULL DEFAULT '',
+        job_id TEXT REFERENCES jobs(id),
+        created_at TEXT NOT NULL,
+        UNIQUE (schedule_id, scheduled_for, device_id)
+    )
+    """,
+    """
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        job_id TEXT,
+        device_id TEXT,
+        agent_id TEXT,
+        actor TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '{}'
+    )
+    """,
+    "CREATE INDEX idx_events_job ON events(job_id, id)",
+    "CREATE INDEX idx_events_device ON events(device_id, id)",
+)
+
+_AGENT_CONNECTION = (
+    """
+    CREATE TABLE meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
+    "ALTER TABLE agents ADD COLUMN server_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE agents ADD COLUMN token_revoked_at TEXT",
+    """
+    CREATE TABLE pending_devices (
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        address TEXT NOT NULL,
+        transport TEXT NOT NULL DEFAULT 'wireless',
+        connection_status TEXT NOT NULL DEFAULT 'unknown',
+        error TEXT NOT NULL DEFAULT '',
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        PRIMARY KEY (agent_id, address)
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX idx_devices_agent_address
+        ON devices(agent_id, address) WHERE address <> ''
+    """,
+)
+
+_ATTEMPT_DELIVERY = (
+    "ALTER TABLE attempts ADD COLUMN delivered_at TEXT",
+)
+
+_WEB_AUTH = (
+    """
+    CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        csrf_token TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        last_seen_at TEXT
+    )
+    """,
+    "CREATE INDEX idx_sessions_expires ON sessions(expires_at)",
+)
+
+_SCHEDULE_CURSOR = (
+    "ALTER TABLE schedules ADD COLUMN next_fire_at TEXT",
+    "ALTER TABLE schedules ADD COLUMN template_id TEXT",
+)
+
+# (版本, 名称, 语句序列)。新增结构只能追加条目。
+MIGRATIONS = (
+    (1, "initial", _INITIAL),
+    (2, "agent_connection", _AGENT_CONNECTION),
+    (3, "attempt_delivery", _ATTEMPT_DELIVERY),
+    (4, "web_auth", _WEB_AUTH),
+    (5, "schedule_cursor", _SCHEDULE_CURSOR),
+)
+LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
+
+
+def connect(path: str | Path, *, timeout: float = 5.0) -> sqlite3.Connection:
+    """打开数据库并设置 WAL、外键和锁等待时间。"""
+    db_path = Path(path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=timeout,
+                           isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute(f"PRAGMA busy_timeout = {int(max(0, timeout) * 1000)}")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = FULL")
+    return conn
+
+
+def current_schema_version(conn: sqlite3.Connection) -> int:
+    try:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return 0
+    return int(row[0]) if row else 0
+
+
+def apply_migrations(conn: sqlite3.Connection) -> list[int]:
+    """按顺序应用尚未执行的迁移，每个迁移在独立事务内完成。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """)
+    applied_now: list[int] = []
+    for version, name, statements in MIGRATIONS:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            exists = conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = ?",
+                (version,)).fetchone()
+            if exists:
+                conn.execute("COMMIT")
+                continue
+            for statement in statements:
+                conn.execute(statement)
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) "
+                "VALUES (?, ?, ?)", (version, name, _now_iso()))
+            conn.execute("COMMIT")
+            applied_now.append(version)
+        except sqlite3.Error as e:
+            conn.execute("ROLLBACK")
+            raise MigrationError(
+                f"数据库迁移 {version}（{name}）失败: {e}") from e
+    return applied_now
+
+
+def _temp_path_near(target: Path) -> Path:
+    return target.with_name(
+        f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+
+
+def backup_database(source: str | Path, destination: str | Path) -> Path:
+    """使用 SQLite 在线备份生成完整快照，并原子替换目标文件。"""
+    src = Path(source).expanduser().resolve()
+    dest = Path(destination).expanduser().resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"数据库不存在: {src}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temp = _temp_path_near(dest)
+    try:
+        source_conn = sqlite3.connect(str(src))
+        try:
+            target_conn = sqlite3.connect(str(temp))
+            try:
+                source_conn.backup(target_conn)
+            finally:
+                target_conn.close()
+        finally:
+            source_conn.close()
+        os.replace(temp, dest)
+    except Exception:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return dest
+
+
+def restore_database(backup: str | Path, target: str | Path) -> Path:
+    """从备份恢复到目标位置。恢复前必须停止控制面并关闭数据库连接。"""
+    src = Path(backup).expanduser().resolve()
+    dest = Path(target).expanduser().resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"备份文件不存在: {src}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temp = _temp_path_near(dest)
+    try:
+        source_conn = sqlite3.connect(str(src))
+        try:
+            # 验证备份可读，再通过 SQLite 接口复制。
+            source_conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+            target_conn = sqlite3.connect(str(temp))
+            try:
+                source_conn.backup(target_conn)
+            finally:
+                target_conn.close()
+        finally:
+            source_conn.close()
+        os.replace(temp, dest)
+        for suffix in ("-wal", "-shm"):
+            Path(str(dest) + suffix).unlink(missing_ok=True)
+    except Exception:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return dest

@@ -4,25 +4,17 @@ import argparse
 import json
 import logging
 import sys
-import time
 import unicodedata
 from pathlib import Path
 
 from .apps.registry import (DEFAULT_APP_KEY, UnknownAppError, format_app_list,
                             get_app)
-from .apps.session import AppSession
-from .device import Device, DeviceError
-from .orchestrator import PlanRunner
-from .plan import PlanError, format_plan, load_plan, plan_fingerprint
-from .runner import TaskRunner
-from .runtime.checkpoint import RunState
-from .runtime.context import bind_context, update_context
-from .runtime.incident import IncidentRecorder
-from .runtime.logging import setup_logging
+from .execution import (DeviceTarget, ExecutionRequest, LogOptions,
+                        ResumeMode, RunPaths, TaskRequest, run_execution)
+from .plan import PlanError, format_plan, load_plan
 from .runtime.recovery import RecoverySettings
-from .runtime.state import (DeviceLockError, StateStore, device_lock,
-                            safe_name, state_date)
-from .tasks.registry import build_task, parse_task_list
+from .runtime.state import StateStore, safe_name, state_date
+from .tasks.registry import parse_task_list
 
 log = logging.getLogger(__name__)
 
@@ -143,6 +135,8 @@ def build_parser(app=None) -> argparse.ArgumentParser:
     p.add_argument("-c", "--config", metavar="FILE",
                    help="任务编排配置文件（.toml / .json），按配置逐项执行并循环；"
                         "示例见 configs/daily.toml")
+    p.add_argument("--job-file", metavar="FILE",
+                   help="执行机器生成的作业文件；结果和日志写入作业文件所在目录")
     p.add_argument("--rounds", type=int, default=None, metavar="N",
                    help="覆盖配置文件的循环轮数（0 = 无限循环）")
     p.add_argument("--dry-run", action="store_true",
@@ -208,146 +202,6 @@ def build_parser(app=None) -> argparse.ArgumentParser:
     return p
 
 
-def _execute(args, plan, selected, app, run_log) -> int:
-    """连接设备并执行任务；日志初始化在 main() 里完成。"""
-    try:
-        device = Device(args.serial)
-    except DeviceError as e:
-        log.error("设备连接失败: %s", e)
-        return 2
-    update_context(device=device.serial, app=app.key)
-
-    session = AppSession(device, app)
-
-    if args.inspect:
-        recognizer = session.recognizer
-        while True:
-            match = recognizer.identify()
-            pkg, activity = device.app_current()
-            print(f"module={match.module.value} score={match.score} "
-                  f"pkg={pkg} activity={activity}")
-            print(f"signals={match.signals}")
-            print(f"overlays={sorted(match.overlays)}")
-            if not args.watch:
-                break
-            print("-" * 48)
-            time.sleep(2.0)
-        return 0
-
-    if args.dump_ui:
-        import os
-        os.makedirs(args.dump_ui, exist_ok=True)
-        png = os.path.join(args.dump_ui, "screen.png")
-        xml = os.path.join(args.dump_ui, "ui.xml")
-        device.screenshot().save(png)
-        with open(xml, "w", encoding="utf-8") as f:
-            f.write(device.dump())
-        print(f"已保存: {png}")
-        print(f"已保存: {xml}")
-        return 0
-
-    if plan is not None and args.only_apps and not plan.enabled_items():
-        log.info("应用过滤后没有可执行任务，退出")
-        return 0
-
-    if not session.ensure_home():
-        log.error("无法进入「%s」起点页", app.label)
-        return 1
-
-    if args.open_only:
-        log.info("已打开%s并进入起点页", app.label)
-        return 0
-
-    if args.start_at is not None:
-        delay = float(args.start_at) - time.time()
-        if delay > 0:
-            log.info("同步启动：等待 %.1f 秒", delay)
-            time.sleep(delay)
-
-    recovery = plan.recovery if plan is not None else RecoverySettings()
-    incident = IncidentRecorder(
-        device, root=recovery.incident_dir,
-        device_label=device.serial, app=app.key,
-        log_tail=run_log.recent)
-    removed = incident.cleanup(recovery.keep_days)
-    if removed:
-        log.info("已清理 %d 个过期事故目录", removed)
-
-    ctx = session.make_context()
-    ctx.recovery = recovery
-    ctx.incident = incident
-
-    if plan is not None:
-        log.info("按配置文件执行：%s", plan.source)
-        try:
-            if plan.resume.enabled:
-                store = StateStore(
-                    root=plan.resume.state_dir,
-                    device=device.serial,
-                    plan_key=plan.state_key,
-                    date=state_date(reset_hour=plan.day_reset_hour),
-                )
-                plan_hash = plan_fingerprint(plan.source)
-                if args.fresh:
-                    backup = store.reset()
-                    if backup is not None:
-                        log.info("已归档旧断点状态: %s", backup)
-                else:
-                    existing = store.load()
-                    old_hash = (existing.get("plan") or {}).get("sha256")
-                    if old_hash and old_hash != plan_hash:
-                        log.warning("配置文件内容已变化；断点仍按 id 续跑，"
-                                    "如需重新开始请用 --fresh")
-                try:
-                    with device_lock(root=plan.resume.state_dir,
-                                     device=device.serial, timeout=0):
-                        state = RunState(
-                            store, plan, device=device.serial,
-                            run_id=run_log.run_id,
-                            plan_hash=plan_hash,
-                            resumable=True,
-                        )
-                        ok = PlanRunner(
-                            ctx, plan,
-                            session_factory=lambda profile: AppSession(
-                                device, profile),
-                            state=state,
-                            recovery=recovery,
-                            incident=incident,
-                        ).run()
-                except DeviceLockError as e:
-                    log.error("断点锁冲突: %s", e)
-                    return 1
-            else:
-                if args.fresh:
-                    log.info("断点续跑已关闭，--fresh 不生效")
-                ok = PlanRunner(
-                    ctx, plan,
-                    session_factory=lambda profile: AppSession(device, profile),
-                    recovery=recovery,
-                    incident=incident,
-                ).run()
-        except KeyboardInterrupt:
-            log.info("已停止。")
-            return 130
-        return 0 if ok else 1
-
-    params_for = build_task_params(args, app)
-    tasks = [build_task(key, params_for.get(key, {}), specs=app.tasks)
-             for key in selected]
-
-    log_names = "、".join(t.name for t in tasks)
-    log.info("本次执行任务：%s", log_names)
-
-    try:
-        ok = TaskRunner(ctx, tasks, recovery=recovery,
-                        incident=incident).run()
-    except KeyboardInterrupt:
-        log.info("已停止。")
-        return 130
-    return 0 if ok else 1
-
-
 def _print_status(plan, serial: str = None) -> int:
     """打印当天任务级断点状态，不连接设备。"""
     if not plan.resume.enabled:
@@ -395,6 +249,40 @@ def _print_status(plan, serial: str = None) -> int:
     return 0
 
 
+def _job_file_conflict(args) -> str:
+    checks = (
+        ("--config", args.config is not None),
+        ("--tasks", args.tasks is not None),
+        ("--app", args.app is not None),
+        ("-s/--serial", args.serial is not None),
+        ("--open-only", args.open_only),
+        ("--rounds", args.rounds is not None),
+        ("--dry-run", args.dry_run),
+        ("--status", args.status),
+        ("--fresh", args.fresh),
+        ("--fleet/--devices/--all-devices",
+         bool(args.fleet or args.devices or args.all_devices)),
+        ("--sync-start/--no-sync-start", args.sync_start is not None),
+        ("--require-all", args.require_all),
+        ("--only-apps", args.only_apps is not None),
+        ("--start-lead", args.start_lead != 15.0),
+        ("--start-at", args.start_at is not None),
+        ("--log-dir", args.log_dir is not None),
+        ("--log-level", args.log_level is not None),
+        ("--no-log-file", args.no_log_file),
+        ("--inspect", args.inspect),
+        ("--watch", args.watch),
+        ("--dump-ui", args.dump_ui is not None),
+        ("-v/--verbose", args.verbose),
+        ("--list-tasks", args.list_tasks),
+        ("--list-apps", args.list_apps),
+    )
+    for name, present in checks:
+        if present:
+            return name
+    return ""
+
+
 def main(argv=None) -> int:
     _fix_console_encoding()
     arguments = sys.argv[1:] if argv is None else list(argv)
@@ -408,6 +296,18 @@ def main(argv=None) -> int:
         return 2
     parser = build_parser(parser_app)
     args = parser.parse_args(arguments)
+
+    if args.job_file:
+        conflict = _job_file_conflict(args)
+        if conflict:
+            print(f"--job-file 不能与 {conflict} 同时使用", file=sys.stderr)
+            return 2
+        from .job_mode import JobFileError, run_job_file
+        try:
+            return run_job_file(args.job_file)
+        except JobFileError as e:
+            print(f"作业文件错误: {e}", file=sys.stderr)
+            return 2
 
     if args.fleet or args.devices or args.all_devices:
         from .fleet import run_fleet
@@ -511,37 +411,55 @@ def main(argv=None) -> int:
             print(e, file=sys.stderr)
             return 2
 
-    log_dir = args.log_dir or (plan.logging.dir if plan is not None else "logs")
+    log_root = args.log_dir or (
+        plan.logging.dir if plan is not None else "logs")
+    state_root = (plan.resume.state_dir if plan is not None else "state")
+    incident_root = (plan.recovery.incident_dir if plan is not None
+                     else RecoverySettings().incident_dir)
+    paths = RunPaths(
+        log_root=Path(log_root),
+        state_root=Path(state_root),
+        incident_root=Path(incident_root),
+    )
+
     level_name = args.log_level or (
         plan.logging.level if plan is not None else "INFO")
     level = logging.DEBUG if args.verbose else getattr(
         logging, level_name.upper(), logging.INFO)
-    file_enabled = ((plan.logging.file if plan is not None else True)
-                    and not args.no_log_file)
-    jsonl_enabled = ((plan.logging.jsonl if plan is not None else True)
-                     and not args.no_log_file)
-    console_enabled = (plan.logging.console if plan is not None else True)
-    ring_size = (plan.logging.log_tail_lines if plan is not None else 500)
-    max_bytes = (plan.logging.max_bytes if plan is not None else 10_000_000)
-    backup_count = (plan.logging.backup_count if plan is not None else 10)
-    plan_key = (plan.name or plan.source) if plan is not None else "tasks"
-    run_log = setup_logging(
-        device=args.serial or "auto",
-        root_dir=log_dir,
-        plan_key=plan_key,
+    log_options = LogOptions(
         level=level,
-        console=console_enabled,
-        file=file_enabled,
-        jsonl=jsonl_enabled,
-        ring_size=ring_size,
-        max_bytes=max_bytes,
-        backup_count=backup_count,
+        console=(plan.logging.console if plan is not None else True),
+        file=((plan.logging.file if plan is not None else True)
+              and not args.no_log_file),
+        jsonl=((plan.logging.jsonl if plan is not None else True)
+               and not args.no_log_file),
+        ring_size=(plan.logging.log_tail_lines if plan is not None else 500),
+        max_bytes=(plan.logging.max_bytes if plan is not None else 10_000_000),
+        backup_count=(plan.logging.backup_count if plan is not None else 10),
     )
-    bind_context(device=args.serial or "auto", app=app.key)
 
-    exit_code = 1
-    try:
-        exit_code = _execute(args, plan, selected, app, run_log)
-    finally:
-        run_log.finish(exit_code)
-    return exit_code
+    task_requests: tuple[TaskRequest, ...] = ()
+    if plan is None:
+        params_for = build_task_params(args, app)
+        task_requests = tuple(
+            TaskRequest(app=app.key, key=key,
+                        params=params_for.get(key, {}))
+            for key in selected
+        )
+
+    request = ExecutionRequest(
+        device=DeviceTarget(address=args.serial),
+        paths=paths,
+        log=log_options,
+        app=app.key,
+        plan=plan,
+        tasks=task_requests,
+        resume=ResumeMode.FRESH if args.fresh else ResumeMode.CONTINUE,
+        open_only=args.open_only,
+        start_at=args.start_at,
+        skip_empty_plan=bool(args.only_apps),
+        inspect=args.inspect,
+        watch=args.watch,
+        dump_ui=args.dump_ui,
+    )
+    return run_execution(request)

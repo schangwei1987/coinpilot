@@ -1,0 +1,32 @@
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/server/Dockerfile
+    environment:
+      COINPILOT_ADMIN_USER: ${COINPILOT_ADMIN_USER:-admin}
+      COINPILOT_ADMIN_PASSWORD: ${COINPILOT_ADMIN_PASSWORD:-}
+      COINPILOT_BUILD_ID: ${COINPILOT_BUILD_ID:-0.12.0}
+    ports:
+      - "8080:8080"
+      - "8765:8765"
+    volumes:
+      - coinpilot-data:/data
+    restart: unless-stopped
+
+  agent:
+    build:
+      context: ..
+      dockerfile: deploy/agent/Dockerfile
+    depends_on:
+      - server
+    environment:
+      COINPILOT_AGENT_TOKEN: ${COINPILOT_AGENT_TOKEN:-}
+    volumes:
+      - agent-data:/var/lib/coinpilot
+      - ./agent.toml:/etc/coinpilot/agent.toml:ro
+    restart: unless-stopped
+
+volumes:
+  coinpilot-data:
+  agent-data:

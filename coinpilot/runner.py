@@ -6,6 +6,9 @@
 """
 import logging
 
+from .runtime.observer import (STEP_DONE, STEP_FAILED, STEP_INTERRUPTED,
+                               STEP_SKIPPED, STEP_UNAVAILABLE, StepRef,
+                               notify)
 from .runtime.recovery import TaskExecutor, TaskOutcome
 from .tasks.base import resolve_home_module
 
@@ -14,18 +17,36 @@ log = logging.getLogger(__name__)
 
 class TaskRunner:
     def __init__(self, ctx, tasks, between_tasks=None, recovery=None,
-                 incident=None):
+                 incident=None, observer=None, step_refs=None):
         """
         between_tasks: 可选回调，在相邻两项任务之间调用（用于编排配置里的
         随机任务间隔）。第一项任务前不调用；被跳过的任务同样计入间隔。
         recovery: 可选 RecoverySettings；传入后启用 Watchdog + 恢复阶梯。
         incident: 可选 IncidentRecorder；卡死/异常时采集现场。
+        observer: 可选只读观察者，接收步骤开始/结束通知。
+        step_refs: 与 tasks 对齐的 StepRef；缺省时只带任务名称。
         """
         self.ctx = ctx
         self.tasks = list(tasks)
         self.between_tasks = between_tasks
         self.recovery = recovery
         self.incident = incident
+        self.observer = observer
+        self.step_refs = list(step_refs) if step_refs is not None else None
+
+    def _step_ref(self, index: int, task) -> StepRef:
+        app = getattr(getattr(self.ctx, "app", None), "key", "")
+        base = StepRef(app=app or "", name=getattr(task, "name", ""))
+        if self.step_refs is None or index >= len(self.step_refs):
+            return base
+        ref = self.step_refs[index]
+        return StepRef(
+            app=ref.app or base.app,
+            task=ref.task,
+            name=ref.name or base.name,
+            item_id=ref.item_id,
+            round_no=ref.round_no,
+        )
 
     def _ensure_start(self) -> bool:
         if self.ctx.nav is not None:
@@ -46,46 +67,82 @@ class TaskRunner:
         for index, task in enumerate(self.tasks):
             if index and self.between_tasks is not None:
                 self.between_tasks()
-            log.info("=" * 56)
-            log.info("检查任务：%s", task.name)
-            if not task.can_start(self.ctx):
-                log.info("开始条件不满足，跳过：%s", task.name)
-                continue
+            ref = self._step_ref(index, task)
+            notify(self.observer, "on_step_begin", ref)
+            outcome = STEP_FAILED
+            attempted = False
+            reason = ""
+            error = ""
+            try:
+                log.info("=" * 56)
+                log.info("检查任务：%s", task.name)
+                if not task.can_start(self.ctx):
+                    outcome = STEP_SKIPPED
+                    reason = "开始条件不满足"
+                    log.info("开始条件不满足，跳过：%s", task.name)
+                    continue
 
-            log.info("开始条件满足，执行：%s", task.name)
-            if executor is not None:
+                log.info("开始条件满足，执行：%s", task.name)
+                if executor is not None:
+                    attempted = True
+                    try:
+                        result = executor.execute(task)
+                    except KeyboardInterrupt:
+                        outcome = STEP_INTERRUPTED
+                        reason = "用户中断"
+                        log.info("用户中断")
+                        raise
+                    if result.outcome is TaskOutcome.DONE:
+                        outcome = STEP_DONE
+                    elif result.outcome is TaskOutcome.UNAVAILABLE:
+                        outcome = STEP_UNAVAILABLE
+                    elif result.outcome is TaskOutcome.INTERRUPTED:
+                        outcome = STEP_INTERRUPTED
+                    else:
+                        outcome = STEP_FAILED
+                    reason = result.error or ""
+                    error = result.error or ""
+                    log.info("任务结果：%s -> %s", task.name,
+                             result.outcome.value)
+                    if result.recoveries:
+                        log.info("  恢复次数：%d", result.recoveries)
+                    if result.incident:
+                        log.info("  事故现场：%s", result.incident)
+                    if result.outcome is TaskOutcome.FAILED:
+                        log.warning("任务失败，继续后续任务：%s", task.name)
+                    continue
+
+                # 未启用恢复时的原路径
+                attempted = True
+                if not task.start(self.ctx):
+                    outcome = STEP_FAILED
+                    reason = "任务启动失败"
+                    error = reason
+                    log.warning("任务启动失败：%s", task.name)
+                    self._ensure_start()
+                    continue
+
                 try:
-                    result = executor.execute(task)
+                    task.run(self.ctx)
                 except KeyboardInterrupt:
+                    outcome = STEP_INTERRUPTED
+                    reason = "用户中断"
                     log.info("用户中断")
                     raise
-                log.info("任务结果：%s -> %s", task.name,
-                         result.outcome.value)
-                if result.recoveries:
-                    log.info("  恢复次数：%d", result.recoveries)
-                if result.incident:
-                    log.info("  事故现场：%s", result.incident)
-                if result.outcome is TaskOutcome.FAILED:
-                    log.warning("任务失败，继续后续任务：%s", task.name)
-                continue
-
-            # 未启用恢复时的原路径
-            if not task.start(self.ctx):
-                log.warning("任务启动失败：%s", task.name)
-                self._ensure_start()
-                continue
-
-            try:
-                task.run(self.ctx)
-            except KeyboardInterrupt:
-                log.info("用户中断")
-                raise
-            except Exception:
-                log.exception("任务执行异常：%s", task.name)
+                except Exception as e:
+                    outcome = STEP_FAILED
+                    reason = f"{type(e).__name__}: {e}"
+                    error = reason
+                    log.exception("任务执行异常：%s", task.name)
+                else:
+                    outcome = STEP_DONE
+                finally:
+                    log.info("收尾：回到起点页")
+                    task.finish(self.ctx)
+                    log.info("任务结束：%s", task.name)
             finally:
-                log.info("收尾：回到起点页")
-                task.finish(self.ctx)
-                log.info("任务结束：%s", task.name)
+                notify(self.observer, "on_step_end", ref, outcome,
+                       attempted=attempted, reason=reason, error=error)
 
         log.info("=" * 56)
         log.info("全部任务执行完毕")

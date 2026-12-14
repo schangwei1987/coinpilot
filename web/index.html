@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="coinpilot-build" content="__BUILD_ID__">
+  <title>coinpilot 控制台</title>
+  <link rel="stylesheet" href="/style.css?v=__BUILD_ID__">
+</head>
+<body>
+  <section id="login-view" class="login-view hidden">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <h1>coinpilot</h1>
+      <p class="muted">多设备任务控制台</p>
+      <label>用户名
+        <input id="login-username" name="username" type="text" autocomplete="username" required>
+      </label>
+      <label>密码
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="login-error" class="error" role="alert"></p>
+      <button type="submit" class="primary">登录</button>
+    </form>
+  </section>
+
+  <div id="app-view" class="app-view hidden">
+    <header class="topbar">
+      <div class="brand">coinpilot</div>
+      <div id="connection-state" class="connection">连接中</div>
+      <div class="top-actions">
+        <span id="current-user" class="muted"></span>
+        <button id="logout-button" type="button" class="ghost">退出</button>
+      </div>
+    </header>
+    <div id="update-banner" class="update-banner hidden" role="status">
+      <span>控制台有新版本</span>
+      <button id="reload-button" type="button" class="small primary">立即刷新</button>
+    </div>
+
+    <nav class="nav" aria-label="主导航">
+      <button type="button" data-view="devices" class="nav-button active">设备</button>
+      <button type="button" data-view="tasks" class="nav-button">任务</button>
+      <button type="button" data-view="runs" class="nav-button">运行</button>
+      <button type="button" data-view="pending" class="nav-button">
+        待处理 <span id="pending-badge" class="badge hidden">0</span>
+      </button>
+      <button type="button" data-view="plans" class="nav-button">计划</button>
+    </nav>
+
+    <main id="main" class="main"></main>
+    <div id="toast" class="toast hidden" role="status"></div>
+  </div>
+  <script src="/app.js?v=__BUILD_ID__"></script>
+</body>
+</html>

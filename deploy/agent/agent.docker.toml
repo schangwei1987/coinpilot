@@ -1,0 +1,29 @@
+# 复制为 deploy/agent.toml，填写 agent.id 后与 docker-compose.yml 一起使用。
+# 令牌通过环境变量 COINPILOT_AGENT_TOKEN 提供。
+
+[control]
+host = "server"
+port = 8765
+
+[agent]
+id = "替换为 create-agent 输出的 agent_id"
+name = "docker-agent-1"
+devices = []
+discover_usb = true
+heartbeat_interval = 30
+inventory_interval = 10
+connect_timeout = 10
+request_timeout = 30
+adb_path = "adb"
+run_root = "/var/lib/coinpilot/attempts"
+state_root = "/var/lib/coinpilot/device-state"
+incident_root = "/var/lib/coinpilot/incidents"
+log_spool_max_lines = 20000
+log_spool_max_bytes = 16777216
+log_chunk_lines = 100
+log_flush_interval = 0.2
+cancel_grace_seconds = 10
+lease_renew_interval = 10
+screen_max_size = 1280
+screen_max_fps = 15
+screen_bitrate = 2000000

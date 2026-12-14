@@ -1,0 +1,148 @@
+# Web 控制台使用与接口
+
+第八步提供一个最小可运行控制台：登录、设备列表、由任务声明生成的任务
+表单、提交到队列、运行列表、作业详情、实时日志轮询、取消、失败重试和
+结果未知的明确处理。
+
+## 1. 启动
+
+### 创建登录用户
+
+```text
+COINPILOT_ADMIN_PASSWORD=secret123 \
+python -m coinpilot.control.user_admin --db data/control.db \
+    create-user --username admin
+```
+
+服务首次启动时也可以通过环境变量 `COINPILOT_ADMIN_USER` 和
+`COINPILOT_ADMIN_PASSWORD` 自动创建一个用户；数据库已有用户时不会覆盖。
+
+### 启动控制面
+
+```text
+python -m coinpilot.control.server \
+    --db data/control.db \
+    --log-root data/logs \
+    --host 127.0.0.1 --port 8080 \
+    --agent-host 127.0.0.1 --agent-port 8765
+```
+
+控制面进程内同时运行：
+
+- Web 与 HTTP 接口（默认 8080）；
+- 代理连接服务（默认 8765）；
+- 日志文件存储（`--log-root`）；
+- 派发、租约和恢复循环（`ControlDispatcher`）。
+
+### 创建代理并连接
+
+```text
+python -m coinpilot.control.agent_admin --db data/control.db \
+    create-agent --name linux-1
+```
+
+记下输出的一次性令牌和 `agent_id`，配置到代理环境变量
+`COINPILOT_AGENT_TOKEN` 和代理配置 `[agent].id`。代理配置示例见
+`deploy/agent/agent.example.toml`。
+
+### Docker Compose
+
+`deploy/docker-compose.yml` 包含 `server` 和 `agent`：
+
+1. 使用 `deploy/agent/agent.docker.toml` 生成 `deploy/agent.toml` 并填写
+   `agent.id`；
+2. 设置 `COINPILOT_ADMIN_USER`、`COINPILOT_ADMIN_PASSWORD` 和
+   `COINPILOT_AGENT_TOKEN`；
+3. 在 `deploy/` 目录执行 `docker compose up --build`。
+
+`coinpilot-data` 保存 SQLite、日志和文件，`agent-data` 保存代理 adb 密钥、
+运行目录和设备状态。最小 Compose 没有 TLS 和反向代理；对外部署应在前面
+增加 HTTPS，并把浏览器入口限制在可信网络。
+
+## 2. 登录与安全
+
+- 密码使用 PBKDF2-SHA256 加盐保存，不存明文；
+- 登录会话存储随机令牌的 SHA-256 摘要，Cookie 为 HttpOnly 和
+  SameSite=Strict，HTTPS 部署时使用 `--secure-cookies`；
+- 所有修改数据的请求必须携带登录会话的 `X-CSRF-Token`，该值由登录响应和
+  `/api/session` 返回，前端只在内存中保存；
+- 除登录页、静态文件和 `/api/session` 外，所有接口未登录都返回 401；
+- 登录、失败登录、退出、提交、取消、重试、未知结果处理都会写入事件表。
+
+错误格式统一为：
+
+```json
+{"error": {"code": "invalid_params", "message": "..."}}
+```
+
+## 3. 接口
+
+| 方法和路径 | 作用 |
+| --- | --- |
+| `POST /api/login` | 用户名密码登录，设置会话 Cookie |
+| `GET /api/session` | 查询当前登录状态和 CSRF 令牌 |
+| `POST /api/logout` | 注销当前会话 |
+| `GET /api/catalog` | 任务目录（来自任务声明） |
+| `GET /api/devices` | 设备、连接状态、当前作业、排队数和代理升级标记 |
+| `GET /api/agents` | 代理版本、能力、连接状态和版本兼容性 |
+| `GET /api/devices/{id}/screenshot` | 按需获取设备截图，失败返回上次缓存 |
+| `GET /api/devices/{id}/screen/stream` | 实时屏幕 NDJSON 视频流（H.264 base64） |
+| `GET /api/jobs` | 作业列表，支持 status、device_id、limit |
+| `POST /api/jobs` | 提交作业，必须带 `Idempotency-Key` |
+| `GET /api/jobs/{id}` | 作业、执行尝试、事件和结果 |
+| `POST /api/jobs/{id}/cancel` | 取消排队或运行中作业 |
+| `POST /api/jobs/{id}/retry` | 失败或已取消作业重新排队 |
+| `POST /api/jobs/{id}/resolve` | 处理结果未知：complete / requeue / abandon |
+| `GET /api/attempts/{id}/log?after_seq=N` | 按序号增量读取日志和缺口 |
+| `GET /api/events?after_id=N` | 按编号增量读取事件 |
+| `GET /api/stream?after_event=N&job_id=...` | 事件 SSE，断线后携带编号续传 |
+| `/api/templates`、`/api/templates/{id}` | 模板列表、创建、查看和更新 |
+| `/api/groups`、`/api/groups/{id}` | 设备组和成员管理 |
+| `/api/schedules`、`/api/schedules/{id}` | 定时规则管理、启停 |
+| `/api/schedules/preview` 等 | Cron 后续触发时间预览 |
+| `/api/schedules/{id}/occurrences` | 定时触发记录，包括跳过原因 |
+
+模板、设备组、Cron 语义和错过触发规则详见 [SCHEDULING.md](SCHEDULING.md)。
+
+提交作业只接受设备编号、任务键和参数，不接受命令、可执行路径或任意环境
+变量。服务端按任务声明校验参数后生成计划快照。`Idempotency-Key` 相同且
+请求相同的提交返回原作业；相同键不同内容返回 409。
+
+取消运行中作业只是发出请求，最终状态仍由代理回报或租约超时决定。结果
+未知只能通过 `resolve` 明确选择处理方式，不会因为轮询或超时自动解除。
+
+## 4. 网页
+
+网页位于 `web/`，当前使用无需构建的原生 JavaScript 单页，由控制面直接
+托管；接口与后续构建型前端保持同一套 JSON。
+
+页面结构：
+
+- **设备**：连接状态、当前作业、排队数、暂停或未知结果封锁、提交任务，
+  以及按需打开的屏幕区域（截图每 2 秒最多刷新一次，支持全屏和保存，切换到
+  其他页面或后台时停止，规则见 [DEVICE_SCREEN.md](DEVICE_SCREEN.md)）；
+- **任务**：应用和任务下拉框来自任务目录，参数表单按声明生成，高级参数
+  折叠显示，提交时生成并复用同一个幂等键；
+- **运行**：按状态筛选作业，打开详情后可取消、重试和查看日志；
+- **待处理**：集中展示结果未知作业，进入详情后必须明确选择处理方式；
+- **计划**：模板、设备组和定时三个子页，可创建多步骤计划模板、按设备组
+  批量提交、编辑 Cron/时区/忙时与错过策略并预览后续触发时间；
+- **作业详情**：状态、结果步骤、每次执行尝试、任务日志、事件时间线；
+  日志每 1 秒按 `after_seq` 增量读取，断线重连不会依赖浏览器缓存。
+
+页面每 1 秒刷新状态，日志保留用户滚动位置，标签页隐藏时停止轮询。
+窄屏使用底部导航、单列表单、卡片布局和足够点击面积，360 像素宽度下可
+完成登录、查看设备、提交、查看日志、取消和处理待办。静态资源暂不依赖
+外网 CDN，页面带 CSP 头限制脚本和样式来源。
+
+## 5. 当前边界
+
+- 当前前端是原生 JS 基线，没有 Vite/TypeScript 构建链；后续可替换为构建
+  型 SPA，接口和页面职责不变；
+- 事件 SSE 已提供，页面主要使用带游标的轮询，刷新和断线恢复行为一致；
+- 尚未实现系统页和失败附件请求；附件接口等待附件上传功能接入；
+- 定时和模板功能见 [SCHEDULING.md](SCHEDULING.md)，实时屏幕实现与降级规则
+  见 [SCREEN_LIVE.md](SCREEN_LIVE.md)，部署升级、代理排空和保留清理见
+  [DEPLOYMENT_UPGRADE.md](DEPLOYMENT_UPGRADE.md)；
+- 最小 Compose 未配置 TLS 证书、数据库在线备份定时任务和反向代理；
+- 浏览器端仅做语法检查与接口测试，尚未进行真实移动浏览器兼容性测试。

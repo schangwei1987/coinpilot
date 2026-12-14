@@ -1,0 +1,2311 @@
+(function () {
+  "use strict";
+
+  const state = {
+    user: null,
+    csrf: null,
+    view: "devices",
+    catalog: null,
+    devices: [],
+    jobs: [],
+    runFilter: "all",
+    prefDevice: "",
+    selectedTaskKey: "",
+    formKey: null,
+    selectedJobId: null,
+    currentJob: null,
+    logAttemptId: null,
+    logCursor: 0,
+    logEntries: [],
+    logGaps: [],
+    resolveNote: "",
+    actionsKey: "",
+    polling: false,
+    online: true,
+    plansTab: "templates",
+    templates: [],
+    groups: [],
+    schedules: [],
+    templateEditor: null,
+    templateSubmitId: null,
+    templateSubmitKey: null,
+    groupEditor: null,
+    scheduleEditor: null,
+    schedulePreviewTimes: [],
+    occurrencesScheduleId: null,
+    scheduleOccurrences: null,
+    screenDeviceId: null,
+    screenUrl: null,
+    screenCapturedAt: null,
+    screenCached: false,
+    screenError: "",
+    screenLoading: false,
+    screenLastFetch: 0,
+    screenLive: false,
+    screenLiveAbort: null,
+    screenLiveStatus: "",
+    screenLiveFallback: "",
+    buildId: "",
+    updateAvailable: null,
+    updateTimer: null,
+  };
+
+  let liveDecoder = null;
+  let liveGeneration = 0;
+
+  const $ = (id) => document.getElementById(id);
+
+  function pageBuildId() {
+    const meta = document.querySelector('meta[name="coinpilot-build"]');
+    return meta ? (meta.getAttribute("content") || "") : "";
+  }
+
+  function handleServerBuild(build) {
+    if (!build) return;
+    if (!state.buildId) {
+      state.buildId = build;
+      return;
+    }
+    if (build !== state.buildId) {
+      state.updateAvailable = build;
+      const banner = $("update-banner");
+      if (banner) banner.classList.remove("hidden");
+      scheduleUpdateReload();
+    }
+  }
+
+  function isIdleForUpdate() {
+    const active = document.activeElement;
+    if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) {
+      return false;
+    }
+    if (state.templateEditor || state.groupEditor || state.scheduleEditor) {
+      return false;
+    }
+    if (state.screenLive) return false;
+    return true;
+  }
+
+  function scheduleUpdateReload() {
+    if (state.updateTimer) return;
+    state.updateTimer = setInterval(() => {
+      if (!state.updateAvailable) return;
+      if (!document.hidden && isIdleForUpdate()) {
+        saveUiState();
+        location.reload();
+      }
+    }, 2000);
+  }
+
+  function saveUiState() {
+    try {
+      sessionStorage.setItem("coinpilot.ui", JSON.stringify({
+        view: state.view,
+        selectedJobId: state.selectedJobId,
+        runFilter: state.runFilter,
+        plansTab: state.plansTab,
+        selectedTaskKey: state.selectedTaskKey,
+        prefDevice: state.prefDevice,
+      }));
+    } catch (e) {}
+  }
+
+  function loadUiState() {
+    try {
+      const raw = sessionStorage.getItem("coinpilot.ui");
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function clearUiState() {
+    try { sessionStorage.removeItem("coinpilot.ui"); } catch (e) {}
+  }
+
+  const STATUS_LABELS = {
+    queued: "排队中", leased: "已分配", running: "运行中",
+    succeeded: "成功", failed: "失败", cancelled: "已取消", unknown: "结果未知",
+    online: "在线", offline: "离线", unauthorized: "等待授权",
+    unreachable: "不可达", identity_conflict: "身份冲突", revoked: "已撤销",
+    offered: "已投递", accepted: "已接受", rejected: "已拒绝", expired: "已过期",
+  };
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function badge(status) {
+    const text = STATUS_LABELS[status] || status || "-";
+    return `<span class="badge status-${esc(status || "queued")}">${esc(text)}</span>`;
+  }
+
+  function fmtTime(value) {
+    if (!value) return "-";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  function newKey() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    return "id-" + Date.now().toString(36) + "-" +
+      Math.random().toString(16).slice(2);
+  }
+
+  function setOnline(ok) {
+    state.online = ok;
+    const el = $("connection-state");
+    if (!el) return;
+    el.textContent = ok ? "已连接" : "连接中断";
+    el.classList.toggle("offline", !ok);
+  }
+
+  let toastTimer = null;
+  function toast(message) {
+    const el = $("toast");
+    el.textContent = message;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+  }
+
+  async function api(path, options) {
+    options = options || {};
+    const method = options.method || "GET";
+    const headers = Object.assign({}, options.headers || {});
+    const init = { method, credentials: "same-origin", headers };
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+    if (method !== "GET" && state.csrf) {
+      headers["X-CSRF-Token"] = state.csrf;
+    }
+    if (options.idempotencyKey) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    let response;
+    try {
+      response = await fetch(path, init);
+    } catch (e) {
+      setOnline(false);
+      const err = new Error("无法连接服务器");
+      err.network = true;
+      throw err;
+    }
+    setOnline(true);
+    handleServerBuild(response.headers.get("X-Coinpilot-Build") || "");
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (e) {
+      data = null;
+    }
+    if (!response.ok) {
+      const message = data && data.error && data.error.message
+        ? data.error.message : ("请求失败 (" + response.status + ")");
+      const err = new Error(message);
+      err.status = response.status;
+      err.code = data && data.error ? data.error.code : "";
+      if (response.status === 401 && path !== "/api/login" &&
+          path !== "/api/session") {
+        showLogin();
+      }
+      throw err;
+    }
+    return data;
+  }
+
+  function showLogin() {
+    state.user = null;
+    state.csrf = null;
+    $("app-view").classList.add("hidden");
+    $("login-view").classList.remove("hidden");
+  }
+
+  function showApp() {
+    $("login-view").classList.add("hidden");
+    $("app-view").classList.remove("hidden");
+    $("current-user").textContent = state.user ? state.user.username : "";
+  }
+
+  // ------------------------------------------------------------ 数据刷新
+  async function refreshJobs() {
+    const data = await api("/api/jobs?limit=300");
+    state.jobs = data.jobs || [];
+    updatePendingBadge();
+    if (state.view === "runs" && !state.selectedJobId) renderRunsList();
+    if (state.view === "pending") renderPending();
+  }
+
+  async function refreshDevices(render = true) {
+    const data = await api("/api/devices");
+    state.devices = data.devices || [];
+    if (state.view === "devices" && render) renderDevices();
+  }
+
+  async function loadCatalog() {
+    if (!state.catalog) state.catalog = await api("/api/catalog");
+    return state.catalog;
+  }
+
+  function updatePendingBadge() {
+    const count = state.jobs.filter((job) => job.status === "unknown").length;
+    const el = $("pending-badge");
+    el.textContent = String(count);
+    el.classList.toggle("hidden", count === 0);
+  }
+
+  // ------------------------------------------------------------ 设备
+  function renderDevices() {
+    const main = $("main");
+    const cards = state.devices.map((device) => {
+      const connection = device.connection_status || "offline";
+      const flags = [];
+      if (device.dispatch_paused) flags.push(`<span class="badge status-paused">已暂停</span>`);
+      if (device.blocked_by_job_id) flags.push(`<span class="badge status-unknown">结果未知封锁</span>`);
+      if (device.agent_upgrade_required) flags.push(`<span class="badge status-unknown">代理需升级</span>`);
+      const active = device.active_job
+        ? `<button type="button" class="small" data-action="open-job" data-job-id="${esc(device.active_job.id)}">${badge(device.active_job.status)} ${esc(device.active_job.id.slice(0, 8))}</button>`
+        : (device.queued_jobs ? `<span class="muted">排队 ${device.queued_jobs}</span>` : `<span class="muted">空闲</span>`);
+      return `
+        <article class="card device-card">
+          <div class="device-head">
+            <span class="device-name">${esc(device.name || device.id)}</span>
+            ${badge(connection)}
+            ${flags.join(" ")}
+          </div>
+          <dl class="kv">
+            <dt>设备</dt><dd>${esc(device.id)}</dd>
+            <dt>地址</dt><dd>${esc(device.address || "-")}</dd>
+            <dt>代理</dt><dd>${esc(device.agent_id)}${device.agent_version ? " · " + esc(device.agent_version) : ""}</dd>
+            <dt>当前作业</dt><dd>${active}</dd>
+            <dt>最后联系</dt><dd>${esc(fmtTime(device.last_seen_at))}</dd>
+            ${device.blocked_reason ? `<dt>封锁原因</dt><dd>${esc(device.blocked_reason)}</dd>` : ""}
+            ${device.paused_reason ? `<dt>暂停原因</dt><dd>${esc(device.paused_reason)}</dd>` : ""}
+          </dl>
+          <div class="actions-row">
+            <button type="button" class="primary small" data-action="submit-device" data-device-id="${esc(device.id)}">提交任务</button>
+            <button type="button" class="small" data-action="view-screen" data-device-id="${esc(device.id)}">查看屏幕</button>
+          </div>
+        </article>`;
+    }).join("");
+    main.innerHTML = `
+      ${renderScreenPanel()}
+      <div class="page-head">
+        <h2>设备</h2>
+        <span class="muted">共 ${state.devices.length} 台</span>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="refresh-view">刷新</button>
+      </div>
+      ${cards ? `<div class="device-grid">${cards}</div>` : `<div class="card empty">还没有登记设备</div>`}`;
+  }
+
+  function liveSupported() {
+    return typeof window.VideoDecoder === "function" &&
+      typeof window.EncodedVideoChunk === "function";
+  }
+
+  function base64ToBytes(text) {
+    const binary = atob(text || "");
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function updateLiveStatus() {
+    const label = $("screen-live-status");
+    if (label) label.textContent = state.screenLiveStatus || "";
+    const overlay = $("screen-live-overlay");
+    if (overlay) {
+      overlay.textContent = state.screenLiveStatus || "连接中";
+      overlay.classList.toggle("hidden", state.screenLiveStatus === "实时");
+    }
+  }
+
+  function stopScreenLive(fallbackMessage, rerender, resume) {
+    liveGeneration += 1;
+    const controller = state.screenLiveAbort;
+    state.screenLiveAbort = null;
+    if (controller) {
+      try { controller.abort(); } catch (e) {}
+    }
+    if (liveDecoder) {
+      try {
+        if (liveDecoder.state !== "closed") liveDecoder.close();
+      } catch (e) {}
+      liveDecoder = null;
+    }
+    state.screenLive = false;
+    state.screenLiveStatus = "";
+    if (typeof fallbackMessage === "string") {
+      state.screenLiveFallback = fallbackMessage;
+    }
+    if (rerender !== false && state.view === "devices") renderDevices();
+    if (resume !== false && state.view === "devices" && state.screenDeviceId) {
+      state.screenLastFetch = 0;
+      fetchScreenshot(state.screenDeviceId);
+    }
+  }
+
+  function clearScreen() {
+    stopScreenLive("", false, false);
+    if (state.screenUrl) URL.revokeObjectURL(state.screenUrl);
+    state.screenDeviceId = null;
+    state.screenUrl = null;
+    state.screenCapturedAt = null;
+    state.screenCached = false;
+    state.screenError = "";
+    state.screenLoading = false;
+    state.screenLastFetch = 0;
+    state.screenLiveFallback = "";
+  }
+
+  function openScreen(deviceId) {
+    clearScreen();
+    state.screenDeviceId = deviceId;
+    if (state.view === "devices") renderDevices();
+    fetchScreenshot(deviceId);
+  }
+
+  function createLiveDecoder(meta, generation, canvas) {
+    const context = canvas ? canvas.getContext("2d") : null;
+    const decoder = new VideoDecoder({
+      output(frame) {
+        try {
+          if (generation !== liveGeneration || !state.screenLive) return;
+          const target = $("screen-live-canvas");
+          if (!target || !context) return;
+          const width = frame.displayWidth || target.width ||
+            Number(meta.width) || 640;
+          const height = frame.displayHeight || target.height ||
+            Number(meta.height) || 360;
+          if (target.width !== width) target.width = width;
+          if (target.height !== height) target.height = height;
+          context.drawImage(frame, 0, 0, width, height);
+          if (state.screenLiveStatus !== "实时") {
+            state.screenLiveStatus = "实时";
+            updateLiveStatus();
+          }
+        } finally {
+          frame.close();
+        }
+      },
+      error(error) {
+        if (generation === liveGeneration && state.screenLive) {
+          stopScreenLive("实时画面解码失败，已退回截图模式：" +
+            (error && error.message ? error.message : "解码错误"));
+        }
+      },
+    });
+    const config = {
+      codec: meta.codec || "avc1.42E01E",
+      optimizeForLatency: true,
+    };
+    if (Number(meta.width) > 0) config.codedWidth = Number(meta.width);
+    if (Number(meta.height) > 0) config.codedHeight = Number(meta.height);
+    try {
+      decoder.configure(config);
+    } catch (e) {
+      try { decoder.close(); } catch (ignored) {}
+      return null;
+    }
+    return decoder;
+  }
+
+  async function runLiveStream(deviceId, controller, generation) {
+    const response = await fetch(
+      "/api/devices/" + encodeURIComponent(deviceId) + "/screen/stream",
+      { credentials: "same-origin", cache: "no-store",
+        signal: controller.signal });
+    if (!response.ok || !response.body) {
+      let message = "实时画面启动失败（" + response.status + "）";
+      try {
+        const data = await response.json();
+        if (data && data.error && data.error.message) {
+          message = data.error.message;
+        }
+      } catch (e) {}
+      throw new Error(message);
+    }
+    const reader = response.body.getReader();
+    const textDecoder = new TextDecoder();
+    let buffer = "";
+    let decoder = null;
+    let lastPts = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (controller.signal.aborted || generation !== liveGeneration) break;
+        buffer += textDecoder.decode(value, { stream: true });
+        let newline;
+        while ((newline = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (!line) continue;
+          let message;
+          try { message = JSON.parse(line); } catch (e) { continue; }
+          if (message.type === "meta") {
+            const canvas = $("screen-live-canvas");
+            decoder = createLiveDecoder(message, generation, canvas);
+            if (!decoder) {
+              throw new Error("当前浏览器不支持该视频格式");
+            }
+            state.screenLiveStatus = "等待画面";
+            updateLiveStatus();
+          } else if (message.type === "frame") {
+            if (!decoder) continue;
+            if (decoder.decodeQueueSize > 4 && !message.keyframe) continue;
+            const pts = Number(message.pts) || (lastPts + 33333);
+            lastPts = pts;
+            decoder.decode(new EncodedVideoChunk({
+              type: message.keyframe ? "key" : "delta",
+              timestamp: pts,
+              data: base64ToBytes(message.data),
+            }));
+          } else if (message.type === "end") {
+            throw new Error(message.error || "实时画面已结束");
+          }
+        }
+      }
+      if (!controller.signal.aborted && generation === liveGeneration) {
+        throw new Error("实时画面连接中断");
+      }
+    } finally {
+      try { await reader.cancel(); } catch (e) {}
+    }
+  }
+
+  function startScreenLive() {
+    if (!state.screenDeviceId || state.screenLive) return;
+    if (!liveSupported()) {
+      state.screenLiveFallback =
+        "当前浏览器不支持实时视频（WebCodecs），继续使用截图模式。";
+      renderDevices();
+      return;
+    }
+    state.screenLive = true;
+    state.screenLiveStatus = "连接中";
+    state.screenLiveFallback = "";
+    const controller = new AbortController();
+    state.screenLiveAbort = controller;
+    const generation = ++liveGeneration;
+    const deviceId = state.screenDeviceId;
+    renderDevices();
+    runLiveStream(deviceId, controller, generation).catch((error) => {
+      if (controller.signal.aborted || generation !== liveGeneration) return;
+      const message = error && error.message ? error.message : "启动失败";
+      stopScreenLive("实时画面不可用（" + message + "），已退回截图模式。");
+    });
+  }
+
+  async function fetchScreenshot(deviceId) {
+    if (!deviceId || state.screenLoading) return;
+    state.screenLoading = true;
+    if (state.view === "devices") renderDevices();
+    let response;
+    try {
+      response = await fetch(
+        "/api/devices/" + encodeURIComponent(deviceId) + "/screenshot",
+        { credentials: "same-origin", cache: "no-store" });
+    } catch (e) {
+      if (state.screenDeviceId === deviceId) {
+        state.screenError = "无法连接服务器";
+        state.screenLoading = false;
+        state.screenLastFetch = Date.now();
+        if (state.view === "devices") renderDevices();
+      }
+      return;
+    }
+    if (response.status === 401) {
+      state.screenLoading = false;
+      showLogin();
+      return;
+    }
+    if (!response.ok) {
+      let message = "暂时无法获取设备画面（" + response.status + "）";
+      try {
+        const data = await response.json();
+        if (data && data.error && data.error.message) {
+          message = data.error.message;
+        }
+      } catch (e) {}
+      if (state.screenDeviceId === deviceId) {
+        state.screenError = message;
+        state.screenLoading = false;
+        state.screenLastFetch = Date.now();
+        if (state.view === "devices") renderDevices();
+      }
+      return;
+    }
+    if (state.screenDeviceId !== deviceId) {
+      state.screenLoading = false;
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    if (state.screenUrl) URL.revokeObjectURL(state.screenUrl);
+    state.screenUrl = url;
+    state.screenCapturedAt = response.headers.get("X-Screenshot-Captured-At") || "";
+    state.screenCached = response.headers.get("X-Screenshot-Cached") === "1";
+    state.screenError = "";
+    state.screenLoading = false;
+    state.screenLastFetch = Date.now();
+    if (state.view === "devices") renderDevices();
+  }
+
+  function renderScreenPanel() {
+    if (!state.screenDeviceId) return "";
+    const device = state.devices.find((item) => item.id === state.screenDeviceId);
+    const name = device ? (device.name || device.id) : state.screenDeviceId;
+    const supportsLive = liveSupported();
+    const hasImage = Boolean(state.screenUrl);
+    let body = "";
+    let status = "";
+    if (state.screenLive) {
+      status = `<span class="muted" id="screen-live-status">${esc(state.screenLiveStatus || "连接中")}</span>`;
+      const overlayHidden = state.screenLiveStatus === "实时" ? "hidden" : "";
+      body = `<div class="screen-frame" id="screen-frame">
+        <canvas id="screen-live-canvas" class="screen-image live-canvas"></canvas>
+        <div id="screen-live-overlay" class="screen-placeholder live-overlay ${overlayHidden}">${esc(state.screenLiveStatus || "连接中")}</div>
+      </div>`;
+    } else {
+      if (state.screenUrl) {
+        body = `<div class="screen-frame" id="screen-frame">
+          <img class="screen-image" src="${state.screenUrl}" alt="设备 ${esc(name)} 的截图">
+        </div>`;
+      } else if (state.screenLoading) {
+        body = `<div class="screen-placeholder">正在获取截图…</div>`;
+      } else if (state.screenError) {
+        body = `<div class="screen-placeholder error">${esc(state.screenError)}</div>`;
+      } else {
+        body = `<div class="screen-placeholder">等待截图</div>`;
+      }
+      if (state.screenUrl) {
+        status = state.screenCached
+          ? `当前显示上次截图（设备可能离线或取图失败） · ${esc(fmtTime(state.screenCapturedAt))}`
+          : `截图时间：${esc(fmtTime(state.screenCapturedAt))}`;
+      } else if (state.screenLoading) {
+        status = "按需获取中";
+      }
+    }
+    const canFullscreen = state.screenLive || hasImage;
+    let note = "";
+    if (!state.screenLive) {
+      if (!supportsLive) {
+        note = `<div class="muted">当前浏览器不支持实时视频（WebCodecs），继续使用截图模式。</div>`;
+      } else if (state.screenLiveFallback) {
+        note = `<div class="muted">${esc(state.screenLiveFallback)}</div>`;
+      }
+    }
+    const liveButton = state.screenLive
+      ? `<button type="button" class="small danger" data-action="stop-live-screen">停止实时</button>`
+      : `<button type="button" class="small" data-action="start-live-screen" ${supportsLive ? "" : "disabled"}>开启实时画面</button>`;
+    return `
+      <div class="card screen-panel">
+        <div class="device-head">
+          <h3>设备屏幕 · ${esc(name)}</h3>
+          ${status}
+          <span class="spacer"></span>
+          ${liveButton}
+          <button type="button" class="small" data-action="refresh-screen" ${(state.screenLoading || state.screenLive) ? "disabled" : ""}>刷新</button>
+          <button type="button" class="small" data-action="fullscreen-screen" ${canFullscreen ? "" : "disabled"}>全屏</button>
+          <button type="button" class="small" data-action="save-screen" ${(hasImage && !state.screenLive) ? "" : "disabled"}>保存截图</button>
+          <button type="button" class="small" data-action="close-screen">关闭</button>
+        </div>
+        ${body}
+        ${note}
+      </div>`;
+  }
+
+  // ------------------------------------------------------------ 任务提交
+  function catalogTasks() {
+    const list = [];
+    if (!state.catalog) return list;
+    state.catalog.apps.forEach((app) => {
+      app.tasks.forEach((task) => {
+        list.push({ app, task, key: app.key + "|" + task.key });
+      });
+    });
+    return list;
+  }
+
+  async function renderTasks() {
+    const main = $("main");
+    try {
+      await Promise.all([loadCatalog(), refreshDevices()]);
+    } catch (e) {
+      main.innerHTML = `<div class="card">加载任务目录失败：${esc(e.message)}</div>`;
+      return;
+    }
+    const tasks = catalogTasks();
+    if (!state.selectedTaskKey || !tasks.some((t) => t.key === state.selectedTaskKey)) {
+      state.selectedTaskKey = tasks.length ? tasks[0].key : "";
+    }
+    let options = "";
+    state.catalog.apps.forEach((app) => {
+      options += `<optgroup label="${esc(app.label)}">`;
+      app.tasks.forEach((task) => {
+        const key = app.key + "|" + task.key;
+        options += `<option value="${esc(key)}" ${key === state.selectedTaskKey ? "selected" : ""}>${esc(task.label)}</option>`;
+      });
+      options += "</optgroup>";
+    });
+    let deviceOptions = "";
+    state.devices.forEach((device) => {
+      const label = (device.name || device.id) + " · " +
+        (STATUS_LABELS[device.connection_status] || device.connection_status || "离线") +
+        (device.blocked_by_job_id ? " · 需人工处理" : "");
+      deviceOptions += `<option value="${esc(device.id)}" ${device.id === state.prefDevice ? "selected" : ""}>${esc(label)}</option>`;
+    });
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>任务</h2>
+        <span class="muted">表单由任务声明生成</span>
+      </div>
+      <div class="card">
+        <div class="form-grid">
+          <label class="field">任务
+            <select id="task-select">${options}</select>
+          </label>
+          <label class="field">目标设备
+            <select id="task-device">${deviceOptions || "<option value=''>暂无设备</option>"}</select>
+          </label>
+        </div>
+      </div>
+      <div id="task-form-area"></div>`;
+    renderTaskForm();
+  }
+
+  function renderParamField(param, prefix) {
+    const id = prefix + "-" + param.name;
+    const label = `${esc(param.label)}${param.unit ? "（" + esc(param.unit) + "）" : ""}`;
+    let input = "";
+    const attrs = `id="${esc(id)}" data-param="${esc(param.name)}" data-kind="${esc(param.type)}"`;
+    if (param.type === "bool") {
+      return `
+        <label class="field checkbox full">
+          <input type="checkbox" ${attrs} ${param.default ? "checked" : ""}>
+          <span>${label}<br><small>${esc(param.description)}</small></span>
+        </label>`;
+    }
+    if (param.type === "string" && param.choices && param.choices.length) {
+      const options = param.choices.map((choice) =>
+        `<option value="${esc(choice)}" ${choice === param.default ? "selected" : ""}>${esc(choice)}</option>`).join("");
+      input = `<select ${attrs}>${options}</select>`;
+    } else if (param.type === "int" || param.type === "float") {
+      const min = param.minimum != null ? `min="${esc(param.minimum)}"` : "";
+      const max = param.maximum != null ? `max="${esc(param.maximum)}"` : "";
+      const step = param.type === "int" ? "1" : "any";
+      input = `<input type="number" ${attrs} value="${esc(param.default)}" ${min} ${max} step="${step}">`;
+    } else {
+      input = `<input type="text" ${attrs} value="${esc(param.default)}">`;
+    }
+    return `
+      <label class="field" for="${esc(id)}">
+        ${label}
+        ${input}
+        <small>${esc(param.description)}</small>
+      </label>`;
+  }
+
+  function renderTaskForm() {
+    const area = $("task-form-area");
+    if (!area) return;
+    const found = catalogTasks().find((t) => t.key === state.selectedTaskKey);
+    if (!found) {
+      area.innerHTML = `<div class="card empty">没有可提交的任务</div>`;
+      return;
+    }
+    const task = found.task;
+    const basic = task.params.filter((p) => !p.advanced);
+    const advanced = task.params.filter((p) => p.advanced);
+    let estimate = task.estimated_minutes
+      ? `预计 ${esc(task.estimated_minutes[0])}~${esc(task.estimated_minutes[1])} 分钟`
+      : "耗时视任务执行情况而定";
+    let html = `
+      <div class="card">
+        <h3>${esc(found.app.label)} · ${esc(task.label)}</h3>
+        <p>${esc(task.description)}</p>
+        <p class="muted">${estimate}${task.revision > 1 ? " · 声明修订 " + esc(task.revision) : ""}</p>
+        <form id="task-form" novalidate>
+          <div class="form-grid">
+            ${basic.map((p) => renderParamField(p, "task")).join("")}
+          </div>
+          ${advanced.length ? `
+            <details class="card">
+              <summary>高级设置（${advanced.length} 项）</summary>
+              <div class="form-grid">${advanced.map((p) => renderParamField(p, "adv")).join("")}</div>
+            </details>` : ""}
+          <p id="task-form-error" class="error" role="alert"></p>
+          <div class="form-actions">
+            <button type="submit" class="primary" id="task-submit">提交到队列</button>
+          </div>
+        </form>
+      </div>`;
+    area.innerHTML = html;
+    state.formKey = newKey();
+  }
+
+  function collectParams() {
+    const params = {};
+    document.querySelectorAll("#task-form [data-param]").forEach((input) => {
+      const name = input.dataset.param;
+      const kind = input.dataset.kind;
+      if (kind === "bool") {
+        params[name] = input.checked;
+      } else if (input.value === "") {
+        // 空值不提交，由任务程序使用默认值
+      } else if (kind === "int") {
+        params[name] = parseInt(input.value, 10);
+      } else if (kind === "float") {
+        params[name] = Number(input.value);
+      } else {
+        params[name] = input.value;
+      }
+    });
+    return params;
+  }
+
+  async function submitTask(form) {
+    const found = catalogTasks().find((t) => t.key === state.selectedTaskKey);
+    const deviceId = $("task-device").value;
+    const errorEl = $("task-form-error");
+    const button = $("task-submit");
+    errorEl.textContent = "";
+    if (!found) return;
+    if (!deviceId) {
+      errorEl.textContent = "请选择目标设备";
+      return;
+    }
+    if (!form.checkValidity()) {
+      errorEl.textContent = "请检查参数格式和范围";
+      return;
+    }
+    if (!state.formKey) state.formKey = newKey();
+    button.disabled = true;
+    try {
+      const data = await api("/api/jobs", {
+        method: "POST",
+        idempotencyKey: state.formKey,
+        body: {
+          device_id: deviceId,
+          tasks: [{
+            app: found.app.key,
+            task: found.task.key,
+            params: collectParams(),
+          }],
+        },
+      });
+      toast("已提交到队列");
+      state.formKey = null;
+      openJob(data.job.id);
+    } catch (e) {
+      errorEl.textContent = e.message;
+      if (e.status) state.formKey = newKey();
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------ 运行与详情
+  function jobRow(job) {
+    return `
+      <button type="button" class="card job-row" data-action="open-job" data-job-id="${esc(job.id)}">
+        ${badge(job.status)}
+        <span>${esc(job.device_id)}</span>
+        <span class="job-id">${esc(job.id.slice(0, 12))}</span>
+        <span class="muted">${esc(fmtTime(job.created_at))}</span>
+        ${job.error ? `<span class="muted">${esc(String(job.error).slice(0, 60))}</span>` : ""}
+        <span class="job-side muted">${esc(STATUS_LABELS[job.status] || "")}</span>
+      </button>`;
+  }
+
+  const FILTERS = [
+    ["all", "全部"], ["active", "进行中"], ["queued", "排队中"],
+    ["unknown", "待处理"], ["succeeded", "成功"], ["failed", "失败"],
+    ["cancelled", "已取消"],
+  ];
+
+  function filteredJobs() {
+    const f = state.runFilter;
+    return state.jobs.filter((job) => {
+      if (f === "all") return true;
+      if (f === "active") return ["leased", "running"].includes(job.status);
+      return job.status === f;
+    });
+  }
+
+  function renderRuns() {
+    if (state.selectedJobId) {
+      if (state.currentJob && state.currentJob.id === state.selectedJobId) {
+        renderJobDetail(state.currentJob);
+      } else {
+        $("main").innerHTML = `<div class="card empty">正在加载作业…</div>`;
+        refreshJobDetail();
+      }
+    } else {
+      renderRunsList();
+    }
+  }
+
+  function renderRunsList() {
+    const main = $("main");
+    const filterOptions = FILTERS.map(([value, label]) =>
+      `<option value="${value}" ${value === state.runFilter ? "selected" : ""}>${label}</option>`).join("");
+    const rows = filteredJobs().map(jobRow).join("");
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>运行</h2>
+        <span class="spacer"></span>
+        <label class="muted">筛选
+          <select id="run-filter">${filterOptions}</select>
+        </label>
+        <button type="button" class="small" data-action="refresh-view">刷新</button>
+      </div>
+      <div class="job-list">${rows || `<div class="card empty">暂无作业</div>`}</div>`;
+  }
+
+  function renderPending() {
+    if (state.view !== "pending") return;
+    const pending = state.jobs.filter((job) => job.status === "unknown");
+    const main = $("main");
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>待处理</h2>
+        <span class="muted">${pending.length} 个结果未知作业</span>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="refresh-view">刷新</button>
+      </div>
+      ${pending.length ? `<div class="card panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>
+      <div class="job-list">${pending.map(jobRow).join("")}</div>` :
+        `<div class="card empty">没有待处理作业</div>`}`;
+  }
+
+  function openJob(jobId) {
+    state.view = "runs";
+    state.selectedJobId = jobId;
+    saveUiState();
+    state.currentJob = null;
+    state.logAttemptId = null;
+    state.logCursor = 0;
+    state.logEntries = [];
+    state.logGaps = [];
+    state.resolveNote = "";
+    state.actionsKey = "";
+    updateNav();
+    renderRuns();
+  }
+
+  function closeJob() {
+    state.selectedJobId = null;
+    state.currentJob = null;
+    state.logEntries = [];
+    saveUiState();
+    renderRuns();
+  }
+
+  function resultSteps(job) {
+    const wrapper = job && job.result;
+    const result = wrapper && wrapper.result;
+    const steps = result && Array.isArray(result.steps) ? result.steps : [];
+    return steps;
+  }
+
+  function renderStepsHtml(job) {
+    const steps = resultSteps(job);
+    if (!steps.length) return `<div class="muted">还没有步骤结果</div>`;
+    return steps.map((step) => {
+      const name = step.name || step.task || step.item_id || "步骤";
+      const parts = [badge(step.outcome || step.status || "unknown")];
+      if (step.attempted) parts.push(`<span class="muted">已执行</span>`);
+      if (step.may_have_side_effects) parts.push(`<span class="muted">可能有副作用</span>`);
+      if (step.reason) parts.push(`<span>${esc(step.reason)}</span>`);
+      if (step.error) parts.push(`<span class="error">${esc(step.error)}</span>`);
+      return `<div class="step"><strong>${esc(name)}</strong> ${parts.join(" ")}</div>`;
+    }).join("");
+  }
+
+  function renderAttemptsHtml(job) {
+    const attempts = job.attempts || [];
+    if (!attempts.length) return `<div class="muted">还没有执行尝试</div>`;
+    const latest = attempts[attempts.length - 1];
+    return attempts.map((attempt) => `
+      <div class="attempt-block">
+        <div class="device-head">
+          <strong>第 ${esc(attempt.number)} 次</strong>
+          ${badge(attempt.status)}
+          ${attempt.id === latest.id ? `<span class="muted">最新</span>` : ""}
+          <button type="button" class="small" data-action="select-log" data-attempt-id="${esc(attempt.id)}">查看日志</button>
+        </div>
+        <dl class="kv">
+          <dt>开始</dt><dd>${esc(fmtTime(attempt.started_at || attempt.accepted_at))}</dd>
+          <dt>结束</dt><dd>${esc(fmtTime(attempt.finished_at))}</dd>
+          <dt>租约</dt><dd>${esc(attempt.lease_token)} · 到期 ${esc(fmtTime(attempt.lease_expires_at))}</dd>
+          ${attempt.error ? `<dt>错误</dt><dd>${esc(attempt.error)}</dd>` : ""}
+          ${attempt.resolution ? `<dt>处理</dt><dd>${esc(attempt.resolution)} (${esc(fmtTime(attempt.resolved_at))})</dd>` : ""}
+        </dl>
+      </div>`).join("");
+  }
+
+  function renderEventsHtml(job) {
+    const events = (job.events || []).slice(-80).reverse();
+    if (!events.length) return `<div class="muted">暂无设备事件</div>`;
+    return events.map((event) => {
+      const detail = event.detail && Object.keys(event.detail).length
+        ? JSON.stringify(event.detail) : "";
+      return `<div class="event-item">
+        <span class="muted">${esc(fmtTime(event.ts))}</span>
+        <strong>${esc(event.kind)}</strong>
+        ${event.actor ? `<span class="muted">by ${esc(event.actor)}</span>` : ""}
+        ${detail ? `<div class="muted">${esc(detail)}</div>` : ""}
+      </div>`;
+    }).join("");
+  }
+
+  function jobActionsHtml(job) {
+    const parts = [];
+    if (["queued", "leased", "running"].includes(job.status)) {
+      parts.push(`<button type="button" class="danger small" data-action="cancel-job">取消作业</button>`);
+      if (job.cancel_requested_at) {
+        parts.push(`<span class="muted">已请求取消：${esc(fmtTime(job.cancel_requested_at))}</span>`);
+      }
+    }
+    if (["failed", "cancelled"].includes(job.status)) {
+      parts.push(`<button type="button" class="primary small" data-action="retry-job">重新执行</button>`);
+    }
+    if (job.status === "unknown") {
+      parts.push(`
+        <div class="card panel-warning full">
+          <h3>结果未知，需要人工核对</h3>
+          <p>进程结果无法确认，系统不会自动重跑。请先查看日志和手机当前界面，再选择处理方式：</p>
+          <textarea id="resolve-note" placeholder="处理说明（可选）">${esc(state.resolveNote)}</textarea>
+          <div class="actions-row">
+            <button type="button" class="small" data-action="resolve-job" data-decision="complete">核对后标记完成</button>
+            <button type="button" class="primary small" data-action="resolve-job" data-decision="requeue">确认未执行并重新排队</button>
+            <button type="button" class="danger small" data-action="resolve-job" data-decision="abandon">放弃作业</button>
+          </div>
+        </div>`);
+    }
+    return parts.join(" ");
+  }
+
+  function renderJobDetail(job) {
+    const main = $("main");
+    const attempts = job.attempts || [];
+    const latest = attempts.length ? attempts[attempts.length - 1] : null;
+    if (!state.logAttemptId && latest) state.logAttemptId = latest.id;
+    const actionsKey = JSON.stringify([job.status, job.cancel_requested_at,
+      job.updated_at, attempts.length]);
+    const previousNoteFocused = document.activeElement &&
+      document.activeElement.id === "resolve-note";
+    const existingNote = $("resolve-note") ? $("resolve-note").value : null;
+    main.innerHTML = `
+      <div class="page-head">
+        <button type="button" class="small" data-action="back-runs">返回列表</button>
+        <h2>作业详情</h2>
+        ${badge(job.status)}
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="refresh-view">刷新</button>
+      </div>
+      <div id="job-actions" class="actions-row">${jobActionsHtml(job)}</div>
+      <div class="card">
+        <h3>基本信息</h3>
+        <dl class="kv">
+          <dt>作业编号</dt><dd>${esc(job.id)}</dd>
+          <dt>设备</dt><dd>${esc(job.device_id)}</dd>
+          <dt>来源</dt><dd>${esc(job.source || "manual")}</dd>
+          <dt>提交人</dt><dd>${esc(job.created_by || "-")}</dd>
+          <dt>创建时间</dt><dd>${esc(fmtTime(job.created_at))}</dd>
+          <dt>开始时间</dt><dd>${esc(fmtTime(job.started_at))}</dd>
+          <dt>结束时间</dt><dd>${esc(fmtTime(job.finished_at))}</dd>
+          ${job.error ? `<dt>错误</dt><dd class="error">${esc(job.error)}</dd>` : ""}
+        </dl>
+      </div>
+      <div class="card"><h3>步骤结果</h3><div id="job-steps">${renderStepsHtml(job)}</div></div>
+      <div class="card"><h3>执行尝试</h3><div id="job-attempts">${renderAttemptsHtml(job)}</div></div>
+      <div class="card"><h3>任务日志</h3>
+        <div class="muted" id="log-target"></div>
+        <div id="job-log-gaps" class="log-gap"></div>
+        <div id="job-logs" class="log-box"></div>
+      </div>
+      <div class="card"><h3>设备与操作事件</h3><div id="job-events">${renderEventsHtml(job)}</div></div>`;
+    state.actionsKey = actionsKey;
+    if (existingNote !== null) {
+      const note = $("resolve-note");
+      if (note) note.value = existingNote;
+    } else if (state.resolveNote) {
+      const note = $("resolve-note");
+      if (note) note.value = state.resolveNote;
+    }
+    if (previousNoteFocused) {
+      const note = $("resolve-note");
+      if (note) note.focus();
+    }
+    renderLogs(true);
+  }
+
+  async function refreshJobDetail() {
+    const jobId = state.selectedJobId;
+    if (!jobId) return;
+    let data;
+    try {
+      data = await api("/api/jobs/" + encodeURIComponent(jobId));
+    } catch (e) {
+      if (e.status === 404) closeJob();
+      throw e;
+    }
+    if (state.selectedJobId !== jobId) return;
+    const job = data.job;
+    state.currentJob = job;
+    if (state.view !== "runs" || !state.selectedJobId) return;
+    if (!document.querySelector("#job-steps")) {
+      renderJobDetail(job);
+      return;
+    }
+    const attempts = job.attempts || [];
+    if (!state.logAttemptId && attempts.length) {
+      state.logAttemptId = attempts[attempts.length - 1].id;
+    }
+    // 更新不需要保持输入焦点的区域
+    const actions = $("job-actions");
+    const note = $("resolve-note");
+    const actionsKey = JSON.stringify([job.status, job.cancel_requested_at,
+      job.updated_at, attempts.length]);
+    const noteValue = note ? note.value : state.resolveNote;
+    const noteFocused = document.activeElement === note;
+    if (actions && actionsKey !== state.actionsKey) {
+      actions.innerHTML = jobActionsHtml(job);
+      state.actionsKey = actionsKey;
+      const newNote = $("resolve-note");
+      if (newNote) newNote.value = noteValue;
+      if (noteFocused && newNote) newNote.focus();
+    }
+    const steps = $("job-steps");
+    if (steps) steps.innerHTML = renderStepsHtml(job);
+    const attemptsEl = $("job-attempts");
+    if (attemptsEl) attemptsEl.innerHTML = renderAttemptsHtml(job);
+    const eventsEl = $("job-events");
+    if (eventsEl) eventsEl.innerHTML = renderEventsHtml(job);
+    const statusBadge = document.querySelector(".page-head .badge");
+    if (statusBadge) statusBadge.outerHTML = badge(job.status);
+  }
+
+  // ------------------------------------------------------------ 日志
+  function renderLogs(force) {
+    const box = $("job-logs");
+    if (!box) return;
+    const target = $("log-target");
+    if (target) {
+      target.textContent = state.logAttemptId
+        ? "当前尝试：" + state.logAttemptId : "还没有可查看的日志";
+    }
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const gapEl = $("job-log-gaps");
+    if (gapEl) {
+      gapEl.textContent = state.logGaps.length
+        ? "日志缺口：" + state.logGaps.map((g) => `${g.from}~${g.to}`).join("，")
+        : "";
+    }
+    if (!state.logEntries.length) {
+      box.innerHTML = `<span class="muted">暂无日志</span>`;
+      return;
+    }
+    box.innerHTML = state.logEntries.map((entry) =>
+      `<span class="log-line">#${esc(entry.seq)} ${esc(entry.text)}</span>`).join("");
+    if (force || nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  async function refreshLogs() {
+    if (!state.selectedJobId) return;
+    const job = state.currentJob;
+    if (!job) return;
+    const attempts = job.attempts || [];
+    const latest = attempts.length ? attempts[attempts.length - 1] : null;
+    if (!state.logAttemptId && latest) state.logAttemptId = latest.id;
+    if (!state.logAttemptId) return;
+    const attemptId = state.logAttemptId;
+    let data;
+    try {
+      data = await api("/api/attempts/" + encodeURIComponent(attemptId) +
+        "/log?after_seq=" + encodeURIComponent(state.logCursor));
+    } catch (e) {
+      if (e.status === 404) return;
+      throw e;
+    }
+    if (state.selectedJobId !== (job && job.id) || state.logAttemptId !== attemptId) return;
+    const entries = data.entries || [];
+    let changed = false;
+    if (entries.length) {
+      entries.forEach((entry) => {
+        if (!state.logEntries.some((item) => item.seq === entry.seq)) {
+          state.logEntries.push(entry);
+          changed = true;
+        }
+      });
+      state.logEntries.sort((a, b) => a.seq - b.seq);
+      const maxSeq = Math.max(...entries.map((item) => item.seq || 0));
+      state.logCursor = Math.max(state.logCursor, maxSeq);
+    }
+    if (typeof data.acked_seq === "number" &&
+        data.acked_seq > state.logCursor) {
+      state.logCursor = data.acked_seq;
+    }
+    const gaps = data.gaps || [];
+    if (JSON.stringify(gaps) !== JSON.stringify(state.logGaps)) {
+      state.logGaps = gaps;
+      changed = true;
+    }
+    if (changed || !$("job-logs").childElementCount) renderLogs(false);
+  }
+
+  // ------------------------------------------------------------ 模板/设备组/定时
+  async function loadPlanData() {
+    const [templates, groups, schedules] = await Promise.all([
+      api("/api/templates"), api("/api/groups"), api("/api/schedules"),
+      loadCatalog(), refreshDevices(),
+    ]);
+    state.templates = templates.templates || [];
+    state.groups = groups.groups || [];
+    state.schedules = schedules.schedules || [];
+  }
+
+  async function renderPlans() {
+    const main = $("main");
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>计划</h2>
+        <span class="muted">模板、设备组和定时规则</span>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="plans-refresh">刷新</button>
+      </div>
+      <div class="tabs">
+        <button type="button" class="small ${state.plansTab === "templates" ? "active" : ""}" data-action="plans-tab" data-tab="templates">模板</button>
+        <button type="button" class="small ${state.plansTab === "groups" ? "active" : ""}" data-action="plans-tab" data-tab="groups">设备组</button>
+        <button type="button" class="small ${state.plansTab === "schedules" ? "active" : ""}" data-action="plans-tab" data-tab="schedules">定时</button>
+      </div>
+      <div id="plans-content"><div class="card empty">加载中…</div></div>`;
+    try {
+      await loadPlanData();
+      renderPlansContent();
+    } catch (e) {
+      $("plans-content").innerHTML = `<div class="card">加载失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  function renderPlansContent() {
+    const box = $("plans-content");
+    if (!box) return;
+    if (state.plansTab === "templates") {
+      box.innerHTML = state.templateEditor
+        ? renderTemplateEditor() : renderTemplateList();
+    } else if (state.plansTab === "groups") {
+      box.innerHTML = state.groupEditor
+        ? renderGroupEditor() : renderGroupList();
+    } else {
+      box.innerHTML = state.scheduleEditor
+        ? renderScheduleEditor() : renderScheduleList();
+    }
+  }
+
+  function taskByKey(key) {
+    return catalogTasks().find((item) => item.key === key) || null;
+  }
+
+  function readFieldValue(input) {
+    const kind = input.dataset.kind;
+    if (kind === "bool") return input.checked;
+    if (input.value === "") return undefined;
+    if (kind === "int") return parseInt(input.value, 10);
+    if (kind === "float") return Number(input.value);
+    return input.value;
+  }
+
+  function renderTemplateField(param, prefix, value) {
+    const id = prefix + "-" + param.name;
+    const attrs = `id="${esc(id)}" data-param="${esc(param.name)}"`;
+    const label = `${esc(param.label)}${param.unit ? "（" + esc(param.unit) + "）" : ""}`;
+    const description = `<small>${esc(param.description)}</small>`;
+    if (param.type === "bool") {
+      return `<label class="field checkbox full"><input type="checkbox" ${attrs} data-kind="bool" ${value ? "checked" : ""}><span>${label}<br>${description}</span></label>`;
+    }
+    let input;
+    if (param.type === "string" && param.choices && param.choices.length &&
+        param.choices.includes(value)) {
+      input = `<select ${attrs} data-kind="string">${param.choices.map((choice) =>
+        `<option value="${esc(choice)}" ${choice === value ? "selected" : ""}>${esc(choice)}</option>`).join("")}</select>`;
+    } else if ((param.type === "int" || param.type === "float") &&
+               !(typeof value === "string" && value.trim() !== "" &&
+                 Number.isNaN(Number(value)))) {
+      const min = param.minimum != null ? `min="${esc(param.minimum)}"` : "";
+      const max = param.maximum != null ? `max="${esc(param.maximum)}"` : "";
+      const step = param.type === "int" ? "1" : "any";
+      input = `<input type="number" ${attrs} data-kind="${param.type}" value="${esc(value)}" ${min} ${max} step="${step}">`;
+    } else {
+      input = `<input type="text" ${attrs} data-kind="string" value="${esc(value)}">`;
+    }
+    return `<label class="field" for="${esc(id)}">${label}${input}${description}</label>`;
+  }
+
+  function templateStepHtml(step, index) {
+    const options = catalogTasks().map((item) =>
+      `<option value="${esc(item.key)}" ${item.key === step.taskKey ? "selected" : ""}>${esc(item.app.label)} · ${esc(item.task.label)}</option>`).join("");
+    const found = taskByKey(step.taskKey) || catalogTasks()[0] || null;
+    let fields = "";
+    if (found) {
+      fields = found.task.params.map((param) => {
+        const hasValue = Object.prototype.hasOwnProperty.call(step.params || {}, param.name);
+        const value = hasValue ? step.params[param.name] : param.default;
+        return renderTemplateField(param, `tpl-${index}`, value);
+      }).join("");
+    }
+    return `
+      <div class="card" data-template-step="${index}">
+        <div class="device-head">
+          <strong>步骤 ${index + 1}</strong>
+          <span class="spacer"></span>
+          <button type="button" class="small danger" data-action="template-remove-step" data-index="${index}" ${state.templateEditor.steps.length <= 1 ? "disabled" : ""}>移除</button>
+        </div>
+        <label class="field">任务
+          <select data-template-task>${options}</select>
+        </label>
+        ${fields ? `<div class="form-grid">${fields}</div>` : ""}
+      </div>`;
+  }
+
+  function renderTemplateEditor() {
+    const editor = state.templateEditor;
+    const steps = editor.steps.map(templateStepHtml).join("");
+    return `
+      <form id="template-form" class="card">
+        <div class="page-head"><h3>${editor.id ? "编辑模板" : "新建模板"}</h3></div>
+        <div class="form-grid">
+          <label class="field">模板名称
+            <input id="template-name" type="text" value="${esc(editor.name)}" required>
+          </label>
+          <label class="field">执行轮数
+            <input id="template-rounds" type="number" min="1" max="100" step="1" value="${esc(editor.rounds)}">
+          </label>
+          <label class="field">任务间隔（秒）
+            <input id="template-interval" type="number" min="0" step="any" value="${esc(editor.taskInterval)}">
+          </label>
+        </div>
+        <p class="muted">整份计划作为一个作业占用设备，步骤按顺序执行；多个同应用任务作为一个计划执行。</p>
+        <div id="template-steps">${steps}</div>
+        <div class="form-actions">
+          <button type="button" class="small" data-action="template-add-step">添加步骤</button>
+          <button type="submit" class="primary">保存模板</button>
+          <button type="button" data-action="template-cancel">取消</button>
+        </div>
+        <p id="template-form-error" class="error"></p>
+      </form>`;
+  }
+
+  function renderTemplateList() {
+    let submitPanel = "";
+    if (state.templateSubmitId) {
+      const targetOptions = [];
+      state.devices.forEach((device) => {
+        targetOptions.push(`<option value="device:${esc(device.id)}">设备 · ${esc(device.name || device.id)}</option>`);
+      });
+      state.groups.forEach((group) => {
+        targetOptions.push(`<option value="group:${esc(group.id)}">设备组 · ${esc(group.name)} (${group.device_ids.length} 台)</option>`);
+      });
+      if (!state.templateSubmitKey) state.templateSubmitKey = newKey();
+      submitPanel = `
+        <form id="template-submit-form" class="card panel-warning">
+          <h3>用模板提交</h3>
+          <div class="form-grid">
+            <label class="field">目标
+              <select id="template-submit-target">${targetOptions.join("")}</select>
+            </label>
+            <label class="field">断点方式
+              <select id="template-submit-resume">
+                <option value="continue">继续原断点</option>
+                <option value="fresh">忽略已完成记录重新执行</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="primary">提交作业</button>
+            <button type="button" data-action="template-submit-cancel">取消</button>
+          </div>
+          <p id="template-submit-error" class="error"></p>
+        </form>`;
+    }
+    const rows = state.templates.map((template) => {
+      const plan = template.definition && template.definition.plan
+        ? template.definition.plan : {};
+      const count = Array.isArray(plan.tasks) ? plan.tasks.length : 0;
+      return `
+        <div class="card">
+          <div class="device-head">
+            <strong>${esc(template.name)}</strong>
+            <span class="muted">修订 ${esc(template.revision)}</span>
+            <span class="muted">${count} 个步骤 · ${esc(plan.rounds || 1)} 轮</span>
+            <span class="spacer"></span>
+            <button type="button" class="small" data-action="template-edit" data-template-id="${esc(template.id)}">编辑</button>
+            <button type="button" class="primary small" data-action="template-submit-open" data-template-id="${esc(template.id)}">提交</button>
+          </div>
+          <div class="muted">${esc((plan.tasks || []).map((task) => task.app + "/" + task.task).join(" → "))}</div>
+        </div>`;
+    }).join("");
+    return `
+      ${submitPanel}
+      <div class="page-head">
+        <span class="muted">共 ${state.templates.length} 个模板</span>
+        <span class="spacer"></span>
+        <button type="button" class="primary small" data-action="template-new">新建模板</button>
+      </div>
+      ${rows || `<div class="card empty">还没有模板</div>`}`;
+  }
+
+  function collectTemplateStepsFromDom() {
+    const editor = state.templateEditor;
+    if (!editor) return;
+    const nameEl = $("template-name");
+    const roundsEl = $("template-rounds");
+    const intervalEl = $("template-interval");
+    if (nameEl) editor.name = nameEl.value;
+    if (roundsEl) editor.rounds = Number(roundsEl.value);
+    if (intervalEl) editor.taskInterval = Number(intervalEl.value);
+    const containers = Array.from(
+      document.querySelectorAll("#template-steps [data-template-step]"));
+    if (!containers.length) return;
+    editor.steps = containers.map((container) => {
+      const select = container.querySelector("[data-template-task]");
+      const params = {};
+      container.querySelectorAll("[data-param]").forEach((input) => {
+        const value = readFieldValue(input);
+        if (value !== undefined) params[input.dataset.param] = value;
+      });
+      return { taskKey: select ? select.value : "", params };
+    });
+  }
+
+  async function submitTemplateForm() {
+    collectTemplateStepsFromDom();
+    const editor = state.templateEditor;
+    const errorEl = $("template-form-error");
+    errorEl.textContent = "";
+    if (!editor.name || !editor.name.trim()) {
+      errorEl.textContent = "请填写模板名称";
+      return;
+    }
+    if (!editor.steps.length) {
+      errorEl.textContent = "至少需要一个步骤";
+      return;
+    }
+    const body = {
+      name: editor.name.trim(),
+      rounds: editor.rounds,
+      task_interval: editor.taskInterval,
+      tasks: editor.steps.map((step) => {
+        const found = taskByKey(step.taskKey);
+        return found ? {
+          app: found.app.key, task: found.task.key, params: step.params,
+        } : null;
+      }).filter(Boolean),
+    };
+    try {
+      if (editor.id) {
+        await api("/api/templates/" + encodeURIComponent(editor.id), {
+          method: "POST", body,
+        });
+      } else {
+        await api("/api/templates", { method: "POST", body });
+      }
+      toast("模板已保存");
+      state.templateEditor = null;
+      await loadPlanData();
+      renderPlansContent();
+    } catch (e) {
+      errorEl.textContent = e.message;
+    }
+  }
+
+  async function submitTemplateTargets() {
+    const form = $("template-submit-form");
+    const errorEl = $("template-submit-error");
+    const target = $("template-submit-target").value;
+    const resume = $("template-submit-resume").value;
+    const templateId = state.templateSubmitId;
+    errorEl.textContent = "";
+    if (!target || !templateId) {
+      errorEl.textContent = "请选择目标和模板";
+      return;
+    }
+    if (!state.templateSubmitKey) state.templateSubmitKey = newKey();
+    const body = { template_id: templateId, resume };
+    if (target.startsWith("device:")) body.device_id = target.slice(7);
+    else body.group_id = target.slice(6);
+    try {
+      const data = await api("/api/jobs", {
+        method: "POST", body, idempotencyKey: state.templateSubmitKey,
+      });
+      state.templateSubmitKey = null;
+      state.templateSubmitId = null;
+      if (data.job) {
+        openJob(data.job.id);
+      } else {
+        toast(`已生成 ${data.jobs.length} 个作业`);
+        state.selectedJobId = null;
+        state.view = "runs";
+        updateNav();
+        await refreshJobs();
+        renderRuns();
+      }
+      form.reset();
+    } catch (e) {
+      errorEl.textContent = e.message;
+      if (e.status) state.templateSubmitKey = newKey();
+    }
+  }
+
+  function renderGroupList() {
+    const deviceName = (id) => {
+      const device = state.devices.find((item) => item.id === id);
+      return device ? (device.name || device.id) : id;
+    };
+    const rows = state.groups.map((group) => `
+      <div class="card">
+        <div class="device-head">
+          <strong>${esc(group.name)}</strong>
+          <span class="muted">${group.device_ids.length} 台设备</span>
+          <span class="spacer"></span>
+          <button type="button" class="small" data-action="group-edit" data-group-id="${esc(group.id)}">编辑</button>
+        </div>
+        <div class="muted">${esc(group.device_ids.map(deviceName).join("、") || "没有成员")}</div>
+      </div>`).join("");
+    return `
+      <div class="page-head">
+        <span class="muted">共 ${state.groups.length} 个设备组</span>
+        <span class="spacer"></span>
+        <button type="button" class="primary small" data-action="group-new">新建设备组</button>
+      </div>
+      ${rows || `<div class="card empty">还没有设备组</div>`}`;
+  }
+
+  function renderGroupEditor() {
+    const editor = state.groupEditor;
+    const deviceChecks = state.devices.map((device) => `
+      <label class="field checkbox full">
+        <input type="checkbox" data-group-device value="${esc(device.id)}" ${editor.deviceIds.includes(device.id) ? "checked" : ""}>
+        <span>${esc(device.name || device.id)} <span class="muted">${esc(device.id)} · ${esc(STATUS_LABELS[device.connection_status] || device.connection_status || "")}</span></span>
+      </label>`).join("");
+    return `
+      <form id="group-form" class="card">
+        <div class="page-head"><h3>${editor.id ? "编辑设备组" : "新建设备组"}</h3></div>
+        <label class="field">名称
+          <input id="group-name" type="text" value="${esc(editor.name)}" required>
+        </label>
+        <h3>成员设备</h3>
+        <div class="form-grid">${deviceChecks || `<div class="muted">暂无设备</div>`}</div>
+        <div class="form-actions">
+          <button type="submit" class="primary">保存</button>
+          <button type="button" data-action="group-cancel">取消</button>
+        </div>
+        <p id="group-form-error" class="error"></p>
+      </form>`;
+  }
+
+  async function submitGroupForm() {
+    const errorEl = $("group-form-error");
+    errorEl.textContent = "";
+    const name = $("group-name").value.trim();
+    const deviceIds = Array.from(
+      document.querySelectorAll("[data-group-device]:checked")
+    ).map((input) => input.value);
+    if (!name) {
+      errorEl.textContent = "请填写设备组名称";
+      return;
+    }
+    const editor = state.groupEditor;
+    try {
+      if (editor.id) {
+        await api("/api/groups/" + encodeURIComponent(editor.id), {
+          method: "POST", body: { name, device_ids: deviceIds },
+        });
+      } else {
+        await api("/api/groups", {
+          method: "POST", body: { name, device_ids: deviceIds },
+        });
+      }
+      toast("设备组已保存");
+      state.groupEditor = null;
+      await loadPlanData();
+      renderPlansContent();
+    } catch (e) {
+      errorEl.textContent = e.message;
+    }
+  }
+
+  function scheduleTargetOptions(type, selected) {
+    if (type === "group") {
+      return state.groups.map((group) =>
+        `<option value="${esc(group.id)}" ${group.id === selected ? "selected" : ""}>${esc(group.name)} (${group.device_ids.length} 台)</option>`).join("");
+    }
+    return state.devices.map((device) =>
+      `<option value="${esc(device.id)}" ${device.id === selected ? "selected" : ""}>${esc(device.name || device.id)} · ${esc(STATUS_LABELS[device.connection_status] || device.connection_status || "")}</option>`).join("");
+  }
+
+  function renderScheduleList() {
+    const templateName = (id) => {
+      const found = state.templates.find((item) => item.id === id);
+      return found ? found.name : (id || "计划快照");
+    };
+    let occurrencesHtml = "";
+    if (state.occurrencesScheduleId && state.scheduleOccurrences) {
+      const rows = state.scheduleOccurrences.map((item) => `
+        <div class="event-item">
+          <span class="muted">${esc(fmtTime(item.scheduled_for))}</span>
+          <strong>${esc(item.device_id)}</strong>
+          ${badge(item.outcome === "queued" ? "queued" : "skipped")}
+          <span class="muted">${esc(item.outcome === "queued" ? "已生成作业" : (item.reason || "跳过"))}</span>
+        </div>`).join("");
+      occurrencesHtml = `
+        <div class="card">
+          <div class="device-head"><h3>触发记录</h3><span class="spacer"></span>
+            <button type="button" class="small" data-action="schedule-occurrences-close">关闭</button>
+          </div>
+          ${rows || `<div class="muted">暂无触发记录</div>`}
+        </div>`;
+    }
+    const rows = state.schedules.map((schedule) => `
+      <div class="card">
+        <div class="device-head">
+          <strong>${esc(schedule.name)}</strong>
+          ${schedule.enabled ? badge("online") : badge("offline")}
+          <span class="muted">${esc(schedule.cron)} · ${esc(schedule.timezone)}</span>
+          <span class="spacer"></span>
+          <button type="button" class="small" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">编辑</button>
+          <button type="button" class="small" data-action="schedule-toggle" data-schedule-id="${esc(schedule.id)}">${schedule.enabled ? "停用" : "启用"}</button>
+          <button type="button" class="small" data-action="schedule-occurrences" data-schedule-id="${esc(schedule.id)}">触发记录</button>
+        </div>
+        <dl class="kv">
+          <dt>目标</dt><dd>${esc(schedule.target_type === "group" ? "设备组 " : "设备 ")}${esc(schedule.target_id)}</dd>
+          <dt>计划</dt><dd>${esc(templateName(schedule.template_id))}</dd>
+          <dt>下次触发</dt><dd>${esc(fmtTime(schedule.next_fire_at))}</dd>
+          <dt>设备忙时</dt><dd>${schedule.busy_policy === "queue" ? "排队" : "跳过"}</dd>
+          <dt>错过触发</dt><dd>${schedule.misfire_policy === "latest" ? "补最近一次（宽限 " + esc(schedule.grace_seconds) + " 秒）" : "不补"}</dd>
+        </dl>
+      </div>`).join("");
+    return `
+      <div class="page-head">
+        <span class="muted">共 ${state.schedules.length} 条规则</span>
+        <span class="spacer"></span>
+        <button type="button" class="primary small" data-action="schedule-new">新建定时规则</button>
+      </div>
+      ${occurrencesHtml}
+      ${rows || `<div class="card empty">还没有定时规则</div>`}`;
+  }
+
+  function renderScheduleEditor() {
+    const editor = state.scheduleEditor;
+    const templateOptions = [`<option value="">保留当前计划快照</option>`].concat(
+      state.templates.map((template) =>
+        `<option value="${esc(template.id)}" ${template.id === editor.templateId ? "selected" : ""}>${esc(template.name)} · r${esc(template.revision)}</option>`)
+    ).join("");
+    const deviceOptions = scheduleTargetOptions(editor.targetType, editor.targetId);
+    const preview = state.schedulePreviewTimes.length
+      ? state.schedulePreviewTimes.map((text) => `<div>${esc(text)}</div>`).join("")
+      : "";
+    return `
+      <form id="schedule-form" class="card">
+        <div class="page-head"><h3>${editor.id ? "编辑定时规则" : "新建定时规则"}</h3></div>
+        <div class="form-grid">
+          <label class="field">名称
+            <input id="schedule-name" type="text" value="${esc(editor.name)}" required>
+          </label>
+          <label class="field">模板
+            <select id="schedule-template">${templateOptions}</select>
+          </label>
+          <label class="field">目标类型
+            <select id="schedule-target-type">
+              <option value="device" ${editor.targetType === "device" ? "selected" : ""}>单台设备</option>
+              <option value="group" ${editor.targetType === "group" ? "selected" : ""}>设备组</option>
+            </select>
+          </label>
+          <label class="field">目标
+            <select id="schedule-target">${deviceOptions}</select>
+          </label>
+          <label class="field">Cron（分 时 日 月 周）
+            <input id="schedule-cron" type="text" value="${esc(editor.cron)}" required>
+          </label>
+          <label class="field">时区
+            <input id="schedule-timezone" type="text" value="${esc(editor.timezone)}" required>
+          </label>
+          <label class="field">设备忙时
+            <select id="schedule-busy">
+              <option value="skip" ${editor.busyPolicy === "skip" ? "selected" : ""}>跳过本次</option>
+              <option value="queue" ${editor.busyPolicy === "queue" ? "selected" : ""}>排队</option>
+            </select>
+          </label>
+          <label class="field">错过触发
+            <select id="schedule-misfire">
+              <option value="skip" ${editor.misfirePolicy === "skip" ? "selected" : ""}>不补</option>
+              <option value="latest" ${editor.misfirePolicy === "latest" ? "selected" : ""}>宽限期内补最近一次</option>
+            </select>
+          </label>
+          <label class="field">补跑宽限（秒）
+            <input id="schedule-grace" type="number" min="0" step="1" value="${esc(editor.graceSeconds)}">
+          </label>
+          <label class="field">优先级
+            <input id="schedule-priority" type="number" step="1" value="${esc(editor.priority)}">
+          </label>
+          <label class="field checkbox"><input id="schedule-enabled" type="checkbox" ${editor.enabled ? "checked" : ""}><span>启用规则</span></label>
+        </div>
+        <div class="actions-row">
+          <button type="button" class="small" data-action="schedule-preview">预览后续 5 次触发</button>
+        </div>
+        <div id="schedule-preview-result" class="muted">${preview}</div>
+        <div class="form-actions">
+          <button type="submit" class="primary">保存规则</button>
+          <button type="button" data-action="schedule-cancel">取消</button>
+        </div>
+        <p id="schedule-form-error" class="error"></p>
+      </form>`;
+  }
+
+  function collectScheduleEditor() {
+    const editor = state.scheduleEditor;
+    if (!editor) return;
+    const read = (id, fallback) => $(id) ? $(id).value : fallback;
+    editor.name = read("schedule-name", editor.name);
+    editor.templateId = read("schedule-template", editor.templateId);
+    editor.targetType = read("schedule-target-type", editor.targetType);
+    editor.targetId = read("schedule-target", editor.targetId);
+    editor.cron = read("schedule-cron", editor.cron);
+    editor.timezone = read("schedule-timezone", editor.timezone);
+    editor.busyPolicy = read("schedule-busy", editor.busyPolicy);
+    editor.misfirePolicy = read("schedule-misfire", editor.misfirePolicy);
+    editor.graceSeconds = Number(read("schedule-grace", editor.graceSeconds));
+    editor.priority = Number(read("schedule-priority", editor.priority));
+    editor.enabled = $("schedule-enabled") ? $("schedule-enabled").checked : editor.enabled;
+  }
+
+  async function previewScheduleForm() {
+    collectScheduleEditor();
+    const editor = state.scheduleEditor;
+    const resultEl = $("schedule-preview-result");
+    const errorEl = $("schedule-form-error");
+    errorEl.textContent = "";
+    try {
+      const data = await api("/api/schedules/preview", {
+        method: "POST",
+        body: { cron: editor.cron, timezone: editor.timezone, count: 5 },
+      });
+      state.schedulePreviewTimes = data.times || [];
+      resultEl.innerHTML = state.schedulePreviewTimes.map((text) =>
+        `<div>${esc(text)}</div>`).join("");
+    } catch (e) {
+      resultEl.textContent = "";
+      errorEl.textContent = e.message;
+    }
+  }
+
+  async function submitScheduleForm() {
+    collectScheduleEditor();
+    const editor = state.scheduleEditor;
+    const errorEl = $("schedule-form-error");
+    errorEl.textContent = "";
+    const body = {
+      name: editor.name,
+      cron: editor.cron,
+      timezone: editor.timezone,
+      target_type: editor.targetType,
+      target_id: editor.targetId,
+      busy_policy: editor.busyPolicy,
+      misfire_policy: editor.misfirePolicy,
+      grace_seconds: editor.graceSeconds,
+      priority: editor.priority,
+      enabled: editor.enabled,
+    };
+    if (editor.templateId) body.template_id = editor.templateId;
+    else if (!editor.id) {
+      errorEl.textContent = "请选择模板";
+      return;
+    }
+    try {
+      if (editor.id) {
+        await api("/api/schedules/" + encodeURIComponent(editor.id), {
+          method: "POST", body,
+        });
+      } else {
+        await api("/api/schedules", { method: "POST", body });
+      }
+      toast("定时规则已保存");
+      state.scheduleEditor = null;
+      state.schedulePreviewTimes = [];
+      await loadPlanData();
+      renderPlansContent();
+    } catch (e) {
+      errorEl.textContent = e.message;
+    }
+  }
+
+  function editorFromTemplate(template) {
+    const plan = template.definition && template.definition.plan
+      ? template.definition.plan : {};
+    let steps = (plan.tasks || []).map((item) => {
+      const appKey = item.app || plan.default_app || "";
+      return {
+        taskKey: appKey + "|" + item.task,
+        params: Object.assign({}, item.params || {}),
+      };
+    }).filter((step) => taskByKey(step.taskKey));
+    if (!steps.length && catalogTasks().length) {
+      steps = [{ taskKey: catalogTasks()[0].key, params: {} }];
+    }
+    return {
+      id: template.id,
+      name: template.name,
+      rounds: plan.rounds || 1,
+      taskInterval: Number(plan.task_interval || 0),
+      steps,
+    };
+  }
+
+  // ------------------------------------------------------------ 事件
+  async function handleMainClick(event) {
+    const target = event.target.closest("[data-action]");
+    if (!target) return;
+    const action = target.dataset.action;
+    if (action === "view-screen") {
+      openScreen(target.dataset.deviceId);
+      return;
+    }
+    if (action === "close-screen") {
+      clearScreen();
+      renderDevices();
+      return;
+    }
+    if (action === "start-live-screen") {
+      startScreenLive();
+      return;
+    }
+    if (action === "stop-live-screen") {
+      stopScreenLive("");
+      return;
+    }
+    if (action === "refresh-screen") {
+      fetchScreenshot(state.screenDeviceId);
+      return;
+    }
+    if (action === "fullscreen-screen") {
+      const frame = $("screen-frame");
+      if (frame && frame.requestFullscreen) {
+        frame.requestFullscreen().catch(() => toast("当前浏览器不支持全屏"));
+      } else {
+        toast("当前浏览器不支持全屏");
+      }
+      return;
+    }
+    if (action === "save-screen") {
+      if (!state.screenUrl) return;
+      const link = document.createElement("a");
+      link.href = state.screenUrl;
+      const suffix = (state.screenCapturedAt || new Date().toISOString())
+        .replace(/[^0-9A-Za-z]+/g, "-");
+      link.download = "device-" + suffix + ".jpg";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
+    if (action === "plans-refresh") {
+      await renderPlans();
+      return;
+    }
+    if (action === "plans-tab") {
+      state.plansTab = target.dataset.tab;
+      saveUiState();
+      state.templateEditor = null;
+      state.groupEditor = null;
+      state.scheduleEditor = null;
+      state.schedulePreviewTimes = [];
+      state.occurrencesScheduleId = null;
+      state.templateSubmitId = null;
+      renderPlansContent();
+      const tabs = document.querySelectorAll("[data-action=plans-tab]");
+      tabs.forEach((button) => button.classList.toggle(
+        "active", button.dataset.tab === state.plansTab));
+      return;
+    }
+    if (action === "template-new") {
+      const first = catalogTasks()[0];
+      state.templateEditor = {
+        id: null, name: "", rounds: 1, taskInterval: 0,
+        steps: [{ taskKey: first ? first.key : "", params: {} }],
+      };
+      state.templateSubmitId = null;
+      renderPlansContent();
+      return;
+    }
+    if (action === "template-edit") {
+      const template = state.templates.find(
+        (item) => item.id === target.dataset.templateId);
+      if (template) {
+        state.templateEditor = editorFromTemplate(template);
+        state.templateSubmitId = null;
+        renderPlansContent();
+      }
+      return;
+    }
+    if (action === "template-cancel") {
+      state.templateEditor = null;
+      renderPlansContent();
+      return;
+    }
+    if (action === "template-add-step") {
+      collectTemplateStepsFromDom();
+      const first = catalogTasks()[0];
+      state.templateEditor.steps.push({
+        taskKey: first ? first.key : "", params: {},
+      });
+      renderPlansContent();
+      return;
+    }
+    if (action === "template-remove-step") {
+      collectTemplateStepsFromDom();
+      const index = Number(target.dataset.index);
+      if (state.templateEditor.steps.length > 1 && index >= 0) {
+        state.templateEditor.steps.splice(index, 1);
+        renderPlansContent();
+      }
+      return;
+    }
+    if (action === "template-submit-open") {
+      state.templateSubmitId = target.dataset.templateId;
+      state.templateSubmitKey = newKey();
+      state.templateEditor = null;
+      renderPlansContent();
+      return;
+    }
+    if (action === "template-submit-cancel") {
+      state.templateSubmitId = null;
+      state.templateSubmitKey = null;
+      renderPlansContent();
+      return;
+    }
+    if (action === "group-new") {
+      state.groupEditor = { id: null, name: "", deviceIds: [] };
+      renderPlansContent();
+      return;
+    }
+    if (action === "group-edit") {
+      const group = state.groups.find(
+        (item) => item.id === target.dataset.groupId);
+      if (group) {
+        state.groupEditor = {
+          id: group.id, name: group.name,
+          deviceIds: group.device_ids.slice(),
+        };
+        renderPlansContent();
+      }
+      return;
+    }
+    if (action === "group-cancel") {
+      state.groupEditor = null;
+      renderPlansContent();
+      return;
+    }
+    if (action === "schedule-new") {
+      const firstTemplate = state.templates[0];
+      const firstDevice = state.devices[0];
+      const firstGroup = state.groups[0];
+      const targetType = firstDevice ? "device" : "group";
+      state.scheduleEditor = {
+        id: null, name: "",
+        templateId: firstTemplate ? firstTemplate.id : "",
+        targetType,
+        targetId: targetType === "device"
+          ? (firstDevice ? firstDevice.id : "")
+          : (firstGroup ? firstGroup.id : ""),
+        cron: "0 8 * * *", timezone: "Asia/Shanghai",
+        busyPolicy: "skip", misfirePolicy: "skip",
+        graceSeconds: 300, priority: 0, enabled: true,
+      };
+      state.schedulePreviewTimes = [];
+      renderPlansContent();
+      return;
+    }
+    if (action === "schedule-edit") {
+      const schedule = state.schedules.find(
+        (item) => item.id === target.dataset.scheduleId);
+      if (schedule) {
+        state.scheduleEditor = {
+          id: schedule.id, name: schedule.name,
+          templateId: schedule.template_id || "",
+          targetType: schedule.target_type,
+          targetId: schedule.target_id,
+          cron: schedule.cron, timezone: schedule.timezone,
+          busyPolicy: schedule.busy_policy,
+          misfirePolicy: schedule.misfire_policy,
+          graceSeconds: schedule.grace_seconds,
+          priority: schedule.priority,
+          enabled: Boolean(schedule.enabled),
+        };
+        state.schedulePreviewTimes = [];
+        renderPlansContent();
+      }
+      return;
+    }
+    if (action === "schedule-cancel") {
+      state.scheduleEditor = null;
+      state.schedulePreviewTimes = [];
+      renderPlansContent();
+      return;
+    }
+    if (action === "schedule-preview") {
+      await previewScheduleForm();
+      return;
+    }
+    if (action === "schedule-toggle") {
+      const schedule = state.schedules.find(
+        (item) => item.id === target.dataset.scheduleId);
+      if (!schedule) return;
+      target.disabled = true;
+      try {
+        await api("/api/schedules/" + encodeURIComponent(schedule.id), {
+          method: "POST", body: { enabled: !schedule.enabled },
+        });
+        toast(schedule.enabled ? "已停用规则" : "已启用规则");
+        await loadPlanData();
+        renderPlansContent();
+      } catch (e) { toast(e.message); target.disabled = false; }
+      return;
+    }
+    if (action === "schedule-occurrences") {
+      const scheduleId = target.dataset.scheduleId;
+      try {
+        const data = await api(
+          "/api/schedules/" + encodeURIComponent(scheduleId) +
+          "/occurrences?limit=50");
+        state.occurrencesScheduleId = scheduleId;
+        state.scheduleOccurrences = data.occurrences || [];
+        renderPlansContent();
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (action === "schedule-occurrences-close") {
+      state.occurrencesScheduleId = null;
+      state.scheduleOccurrences = null;
+      renderPlansContent();
+      return;
+    }
+    if (action === "refresh-view") {
+      try {
+        await Promise.all([
+          refreshJobs(),
+          refreshDevices(!(state.view === "devices" && state.screenLive &&
+            state.screenDeviceId)),
+        ]);
+        if (state.selectedJobId) {
+          await refreshJobDetail();
+          await refreshLogs();
+        }
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (action === "submit-device") {
+      state.prefDevice = target.dataset.deviceId || "";
+      state.view = "tasks";
+      saveUiState();
+      updateNav();
+      renderTasks();
+      return;
+    }
+    if (action === "open-job") {
+      openJob(target.dataset.jobId);
+      return;
+    }
+    if (action === "back-runs") {
+      closeJob();
+      return;
+    }
+    if (action === "select-log") {
+      const attemptId = target.dataset.attemptId;
+      if (attemptId && attemptId !== state.logAttemptId) {
+        state.logAttemptId = attemptId;
+        state.logCursor = 0;
+        state.logEntries = [];
+        state.logGaps = [];
+        renderLogs(true);
+        try { await refreshLogs(); } catch (e) { toast(e.message); }
+      }
+      return;
+    }
+    if (action === "cancel-job") {
+      if (!window.confirm("确认取消这个作业？已经发生的操作不会回滚。")) return;
+      target.disabled = true;
+      try {
+        await api("/api/jobs/" + encodeURIComponent(state.selectedJobId) + "/cancel", { method: "POST" });
+        toast("已发送取消请求");
+        await refreshJobDetail();
+        await refreshLogs();
+      } catch (e) { toast(e.message); target.disabled = false; }
+      return;
+    }
+    if (action === "retry-job") {
+      target.disabled = true;
+      try {
+        await api("/api/jobs/" + encodeURIComponent(state.selectedJobId) + "/retry", { method: "POST" });
+        toast("已重新排队");
+        await refreshJobDetail();
+      } catch (e) { toast(e.message); target.disabled = false; }
+      return;
+    }
+    if (action === "resolve-job") {
+      const decision = target.dataset.decision;
+      const labels = {
+        complete: "确认标记为完成？",
+        requeue: "确认手机上未执行，并重新排队？",
+        abandon: "确认放弃这个作业？",
+      };
+      const noteEl = $("resolve-note");
+      const note = noteEl ? noteEl.value : "";
+      if (!window.confirm(labels[decision] || "确认处理？")) return;
+      target.disabled = true;
+      try {
+        await api("/api/jobs/" + encodeURIComponent(state.selectedJobId) + "/resolve", {
+          method: "POST",
+          body: { decision, note },
+        });
+        state.resolveNote = "";
+        toast("已处理");
+        await refreshJobDetail();
+        await refreshJobs();
+      } catch (e) { toast(e.message); target.disabled = false; }
+    }
+  }
+
+  async function handleMainChange(event) {
+    const target = event.target;
+    if (target.id === "task-select") {
+      state.selectedTaskKey = target.value;
+      renderTaskForm();
+    } else if (target.id === "run-filter") {
+      state.runFilter = target.value;
+      saveUiState();
+      renderRunsList();
+    } else if (target.id === "resolve-note") {
+      state.resolveNote = target.value;
+    } else if (target.matches && target.matches("[data-template-task]")) {
+      const container = target.closest("[data-template-step]");
+      if (container && state.templateEditor) {
+        collectTemplateStepsFromDom();
+        const index = Number(container.dataset.templateStep);
+        if (state.templateEditor.steps[index]) {
+          state.templateEditor.steps[index].taskKey = target.value;
+          state.templateEditor.steps[index].params = {};
+          renderPlansContent();
+        }
+      }
+    } else if (target.id === "schedule-target-type") {
+      if (state.scheduleEditor) {
+        collectScheduleEditor();
+        state.scheduleEditor.targetType = target.value;
+        const select = $("schedule-target");
+        if (select) {
+          select.innerHTML = scheduleTargetOptions(target.value, "");
+          state.scheduleEditor.targetId = select.value;
+        }
+      }
+    }
+  }
+
+  async function handleMainSubmit(event) {
+    if (event.target.id === "task-form") {
+      event.preventDefault();
+      await submitTask(event.target);
+    } else if (event.target.id === "template-form") {
+      event.preventDefault();
+      await submitTemplateForm();
+    } else if (event.target.id === "template-submit-form") {
+      event.preventDefault();
+      await submitTemplateTargets();
+    } else if (event.target.id === "group-form") {
+      event.preventDefault();
+      await submitGroupForm();
+    } else if (event.target.id === "schedule-form") {
+      event.preventDefault();
+      await submitScheduleForm();
+    }
+  }
+
+  function updateNav() {
+    document.querySelectorAll(".nav-button").forEach((button) => {
+      button.classList.toggle("active", button.dataset.view === state.view);
+    });
+  }
+
+  function setView(view) {
+    state.view = view;
+    if (view !== "runs") state.selectedJobId = null;
+    if (view !== "devices") clearScreen();
+    saveUiState();
+    updateNav();
+    if (view === "devices") {
+      renderDevices();
+      refreshDevices().catch(() => {});
+    } else if (view === "tasks") {
+      renderTasks();
+    } else if (view === "runs") {
+      renderRuns();
+      refreshJobs().catch(() => {});
+    } else if (view === "pending") {
+      renderPending();
+      refreshJobs().catch(() => {});
+    } else if (view === "plans") {
+      renderPlans();
+    }
+  }
+
+  async function poll() {
+    if (!state.user || document.hidden || state.polling) return;
+    state.polling = true;
+    try {
+      await refreshJobs();
+      if (state.view === "devices") {
+        await refreshDevices(!(state.screenLive && state.screenDeviceId));
+      }
+      if (state.view === "devices" && state.screenDeviceId &&
+          !state.screenLive && !state.screenLoading &&
+          Date.now() - state.screenLastFetch >= 2000) {
+        await fetchScreenshot(state.screenDeviceId);
+      }
+      if (state.view === "runs" && state.selectedJobId) {
+        await refreshJobDetail();
+        await refreshLogs();
+      }
+      setOnline(true);
+    } catch (e) {
+      if (!e.status) setOnline(false);
+    } finally {
+      state.polling = false;
+    }
+  }
+
+  function bindEvents() {
+    $("login-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorEl = $("login-error");
+      errorEl.textContent = "";
+      const button = event.target.querySelector("button[type=submit]");
+      button.disabled = true;
+      try {
+        const data = await api("/api/login", {
+          method: "POST",
+          body: {
+            username: $("login-username").value,
+            password: $("login-password").value,
+          },
+        });
+        state.csrf = data.csrf_token;
+        state.user = data.user;
+        showApp();
+        await loadInitial();
+      } catch (e) {
+        errorEl.textContent = e.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    const reloadButton = $("reload-button");
+    if (reloadButton) {
+      reloadButton.addEventListener("click", () => {
+        saveUiState();
+        location.reload();
+      });
+    }
+    $("logout-button").addEventListener("click", async () => {
+      try { await api("/api/logout", { method: "POST" }); } catch (e) {}
+      clearScreen();
+      clearUiState();
+      state.user = null;
+      state.csrf = null;
+      state.selectedJobId = null;
+      showLogin();
+    });
+    document.querySelectorAll(".nav-button").forEach((button) => {
+      button.addEventListener("click", () => setView(button.dataset.view));
+    });
+    const main = $("main");
+    main.addEventListener("click", handleMainClick);
+    main.addEventListener("change", handleMainChange);
+    main.addEventListener("input", (event) => {
+      if (event.target.id === "resolve-note") state.resolveNote = event.target.value;
+    });
+    main.addEventListener("submit", handleMainSubmit);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (state.screenLive) stopScreenLive("", false, false);
+      } else {
+        poll();
+      }
+    });
+  }
+
+  async function loadInitial() {
+    try {
+      await Promise.all([loadCatalog(), refreshDevices(), refreshJobs()]);
+      const saved = loadUiState();
+      if (saved && typeof saved === "object") {
+        if (typeof saved.runFilter === "string") {
+          state.runFilter = saved.runFilter;
+        }
+        if (typeof saved.plansTab === "string") {
+          state.plansTab = saved.plansTab;
+        }
+        if (typeof saved.selectedTaskKey === "string") {
+          state.selectedTaskKey = saved.selectedTaskKey;
+        }
+        if (typeof saved.prefDevice === "string") {
+          state.prefDevice = saved.prefDevice;
+        }
+        const view = ["devices", "tasks", "runs", "pending", "plans"]
+          .includes(saved.view) ? saved.view : "devices";
+        if (view === "runs" && saved.selectedJobId) {
+          openJob(saved.selectedJobId);
+          return;
+        }
+        setView(view);
+        return;
+      }
+      setView("devices");
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function init() {
+    state.buildId = pageBuildId();
+    bindEvents();
+    try {
+      const data = await api("/api/session");
+      if (data.authenticated) {
+        state.csrf = data.csrf_token;
+        state.user = data.user;
+        showApp();
+        await loadInitial();
+      } else {
+        showLogin();
+      }
+    } catch (e) {
+      showLogin();
+      $("login-error").textContent = e.message;
+    }
+    setInterval(poll, 1000);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

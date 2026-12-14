@@ -1,0 +1,1654 @@
+# -*- coding: utf-8 -*-
+"""控制面状态变化：设备占用、尝试租约、结果未知和定时触发去重。"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+from .auth import generate_token, hash_token
+from .db import apply_migrations, connect
+from .web_auth import (csrf_matches, hash_password, new_csrf_token,
+                       new_session_token, session_token_hash,
+                       verify_password)
+
+JOB_QUEUED = "queued"
+JOB_LEASED = "leased"
+JOB_RUNNING = "running"
+JOB_SUCCEEDED = "succeeded"
+JOB_FAILED = "failed"
+JOB_CANCELLED = "cancelled"
+JOB_UNKNOWN = "unknown"
+ACTIVE_JOB_STATUSES = (JOB_LEASED, JOB_RUNNING, JOB_UNKNOWN)
+
+ATTEMPT_OFFERED = "offered"
+ATTEMPT_ACCEPTED = "accepted"
+ATTEMPT_RUNNING = "running"
+ATTEMPT_SUCCEEDED = "succeeded"
+ATTEMPT_FAILED = "failed"
+ATTEMPT_CANCELLED = "cancelled"
+ATTEMPT_UNKNOWN = "unknown"
+ATTEMPT_REJECTED = "rejected"
+ATTEMPT_EXPIRED = "expired"
+ACTIVE_ATTEMPT_STATUSES = (ATTEMPT_OFFERED, ATTEMPT_ACCEPTED,
+                           ATTEMPT_RUNNING)
+FINAL_ATTEMPT_STATUSES = (ATTEMPT_SUCCEEDED, ATTEMPT_FAILED,
+                          ATTEMPT_CANCELLED, ATTEMPT_UNKNOWN)
+FINISH_OUTCOMES = (ATTEMPT_SUCCEEDED, ATTEMPT_FAILED, ATTEMPT_CANCELLED,
+                   ATTEMPT_UNKNOWN)
+UNKNOWN_DECISIONS = ("complete", "requeue", "abandon")
+
+
+class ControlError(RuntimeError):
+    """控制面状态操作失败。"""
+
+
+class NotFoundError(ControlError):
+    """对象不存在。"""
+
+
+class InvalidTransition(ControlError):
+    """当前状态不允许该操作。"""
+
+
+class LeaseMismatch(ControlError):
+    """执行尝试租约编号不匹配。"""
+
+
+class IdempotencyConflict(ControlError):
+    """相同幂等键对应的请求内容不同。"""
+
+
+class ServerIdentityMismatch(ControlError):
+    """代理已经绑定到另一个控制面实例。"""
+
+
+def _as_dt(value=None) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc)
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as e:
+            raise ControlError(f"时间格式错误: {value!r}") from e
+    else:
+        raise ControlError(f"不支持的时间值: {value!r}")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _stamp(value=None) -> str:
+    return _iso(_as_dt(value))
+
+
+def _json(value: Any) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":"))
+    except (TypeError, ValueError) as e:
+        raise ControlError(f"无法保存为 JSON: {e}") from e
+
+
+def _loads(value):
+    if value is None:
+        return None
+    if isinstance(value, (dict, list)):
+        return value
+    return json.loads(value)
+
+
+def _decode_agent(row) -> dict[str, Any]:
+    data = dict(row)
+    data["capabilities"] = _loads(data.get("capabilities")) or {}
+    return data
+
+
+def _decode_template(row) -> dict[str, Any]:
+    data = dict(row)
+    data["definition"] = _loads(data["definition"])
+    return data
+
+
+def _decode_job(row) -> dict[str, Any]:
+    data = dict(row)
+    data["plan_snapshot"] = _loads(data["plan_snapshot"])
+    data["result"] = _loads(data.get("result"))
+    return data
+
+
+def _decode_attempt(row) -> dict[str, Any]:
+    data = dict(row)
+    data["result"] = _loads(data.get("result"))
+    return data
+
+
+def _decode_schedule(row) -> dict[str, Any]:
+    data = dict(row)
+    data["plan_snapshot"] = _loads(data["plan_snapshot"])
+    return data
+
+
+def _decode_event(row) -> dict[str, Any]:
+    data = dict(row)
+    data["detail"] = _loads(data["detail"]) or {}
+    return data
+
+
+class ControlStore:
+    """线程内串行、跨连接用事务隔离的 SQLite 控制面存储。"""
+
+    def __init__(self, path: str | Path, *, migrate: bool = True,
+                 timeout: float = 5.0):
+        self.path = Path(path)
+        self._lock = threading.RLock()
+        self._conn = connect(self.path, timeout=timeout)
+        if migrate:
+            with self._lock:
+                apply_migrations(self._conn)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    @contextmanager
+    def _write(self):
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+
+    def _event(self, conn, kind: str, ts: str, *, job_id=None,
+               device_id=None, agent_id=None, actor: str = "",
+               detail: Mapping[str, Any] | None = None) -> None:
+        conn.execute(
+            "INSERT INTO events(ts, kind, job_id, device_id, agent_id, "
+            "actor, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ts, kind, job_id, device_id, agent_id, actor,
+             _json(detail or {})))
+
+    # ------------------------------------------------------------ Web 用户
+    def create_user(self, username: str, password: str, *,
+                    user_id: str | None = None, now=None) -> dict[str, Any]:
+        name = str(username or "").strip()
+        if not name:
+            raise ControlError("用户名不能为空")
+        try:
+            password_hash = hash_password(password)
+        except ValueError as e:
+            raise ControlError(str(e)) from e
+        identifier = user_id or uuid.uuid4().hex
+        ts = _stamp(now)
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    "INSERT INTO users(id, username, password_hash, "
+                    "created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (identifier, name, password_hash, ts, ts))
+                self._event(conn, "web_user_created", ts, actor=name)
+        except sqlite3.IntegrityError as e:
+            raise ControlError(f"用户名已存在: {name}") from e
+        return {"id": identifier, "username": name, "created_at": ts}
+
+    def user_count(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM users").fetchone()
+            return int(row["n"])
+
+    def verify_user(self, username: str, password: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE username = ?",
+                (str(username or "").strip(),)).fetchone()
+        if row is None:
+            return None
+        if not verify_password(password, row["password_hash"]):
+            return None
+        return {"id": row["id"], "username": row["username"]}
+
+    def create_session(self, user_id: str, *, ttl_seconds: float = 43200,
+                       now=None) -> dict[str, Any]:
+        now_dt = _as_dt(now)
+        ts = _iso(now_dt)
+        expires = _iso(now_dt + timedelta(seconds=float(ttl_seconds)))
+        token = new_session_token()
+        csrf = new_csrf_token()
+        with self._write() as conn:
+            user = conn.execute(
+                "SELECT id, username FROM users WHERE id = ?",
+                (user_id,)).fetchone()
+            if user is None:
+                raise NotFoundError(f"用户不存在: {user_id}")
+            conn.execute(
+                "DELETE FROM sessions WHERE expires_at <= ?", (ts,))
+            conn.execute(
+                "INSERT INTO sessions(token_hash, user_id, csrf_token, "
+                "created_at, expires_at, last_seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (session_token_hash(token), user_id, csrf, ts, expires, ts))
+        return {"token": token, "csrf_token": csrf,
+                "user_id": user_id, "username": user["username"],
+                "expires_at": expires}
+
+    def get_session(self, token: str, *, now=None) -> dict[str, Any] | None:
+        if not token:
+            return None
+        ts = _stamp(now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT s.*, u.username FROM sessions s "
+                "JOIN users u ON u.id = s.user_id "
+                "WHERE s.token_hash = ?",
+                (session_token_hash(token),)).fetchone()
+        if row is None:
+            return None
+        if row["expires_at"] <= ts:
+            try:
+                self.delete_session(token)
+            except ControlError:
+                pass
+            return None
+        return {"user_id": row["user_id"], "username": row["username"],
+                "csrf_token": row["csrf_token"],
+                "expires_at": row["expires_at"]}
+
+    def session_csrf_valid(self, token: str, supplied: str, *,
+                           now=None) -> bool:
+        session = self.get_session(token, now=now)
+        if session is None:
+            return False
+        return csrf_matches(session["csrf_token"], supplied)
+
+    def delete_session(self, token: str) -> None:
+        if not token:
+            return
+        with self._write() as conn:
+            conn.execute(
+                "DELETE FROM sessions WHERE token_hash = ?",
+                (session_token_hash(token),))
+
+    def record_event(self, kind: str, *, actor: str = "",
+                     job_id: str | None = None, device_id: str | None = None,
+                     agent_id: str | None = None,
+                     detail: Mapping[str, Any] | None = None,
+                     now=None) -> None:
+        ts = _stamp(now)
+        with self._write() as conn:
+            self._event(conn, kind, ts, job_id=job_id, device_id=device_id,
+                        agent_id=agent_id, actor=actor, detail=detail)
+
+    # ------------------------------------------------------------ 代理与设备
+    def create_agent(self, name: str, *, agent_id: str | None = None,
+                     token_hash: str = "", version: str = "",
+                     protocol_version: int = 0,
+                     capabilities: Mapping[str, Any] | None = None,
+                     status: str = "offline",
+                     now=None) -> dict[str, Any]:
+        identifier = agent_id or uuid.uuid4().hex
+        ts = _stamp(now)
+        capabilities_json = _json(capabilities or {})
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO agents(id, name, token_hash, version, "
+                "protocol_version, capabilities, status, created_at, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (identifier, name, token_hash, version, int(protocol_version),
+                 capabilities_json, status, ts, ts))
+            return _decode_agent(self._agent_row(conn, identifier))
+
+    def get_agent(self, agent_id: str) -> dict[str, Any]:
+        with self._lock:
+            return _decode_agent(self._agent_row(self._conn, agent_id))
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM agents ORDER BY name, id").fetchall()
+            return [_decode_agent(row) for row in rows]
+
+    def _agent_row(self, conn, agent_id: str):
+        row = conn.execute(
+            "SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"代理不存在: {agent_id}")
+        return row
+
+    def create_agent_with_token(self, name: str, *,
+                                agent_id: str | None = None,
+                                version: str = "",
+                                protocol_version: int = 0,
+                                capabilities: Mapping[str, Any] | None = None,
+                                now=None) -> tuple[dict[str, Any], str]:
+        """创建代理并返回只显示一次的明文令牌。"""
+        token = generate_token()
+        agent = self.create_agent(
+            name, agent_id=agent_id, token_hash=hash_token(token),
+            version=version, protocol_version=protocol_version,
+            capabilities=capabilities, now=now)
+        return agent, token
+
+    def revoke_agent_token(self, agent_id: str, *, now=None
+                           ) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            self._agent_row(conn, agent_id)
+            conn.execute(
+                "UPDATE agents SET token_revoked_at = ?, status = 'revoked', "
+                "updated_at = ? WHERE id = ?", (ts, ts, agent_id))
+            self._event(conn, "agent_token_revoked", ts, agent_id=agent_id)
+            return _decode_agent(self._agent_row(conn, agent_id))
+
+    def get_or_create_server_id(self) -> str:
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'server_id'").fetchone()
+            if row is not None:
+                return row["value"]
+            value = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES ('server_id', ?)",
+                (value,))
+            return value
+
+    def bind_agent_server(self, agent_id: str, server_id: str, *,
+                          now=None) -> dict[str, Any]:
+        """首次绑定控制面标识；已经绑定到其他实例时拒绝。"""
+        if not server_id:
+            raise ControlError("server_id 不能为空")
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = self._agent_row(conn, agent_id)
+            current = row["server_id"] or ""
+            if current and current != server_id:
+                raise ServerIdentityMismatch(
+                    "代理已绑定到其他控制面实例")
+            if not current:
+                conn.execute(
+                    "UPDATE agents SET server_id = ?, updated_at = ? "
+                    "WHERE id = ?", (server_id, ts, agent_id))
+            return _decode_agent(self._agent_row(conn, agent_id))
+
+    def mark_agent_offline(self, agent_id: str, *, now=None
+                           ) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = self._agent_row(conn, agent_id)
+            status = "revoked" if row["token_revoked_at"] else "offline"
+            conn.execute(
+                "UPDATE agents SET status = ?, updated_at = ? WHERE id = ?",
+                (status, ts, agent_id))
+            return _decode_agent(self._agent_row(conn, agent_id))
+
+    def update_agent_heartbeat(self, agent_id: str, *, version: str | None = None,
+                               protocol_version: int | None = None,
+                               capabilities: Mapping[str, Any] | None = None,
+                               status: str = "online", now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = self._agent_row(conn, agent_id)
+            conn.execute(
+                "UPDATE agents SET version = ?, protocol_version = ?, "
+                "capabilities = ?, status = ?, last_seen_at = ?, updated_at = ? "
+                "WHERE id = ?",
+                (row["version"] if version is None else version,
+                 row["protocol_version"] if protocol_version is None
+                 else int(protocol_version),
+                 row["capabilities"] if capabilities is None
+                 else _json(capabilities),
+                 status, ts, ts, agent_id))
+            return _decode_agent(self._agent_row(conn, agent_id))
+
+    def add_device(self, device_id: str, agent_id: str, *, name: str = "",
+                   transport: str = "wireless", address: str = "",
+                   port: int | None = None, model: str = "",
+                   android_version: str = "",
+                   connection_status: str = "offline",
+                   now=None) -> dict[str, Any]:
+        if transport not in ("wireless", "usb"):
+            raise ControlError("transport 只能是 wireless 或 usb")
+        ts = _stamp(now)
+        with self._write() as conn:
+            self._agent_row(conn, agent_id)
+            conn.execute(
+                "INSERT INTO devices(id, agent_id, name, transport, address, "
+                "port, model, android_version, connection_status, "
+                "created_at, updated_at) VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (device_id, agent_id, name, transport, address, port, model,
+                 android_version, connection_status, ts, ts))
+            return dict(self._device_row(conn, device_id))
+
+    def _device_row(self, conn, device_id: str):
+        row = conn.execute(
+            "SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"设备不存在: {device_id}")
+        return row
+
+    def get_device(self, device_id: str) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._device_row(self._conn, device_id))
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM devices ORDER BY name, id").fetchall()
+            return [dict(row) for row in rows]
+
+    def set_device_connection(self, device_id: str, status: str, *,
+                              now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            self._device_row(conn, device_id)
+            conn.execute(
+                "UPDATE devices SET connection_status = ?, last_seen_at = ?, "
+                "updated_at = ? WHERE id = ?", (status, ts, ts, device_id))
+            self._event(conn, "device_connection", ts, device_id=device_id,
+                        detail={"status": status})
+            return dict(self._device_row(conn, device_id))
+
+    def set_device_paused(self, device_id: str, paused: bool, *,
+                          reason: str = "", now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            self._device_row(conn, device_id)
+            conn.execute(
+                "UPDATE devices SET dispatch_paused = ?, paused_reason = ?, "
+                "updated_at = ? WHERE id = ?",
+                (1 if paused else 0, reason or None, ts, device_id))
+            self._event(conn, "device_paused" if paused else "device_resumed",
+                        ts, device_id=device_id, detail={"reason": reason})
+            return dict(self._device_row(conn, device_id))
+
+    def apply_inventory(self, agent_id: str, entries: list[dict[str, Any]],
+                        *, now=None) -> list[dict[str, Any]]:
+        """应用代理上报的设备清单，返回逐项处理结果。"""
+        if not isinstance(entries, list):
+            raise ControlError("设备清单必须是数组")
+        ts = _stamp(now)
+        results: list[dict[str, Any]] = []
+        with self._write() as conn:
+            self._agent_row(conn, agent_id)
+            for index, entry in enumerate(entries):
+                try:
+                    if not isinstance(entry, dict):
+                        raise ControlError("清单项必须是对象")
+                    result = self._apply_inventory_entry(
+                        conn, agent_id, entry, ts)
+                except ControlError as e:
+                    result = {"outcome": "invalid", "message": str(e)}
+                result["index"] = index
+                results.append(result)
+        return results
+
+    @staticmethod
+    def _entry_text(entry: Mapping[str, Any], key: str,
+                    default: str = "") -> str:
+        value = entry.get(key, default)
+        if value is None:
+            return default
+        if not isinstance(value, str):
+            raise ControlError(f"{key} 必须是字符串")
+        return value.strip()
+
+    def _apply_inventory_entry(self, conn, agent_id: str,
+                               entry: Mapping[str, Any], ts: str
+                               ) -> dict[str, Any]:
+        kind = entry.get("kind", "device")
+        address = self._entry_text(entry, "address")
+        if not address:
+            raise ControlError("address 不能为空")
+        if kind == "pending":
+            transport = self._entry_text(
+                entry, "transport",
+                "wireless" if ":" in address else "usb")
+            if transport not in ("wireless", "usb"):
+                raise ControlError("transport 只能是 wireless 或 usb")
+            status = self._entry_text(entry, "connection_status", "unknown")
+            error = self._entry_text(entry, "error")
+            existing = conn.execute(
+                "SELECT * FROM devices WHERE agent_id = ? AND address = ?",
+                (agent_id, address)).fetchone()
+            if existing is not None:
+                new_status = (existing["connection_status"]
+                              if existing["connection_status"]
+                              == "identity_conflict" else status)
+                conn.execute(
+                    "UPDATE devices SET connection_status = ?, "
+                    "last_seen_at = ?, updated_at = ? WHERE id = ?",
+                    (new_status, ts, ts, existing["id"]))
+                return {"outcome": "pending", "pending": False,
+                        "device_id": existing["id"], "status": new_status}
+            pending = conn.execute(
+                "SELECT * FROM pending_devices WHERE agent_id = ? AND address = ?",
+                (agent_id, address)).fetchone()
+            if pending is None:
+                conn.execute(
+                    "INSERT INTO pending_devices(agent_id, address, transport, "
+                    "connection_status, error, first_seen_at, last_seen_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (agent_id, address, transport, status, error, ts, ts))
+            else:
+                conn.execute(
+                    "UPDATE pending_devices SET transport = ?, "
+                    "connection_status = ?, error = ?, last_seen_at = ? "
+                    "WHERE agent_id = ? AND address = ?",
+                    (transport, status, error, ts, agent_id, address))
+            return {"outcome": "pending", "pending": True,
+                    "address": address, "status": status}
+        if kind != "device":
+            raise ControlError("kind 只能是 device 或 pending")
+
+        identity = self._entry_text(entry, "identity")
+        if not identity:
+            raise ControlError("confirmed 设备缺少稳定身份")
+        transport = self._entry_text(
+            entry, "transport", "wireless" if ":" in address else "usb")
+        if transport not in ("wireless", "usb"):
+            raise ControlError("transport 只能是 wireless 或 usb")
+        status = self._entry_text(entry, "connection_status", "online")
+        if status not in ("online", "offline", "unreachable", "unauthorized",
+                          "identity_conflict", "unknown"):
+            raise ControlError(f"connection_status 非法: {status}")
+        model = self._entry_text(entry, "model")
+        android_version = self._entry_text(entry, "android_version")
+        reported_name = self._entry_text(entry, "name")
+
+        device = conn.execute(
+            "SELECT * FROM devices WHERE id = ?", (identity,)).fetchone()
+        other = conn.execute(
+            "SELECT * FROM devices WHERE address = ? AND id <> ? "
+            "AND address <> '' LIMIT 1", (address, identity)).fetchone()
+
+        if device is not None and device["agent_id"] != agent_id:
+            self._event(conn, "device_ownership_conflict", ts,
+                        device_id=identity, agent_id=agent_id,
+                        detail={"address": address})
+            return {"outcome": "ownership_conflict",
+                    "device_id": identity,
+                    "message": "设备身份已属于另一个代理"}
+
+        if other is not None:
+            if other["agent_id"] == agent_id:
+                conn.execute(
+                    "UPDATE devices SET connection_status = 'identity_conflict', "
+                    "updated_at = ? WHERE id = ?", (ts, other["id"]))
+            if device is not None:
+                conn.execute(
+                    "UPDATE devices SET connection_status = 'identity_conflict', "
+                    "updated_at = ? WHERE id = ?", (ts, identity))
+            self._event(
+                conn, "device_identity_conflict", ts,
+                device_id=other["id"] if other["agent_id"] == agent_id
+                else identity,
+                agent_id=agent_id,
+                detail={"address": address,
+                        "expected_identity": other["id"],
+                        "actual_identity": identity})
+            return {"outcome": "address_conflict",
+                    "device_id": identity,
+                    "conflict_device_id": other["id"],
+                    "expected_identity": other["id"],
+                    "actual_identity": identity,
+                    "message": "地址上的设备身份与登记不一致"}
+
+        port = None
+        _, sep, tail = address.rpartition(":")
+        if sep and tail.isdigit():
+            port = int(tail)
+        conn.execute(
+            "DELETE FROM pending_devices WHERE agent_id = ? AND address = ?",
+            (agent_id, address))
+        if device is None:
+            conn.execute(
+                "INSERT INTO devices(id, agent_id, name, transport, address, "
+                "port, model, android_version, connection_status, "
+                "last_seen_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (identity, agent_id, reported_name, transport, address, port,
+                 model, android_version, status, ts, ts, ts))
+            self._event(conn, "device_registered", ts, device_id=identity,
+                        agent_id=agent_id, detail={"address": address})
+            return {"outcome": "accepted", "device_id": identity,
+                    "new_device": True, "address": address}
+        old_address = device["address"]
+        name = device["name"] or reported_name
+        conn.execute(
+            "UPDATE devices SET name = ?, transport = ?, address = ?, port = ?, "
+            "model = ?, android_version = ?, connection_status = ?, "
+            "last_seen_at = ?, updated_at = ? WHERE id = ?",
+            (name, transport, address, port,
+             model or device["model"], android_version or device["android_version"],
+             status, ts, ts, identity))
+        if old_address and old_address != address:
+            conn.execute(
+                "DELETE FROM pending_devices WHERE agent_id = ? AND address = ?",
+                (agent_id, old_address))
+            self._event(conn, "device_address_changed", ts, device_id=identity,
+                        agent_id=agent_id,
+                        detail={"old_address": old_address,
+                                "new_address": address})
+            return {"outcome": "address_changed", "device_id": identity,
+                    "address": address}
+        return {"outcome": "accepted", "device_id": identity,
+                "address": address}
+
+    def list_pending_devices(self, *, agent_id: str | None = None
+                             ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM pending_devices"
+        params: list[Any] = []
+        if agent_id is not None:
+            sql += " WHERE agent_id = ?"
+            params.append(agent_id)
+        sql += " ORDER BY agent_id, address"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [dict(row) for row in rows]
+
+    def create_device_group(self, name: str, *,
+                            group_id: str | None = None,
+                            now=None) -> dict[str, Any]:
+        identifier = group_id or uuid.uuid4().hex
+        ts = _stamp(now)
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    "INSERT INTO device_groups(id, name, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?)", (identifier, name, ts, ts))
+                row = conn.execute(
+                    "SELECT * FROM device_groups WHERE id = ?",
+                    (identifier,)).fetchone()
+                return dict(row)
+        except sqlite3.IntegrityError as e:
+            raise ControlError(f"设备组名称已存在: {name}") from e
+
+    def set_group_members(self, group_id: str, device_ids: list[str], *,
+                          now=None) -> list[str]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            group = conn.execute(
+                "SELECT 1 FROM device_groups WHERE id = ?",
+                (group_id,)).fetchone()
+            if group is None:
+                raise NotFoundError(f"设备组不存在: {group_id}")
+            conn.execute(
+                "DELETE FROM device_group_members WHERE group_id = ?",
+                (group_id,))
+            for device_id in dict.fromkeys(device_ids):
+                self._device_row(conn, device_id)
+                conn.execute(
+                    "INSERT INTO device_group_members(group_id, device_id, "
+                    "added_at) VALUES (?, ?, ?)",
+                    (group_id, device_id, ts))
+            conn.execute(
+                "UPDATE device_groups SET updated_at = ? WHERE id = ?",
+                (ts, group_id))
+            rows = conn.execute(
+                "SELECT device_id FROM device_group_members WHERE group_id = ? "
+                "ORDER BY device_id", (group_id,)).fetchall()
+            return [row["device_id"] for row in rows]
+
+    def list_group_devices(self, group_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id FROM device_group_members WHERE group_id = ? "
+                "ORDER BY device_id", (group_id,)).fetchall()
+            return [row["device_id"] for row in rows]
+
+    def get_device_group(self, group_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM device_groups WHERE id = ?",
+                (group_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"设备组不存在: {group_id}")
+            data = dict(row)
+            data["device_ids"] = self.list_group_devices(group_id)
+            return data
+
+    def list_device_groups(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM device_groups ORDER BY name, id").fetchall()
+            groups = []
+            for row in rows:
+                data = dict(row)
+                data["device_ids"] = self.list_group_devices(row["id"])
+                groups.append(data)
+            return groups
+
+    def update_device_group(self, group_id: str, *, name: str | None = None,
+                            device_ids: list[str] | None = None,
+                            now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            group = conn.execute(
+                "SELECT * FROM device_groups WHERE id = ?",
+                (group_id,)).fetchone()
+            if group is None:
+                raise NotFoundError(f"设备组不存在: {group_id}")
+            if name is not None:
+                if not str(name).strip():
+                    raise ControlError("设备组名称不能为空")
+                conn.execute(
+                    "UPDATE device_groups SET name = ?, updated_at = ? "
+                    "WHERE id = ?", (str(name).strip(), ts, group_id))
+            if device_ids is not None:
+                conn.execute(
+                    "DELETE FROM device_group_members WHERE group_id = ?",
+                    (group_id,))
+                for device_id in dict.fromkeys(device_ids):
+                    self._device_row(conn, device_id)
+                    conn.execute(
+                        "INSERT INTO device_group_members(group_id, device_id, "
+                        "added_at) VALUES (?, ?, ?)",
+                        (group_id, device_id, ts))
+            conn.execute(
+                "UPDATE device_groups SET updated_at = ? WHERE id = ?",
+                (ts, group_id))
+        return self.get_device_group(group_id)
+
+    # ------------------------------------------------------------ 作业模板
+    def create_template(self, name: str, definition: Mapping[str, Any], *,
+                        template_id: str | None = None,
+                        now=None) -> dict[str, Any]:
+        identifier = template_id or uuid.uuid4().hex
+        ts = _stamp(now)
+        definition_json = _json(definition)
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    "INSERT INTO job_templates(id, name, definition, revision, "
+                    "created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
+                    (identifier, name, definition_json, ts, ts))
+                return _decode_template(self._template_row(conn, identifier))
+        except sqlite3.IntegrityError as e:
+            raise ControlError(f"模板名称已存在: {name}") from e
+
+    def _template_row(self, conn, template_id: str):
+        row = conn.execute(
+            "SELECT * FROM job_templates WHERE id = ?",
+            (template_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"作业模板不存在: {template_id}")
+        return row
+
+    def get_template(self, template_id: str) -> dict[str, Any]:
+        with self._lock:
+            return _decode_template(self._template_row(self._conn, template_id))
+
+    def list_templates(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM job_templates ORDER BY name, id").fetchall()
+            return [_decode_template(row) for row in rows]
+
+    def update_template(self, template_id: str, *, name: str | None = None,
+                        definition: Mapping[str, Any] | None = None,
+                        now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = self._template_row(conn, template_id)
+            conn.execute(
+                "UPDATE job_templates SET name = ?, definition = ?, "
+                "revision = revision + 1, updated_at = ? WHERE id = ?",
+                (row["name"] if name is None else name,
+                 row["definition"] if definition is None
+                 else _json(definition),
+                 ts, template_id))
+            return _decode_template(self._template_row(conn, template_id))
+
+    # ------------------------------------------------------------ 作业
+    def _insert_job(self, conn, *, device_id: str, snapshot_json: str,
+                    resume: str, catalog_version: str, source: str,
+                    schedule_id: str | None, scheduled_for: str | None,
+                    parent_job_id: str | None, idempotency_key: str | None,
+                    priority: int, created_by: str, template_id: str | None,
+                    ts: str, job_id: str | None = None,
+                    event_kind: str = "job_created") -> str:
+        identifier = job_id or uuid.uuid4().hex
+        conn.execute(
+            "INSERT INTO jobs(id, device_id, template_id, plan_snapshot, "
+            "resume, catalog_version, source, schedule_id, scheduled_for, "
+            "parent_job_id, idempotency_key, priority, status, created_by, "
+            "created_at, updated_at) VALUES "
+            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (identifier, device_id, template_id, snapshot_json, resume,
+             catalog_version, source, schedule_id, scheduled_for,
+             parent_job_id, idempotency_key, int(priority), JOB_QUEUED,
+             created_by, ts, ts))
+        self._event(conn, event_kind, ts, job_id=identifier,
+                    device_id=device_id, actor=created_by,
+                    detail={"source": source, "schedule_id": schedule_id})
+        return identifier
+
+    def create_job(self, device_id: str, plan_snapshot: Mapping[str, Any], *,
+                   job_id: str | None = None, template_id: str | None = None,
+                   resume: str = "continue", catalog_version: str = "",
+                   source: str = "manual", schedule_id: str | None = None,
+                   scheduled_for: str | None = None,
+                   parent_job_id: str | None = None,
+                   idempotency_key: str | None = None, priority: int = 0,
+                   created_by: str = "", now=None) -> dict[str, Any]:
+        if resume not in ("continue", "fresh"):
+            raise ControlError("resume 只能是 continue 或 fresh")
+        if source not in ("manual", "schedule", "retry"):
+            raise ControlError("source 只能是 manual / schedule / retry")
+        snapshot_json = _json(plan_snapshot)
+        if idempotency_key == "":
+            idempotency_key = None
+        ts = _stamp(now)
+        with self._write() as conn:
+            self._device_row(conn, device_id)
+            if idempotency_key is not None:
+                existing = conn.execute(
+                    "SELECT * FROM jobs WHERE idempotency_key = ?",
+                    (idempotency_key,)).fetchone()
+                if existing is not None:
+                    job = _decode_job(existing)
+                    if (job["device_id"] != device_id
+                            or job["resume"] != resume
+                            or _json(job["plan_snapshot"]) != snapshot_json):
+                        raise IdempotencyConflict(
+                            f"幂等键 {idempotency_key} 对应了不同的作业请求")
+                    return job
+            identifier = self._insert_job(
+                conn, device_id=device_id, snapshot_json=snapshot_json,
+                resume=resume, catalog_version=catalog_version, source=source,
+                schedule_id=schedule_id, scheduled_for=scheduled_for,
+                parent_job_id=parent_job_id,
+                idempotency_key=idempotency_key, priority=priority,
+                created_by=created_by, template_id=template_id, ts=ts,
+                job_id=job_id)
+            return self._job_row(conn, identifier)
+
+    def _job_row(self, conn, job_id: str) -> dict[str, Any]:
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"作业不存在: {job_id}")
+        return _decode_job(row)
+
+    def get_job(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._job_row(self._conn, job_id)
+
+    def list_jobs(self, *, device_id: str | None = None,
+                  status: str | None = None, limit: int = 100
+                  ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM jobs"
+        clauses = []
+        params: list[Any] = []
+        if device_id is not None:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at ASC, id ASC LIMIT ?"
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [_decode_job(row) for row in rows]
+
+    def cancel_job(self, job_id: str, *, now=None, actor: str = ""
+                   ) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            job = self._job_row(conn, job_id)
+            status = job["status"]
+            if status == JOB_CANCELLED:
+                return job
+            if status == JOB_QUEUED:
+                conn.execute(
+                    "UPDATE jobs SET status = ?, cancel_requested_at = ?, "
+                    "finished_at = ?, updated_at = ?, error = ? WHERE id = ?",
+                    (JOB_CANCELLED, ts, ts, ts, "已取消", job_id))
+                self._event(conn, "job_cancelled", ts, job_id=job_id,
+                            device_id=job["device_id"], actor=actor)
+            elif status in (JOB_LEASED, JOB_RUNNING):
+                if job["cancel_requested_at"] is None:
+                    conn.execute(
+                        "UPDATE jobs SET cancel_requested_at = ?, updated_at = ? "
+                        "WHERE id = ?", (ts, ts, job_id))
+                    self._event(conn, "job_cancel_requested", ts, job_id=job_id,
+                                device_id=job["device_id"], actor=actor)
+            elif status == JOB_UNKNOWN:
+                raise InvalidTransition("结果未知的作业必须先处理未知结果")
+            else:
+                raise InvalidTransition(
+                    f"作业状态 {status} 不能取消")
+            return self._job_row(conn, job_id)
+
+    def retry_job(self, job_id: str, *, now=None,
+                  actor: str = "") -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            job = self._job_row(conn, job_id)
+            if job["status"] not in (JOB_FAILED, JOB_CANCELLED):
+                raise InvalidTransition(
+                    f"只有失败或已取消的作业可以人工重试，当前 {job['status']}")
+            conn.execute(
+                "UPDATE jobs SET status = ?, result = NULL, error = NULL, "
+                "started_at = NULL, finished_at = NULL, "
+                "cancel_requested_at = NULL, updated_at = ? WHERE id = ?",
+                (JOB_QUEUED, ts, job_id))
+            self._event(conn, "job_requeued", ts, job_id=job_id,
+                        device_id=job["device_id"], actor=actor,
+                        detail={"reason": "manual_retry"})
+            return self._job_row(conn, job_id)
+
+    def resolve_unknown_job(self, job_id: str, decision: str, *,
+                            note: str = "", now=None,
+                            actor: str = "") -> dict[str, Any]:
+        if decision not in UNKNOWN_DECISIONS:
+            raise ControlError(
+                "decision 只能是 complete / requeue / abandon")
+        ts = _stamp(now)
+        with self._write() as conn:
+            job = self._job_row(conn, job_id)
+            if job["status"] != JOB_UNKNOWN:
+                raise InvalidTransition(
+                    f"作业不是结果未知状态: {job['status']}")
+            attempt = conn.execute(
+                "SELECT * FROM attempts WHERE job_id = ? AND status = ? "
+                "ORDER BY number DESC LIMIT 1", (job_id, ATTEMPT_UNKNOWN)
+            ).fetchone()
+            if decision == "complete":
+                new_status = JOB_SUCCEEDED
+                resolution = "marked_completed"
+                conn.execute(
+                    "UPDATE jobs SET status = ?, finished_at = ?, "
+                    "error = COALESCE(?, error), updated_at = ? WHERE id = ?",
+                    (new_status, ts, note or None, ts, job_id))
+            elif decision == "requeue":
+                new_status = JOB_QUEUED
+                resolution = "confirmed_not_executed"
+                conn.execute(
+                    "UPDATE jobs SET status = ?, result = NULL, error = NULL, "
+                    "started_at = NULL, finished_at = NULL, "
+                    "cancel_requested_at = NULL, updated_at = ? WHERE id = ?",
+                    (new_status, ts, job_id))
+            else:
+                new_status = JOB_FAILED
+                resolution = "abandoned"
+                conn.execute(
+                    "UPDATE jobs SET status = ?, finished_at = ?, "
+                    "error = ?, updated_at = ? WHERE id = ?",
+                    (new_status, ts, note or "已放弃结果未知的作业", ts,
+                     job_id))
+            if attempt is not None:
+                conn.execute(
+                    "UPDATE attempts SET resolution = ?, resolved_at = ?, "
+                    "updated_at = ? WHERE id = ?",
+                    (resolution, ts, ts, attempt["id"]))
+            conn.execute(
+                "UPDATE devices SET blocked_by_job_id = NULL, "
+                "blocked_reason = NULL, updated_at = ? "
+                "WHERE id = ? AND blocked_by_job_id = ?",
+                (ts, job["device_id"], job_id))
+            self._event(conn, "job_unknown_resolved", ts, job_id=job_id,
+                        device_id=job["device_id"], actor=actor,
+                        detail={"decision": decision, "note": note})
+            return self._job_row(conn, job_id)
+
+    # ------------------------------------------------------------ 派发与租约
+    def _attempt_row(self, conn, attempt_id: str,
+                     decode: bool = True):
+        row = conn.execute(
+            "SELECT * FROM attempts WHERE id = ?", (attempt_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"执行尝试不存在: {attempt_id}")
+        return _decode_attempt(row) if decode else row
+
+    def get_attempt(self, attempt_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._attempt_row(self._conn, attempt_id)
+
+    def list_attempts_for_retention(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT a.id, a.agent_id, a.status, a.finished_at, "
+                "a.updated_at, j.status AS job_status, "
+                "j.finished_at AS job_finished_at, "
+                "j.updated_at AS job_updated_at "
+                "FROM attempts a JOIN jobs j ON j.id = a.job_id "
+                "ORDER BY a.created_at").fetchall()
+            return [dict(row) for row in rows]
+
+    def list_attempts(self, job_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM attempts WHERE job_id = ? ORDER BY number",
+                (job_id,)).fetchall()
+            return [_decode_attempt(row) for row in rows]
+
+    def dispatch_next(self, agent_id: str, *, device_id: str | None = None,
+                      now=None, lease_seconds: float = 60.0,
+                      require_online: bool = False
+                      ) -> dict[str, Any] | None:
+        """为一个代理占用空闲设备并创建执行尝试；没有可派发作业返回 None。"""
+        now_dt = _as_dt(now)
+        ts = _iso(now_dt)
+        expires = _iso(now_dt + timedelta(seconds=float(lease_seconds)))
+        with self._write() as conn:
+            self._agent_row(conn, agent_id)
+            sql = (
+                "SELECT j.* FROM jobs j "
+                "JOIN devices d ON d.id = j.device_id "
+                "WHERE j.status = ? AND d.agent_id = ? "
+                "AND d.dispatch_paused = 0 AND d.blocked_by_job_id IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM jobs a "
+                "WHERE a.device_id = j.device_id AND a.status IN (?, ?, ?)) "
+            )
+            if require_online:
+                sql += "AND d.connection_status = 'online' "
+            params: list[Any] = [JOB_QUEUED, agent_id,
+                                 JOB_LEASED, JOB_RUNNING, JOB_UNKNOWN]
+            if device_id is not None:
+                sql += "AND j.device_id = ? "
+                params.append(device_id)
+            sql += ("ORDER BY j.priority DESC, j.created_at ASC, j.id ASC "
+                    "LIMIT 1")
+            row = conn.execute(sql, params).fetchone()
+            if row is None:
+                return None
+            job = _decode_job(row)
+            token = int(conn.execute(
+                "SELECT COALESCE(MAX(lease_token), 0) + 1 FROM attempts"
+            ).fetchone()[0])
+            number = int(conn.execute(
+                "SELECT COALESCE(MAX(number), 0) + 1 FROM attempts "
+                "WHERE job_id = ?", (job["id"],)).fetchone()[0])
+            attempt_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO attempts(id, job_id, number, agent_id, "
+                "lease_token, status, lease_expires_at, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (attempt_id, job["id"], number, agent_id, token,
+                 ATTEMPT_OFFERED, expires, ts, ts))
+            conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?",
+                (JOB_LEASED, ts, job["id"]))
+            self._event(conn, "job_dispatched", ts, job_id=job["id"],
+                        device_id=job["device_id"], agent_id=agent_id,
+                        detail={"attempt_id": attempt_id,
+                                "lease_token": token})
+            return {
+                "job": self._job_row(conn, job["id"]),
+                "attempt": self._attempt_row(conn, attempt_id),
+            }
+
+    def mark_attempt_delivered(self, attempt_id: str, lease_token: int, *,
+                               now=None) -> dict[str, Any]:
+        """标记尝试已开始投递；之后失联不能当作“未开始”安全重排。"""
+        ts = _stamp(now)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["lease_token"] != int(lease_token):
+                raise LeaseMismatch("租约编号不匹配")
+            if attempt["status"] == ATTEMPT_OFFERED:
+                if attempt.get("delivered_at") is None:
+                    conn.execute(
+                        "UPDATE attempts SET delivered_at = ?, updated_at = ? "
+                        "WHERE id = ?", (ts, ts, attempt_id))
+                    return self._attempt_row(conn, attempt_id)
+                return attempt
+            if attempt["status"] in ACTIVE_ATTEMPT_STATUSES:
+                return attempt
+            raise InvalidTransition(
+                f"执行尝试状态 {attempt['status']} 不能标记投递")
+
+    def accept_attempt(self, attempt_id: str, lease_token: int, *,
+                       now=None) -> dict[str, Any]:
+        now_dt = _as_dt(now)
+        ts = _iso(now_dt)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["lease_token"] != int(lease_token):
+                raise LeaseMismatch("租约编号不匹配")
+            if attempt["status"] != ATTEMPT_OFFERED:
+                raise InvalidTransition(
+                    f"执行尝试状态 {attempt['status']} 不能接受")
+            if now_dt >= _as_dt(attempt["lease_expires_at"]):
+                raise InvalidTransition("租约已过期，不能接受")
+            job = self._job_row(conn, attempt["job_id"])
+            if job["status"] != JOB_LEASED:
+                raise InvalidTransition(
+                    f"作业状态 {job['status']} 不能接受执行尝试")
+            conn.execute(
+                "UPDATE attempts SET status = ?, accepted_at = ?, "
+                "updated_at = ? WHERE id = ?",
+                (ATTEMPT_ACCEPTED, ts, ts, attempt_id))
+            self._event(conn, "attempt_accepted", ts, job_id=job["id"],
+                        device_id=job["device_id"],
+                        agent_id=attempt["agent_id"],
+                        detail={"attempt_id": attempt_id})
+            return self._attempt_row(conn, attempt_id)
+
+    def start_attempt(self, attempt_id: str, lease_token: int, *,
+                      now=None) -> dict[str, Any]:
+        now_dt = _as_dt(now)
+        ts = _iso(now_dt)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["lease_token"] != int(lease_token):
+                raise LeaseMismatch("租约编号不匹配")
+            if attempt["status"] != ATTEMPT_ACCEPTED:
+                raise InvalidTransition(
+                    f"执行尝试状态 {attempt['status']} 不能开始")
+            if now_dt >= _as_dt(attempt["lease_expires_at"]):
+                raise InvalidTransition("租约已过期，不能开始")
+            job = self._job_row(conn, attempt["job_id"])
+            if job["status"] != JOB_LEASED:
+                raise InvalidTransition(
+                    f"作业状态 {job['status']} 不能开始")
+            conn.execute(
+                "UPDATE attempts SET status = ?, started_at = ?, "
+                "updated_at = ? WHERE id = ?",
+                (ATTEMPT_RUNNING, ts, ts, attempt_id))
+            conn.execute(
+                "UPDATE jobs SET status = ?, started_at = COALESCE(started_at, ?), "
+                "updated_at = ? WHERE id = ?",
+                (JOB_RUNNING, ts, ts, job["id"]))
+            self._event(conn, "attempt_started", ts, job_id=job["id"],
+                        device_id=job["device_id"],
+                        agent_id=attempt["agent_id"],
+                        detail={"attempt_id": attempt_id})
+            return self._attempt_row(conn, attempt_id)
+
+    def renew_attempt(self, attempt_id: str, lease_token: int, *,
+                      now=None, lease_seconds: float = 60.0
+                      ) -> dict[str, Any]:
+        now_dt = _as_dt(now)
+        ts = _iso(now_dt)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["lease_token"] != int(lease_token):
+                raise LeaseMismatch("租约编号不匹配")
+            if attempt["status"] not in ACTIVE_ATTEMPT_STATUSES:
+                raise InvalidTransition(
+                    f"执行尝试状态 {attempt['status']} 不能续租")
+            if now_dt >= _as_dt(attempt["lease_expires_at"]):
+                raise InvalidTransition("租约已过期，不能续租")
+            expires = _iso(now_dt + timedelta(seconds=float(lease_seconds)))
+            conn.execute(
+                "UPDATE attempts SET lease_expires_at = ?, updated_at = ? "
+                "WHERE id = ?", (expires, ts, attempt_id))
+            return self._attempt_row(conn, attempt_id)
+
+    def reject_attempt(self, attempt_id: str, lease_token: int, *,
+                       reason: str = "", now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["lease_token"] != int(lease_token):
+                raise LeaseMismatch("租约编号不匹配")
+            if attempt["status"] != ATTEMPT_OFFERED:
+                raise InvalidTransition(
+                    f"执行尝试状态 {attempt['status']} 不能拒绝")
+            job = self._job_row(conn, attempt["job_id"])
+            conn.execute(
+                "UPDATE attempts SET status = ?, finished_at = ?, error = ?, "
+                "updated_at = ? WHERE id = ?",
+                (ATTEMPT_REJECTED, ts, reason or "代理拒绝执行", ts, attempt_id))
+            if job["status"] == JOB_LEASED:
+                conn.execute(
+                    "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?",
+                    (JOB_QUEUED, ts, job["id"]))
+            self._event(conn, "attempt_rejected", ts, job_id=job["id"],
+                        device_id=job["device_id"],
+                        agent_id=attempt["agent_id"],
+                        detail={"attempt_id": attempt_id, "reason": reason})
+            return self._attempt_row(conn, attempt_id)
+
+    def finish_attempt(self, attempt_id: str, lease_token: int, outcome: str,
+                       *, result: Any = None, error: str = "",
+                       now=None) -> dict[str, Any]:
+        if outcome not in FINISH_OUTCOMES:
+            raise ControlError(
+                "outcome 只能是 succeeded / failed / cancelled / unknown")
+        ts = _stamp(now)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["lease_token"] != int(lease_token):
+                raise LeaseMismatch("租约编号不匹配")
+            if attempt["status"] == outcome:
+                return attempt
+            if attempt["status"] not in ACTIVE_ATTEMPT_STATUSES:
+                raise InvalidTransition(
+                    f"执行尝试状态 {attempt['status']} 不能结束")
+            job = self._job_row(conn, attempt["job_id"])
+            result_json = None if result is None else _json(result)
+            conn.execute(
+                "UPDATE attempts SET status = ?, finished_at = ?, result = ?, "
+                "error = ?, updated_at = ? WHERE id = ?",
+                (outcome, ts, result_json, error or None, ts, attempt_id))
+            if outcome == ATTEMPT_UNKNOWN:
+                conn.execute(
+                    "UPDATE jobs SET status = ?, result = ?, error = ?, "
+                    "finished_at = NULL, updated_at = ? WHERE id = ?",
+                    (JOB_UNKNOWN, result_json, error or None, ts, job["id"]))
+                conn.execute(
+                    "UPDATE devices SET blocked_by_job_id = ?, "
+                    "blocked_reason = ?, updated_at = ? WHERE id = ?",
+                    (job["id"], "unknown_result", ts, job["device_id"]))
+                self._event(conn, "job_unknown", ts, job_id=job["id"],
+                            device_id=job["device_id"],
+                            agent_id=attempt["agent_id"],
+                            detail={"attempt_id": attempt_id,
+                                    "error": error})
+            else:
+                job_status = {
+                    ATTEMPT_SUCCEEDED: JOB_SUCCEEDED,
+                    ATTEMPT_FAILED: JOB_FAILED,
+                    ATTEMPT_CANCELLED: JOB_CANCELLED,
+                }[outcome]
+                conn.execute(
+                    "UPDATE jobs SET status = ?, result = ?, error = ?, "
+                    "finished_at = ?, updated_at = ? WHERE id = ?",
+                    (job_status, result_json, error or None, ts, ts, job["id"]))
+                self._event(conn, "job_finished", ts, job_id=job["id"],
+                            device_id=job["device_id"],
+                            agent_id=attempt["agent_id"],
+                            detail={"attempt_id": attempt_id,
+                                    "outcome": outcome})
+            return self._attempt_row(conn, attempt_id)
+
+    def expire_attempt(self, attempt_id: str, *, now=None,
+                       force: bool = False) -> dict[str, Any]:
+        """租约到期处理：未接受的尝试安全释放，接受后的失联进入结果未知。"""
+        now_dt = _as_dt(now)
+        ts = _iso(now_dt)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["status"] not in ACTIVE_ATTEMPT_STATUSES:
+                return attempt
+            if not force and now_dt < _as_dt(attempt["lease_expires_at"]):
+                raise InvalidTransition("租约尚未到期")
+            job = self._job_row(conn, attempt["job_id"])
+            delivered = attempt.get("delivered_at") is not None
+            if attempt["status"] == ATTEMPT_OFFERED and not delivered:
+                conn.execute(
+                    "UPDATE attempts SET status = ?, finished_at = ?, "
+                    "error = ?, updated_at = ? WHERE id = ?",
+                    (ATTEMPT_EXPIRED, ts, "租约到期，代理未接受", ts,
+                     attempt_id))
+                if job["status"] == JOB_LEASED:
+                    conn.execute(
+                        "UPDATE jobs SET status = ?, updated_at = ? "
+                        "WHERE id = ?", (JOB_QUEUED, ts, job["id"]))
+                self._event(conn, "job_requeued", ts, job_id=job["id"],
+                            device_id=job["device_id"],
+                            agent_id=attempt["agent_id"],
+                            detail={"reason": "lease_expired_unaccepted",
+                                    "attempt_id": attempt_id})
+            else:
+                reason = ("已投递但未确认，结果未知" if attempt["status"]
+                          == ATTEMPT_OFFERED else "代理接受后失联")
+                conn.execute(
+                    "UPDATE attempts SET status = ?, finished_at = ?, "
+                    "error = ?, updated_at = ? WHERE id = ?",
+                    (ATTEMPT_UNKNOWN, ts, reason, ts, attempt_id))
+                conn.execute(
+                    "UPDATE jobs SET status = ?, error = ?, "
+                    "finished_at = NULL, updated_at = ? WHERE id = ?",
+                    (JOB_UNKNOWN, reason, ts, job["id"]))
+                conn.execute(
+                    "UPDATE devices SET blocked_by_job_id = ?, "
+                    "blocked_reason = ?, updated_at = ? WHERE id = ?",
+                    (job["id"], "lease_expired", ts, job["device_id"]))
+                self._event(conn, "job_unknown", ts, job_id=job["id"],
+                            device_id=job["device_id"],
+                            agent_id=attempt["agent_id"],
+                            detail={"reason": "lease_expired",
+                                    "attempt_id": attempt_id})
+            return self._attempt_row(conn, attempt_id)
+
+    def list_active_attempts(self, *,
+                             agent_id: str | None = None
+                             ) -> list[dict[str, Any]]:
+        """只读查询活动尝试，供控制面重启后先与代理核对。"""
+        sql = ("SELECT * FROM attempts WHERE status IN (?, ?, ?)")
+        params: list[Any] = list(ACTIVE_ATTEMPT_STATUSES)
+        if agent_id is not None:
+            sql += " AND agent_id = ?"
+            params.append(agent_id)
+        sql += " ORDER BY created_at, id"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [_decode_attempt(row) for row in rows]
+
+    # ------------------------------------------------------------ 定时触发
+    def create_schedule(self, name: str, cron: str, timezone_name: str,
+                        target_type: str, target_id: str,
+                        plan_snapshot: Mapping[str, Any], *,
+                        schedule_id: str | None = None,
+                        resume: str = "continue",
+                        busy_policy: str = "skip",
+                        misfire_policy: str = "skip",
+                        grace_seconds: int = 0, priority: int = 0,
+                        enabled: bool = True, created_by: str = "",
+                        template_id: str | None = None,
+                        next_fire_at: str | None = None,
+                        now=None) -> dict[str, Any]:
+        if target_type not in ("device", "group"):
+            raise ControlError("target_type 只能是 device 或 group")
+        if resume not in ("continue", "fresh"):
+            raise ControlError("resume 只能是 continue 或 fresh")
+        if busy_policy not in ("skip", "queue"):
+            raise ControlError("busy_policy 只能是 skip 或 queue")
+        if misfire_policy not in ("skip", "latest"):
+            raise ControlError("misfire_policy 只能是 skip 或 latest")
+        identifier = schedule_id or uuid.uuid4().hex
+        ts = _stamp(now)
+        snapshot_json = _json(plan_snapshot)
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO schedules(id, name, cron, timezone, enabled, "
+                "target_type, target_id, plan_snapshot, resume, busy_policy, "
+                "misfire_policy, grace_seconds, priority, created_by, "
+                "template_id, next_fire_at, created_at, updated_at) VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (identifier, name, cron, timezone_name, 1 if enabled else 0,
+                 target_type, target_id, snapshot_json, resume, busy_policy,
+                 misfire_policy, int(grace_seconds), int(priority),
+                 created_by, template_id, next_fire_at, ts, ts))
+            row = conn.execute(
+                "SELECT * FROM schedules WHERE id = ?",
+                (identifier,)).fetchone()
+            return _decode_schedule(row)
+
+    def get_schedule(self, schedule_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM schedules WHERE id = ?",
+                (schedule_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"定时规则不存在: {schedule_id}")
+            return _decode_schedule(row)
+
+    def list_schedules(self, *, enabled_only: bool = False
+                       ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM schedules"
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY created_at, id"
+        with self._lock:
+            rows = self._conn.execute(sql).fetchall()
+            return [_decode_schedule(row) for row in rows]
+
+    def update_schedule(self, schedule_id: str, *, name: str | None = None,
+                        cron: str | None = None,
+                        timezone_name: str | None = None,
+                        target_type: str | None = None,
+                        target_id: str | None = None,
+                        plan_snapshot: Mapping[str, Any] | None = None,
+                        resume: str | None = None,
+                        busy_policy: str | None = None,
+                        misfire_policy: str | None = None,
+                        grace_seconds: int | None = None,
+                        priority: int | None = None,
+                        enabled: bool | None = None,
+                        template_id: str | None = None,
+                        next_fire_at: str | None = None,
+                        update_next_fire: bool = False,
+                        now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT * FROM schedules WHERE id = ?",
+                (schedule_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"定时规则不存在: {schedule_id}")
+            current = _decode_schedule(row)
+            merged = {
+                "name": current["name"] if name is None else name,
+                "cron": current["cron"] if cron is None else cron,
+                "timezone": current["timezone"] if timezone_name is None
+                else timezone_name,
+                "target_type": current["target_type"] if target_type is None
+                else target_type,
+                "target_id": current["target_id"] if target_id is None
+                else target_id,
+                "plan_snapshot": current["plan_snapshot"] if plan_snapshot is None
+                else plan_snapshot,
+                "resume": current["resume"] if resume is None else resume,
+                "busy_policy": current["busy_policy"] if busy_policy is None
+                else busy_policy,
+                "misfire_policy": current["misfire_policy"]
+                if misfire_policy is None else misfire_policy,
+                "grace_seconds": current["grace_seconds"]
+                if grace_seconds is None else int(grace_seconds),
+                "priority": current["priority"] if priority is None
+                else int(priority),
+                "enabled": current["enabled"] if enabled is None
+                else (1 if enabled else 0),
+                "template_id": current.get("template_id")
+                if template_id is None else template_id,
+                "next_fire_at": current.get("next_fire_at")
+                if not update_next_fire else next_fire_at,
+            }
+            if merged["target_type"] not in ("device", "group"):
+                raise ControlError("target_type 只能是 device 或 group")
+            if merged["resume"] not in ("continue", "fresh"):
+                raise ControlError("resume 只能是 continue 或 fresh")
+            if merged["busy_policy"] not in ("skip", "queue"):
+                raise ControlError("busy_policy 只能是 skip 或 queue")
+            if merged["misfire_policy"] not in ("skip", "latest"):
+                raise ControlError("misfire_policy 只能是 skip 或 latest")
+            conn.execute(
+                "UPDATE schedules SET name = ?, cron = ?, timezone = ?, "
+                "enabled = ?, target_type = ?, target_id = ?, "
+                "plan_snapshot = ?, resume = ?, busy_policy = ?, "
+                "misfire_policy = ?, grace_seconds = ?, priority = ?, "
+                "template_id = ?, next_fire_at = ?, updated_at = ? "
+                "WHERE id = ?",
+                (merged["name"], merged["cron"], merged["timezone"],
+                 merged["enabled"], merged["target_type"],
+                 merged["target_id"], _json(merged["plan_snapshot"]),
+                 merged["resume"], merged["busy_policy"],
+                 merged["misfire_policy"], int(merged["grace_seconds"]),
+                 int(merged["priority"]), merged["template_id"],
+                 merged["next_fire_at"], ts, schedule_id))
+            updated = conn.execute(
+                "SELECT * FROM schedules WHERE id = ?",
+                (schedule_id,)).fetchone()
+            return _decode_schedule(updated)
+
+    def set_schedule_next_fire(self, schedule_id: str,
+                               next_fire_at: str | None, *,
+                               expected_updated_at: str | None = None
+                               ) -> bool:
+        with self._write() as conn:
+            if expected_updated_at is None:
+                cursor = conn.execute(
+                    "UPDATE schedules SET next_fire_at = ? WHERE id = ?",
+                    (next_fire_at, schedule_id))
+            else:
+                cursor = conn.execute(
+                    "UPDATE schedules SET next_fire_at = ? "
+                    "WHERE id = ? AND updated_at = ?",
+                    (next_fire_at, schedule_id, expected_updated_at))
+            return cursor.rowcount > 0
+
+    def list_schedule_occurrences(self, schedule_id: str, *,
+                                  limit: int = 200
+                                  ) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM schedule_occurrences WHERE schedule_id = ? "
+                "ORDER BY scheduled_for DESC, id DESC LIMIT ?",
+                (schedule_id, int(limit))).fetchall()
+            return [dict(row) for row in rows]
+
+    def _trigger_occurrence(self, conn, schedule: dict, scheduled: str,
+                            device_id: str, ts: str,
+                            skip_reason: str | None = None) -> dict[str, Any]:
+        schedule_id = schedule["id"]
+        existing = conn.execute(
+            "SELECT * FROM schedule_occurrences WHERE schedule_id = ? "
+            "AND scheduled_for = ? AND device_id = ?",
+            (schedule_id, scheduled, device_id)).fetchone()
+        if existing is not None:
+            occurrence = dict(existing)
+            job = (self._job_row(conn, occurrence["job_id"])
+                   if occurrence["job_id"] else None)
+            return {"created": False, "occurrence": occurrence, "job": job}
+
+        if skip_reason is not None:
+            cursor = conn.execute(
+                "INSERT INTO schedule_occurrences(schedule_id, "
+                "scheduled_for, device_id, outcome, reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (schedule_id, scheduled, device_id, "skipped",
+                 skip_reason, ts))
+            occurrence = dict(conn.execute(
+                "SELECT * FROM schedule_occurrences WHERE id = ?",
+                (cursor.lastrowid,)).fetchone())
+            return {"created": True, "occurrence": occurrence, "job": None}
+
+        busy = conn.execute(
+            "SELECT 1 FROM jobs WHERE device_id = ? AND status IN "
+            "(?, ?, ?, ?) LIMIT 1",
+            (device_id, JOB_QUEUED, JOB_LEASED, JOB_RUNNING,
+             JOB_UNKNOWN)).fetchone() is not None
+        if schedule["busy_policy"] == "skip" and busy:
+            cursor = conn.execute(
+                "INSERT INTO schedule_occurrences(schedule_id, "
+                "scheduled_for, device_id, outcome, reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (schedule_id, scheduled, device_id, "skipped",
+                 "device_busy", ts))
+            occurrence = dict(conn.execute(
+                "SELECT * FROM schedule_occurrences WHERE id = ?",
+                (cursor.lastrowid,)).fetchone())
+            return {"created": True, "occurrence": occurrence, "job": None}
+
+        job_id = self._insert_job(
+            conn, device_id=device_id,
+            snapshot_json=_json(schedule["plan_snapshot"]),
+            resume=schedule["resume"],
+            catalog_version=schedule["plan_snapshot"].get(
+                "catalog_version", "")
+            if isinstance(schedule["plan_snapshot"], dict) else "",
+            source="schedule", schedule_id=schedule_id,
+            scheduled_for=scheduled, parent_job_id=None,
+            idempotency_key=None, priority=schedule["priority"],
+            created_by=schedule["created_by"], template_id=None, ts=ts)
+        cursor = conn.execute(
+            "INSERT INTO schedule_occurrences(schedule_id, scheduled_for, "
+            "device_id, outcome, job_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (schedule_id, scheduled, device_id, "queued", job_id, ts))
+        occurrence = dict(conn.execute(
+            "SELECT * FROM schedule_occurrences WHERE id = ?",
+            (cursor.lastrowid,)).fetchone())
+        return {"created": True, "occurrence": occurrence,
+                "job": self._job_row(conn, job_id)}
+
+    def trigger_schedule_for_devices(self, schedule_id: str, scheduled_for,
+                                     device_ids: list[str], *, now=None,
+                                     skip_reason: str | None = None
+                                     ) -> list[dict[str, Any]]:
+        scheduled = _iso(_as_dt(scheduled_for))
+        ts = _stamp(now)
+        results: list[dict[str, Any]] = []
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT * FROM schedules WHERE id = ?",
+                (schedule_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"定时规则不存在: {schedule_id}")
+            schedule = _decode_schedule(row)
+            for device_id in dict.fromkeys(device_ids):
+                self._device_row(conn, device_id)
+                results.append(self._trigger_occurrence(
+                    conn, schedule, scheduled, device_id, ts,
+                    skip_reason=skip_reason))
+        return results
+
+    def trigger_schedule_occurrence(self, schedule_id: str,
+                                    scheduled_for, device_id: str, *,
+                                    now=None) -> dict[str, Any]:
+        """按规则和设备记录一次触发；重复触发不会创建第二个作业。"""
+        scheduled = _iso(_as_dt(scheduled_for))
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT * FROM schedules WHERE id = ?",
+                (schedule_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"定时规则不存在: {schedule_id}")
+            schedule = _decode_schedule(row)
+            self._device_row(conn, device_id)
+            if (schedule["target_type"] == "device"
+                    and schedule["target_id"] != device_id):
+                raise ControlError("设备不在该定时规则的目标中")
+            if schedule["target_type"] == "group":
+                member = conn.execute(
+                    "SELECT 1 FROM device_group_members "
+                    "WHERE group_id = ? AND device_id = ?",
+                    (schedule["target_id"], device_id)).fetchone()
+                if member is None:
+                    raise ControlError("设备不在该定时规则的设备组中")
+            return self._trigger_occurrence(
+                conn, schedule, scheduled, device_id, ts)
+
+    # ------------------------------------------------------------ 事件
+    def prune_events(self, before_iso: str) -> int:
+        """清理过期事件，但保留排队、运行和结果未知作业关联的事件。"""
+        with self._write() as conn:
+            cursor = conn.execute(
+                "DELETE FROM events WHERE ts < ? "
+                "AND (job_id IS NULL OR job_id NOT IN ("
+                "SELECT id FROM jobs WHERE status IN "
+                "('queued', 'leased', 'running', 'unknown'))) "
+                "AND (device_id IS NULL OR device_id NOT IN ("
+                "SELECT DISTINCT device_id FROM jobs WHERE status IN "
+                "('queued', 'leased', 'running', 'unknown')))",
+                (before_iso,))
+            return int(cursor.rowcount or 0)
+
+    def list_events(self, *, job_id: str | None = None,
+                    device_id: str | None = None,
+                    after_id: int = 0, limit: int = 200
+                    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM events WHERE id > ?"
+        params: list[Any] = [int(after_id)]
+        if job_id is not None:
+            sql += " AND job_id = ?"
+            params.append(job_id)
+        if device_id is not None:
+            sql += " AND device_id = ?"
+            params.append(device_id)
+        sql += " ORDER BY id ASC LIMIT ?"
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [_decode_event(row) for row in rows]

@@ -1,0 +1,412 @@
+# -*- coding: utf-8 -*-
+"""快手极速版任务声明：展示信息、参数约束和执行策略。"""
+from __future__ import annotations
+
+from ....tasks.declaration import ParamSpec, TaskDeclaration
+
+
+def _meta(type, label, description, *, minimum=None, maximum=None,
+          advanced=False, unit=""):
+    data = {
+        "type": type,
+        "label": label,
+        "description": description,
+        "advanced": advanced,
+        "unit": unit,
+    }
+    if minimum is not None:
+        data["minimum"] = minimum
+    if maximum is not None:
+        data["maximum"] = maximum
+    return data
+
+
+_META = {
+    "max_videos": _meta(
+        "int", "最多视频数",
+        "最多处理的视频数量；0 表示按任务完成条件持续执行。",
+        minimum=0, unit="个"),
+    "sample_interval": _meta(
+        "float", "采样间隔", "读取进度或页面状态的间隔时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "epsilon": _meta(
+        "float", "进度变化阈值", "进度角度变化小于该值时视为没有进展。",
+        minimum=0, advanced=True, unit="度"),
+    "max_dead": _meta(
+        "int", "连续无进展上限", "连续多少次没有检测到进展后结束或切换下一个。",
+        minimum=0, advanced=True, unit="次"),
+    "max_watch_per_video": _meta(
+        "float", "单视频最长观看", "单个视频最长观看时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "like_prob": _meta(
+        "float", "点赞概率", "随机点赞的概率，0 表示关闭。",
+        minimum=0, maximum=1, advanced=True),
+    "comment_prob": _meta(
+        "float", "评论概率", "随机评论的概率，0 表示关闭。",
+        minimum=0, maximum=1, advanced=True),
+    "favorite_prob": _meta(
+        "float", "收藏概率", "随机收藏的概率，0 表示关闭。",
+        minimum=0, maximum=1, advanced=True),
+    "swipe_delay_min": _meta(
+        "float", "最短上滑等待", "上滑切换下一条前的最短等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "swipe_delay_max": _meta(
+        "float", "最长上滑等待", "上滑切换下一条前的最长等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "max_wait": _meta(
+        "float", "单次广告最长等待", "单条广告最多等待的时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "max_rounds": _meta(
+        "int", "最大轮数", "最多执行多少轮；0 表示按任务完成条件持续执行。",
+        minimum=0, unit="轮"),
+    "max_failures": _meta(
+        "int", "最大失败次数", "连续失败达到该次数后结束任务。",
+        minimum=0, advanced=True, unit="次"),
+    "probe_timeout": _meta(
+        "float", "广告探测超时", "进入广告页后等待有效倒计时文案的时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "probe_interval": _meta(
+        "float", "广告探测间隔", "探测广告倒计时文案的间隔时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "back_delay_min": _meta(
+        "float", "返回前最短等待", "领取后返回任务中心前的最短等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "back_delay_max": _meta(
+        "float", "返回前最长等待", "领取后返回任务中心前的最长等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "round_delay_min": _meta(
+        "float", "轮间最短等待", "两轮任务之间的最短等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "round_delay_max": _meta(
+        "float", "轮间最长等待", "两轮任务之间的最长等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "live_wait": _meta(
+        "float", "直播广告等待", "直播形式广告无倒计时时的等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "min_reward_coins": _meta(
+        "int", "最低奖励金币", "广告奖励低于该值时结束当前广告组。",
+        minimum=0, unit="金币"),
+    "max_minutes": _meta(
+        "float", "最长执行时间", "最多执行多少分钟；0 表示不限制。",
+        minimum=0, unit="分钟"),
+    "max_episodes": _meta(
+        "int", "最多集数", "最多观看多少集；0 表示不按集数限制。",
+        minimum=0, advanced=True, unit="集"),
+    "max_dramas": _meta(
+        "int", "最多短剧数", "最多切换多少部短剧；0 表示不限制。",
+        minimum=0, advanced=True, unit="部"),
+    "episode_seconds_min": _meta(
+        "float", "每集最短观看", "每集至少观看的时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "episode_seconds_max": _meta(
+        "float", "每集最长观看", "每集最多观看的时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "rotate_minutes_min": _meta(
+        "float", "最短换剧时间", "同一部短剧至少观看的时间。",
+        minimum=0, advanced=True, unit="分钟"),
+    "rotate_minutes_max": _meta(
+        "float", "最长换剧时间", "同一部短剧最多观看的时间。",
+        minimum=0, advanced=True, unit="分钟"),
+    "ad_skip_wait": _meta(
+        "float", "广告跳过等待", "遇到广告时等待多久再尝试跳过。",
+        minimum=0, advanced=True, unit="秒"),
+    "max_points": _meta(
+        "int", "最多进度点数", "调试用：最多完成多少次进度点；0 表示不限制。",
+        minimum=0, advanced=True, unit="次"),
+    "stall_seconds": _meta(
+        "float", "进度停滞时间", "倒计时或进度长时间不变时判定为停滞。",
+        minimum=0, advanced=True, unit="秒"),
+    "entry_scrolls": _meta(
+        "int", "入口滑动次数", "查找任务入口时最多上滑多少次。",
+        minimum=0, advanced=True, unit="次"),
+    "entry_attempts": _meta(
+        "int", "入口尝试次数", "尝试进入任务入口的最大次数。",
+        minimum=1, advanced=True, unit="次"),
+    "minutes_per_point": _meta(
+        "float", "每点所需分钟", "每累计多少分钟观看时长增加一个任务进度。",
+        minimum=0, advanced=True, unit="分钟"),
+    "action_timeout": _meta(
+        "float", "操作超时", "等待单个页面操作完成的最长时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "max_attempts": _meta(
+        "int", "最大尝试次数", "单个动作最多尝试的次数。",
+        minimum=1, advanced=True, unit="次"),
+    "nav_max_attempts": _meta(
+        "int", "导航尝试次数", "页面跳转或返回的最大尝试次数。",
+        minimum=1, advanced=True, unit="次"),
+    "ad_max_ads": _meta(
+        "int", "最多广告数", "子任务中最多观看的广告数量。",
+        minimum=0, advanced=True, unit="个"),
+    "ad_max_failures": _meta(
+        "int", "广告最大失败次数", "广告连续失败多少次后结束。",
+        minimum=0, advanced=True, unit="次"),
+    "max_ad_failures": _meta(
+        "int", "广告最大失败次数", "广告连续失败多少次后结束。",
+        minimum=0, advanced=True, unit="次"),
+    "ad_progress_timeout": _meta(
+        "float", "广告进度超时", "等待广告进度变化的最长时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "video_poll_interval": _meta(
+        "float", "视频进度轮询间隔", "轮询视频进度的时间间隔。",
+        minimum=0, advanced=True, unit="秒"),
+    "video_stall_polls": _meta(
+        "int", "视频停滞轮询次数", "连续多少次轮询无变化视为停滞。",
+        minimum=0, advanced=True, unit="次"),
+    "video_max_seconds": _meta(
+        "float", "视频最长观看", "子任务中单个视频的最长观看时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "max_pages": _meta(
+        "int", "最多页数", "最多翻阅多少页；0 表示不限制。",
+        minimum=0, advanced=True, unit="页"),
+    "max_books": _meta(
+        "int", "最多书籍数", "最多切换多少本书；0 表示不限制。",
+        minimum=0, advanced=True, unit="本"),
+    "page_interval_min": _meta(
+        "float", "翻页最短间隔", "相邻两次翻页之间的最短等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "page_interval_max": _meta(
+        "float", "翻页最长间隔", "相邻两次翻页之间的最长等待时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "no_progress_pages": _meta(
+        "int", "无进展页数上限", "连续多少页金币没有变化后换书或结束。",
+        minimum=0, advanced=True, unit="页"),
+    "max_dead_books": _meta(
+        "int", "无进展书籍上限", "连续多少本书没有进展后结束。",
+        minimum=0, advanced=True, unit="本"),
+    "max_idle": _meta(
+        "int", "最大空闲次数", "连续多少次检查没有可执行动作后结束。",
+        minimum=0, advanced=True, unit="次"),
+    "swipe_interval": _meta(
+        "float", "浏览上滑间隔", "搜索结果页连续上滑浏览的间隔时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "click_wait": _meta(
+        "float", "点击后等待", "点击时段后等待页面响应的时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "slot_update_timeout": _meta(
+        "float", "时段状态超时", "等待时段按钮状态更新的最长时间。",
+        minimum=0, advanced=True, unit="秒"),
+}
+
+
+def P(name, default, **overrides):
+    meta = dict(_META[name])
+    meta.update(overrides)
+    return ParamSpec(name=name, default=default, **meta)
+
+
+TASK_DECLARATIONS = {
+    "watch-video": TaskDeclaration(
+        key="watch-video",
+        label="看视频任务",
+        description="在首页视频流连续观看视频并跟踪金币进度，按任务进度或配置上限结束。",
+        resume_policy="checkpoint",
+        params=(
+            P("max_videos", 0),
+            P("sample_interval", 5.0),
+            P("epsilon", 1.0),
+            P("max_dead", 5),
+            P("max_watch_per_video", 120.0),
+            P("like_prob", 0.3),
+            P("comment_prob", 0.05),
+            P("favorite_prob", 0.15),
+            P("swipe_delay_min", 1.0),
+            P("swipe_delay_max", 5.0),
+        ),
+    ),
+    "watch-ad": TaskDeclaration(
+        key="watch-ad",
+        label="看广告得金币",
+        description="进入任务中心「看广告得金币」，观看奖励视频并在完成后领取，按轮数或失败上限结束。",
+        resume_policy="auto",
+        estimate_minutes=(5, 30),
+        params=(
+            P("sample_interval", 5.0),
+            P("max_wait", 180.0),
+            P("max_rounds", 0),
+            P("max_failures", 5),
+            P("probe_timeout", 10.0),
+            P("probe_interval", 1.0),
+            P("back_delay_min", 1.0),
+            P("back_delay_max", 5.0),
+            P("round_delay_min", 1.0),
+            P("round_delay_max", 4.0),
+            P("live_wait", 30.0),
+            P("min_reward_coins", 50),
+        ),
+    ),
+    "watch-ad-video": TaskDeclaration(
+        key="watch-ad-video",
+        label="刷广告视频赚金币",
+        description="进入「刷广告视频赚金币」活动页，连续观看广告视频并跟踪进度环和完成计数。",
+        resume_policy="auto",
+        estimate_minutes=(5, 60),
+        params=(
+            P("max_videos", 0),
+            P("sample_interval", 5.0),
+            P("epsilon", 1.0),
+            P("max_dead", 5),
+            P("max_watch_per_video", 120.0),
+            P("like_prob", 0.3),
+            P("comment_prob", 0.05),
+            P("favorite_prob", 0.15),
+            P("swipe_delay_min", 1.0),
+            P("swipe_delay_max", 5.0),
+        ),
+    ),
+    "watch-continuous-ad": TaskDeclaration(
+        key="watch-continuous-ad",
+        label="连续刷广告得金币",
+        description="进入「连续刷广告得金币」，跟随底部倒计时观看并上滑下一条。",
+        resume_policy="auto",
+        estimate_minutes=(5, 60),
+        params=(
+            P("max_videos", 0),
+            P("swipe_delay_min", 1.0),
+            P("swipe_delay_max", 5.0),
+        ),
+    ),
+    "watch-short-drama": TaskDeclaration(
+        key="watch-short-drama",
+        label="看短剧领金币",
+        description="进入短剧频道观看短剧，按集上滑并在观看一段时间后换剧，直到任务完成。",
+        resume_policy="auto",
+        params=(
+            P("max_minutes", 0.0),
+            P("max_episodes", 0),
+            P("max_dramas", 0),
+            P("sample_interval", 5.0),
+            P("max_dead", 5),
+            P("episode_seconds_min", 30.0,
+              label="每集最短观看", description="每集至少观看的时间。"),
+            P("episode_seconds_max", 45.0,
+              label="每集最长观看", description="每集最多观看的时间。"),
+            P("rotate_minutes_min", 30.0,
+              label="最短换剧时间", description="同一部短剧至少观看的时间。"),
+            P("rotate_minutes_max", 40.0,
+              label="最长换剧时间", description="同一部短剧最多观看的时间。"),
+            P("ad_skip_wait", 10.0),
+            P("swipe_delay_min", 1.0),
+            P("swipe_delay_max", 5.0),
+        ),
+    ),
+    "watch-hot-drama": TaskDeclaration(
+        key="watch-hot-drama",
+        label="看热门短剧得海量金币",
+        description="观看热门短剧累计有效观看时长，按每轮所需时间逐步完成任务进度。",
+        resume_policy="auto",
+        estimate_minutes=(100, 110),
+        params=(
+            P("max_minutes", 0.0),
+            P("max_points", 0),
+            P("sample_interval", 5.0),
+            P("stall_seconds", 90.0),
+            P("max_dead", 5),
+            P("entry_scrolls", 3),
+            P("entry_attempts", 3),
+            P("minutes_per_point", 20.0),
+            P("ad_skip_wait", 10.0),
+        ),
+    ),
+    "checkin-phone": TaskDeclaration(
+        key="checkin-phone",
+        label="连续打卡白拿新款手机",
+        description="进入连续打卡活动，完成今日打卡中的签到、观看视频和广告子任务。",
+        resume_policy="auto",
+        estimate_minutes=(10, 30),
+        params=(
+            P("max_rounds", 20),
+            P("action_timeout", 15.0),
+            P("max_attempts", 2),
+            P("nav_max_attempts", 3),
+            P("ad_max_ads", 15),
+            P("ad_max_failures", 3),
+            P("ad_progress_timeout", 10.0),
+            P("video_poll_interval", 3.0),
+            P("video_stall_polls", 2),
+            P("video_max_seconds", 420.0),
+            P("round_delay_min", 1.0),
+            P("round_delay_max", 3.0),
+        ),
+    ),
+    "gold-challenge": TaskDeclaration(
+        key="gold-challenge",
+        label="金币大挑战",
+        description="进入金币大挑战，根据活动页识别报名、每日打卡或领奖阶段并执行对应操作。",
+        resume_policy="checkpoint",
+        estimate_minutes=(1, 5),
+        params=(),
+    ),
+    "watch-novel": TaskDeclaration(
+        key="watch-novel",
+        label="看小说领金币",
+        description="进入小说频道阅读小说，定时翻页并领取已完成的阅读福利。",
+        resume_policy="auto",
+        estimate_minutes=(60, 70),
+        params=(
+            P("max_minutes", 60.0),
+            P("max_pages", 0),
+            P("max_books", 0),
+            P("page_interval_min", 5.0),
+            P("page_interval_max", 10.0),
+            P("no_progress_pages", 22),
+            P("max_dead_books", 3),
+            P("max_ad_failures", 10),
+            P("entry_scrolls", 30),
+            P("max_idle", 3),
+        ),
+    ),
+    "search-coin": TaskDeclaration(
+        key="search-coin",
+        label="搜索赚金币",
+        description="完成搜索赚金币任务，搜索预置词并浏览结果直到完成当日次数。",
+        resume_policy="auto",
+        estimate_minutes=(3, 10),
+        params=(
+            P("max_rounds", 6),
+            P("max_failures", 3),
+            P("entry_scrolls", 30),
+            P("swipe_interval", 3.0),
+            P("round_delay_min", 1.0),
+            P("round_delay_max", 3.0),
+        ),
+    ),
+    "claim-chest": TaskDeclaration(
+        key="claim-chest",
+        label="领取宝箱",
+        description="领取视频宝箱，跟随挂件倒计时观看奖励视频并回到任务中心继续领箱。",
+        resume_policy="always",
+        estimate_minutes=(5, 30),
+        params=(),
+    ),
+    "meal-subsidy": TaskDeclaration(
+        key="meal-subsidy",
+        label="到饭点领饭补",
+        description="进入饭补活动页，依次领取当前可补签或可领时段的补贴并观看奖励广告。",
+        resume_policy="auto",
+        estimate_minutes=(5, 20),
+        params=(
+            P("max_rounds", 8),
+            P("max_failures", 3),
+            P("entry_scrolls", 30),
+            P("click_wait", 10.0),
+            P("slot_update_timeout", 10.0),
+            P("round_delay_min", 1.0),
+            P("round_delay_max", 3.0),
+        ),
+    ),
+    "walk-coin": TaskDeclaration(
+        key="walk-coin",
+        label="走路赚金币",
+        description="进入走路赚金币活动页，按今日步数里程碑领取可直接到账的金币。",
+        resume_policy="auto",
+        estimate_minutes=(1, 5),
+        params=(
+            P("max_rounds", 5),
+            P("max_failures", 3),
+            P("entry_scrolls", 30),
+            P("action_timeout", 10.0),
+            P("round_delay_min", 1.0),
+            P("round_delay_max", 3.0),
+        ),
+    ),
+}

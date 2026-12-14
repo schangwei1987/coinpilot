@@ -1,0 +1,4 @@
+adbutils==2.12.0
+uiautomator2==3.7.1
+Pillow==13.0.0
+tzdata

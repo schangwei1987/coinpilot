@@ -8,6 +8,7 @@ from .cli import TASK_PARAM_CLI, add_arguments
 from .modules import build_modules, build_views
 from .modules.ids import ModuleId
 from .overlays import OverlayRegistry, detect_overlays
+from .tasks.declarations import TASK_DECLARATIONS
 from .tasks.registry import TASK_SPECS
 from ..base import AppProfile
 
@@ -33,6 +34,7 @@ HEMA = AppProfile(
     unknown_module=ModuleId.OTHER,
     transitional_modules=(),
     tasks=TASK_SPECS,
+    task_declarations=TASK_DECLARATIONS,
     home_activity_hint="MainActivity",
     visual_skip_activity_hints=(
         config.PLAYER_ACTIVITY,

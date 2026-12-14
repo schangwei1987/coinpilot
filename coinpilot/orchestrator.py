@@ -20,6 +20,7 @@ from .apps.registry import get_app
 from .plan import PlanError, TaskPlan, render_params
 from .runner import TaskRunner
 from .runtime.checkpoint import StatefulTaskRunner, TaskExecution
+from .runtime.observer import STEP_SKIPPED, StepRef, notify
 from .tasks.registry import build_task
 
 log = logging.getLogger(__name__)
@@ -28,12 +29,13 @@ log = logging.getLogger(__name__)
 class PlanRunner:
     def __init__(self, ctx, plan: TaskPlan, runner_cls=None,
                  session_factory=None, state=None, recovery=None,
-                 incident=None):
+                 incident=None, observer=None):
         """
         session_factory: 可选，接收 AppProfile 返回 AppSession；
         用于多应用方案切换。单应用/测试时可不传，所有任务共用 ctx。
         state: 可选 RunState；传入后按任务级断点执行。
         recovery / incident: 可选；传入后启用 Watchdog、恢复阶梯与事故现场。
+        observer: 可选只读观察者，接收轮次和步骤通知。
         """
         self.ctx = ctx
         self.plan = plan
@@ -42,6 +44,7 @@ class PlanRunner:
         self.state = state
         self.recovery = recovery
         self.incident = incident
+        self.observer = observer
         self._sessions = {}
         self._active_app = getattr(getattr(ctx, "app", None), "key", None)
         self._active_ctx = ctx
@@ -62,8 +65,19 @@ class PlanRunner:
                 log.info("编排「%s」第 %d 轮（无限循环，Ctrl+C 停止）",
                          self._name(), round_no)
 
-            if not self._run_round(round_no):
+            notify(self.observer, "on_round_start", round_no,
+                   total or None)
+            try:
+                ok = self._run_round(round_no)
+            except BaseException:
+                notify(self.observer, "on_round_end", round_no, False,
+                       reason="异常中断")
+                raise
+            if not ok:
+                notify(self.observer, "on_round_end", round_no, False,
+                       reason="本轮执行失败")
                 return False
+            notify(self.observer, "on_round_end", round_no, True)
 
             if total and round_no >= total:
                 log.info("=" * 56)
@@ -77,6 +91,16 @@ class PlanRunner:
         use_state = self.state is not None and self.state.resumable
         if use_state and self.state.round_done(round_no):
             log.info("第 %d 轮已完成，跳过", round_no)
+            for item in self.plan.items:
+                if not item.enabled:
+                    continue
+                spec = get_app(item.app).tasks[item.key]
+                ref = StepRef(app=item.app, task=item.key,
+                              name=spec.label, item_id=item.item_id,
+                              round_no=round_no)
+                notify(self.observer, "on_step_begin", ref)
+                notify(self.observer, "on_step_end", ref, STEP_SKIPPED,
+                       attempted=False, reason="本轮已完成，跳过")
             return True
 
         built = {}
@@ -139,12 +163,25 @@ class PlanRunner:
                     verify_done=self.plan.resume.verify_done,
                     recovery=self.recovery,
                     incident=self.incident,
+                    observer=self.observer,
                 ).run()
             else:
                 kwargs = {"between_tasks": self._pause_between_tasks}
-                if self.recovery is not None and self.runner_cls is TaskRunner:
-                    kwargs.update(recovery=self.recovery,
-                                  incident=self.incident)
+                if self.runner_cls is TaskRunner:
+                    kwargs.update(
+                        observer=self.observer,
+                        step_refs=[
+                            StepRef(app=entry.item.app,
+                                    task=entry.item.key,
+                                    name=getattr(entry.task, "name", ""),
+                                    item_id=entry.item.item_id,
+                                    round_no=round_no)
+                            for entry in executions
+                        ],
+                    )
+                    if self.recovery is not None:
+                        kwargs.update(recovery=self.recovery,
+                                      incident=self.incident)
                 ok = self.runner_cls(
                     ctx, [entry.task for entry in executions],
                     **kwargs).run()

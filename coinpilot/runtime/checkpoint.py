@@ -22,6 +22,9 @@ from typing import Any
 
 from ..runner import TaskRunner
 from .context import task_context
+from .observer import (STEP_DONE, STEP_FAILED, STEP_INTERRUPTED,
+                       STEP_LIMIT, STEP_SKIPPED, STEP_UNAVAILABLE, StepRef,
+                       notify)
 from .recovery import TaskExecutor, TaskOutcome
 from .state import StateStore
 
@@ -207,15 +210,39 @@ class StatefulTaskRunner(TaskRunner):
 
     def __init__(self, ctx, executions: list[TaskExecution], state: RunState,
                  round_no: int, between_tasks=None, max_attempts: int = 2,
-                 verify_done: bool = True, recovery=None, incident=None):
+                 verify_done: bool = True, recovery=None, incident=None,
+                 observer=None):
         super().__init__(ctx, [item.task for item in executions],
                          between_tasks=between_tasks,
-                         recovery=recovery, incident=incident)
+                         recovery=recovery, incident=incident,
+                         observer=observer)
         self.executions = list(executions)
         self.state = state
         self.round_no = round_no
         self.max_attempts = max(1, int(max_attempts))
         self.verify_done = bool(verify_done)
+
+    def _observed_outcome(self, record: dict, attempted: bool) -> tuple[str, str]:
+        status = record.get("status")
+        error = str(record.get("error") or "")
+        if attempted:
+            outcome = {
+                STATUS_DONE: STEP_DONE,
+                STATUS_FAILED: STEP_FAILED,
+                STATUS_UNAVAILABLE: STEP_UNAVAILABLE,
+                STATUS_INTERRUPTED: STEP_INTERRUPTED,
+                STATUS_LIMIT: STEP_LIMIT,
+            }.get(status, STEP_FAILED)
+            return outcome, error
+        if status == STATUS_UNAVAILABLE:
+            return STEP_UNAVAILABLE, "开始条件不满足"
+        if status == STATUS_DONE:
+            return STEP_SKIPPED, "断点已完成，跳过"
+        if status == STATUS_LIMIT:
+            return STEP_SKIPPED, "已按调试上限结束，跳过"
+        if status == STATUS_FAILED:
+            return STEP_SKIPPED, "重试次数已用尽，跳过"
+        return STEP_SKIPPED, "未执行"
 
     def run(self) -> bool:
         if not self._ensure_start():
@@ -226,11 +253,40 @@ class StatefulTaskRunner(TaskRunner):
             if index and self.between_tasks is not None:
                 self.between_tasks()
             item = execution.item
-            with task_context(
-                    device=getattr(self.ctx.device, "serial", "-"),
-                    app=item.app, round=self.round_no,
-                    item_id=item.item_id, task=item.key):
-                self._run_one(execution)
+            task = execution.task
+            ref = StepRef(app=item.app, task=item.key,
+                          name=getattr(task, "name", ""),
+                          item_id=item.item_id, round_no=self.round_no)
+            notify(self.observer, "on_step_begin", ref)
+            before = self.state.item(self.round_no, item.item_id,
+                                     create=False)
+            attempts_before = int(before.get("attempts", 0))
+            outcome = STEP_FAILED
+            attempted = False
+            reason = ""
+            error = ""
+            try:
+                with task_context(
+                        device=getattr(self.ctx.device, "serial", "-"),
+                        app=item.app, round=self.round_no,
+                        item_id=item.item_id, task=item.key):
+                    self._run_one(execution)
+                record = self.state.item(self.round_no, item.item_id,
+                                         create=False)
+                attempted = int(record.get("attempts", 0)) > attempts_before
+                outcome, error = self._observed_outcome(record, attempted)
+                reason = error
+            except KeyboardInterrupt:
+                record = self.state.item(self.round_no, item.item_id,
+                                         create=False)
+                attempted = int(record.get("attempts", 0)) > attempts_before
+                outcome = STEP_INTERRUPTED
+                reason = "用户中断"
+                error = str(record.get("error") or reason)
+                raise
+            finally:
+                notify(self.observer, "on_step_end", ref, outcome,
+                       attempted=attempted, reason=reason, error=error)
 
         log.info("=" * 56)
         log.info("全部任务执行完毕")

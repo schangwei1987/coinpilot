@@ -157,9 +157,11 @@ def setup_logging(device: str = "auto", root_dir: str | Path = "logs",
                   console: bool = True, file: bool = True, jsonl: bool = True,
                   ring_size: int = 500, run_id: str | None = None,
                   max_bytes: int = 10 * 1024 * 1024,
-                  backup_count: int = 10, force: bool = True) -> RunLog:
+                  backup_count: int = 10, force: bool = True,
+                  run_dir: str | Path | None = None) -> RunLog:
     """初始化根 logger，返回本次运行的日志句柄。
 
+    ``run_dir`` 指定时直接作为本次运行目录，不再按设备/日期/方案拼接。
     ``force=True`` 会移除已有 handler（CLI 启动时使用），测试里也便于隔离。
     文件目录创建失败时自动退化为仅控制台，不阻断任务。
     """
@@ -188,23 +190,26 @@ def setup_logging(device: str = "auto", root_dir: str | Path = "logs",
         ch.addFilter(ContextFilter())
         handlers.append(ch)
 
-    run_dir: Path | None = None
+    run_dir_path: Path | None = None
     if file or jsonl:
         try:
-            run_dir = (Path(root_dir) / safe_name(device)
-                       / f"{now:%Y-%m-%d}")
-            if plan_key:
-                run_dir = run_dir / safe_name(plan_key)
-            run_dir = run_dir / run_id
-            run_dir.mkdir(parents=True, exist_ok=True)
+            if run_dir is not None:
+                run_dir_path = Path(run_dir)
+            else:
+                run_dir_path = (Path(root_dir) / safe_name(device)
+                                / f"{now:%Y-%m-%d}")
+                if plan_key:
+                    run_dir_path = run_dir_path / safe_name(plan_key)
+                run_dir_path = run_dir_path / run_id
+            run_dir_path.mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            run_dir = None
+            run_dir_path = None
             if console:
                 logging.getLogger(__name__).warning(
                     "创建日志目录失败，改为仅控制台: %s", e)
 
-    if run_dir is not None and file:
-        fh = RotatingFileHandler(run_dir / "run.log",
+    if run_dir_path is not None and file:
+        fh = RotatingFileHandler(run_dir_path / "run.log",
                                  maxBytes=max(0, int(max_bytes)),
                                  backupCount=max(0, int(backup_count)),
                                  encoding="utf-8")
@@ -212,9 +217,9 @@ def setup_logging(device: str = "auto", root_dir: str | Path = "logs",
         fh.addFilter(ContextFilter())
         handlers.append(fh)
 
-    if run_dir is not None and jsonl:
+    if run_dir_path is not None and jsonl:
         try:
-            handlers.append(JsonlHandler(run_dir / "events.jsonl"))
+            handlers.append(JsonlHandler(run_dir_path / "events.jsonl"))
         except OSError as e:
             logging.getLogger(__name__).warning("无法写入 events.jsonl: %s", e)
 
@@ -222,7 +227,8 @@ def setup_logging(device: str = "auto", root_dir: str | Path = "logs",
         root.addHandler(handler)
     root.setLevel(level)
 
-    run_log = RunLog(run_id=run_id, run_dir=run_dir, plan_key=plan_key,
+    run_log = RunLog(run_id=run_id, run_dir=run_dir_path, plan_key=plan_key,
                      started_at=started_at, ring=ring, handlers=handlers)
-    logging.getLogger(__name__).debug("日志初始化：%s", run_dir or "(仅控制台)")
+    logging.getLogger(__name__).debug(
+        "日志初始化：%s", run_dir_path or "(仅控制台)")
     return run_log
