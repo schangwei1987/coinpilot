@@ -5,6 +5,7 @@ from .ad import AdModule
 from .drama import DramaModule, DramaView
 from .ids import ModuleId
 from .other import OtherModule
+from .welfare import WelfareModule, WelfareView
 from ....modules.base import BaseModule, ModuleMatch
 
 __all__ = [
@@ -14,16 +15,19 @@ __all__ = [
     "DramaView",
     "ModuleId",
     "ModuleMatch",
+    "WelfareModule",
+    "WelfareView",
     "build_modules",
     "build_views",
 ]
 
 
 def build_modules() -> list[BaseModule]:
-    return [AdModule(), DramaModule(), OtherModule()]
+    return [AdModule(), DramaModule(), WelfareModule(), OtherModule()]
 
 
 def build_views(device, nav, overlays) -> dict[ModuleId, object]:
     return {
         ModuleId.DRAMA: DramaView(device, nav, overlays),
+        ModuleId.WELFARE: WelfareView(device, nav, overlays),
     }

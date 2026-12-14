@@ -40,6 +40,9 @@
     每集随机看 30~45 秒后上滑下一集；窗口内多次采样金币环动画，
     连续 5 集角度不变或连续 5 次控件丢失时记录异常并结束；不点击金币控件、
     不领奖、不点广告，详见 [docs/HEMA_WATCH_DRAMA.md](docs/HEMA_WATCH_DRAMA.md)。
+12. **河马剧场今日签到**（应用 `hema`，任务键 `daily-signin`）：福利中心 →
+    日常任务「去签到」→「立即签到」；今日已签到则直接跳过，详见
+    [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
 
 > 第 3、4 项是两个**独立任务**，入口文案不同；哪个入口不存在就跳过哪个。
 
@@ -143,8 +146,9 @@ python main.py --tasks claim-chest
 # 只跑「看视频任务」
 python main.py --tasks watch-video
 
-# 河马剧场 v1：默认首页/播放页看剧，监测金币控件环形动画。
-# 每集随机看 30~45 秒后上滑下一集；不点击金币控件、不领奖、不点广告。
+# 河马剧场 v1：今日签到 + 默认首页/播放页看剧，监测金币控件环形动画。
+# 看剧：每集随机看 30~45 秒后上滑下一集；不点击金币控件、不领奖、不点广告。
+python main.py -s 192.168.0.27:5555 --app hema --tasks daily-signin
 python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama
 python main.py -s 192.168.0.27:5555 --config configs/hema.toml
 python main.py -s 192.168.0.27:5555 --app hema --inspect   # 识别调试
@@ -621,6 +625,23 @@ python main.py -s 192.168.43.1:5555
 
 > 页面识别不只看红包挂件：挂件偶尔不渲染，此时用视频流特征控件
 >（点赞/评论/分享/暂停等）判断是否已进入看视频页，再触发重启恢复。
+
+## 河马剧场今日签到任务（daily-signin）
+
+> 页面标定与实测见 [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
+
+福利中心「日常任务」第一行的「今日签到」：
+
+- 从看剧页点击右上角金币控件进入福利中心；
+- 找到「今日签到」行的「去签到」→ 浮层「立即签到 +N金币」；
+- 浮层变成「明日签到可领」即成功，点右上角 X 关闭；
+- 今日已签到（没有「去签到」按钮）→ 正常结束；
+- 不点「看小视频最高再领」，不领其它奖励。
+
+```bash
+python main.py -s 192.168.43.250:5555 --app hema --tasks daily-signin
+python main.py -s 192.168.43.250:5555 --config configs/hema.toml
+```
 
 ## 河马剧场看剧任务（watch-drama）
 

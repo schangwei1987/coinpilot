@@ -4,11 +4,20 @@ from __future__ import annotations
 
 from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
+from .daily_signin import DailySignInTask
 from .watch_drama import WatchDramaTask
 
 
 TASK_SPECS: dict[str, TaskSpec] = {
     spec.key: spec for spec in (
+        TaskSpec(
+            "daily-signin",
+            "今日签到",
+            DailySignInTask,
+            aliases=("daily_signin", "signin", "sign-in", "checkin",
+                     "今日签到", "签到", "河马签到"),
+            resume_policy="checkpoint",
+        ),
         TaskSpec(
             "watch-drama",
             "看剧任务",

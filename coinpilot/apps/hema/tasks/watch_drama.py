@@ -23,7 +23,8 @@ import time
 
 from .. import spec as config
 from ..modules.ids import ModuleId
-from ..rids import find_rid
+from ..modules.welfare import (enter_welfare, in_welfare, leave_welfare,
+                               scroll_welfare_down)
 from .... import timing
 from ....tasks.base import BaseTask, task_progress
 
@@ -383,24 +384,11 @@ class WatchDramaTask(BaseTask):
         return claimed
 
     def _enter_welfare(self, ctx) -> bool:
-        screen = ctx.nav.snapshot()
-        widget = self._ring(ctx).find(screen)
-        if widget is None:
-            log.warning("未找到金币控件，无法进入福利中心领取")
-            return False
-        text_node = find_rid(screen, config.WELFARE_TEXT_RID)
-        bounds = (text_node.bounds
-                  if text_node is not None and text_node.bounds
-                  else widget.bounds)
-        log.info("点击金币控件进入福利中心 @ %s", bounds)
-        ctx.device.click_bounds(bounds)
-        ok = timing.wait_until(
-            lambda: self._in_welfare(ctx),
-            config.WELFARE_ENTER_WAIT, interval=0.5,
-            desc="等待福利中心")
+        ok = enter_welfare(ctx, self._ring(ctx),
+                           timeout=config.WELFARE_ENTER_WAIT)
         if not ok:
             self._leave_welfare(ctx)
-        return bool(ok)
+        return ok
 
     def _widget_amount(self, ctx):
         screen = ctx.nav.snapshot()
@@ -412,17 +400,10 @@ class WatchDramaTask(BaseTask):
 
     @staticmethod
     def _in_welfare(ctx) -> bool:
-        _, activity = ctx.device.app_current()
-        activity = activity or ""
-        return (config.WELFARE_ACTIVITY in activity
-                or config.WEB_ACTIVITY in activity)
+        return in_welfare(ctx)
 
     def _scroll_welfare(self, ctx) -> None:
-        w, h = ctx.device.window_size()
-        ctx.device.swipe(
-            w // 2, int(h * config.WELFARE_SCROLL_FROM_RATIO),
-            w // 2, int(h * config.WELFARE_SCROLL_TO_RATIO),
-            duration=0.4)
+        scroll_welfare_down(ctx)
 
     @staticmethod
     def _find_drama_claim(screen):
@@ -444,13 +425,7 @@ class WatchDramaTask(BaseTask):
         return min(candidates, key=lambda n: n.bounds[1]) if candidates else None
 
     def _leave_welfare(self, ctx) -> None:
-        for _ in range(config.WELFARE_LEAVE_BACKS):
-            if not self._in_welfare(ctx):
-                return
-            ctx.device.press_back()
-            time.sleep(1.0)
-        if self._in_welfare(ctx):
-            log.warning("多次返回后仍在福利中心")
+        leave_welfare(ctx)
 
     # ---------- 恢复 ----------
     def _restart_app(self, ctx, reason: str, screen=None) -> bool:

@@ -9,6 +9,13 @@ from . import spec as config
 
 # 构造函数参数名 -> argparse dest
 TASK_PARAM_CLI: dict[str, dict[str, str]] = {
+    "daily-signin": {
+        "enter_timeout": "hema_signin_enter_timeout",
+        "modal_timeout": "hema_signin_modal_timeout",
+        "confirm_timeout": "hema_signin_confirm_timeout",
+        "max_attempts": "hema_signin_attempts",
+        "max_scrolls": "hema_signin_max_scrolls",
+    },
     "watch-drama": {
         "min_watch_seconds": "hema_watch_min",
         "max_watch_seconds": "hema_watch_max",
@@ -31,6 +38,32 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    signin = parser.add_argument_group("河马剧场今日签到任务")
+    signin.add_argument(
+        "--hema-signin-enter-timeout", dest="hema_signin_enter_timeout",
+        type=float, default=config.SIGNIN_ENTER_TIMEOUT, metavar="SEC",
+        help=f"进入福利中心的等待秒数"
+             f"（默认 {config.SIGNIN_ENTER_TIMEOUT:g}）")
+    signin.add_argument(
+        "--hema-signin-modal-timeout", dest="hema_signin_modal_timeout",
+        type=float, default=config.SIGNIN_MODAL_TIMEOUT, metavar="SEC",
+        help=f"点击「去签到」后等待签到浮层的秒数"
+             f"（默认 {config.SIGNIN_MODAL_TIMEOUT:g}）")
+    signin.add_argument(
+        "--hema-signin-confirm-timeout", dest="hema_signin_confirm_timeout",
+        type=float, default=config.SIGNIN_CONFIRM_TIMEOUT, metavar="SEC",
+        help=f"点击「立即签到」后等待签到成功的秒数"
+             f"（默认 {config.SIGNIN_CONFIRM_TIMEOUT:g}）")
+    signin.add_argument(
+        "--hema-signin-attempts", dest="hema_signin_attempts", type=int,
+        default=config.SIGNIN_MAX_ATTEMPTS, metavar="N",
+        help=f"整个签到流程最多尝试几次（默认 {config.SIGNIN_MAX_ATTEMPTS}）")
+    signin.add_argument(
+        "--hema-signin-max-scrolls", dest="hema_signin_max_scrolls",
+        type=int, default=config.SIGNIN_MAX_SCROLLS, metavar="N",
+        help=f"找不到签到行时最多回顶滑动几次"
+             f"（默认 {config.SIGNIN_MAX_SCROLLS}）")
+
     group = parser.add_argument_group("河马剧场看剧任务")
     group.add_argument(
         "--hema-watch-min", dest="hema_watch_min", type=float,

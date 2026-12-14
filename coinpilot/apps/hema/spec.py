@@ -48,6 +48,29 @@ HOME_FEED_ANCHOR_RIDS = (
 )
 WELFARE_CENTER_HINTS = ("福利中心", "日常任务")
 
+# ---- 福利中心「今日签到」----
+# 福利中心「日常任务」第一行：`今日签到 3888` + 「已连签N/7天」+ 右侧
+# 「去签到」。点击后弹出原生浮层「连续签到得金币」，底部按钮文案是
+# `立即签到 +3888金币`；签到成功后浮层变为「明日签到可领」，按钮变成
+# 「看小视频最高再领N金币」，同时列表里的「今日签到」行会消失。
+DAILY_TASKS_HEADER = "日常任务"
+SIGNIN_ROW_TEXT = "今日签到"
+SIGNIN_ENTRY_TEXT = "去签到"
+SIGNIN_CONFIRM_TEXT = "立即签到"
+SIGNIN_DONE_TEXT = "明日签到可领"
+SIGNIN_MODAL_HINT = "连续签到得金币"
+SIGNIN_ENTER_TIMEOUT = 8.0      # 从看剧页点击金币控件后等待福利中心
+SIGNIN_MODAL_TIMEOUT = 6.0      # 点击「去签到」后等待签到浮层
+SIGNIN_CONFIRM_TIMEOUT = 10.0   # 点击「立即签到」后等待浮层变成明日可领
+SIGNIN_CLOSE_TIMEOUT = 3.0      # 关闭签到浮层
+SIGNIN_MAX_ATTEMPTS = 2         # 整个签到流程最多尝试次数
+SIGNIN_MAX_SCROLLS = 3          # 找不到签到行时回到列表顶部的最大滑动次数
+SIGNIN_SCROLL_WAIT = 0.8        # 每次回顶滑动后的等待
+SIGNIN_SCROLL_TOP_FROM_RATIO = 0.35
+SIGNIN_SCROLL_TOP_TO_RATIO = 0.70
+SIGNIN_CLOSE_X_RATIO_MIN = 0.75  # 浮层关闭 X 在屏幕右侧的比例下限
+SIGNIN_CLOSE_Y_RATIO_MAX = 0.40  # 浮层关闭 X 在屏幕上半部分的比例上限
+
 # ---- 看剧页手势 ----
 # 播放页底部依次是「全集/选集」栏（约 74%~77%）和横幅广告（约 89%~95%），
 # 左右两侧是菜单和点赞/评论按钮。上滑在一个安全矩形内随机取值：
