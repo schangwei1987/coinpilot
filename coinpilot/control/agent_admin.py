@@ -43,6 +43,7 @@ def main(argv=None) -> int:
                     "token": token,
                     "note": "令牌只显示一次，请立即配置到代理",
                 }, ensure_ascii=False, indent=2))
+                store.checkpoint()
             else:
                 agent = store.revoke_agent_token(args.agent_id)
                 print(json.dumps({
@@ -51,6 +52,7 @@ def main(argv=None) -> int:
                     "status": agent["status"],
                     "token_revoked_at": agent["token_revoked_at"],
                 }, ensure_ascii=False, indent=2))
+                store.checkpoint()
     except (ControlError, OSError) as e:
         print(f"操作失败: {e}", file=sys.stderr)
         return 1

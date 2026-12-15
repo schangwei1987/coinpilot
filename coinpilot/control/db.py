@@ -261,6 +261,27 @@ _SCHEDULE_CURSOR = (
     "ALTER TABLE schedules ADD COLUMN template_id TEXT",
 )
 
+_ATTACHMENTS = (
+    """
+    CREATE TABLE attachments (
+        id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+        job_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        incident_id TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        UNIQUE (attempt_id, incident_id, relative_path)
+    )
+    """,
+    "CREATE INDEX idx_attachments_attempt ON attachments(attempt_id)",
+    "CREATE INDEX idx_attachments_job ON attachments(job_id)",
+)
+
 # (版本, 名称, 语句序列)。新增结构只能追加条目。
 MIGRATIONS = (
     (1, "initial", _INITIAL),
@@ -268,6 +289,7 @@ MIGRATIONS = (
     (3, "attempt_delivery", _ATTEMPT_DELIVERY),
     (4, "web_auth", _WEB_AUTH),
     (5, "schedule_cursor", _SCHEDULE_CURSOR),
+    (6, "attachments", _ATTACHMENTS),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 

@@ -180,6 +180,26 @@ class LogStore:
             directory = self._attempt_dir(agent_id, attempt_id)
             return self._load_meta(directory, attempt_id)
 
+    def stats(self) -> dict[str, Any]:
+        """汇总日志卷占用；只遍历目录，不读取日志内容。"""
+        total_bytes = 0
+        attempts = 0
+        with self._lock:
+            if self.root.exists():
+                for path in self.root.rglob("*"):
+                    try:
+                        if path.is_file():
+                            total_bytes += path.stat().st_size
+                        if (path.is_dir()
+                                and (path / "meta.json").exists()):
+                            attempts += 1
+                    except OSError:
+                        continue
+        return {
+            "attempts": attempts,
+            "bytes": total_bytes,
+        }
+
     def read_log(self, agent_id: str, attempt_id: str) -> list[dict[str, Any]]:
         with self._lock:
             path = self._attempt_dir(agent_id, attempt_id) / "log.jsonl"

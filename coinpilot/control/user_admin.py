@@ -34,6 +34,7 @@ def main(argv=None) -> int:
     try:
         with ControlStore(args.db) as store:
             user = store.create_user(args.username, password)
+            store.checkpoint()
         print(f"已创建用户: {user['username']} ({user['id']})")
     except ControlError as e:
         print(f"操作失败: {e}", file=sys.stderr)

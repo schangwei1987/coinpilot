@@ -7,6 +7,15 @@
     view: "devices",
     catalog: null,
     devices: [],
+    pendingDevices: [],
+    agents: [],
+    deviceWizard: null,
+    pairResult: null,
+    deviceAddressEdit: null,
+    systemInfo: null,
+    systemError: "",
+    jobAttachments: [],
+    attachmentsAttemptId: null,
     jobs: [],
     runFilter: "all",
     prefDevice: "",
@@ -246,7 +255,101 @@
   async function refreshDevices(render = true) {
     const data = await api("/api/devices");
     state.devices = data.devices || [];
+    state.pendingDevices = data.pending_devices || [];
     if (state.view === "devices" && render) renderDevices();
+  }
+
+  async function refreshAgents() {
+    const data = await api("/api/agents");
+    state.agents = data.agents || [];
+    return state.agents;
+  }
+
+  const PAIR_LABELS = {
+    paired: "配对成功",
+    pairing_code_invalid: "配对码错误或不匹配",
+    pairing_refused: "连接被拒绝或地址不可达",
+    pairing_timeout: "配对超时",
+    pairing_failed: "配对失败",
+    adb_unavailable: "代理找不到 adb",
+  };
+
+  function renderDeviceWizard() {
+    const wizard = state.deviceWizard;
+    if (!wizard) return "";
+    const agentOptions = state.agents.map((agent) => {
+      const suffix = agent.status === "online" ? "在线" : "离线";
+      const upgrade = agent.compatible === false ? " · 需升级" : "";
+      const selected = agent.id === wizard.agentId ? "selected" : "";
+      return `<option value="${esc(agent.id)}" ${selected}>${esc(agent.name || agent.id)}（${esc(agent.id)}） · ${suffix}${upgrade}</option>`;
+    }).join("");
+    const pending = state.pendingDevices.map((item) => `
+      <div class="pending-device">
+        <div class="device-head">
+          <span class="device-name">${esc(item.address)}</span>
+          ${badge(item.connection_status || "unknown")}
+          <span class="muted">代理 ${esc(item.agent_id)}</span>
+        </div>
+        <div class="muted">${esc(item.error || "等待设备确认")} · 最后确认 ${esc(fmtTime(item.last_seen_at))}</div>
+      </div>`).join("");
+    let pairNote = "";
+    if (state.pairResult) {
+      const result = state.pairResult;
+      const label = PAIR_LABELS[result.code] || result.code || (result.ok ? "配对成功" : "配对失败");
+      pairNote = `<div class="pair-result ${result.ok ? "ok" : "bad"}" role="status">${esc(label)}${result.message ? "：" + esc(result.message) : ""}</div>`;
+    }
+    return `
+      <div class="card device-wizard">
+        <div class="device-head">
+          <h3>添加设备</h3>
+          <span class="muted">选择代理并登记连接地址；需要时先完成无线配对</span>
+          <span class="spacer"></span>
+          <button type="button" class="small" data-action="refresh-devices">刷新状态</button>
+          <button type="button" class="small" data-action="close-device-wizard">关闭</button>
+        </div>
+        <form id="device-wizard-form" class="form-grid">
+          <label class="field">所属代理
+            <select name="agent_id" required>
+              <option value="">请选择代理</option>
+              ${agentOptions}
+            </select>
+          </label>
+          <label class="field">设备名称
+            <input name="name" type="text" maxlength="100" value="${esc(wizard.name || "")}" placeholder="例如 手机-1">
+          </label>
+          <label class="field full">连接地址
+            <input name="address" type="text" required value="${esc(wizard.address || "")}" placeholder="192.168.1.10:5555 或 USB 序列号">
+            <small>登记后代理会连接并等待手机确认调试授权；地址复用会被身份核对阻止。</small>
+          </label>
+          <div class="form-actions full">
+            <button type="submit" class="primary">登记并连接</button>
+          </div>
+        </form>
+        ${wizard.error ? `<p class="error" role="alert">${esc(wizard.error)}</p>` : ""}
+        <details class="pair-box" ${state.pairResult && !state.pairResult.ok ? "open" : ""}>
+          <summary>Android 11+ 无线调试配对（可选）</summary>
+          <form id="device-pair-form" class="form-grid">
+            <label class="field full">配对地址
+              <input name="pair_address" type="text" value="${esc(wizard.pairAddress || "")}" placeholder="192.168.1.10">
+            </label>
+            <label class="field">配对端口
+              <input name="pairing_port" type="number" inputmode="numeric" min="1" max="65535" value="${esc(wizard.pairPort || "")}" placeholder="37123" required>
+            </label>
+            <label class="field">一次性配对码
+              <input name="pairing_code" type="text" inputmode="numeric" autocomplete="one-time-code" value="${esc(wizard.pairCode || "")}" required>
+            </label>
+            <div class="form-actions full">
+              <button type="submit" class="small">发起配对</button>
+              <span class="muted">配对完成后，在上方填写手机当前调试端口并登记连接。</span>
+            </div>
+          </form>
+          ${pairNote}
+        </details>
+        <div class="pending-list">
+          <h4>待确认设备</h4>
+          ${pending || `<div class="muted">暂无待确认设备</div>`}
+        </div>
+      </div>`;
   }
 
   async function loadCatalog() {
@@ -273,6 +376,14 @@
       const active = device.active_job
         ? `<button type="button" class="small" data-action="open-job" data-job-id="${esc(device.active_job.id)}">${badge(device.active_job.status)} ${esc(device.active_job.id.slice(0, 8))}</button>`
         : (device.queued_jobs ? `<span class="muted">排队 ${device.queued_jobs}</span>` : `<span class="muted">空闲</span>`);
+      const editing = state.deviceAddressEdit &&
+        state.deviceAddressEdit.deviceId === device.id;
+      const addressBlock = editing ? `
+        <form id="device-address-form" class="inline-form" data-device-id="${esc(device.id)}">
+          <input name="address" type="text" required value="${esc(state.deviceAddressEdit.address || "")}" placeholder="192.168.1.10:5555">
+          <button type="submit" class="primary small">保存地址</button>
+          <button type="button" class="small" data-action="cancel-device-address">取消</button>
+        </form>` : `<span>${esc(device.address || "-")}</span>`;
       return `
         <article class="card device-card">
           <div class="device-head">
@@ -280,9 +391,10 @@
             ${badge(connection)}
             ${flags.join(" ")}
           </div>
+          ${connection === "identity_conflict" ? `<div class="panel-warning inline-warning">当前地址上是另一台设备，已阻止执行。请核对两台设备信息后再修改地址。</div>` : ""}
           <dl class="kv">
             <dt>设备</dt><dd>${esc(device.id)}</dd>
-            <dt>地址</dt><dd>${esc(device.address || "-")}</dd>
+            <dt>地址</dt><dd>${addressBlock}</dd>
             <dt>代理</dt><dd>${esc(device.agent_id)}${device.agent_version ? " · " + esc(device.agent_version) : ""}</dd>
             <dt>当前作业</dt><dd>${active}</dd>
             <dt>最后联系</dt><dd>${esc(fmtTime(device.last_seen_at))}</dd>
@@ -292,17 +404,26 @@
           <div class="actions-row">
             <button type="button" class="primary small" data-action="submit-device" data-device-id="${esc(device.id)}">提交任务</button>
             <button type="button" class="small" data-action="view-screen" data-device-id="${esc(device.id)}">查看屏幕</button>
+            <button type="button" class="small" data-action="toggle-device-pause" data-device-id="${esc(device.id)}" data-paused="${device.dispatch_paused ? "0" : "1"}">${device.dispatch_paused ? "恢复派发" : "暂停派发"}</button>
+            <button type="button" class="small" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
+            <button type="button" class="small" data-action="reconnect-device" data-device-id="${esc(device.id)}">重新连接</button>
           </div>
         </article>`;
     }).join("");
+    const pendingBanner = state.pendingDevices.length && !state.deviceWizard
+      ? `<div class="card"><div class="device-head"><h3>待确认设备</h3><span class="muted">${state.pendingDevices.length} 台等待授权、配对或连接</span></div>${state.pendingDevices.map((item) => `<div class="pending-device"><span class="device-name">${esc(item.address)}</span> ${badge(item.connection_status || "unknown")} <span class="muted">${esc(item.agent_id)} · ${esc(item.error || "")}</span></div>`).join("")}</div>`
+      : "";
     main.innerHTML = `
       ${renderScreenPanel()}
       <div class="page-head">
         <h2>设备</h2>
         <span class="muted">共 ${state.devices.length} 台</span>
         <span class="spacer"></span>
+        <button type="button" class="small primary" data-action="open-device-wizard">添加设备</button>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
+      ${renderDeviceWizard()}
+      ${pendingBanner}
       ${cards ? `<div class="device-grid">${cards}</div>` : `<div class="card empty">还没有登记设备</div>`}`;
   }
 
@@ -624,6 +745,110 @@
         ${body}
         ${note}
       </div>`;
+  }
+
+  // ------------------------------------------------------------ 系统
+  async function loadSystem() {
+    try {
+      state.systemInfo = await api("/api/system");
+      state.systemError = "";
+    } catch (e) {
+      state.systemError = e.message;
+    }
+    if (state.view === "system") renderSystem();
+  }
+
+  function fmtBytes(value) {
+    const n = Number(value || 0);
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  }
+
+  function renderSystem() {
+    const main = $("main");
+    const info = state.systemInfo;
+    if (!info) {
+      main.innerHTML = `
+        <div class="page-head"><h2>系统</h2><span class="spacer"></span>
+          <button type="button" class="small" data-action="system-refresh">刷新</button></div>
+        <div class="card ${state.systemError ? "" : "empty"}">${esc(state.systemError || "加载中…")}</div>`;
+      return;
+    }
+    const version = info.version || {};
+    const agents = (info.agents || []).map((agent) => `
+      <div class="system-row">
+        <div class="device-head">
+          <span class="device-name">${esc(agent.name || agent.id)}</span>
+          ${badge(agent.status)}
+          ${agent.compatible ? "" : `<span class="badge status-unknown">需升级</span>`}
+        </div>
+        <div class="muted">${esc(agent.id)} · 版本 ${esc(agent.version || "未知")} · 协议 ${esc(agent.protocol_version || "-")} · 最后联系 ${esc(fmtTime(agent.last_seen_at))}</div>
+        ${agent.compatible ? "" : `<div class="muted">原因：${esc((agent.upgrade_reasons || []).join("；"))}</div>`}
+      </div>`).join("");
+    const backups = (info.backups || []).map((item) => `
+      <div class="system-row">
+        <span class="device-name">${esc(item.name)}</span>
+        <span class="muted">${esc(fmtBytes(item.bytes))} · ${esc(fmtTime(item.modified_at))}</span>
+      </div>`).join("");
+    const migrations = (info.migrations || []).map((item) => `
+      <div class="system-row">
+        <span>v${esc(item.version)} ${esc(item.name)}</span>
+        <span class="muted">${esc(fmtTime(item.applied_at))}</span>
+      </div>`).join("");
+    const retention = info.retention || {};
+    const storage = info.storage || {};
+    const logs = storage.logs;
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>系统</h2>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="system-refresh">刷新</button>
+      </div>
+      ${state.systemError ? `<div class="card error">${esc(state.systemError)}</div>` : ""}
+      <div class="device-grid">
+        <section class="card">
+          <h3>控制面版本</h3>
+          <dl class="kv">
+            <dt>程序版本</dt><dd>${esc(version.app_version || "-")}</dd>
+            <dt>构建标识</dt><dd>${esc(version.build_id || "-")}</dd>
+            <dt>接口版本</dt><dd>${esc(version.api_version || "-")}</dd>
+            <dt>代理协议</dt><dd>${esc(version.protocol_version || "-")}</dd>
+            <dt>数据库结构</dt><dd>v${esc(version.schema_version || 0)} / 最新 v${esc(version.schema_latest || 0)}</dd>
+          </dl>
+        </section>
+        <section class="card">
+          <h3>数据与日志存储</h3>
+          <dl class="kv">
+            <dt>主数据库</dt><dd>${esc(fmtBytes(storage.database_bytes))}</dd>
+            <dt>WAL</dt><dd>${esc(fmtBytes(storage.wal_bytes))}</dd>
+            <dt>日志尝试</dt><dd>${logs ? esc(logs.attempts) : "-"}</dd>
+            <dt>日志占用</dt><dd>${logs ? esc(fmtBytes(logs.bytes)) : "-"}</dd>
+          </dl>
+        </section>
+      </div>
+      <section class="card">
+        <h3>日志与事件保留</h3>
+        <dl class="kv">
+          <dt>日志保留</dt><dd>${retention.log_days != null ? esc(retention.log_days) + " 天" : "-"}</dd>
+          <dt>事件保留</dt><dd>${retention.event_days != null ? esc(retention.event_days) + " 天" : "-"}</dd>
+          <dt>清理间隔</dt><dd>${retention.interval_seconds != null ? esc(retention.interval_seconds) + " 秒" : "-"}</dd>
+        </dl>
+        <p class="muted">只清理已终态且超过保留期的日志和附件；排队、运行、结果未知作业不会被清理。</p>
+      </section>
+      <section class="card">
+        <h3>代理连接与版本</h3>
+        ${agents || `<div class="muted">还没有代理</div>`}
+      </section>
+      <section class="card">
+        <h3>数据库迁移记录</h3>
+        ${migrations || `<div class="muted">暂无记录</div>`}
+      </section>
+      <section class="card">
+        <h3>迁移前备份</h3>
+        ${backups || `<div class="muted">暂无备份</div>`}
+      </section>`;
   }
 
   // ------------------------------------------------------------ 任务提交
@@ -956,6 +1181,31 @@
       </div>`).join("");
   }
 
+  function renderAttachmentsHtml(job) {
+    const attempts = job.attempts || [];
+    const items = [];
+    attempts.forEach((attempt) => {
+      (attempt.attachments || []).forEach((item) => {
+        items.push({ attempt, item });
+      });
+    });
+    if (!items.length) return `<div class="muted">没有失败附件</div>`;
+    return items.map(({ attempt, item }) => {
+      const url = "/api/attachments/" + encodeURIComponent(item.id) + "/content";
+      const isImage = String(item.content_type || "").startsWith("image/");
+      return `
+        <div class="attachment-item">
+          <div class="device-head">
+            <strong>${esc(item.file_name || item.relative_path)}</strong>
+            <span class="muted">第 ${esc(attempt.number)} 次 · ${esc(fmtBytes(item.size_bytes))} · ${esc(fmtTime(item.received_at))}</span>
+            <a class="small-link" href="${url}" target="_blank" rel="noopener">打开</a>
+          </div>
+          <div class="muted">${esc(item.incident_id)} / ${esc(item.relative_path)}</div>
+          ${isImage ? `<a href="${url}" target="_blank" rel="noopener"><img class="attachment-thumb" src="${url}" alt="${esc(item.file_name || "失败截图")}" loading="lazy"></a>` : ""}
+        </div>`;
+    }).join("");
+  }
+
   function renderEventsHtml(job) {
     const events = (job.events || []).slice(-80).reverse();
     if (!events.length) return `<div class="muted">暂无设备事件</div>`;
@@ -1037,6 +1287,7 @@
         <div id="job-log-gaps" class="log-gap"></div>
         <div id="job-logs" class="log-box"></div>
       </div>
+      <div class="card"><h3>失败附件</h3><div id="job-attachments">${renderAttachmentsHtml(job)}</div></div>
       <div class="card"><h3>设备与操作事件</h3><div id="job-events">${renderEventsHtml(job)}</div></div>`;
     state.actionsKey = actionsKey;
     if (existingNote !== null) {
@@ -1095,6 +1346,8 @@
     if (attemptsEl) attemptsEl.innerHTML = renderAttemptsHtml(job);
     const eventsEl = $("job-events");
     if (eventsEl) eventsEl.innerHTML = renderEventsHtml(job);
+    const attachmentsEl = $("job-attachments");
+    if (attachmentsEl) attachmentsEl.innerHTML = renderAttachmentsHtml(job);
     const statusBadge = document.querySelector(".page-head .badge");
     if (statusBadge) statusBadge.outerHTML = badge(job.status);
   }
@@ -1821,6 +2074,91 @@
       link.remove();
       return;
     }
+    if (action === "open-device-wizard") {
+      try {
+        await refreshAgents();
+      } catch (e) {
+        toast(e.message);
+      }
+      const online = state.agents.find((item) => item.status === "online");
+      state.deviceWizard = {
+        agentId: online ? online.id : (state.agents[0] ? state.agents[0].id : ""),
+        address: "", name: "", pairAddress: "", pairPort: "", pairCode: "",
+        error: "",
+      };
+      state.pairResult = null;
+      renderDevices();
+      return;
+    }
+    if (action === "close-device-wizard") {
+      state.deviceWizard = null;
+      state.pairResult = null;
+      renderDevices();
+      return;
+    }
+    if (action === "refresh-devices") {
+      try {
+        await refreshDevices();
+        toast("设备状态已刷新");
+      } catch (e) {
+        toast(e.message);
+      }
+      return;
+    }
+    if (action === "toggle-device-pause") {
+      const deviceId = target.dataset.deviceId;
+      const paused = target.dataset.paused === "1";
+      target.disabled = true;
+      try {
+        await api("/api/devices/" + encodeURIComponent(deviceId) + "/pause", {
+          method: "POST",
+          body: { paused, reason: paused ? "人工暂停派发" : "" },
+        });
+        toast(paused ? "已暂停派发，当前作业继续" : "已恢复派发");
+        await refreshDevices();
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
+      return;
+    }
+    if (action === "edit-device-address") {
+      const device = state.devices.find(
+        (item) => item.id === target.dataset.deviceId);
+      if (device) {
+        state.deviceAddressEdit = {
+          deviceId: device.id, address: device.address || "",
+        };
+        renderDevices();
+      }
+      return;
+    }
+    if (action === "cancel-device-address") {
+      state.deviceAddressEdit = null;
+      renderDevices();
+      return;
+    }
+    if (action === "reconnect-device") {
+      const deviceId = target.dataset.deviceId;
+      target.disabled = true;
+      try {
+        const data = await api("/api/devices/" + encodeURIComponent(deviceId) + "/reconnect", {
+          method: "POST", body: {},
+        });
+        const message = data.result && data.result.message
+          ? data.result.message : (data.ok ? "已发起重新连接" : "重新连接失败");
+        toast(message);
+        await refreshDevices();
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
+      return;
+    }
+    if (action === "system-refresh") {
+      await loadSystem();
+      return;
+    }
     if (action === "plans-refresh") {
       await renderPlans();
       return;
@@ -2139,6 +2477,112 @@
     } else if (event.target.id === "schedule-form") {
       event.preventDefault();
       await submitScheduleForm();
+    } else if (event.target.id === "device-wizard-form") {
+      event.preventDefault();
+      await submitDeviceWizard(event.target);
+    } else if (event.target.id === "device-pair-form") {
+      event.preventDefault();
+      await submitDevicePair(event.target);
+    } else if (event.target.id === "device-address-form") {
+      event.preventDefault();
+      await submitDeviceAddress(event.target);
+    }
+  }
+
+  async function submitDeviceWizard(form) {
+    const wizard = state.deviceWizard || {};
+    const agentId = (form.querySelector("[name=agent_id]") || {}).value || "";
+    const address = ((form.querySelector("[name=address]") || {}).value || "").trim();
+    const name = ((form.querySelector("[name=name]") || {}).value || "").trim();
+    wizard.agentId = agentId;
+    wizard.address = address;
+    wizard.name = name;
+    wizard.error = "";
+    state.deviceWizard = wizard;
+    if (!agentId) {
+      wizard.error = "请选择所属代理";
+      renderDevices();
+      return;
+    }
+    if (!address) {
+      wizard.error = "请填写设备连接地址";
+      renderDevices();
+      return;
+    }
+    const button = form.querySelector("button[type=submit]");
+    if (button) button.disabled = true;
+    try {
+      const data = await api("/api/devices/register", {
+        method: "POST",
+        body: { agent_id: agentId, address, name },
+      });
+      const detail = data.result && data.result.message
+        ? data.result.message : "";
+      toast("已登记地址，等待设备上报" + (detail ? "：" + detail : ""));
+      if (!wizard.pairAddress) wizard.pairAddress = address.split(":")[0];
+      renderDevices();
+      await refreshDevices();
+    } catch (e) {
+      wizard.error = e.message;
+      renderDevices();
+    }
+  }
+
+  async function submitDevicePair(form) {
+    const wizard = state.deviceWizard || {};
+    const agentId = wizard.agentId ||
+      ((form.querySelector("[name=agent_id]") || {}).value || "");
+    const address = ((form.querySelector("[name=pair_address]") || {}).value || "").trim();
+    const portText = ((form.querySelector("[name=pairing_port]") || {}).value || "").trim();
+    const code = ((form.querySelector("[name=pairing_code]") || {}).value || "").trim();
+    wizard.pairAddress = address;
+    wizard.pairPort = portText;
+    wizard.pairCode = code;
+    state.deviceWizard = wizard;
+    if (!agentId) {
+      toast("请先在上方选择所属代理");
+      return;
+    }
+    const button = form.querySelector("button[type=submit]");
+    if (button) button.disabled = true;
+    try {
+      const data = await api("/api/devices/pair", {
+        method: "POST",
+        body: {
+          agent_id: agentId, address, pairing_port: Number(portText),
+          pairing_code: code,
+        },
+      });
+      state.pairResult = data.pairing || null;
+      const result = state.pairResult || {};
+      toast(PAIR_LABELS[result.code] || (result.ok ? "配对成功" : "配对失败"));
+    } catch (e) {
+      state.pairResult = { ok: false, code: "request_failed", message: e.message };
+      toast(e.message);
+    }
+    renderDevices();
+  }
+
+  async function submitDeviceAddress(form) {
+    const deviceId = form.dataset.deviceId || "";
+    const address = ((form.querySelector("[name=address]") || {}).value || "").trim();
+    if (!address) {
+      toast("请填写新的设备地址");
+      return;
+    }
+    const button = form.querySelector("button[type=submit]");
+    if (button) button.disabled = true;
+    try {
+      await api("/api/devices/" + encodeURIComponent(deviceId) + "/address", {
+        method: "POST", body: { address },
+      });
+      state.deviceAddressEdit = null;
+      toast("已提交地址修改，等待设备按新地址上报");
+      renderDevices();
+      await refreshDevices();
+    } catch (e) {
+      toast(e.message);
+      if (button) button.disabled = false;
     }
   }
 
@@ -2167,6 +2611,9 @@
       refreshJobs().catch(() => {});
     } else if (view === "plans") {
       renderPlans();
+    } else if (view === "system") {
+      renderSystem();
+      loadSystem();
     }
   }
 
@@ -2192,6 +2639,24 @@
       if (!e.status) setOnline(false);
     } finally {
       state.polling = false;
+    }
+  }
+
+  function syncDeviceEditors(target) {
+    const name = target && target.name;
+    if (!name) return;
+    const form = target.closest("form");
+    if (!form) return;
+    if (form.id === "device-wizard-form" && state.deviceWizard) {
+      if (name === "agent_id") state.deviceWizard.agentId = target.value;
+      else if (name === "address") state.deviceWizard.address = target.value;
+      else if (name === "name") state.deviceWizard.name = target.value;
+    } else if (form.id === "device-pair-form" && state.deviceWizard) {
+      if (name === "pair_address") state.deviceWizard.pairAddress = target.value;
+      else if (name === "pairing_port") state.deviceWizard.pairPort = target.value;
+      else if (name === "pairing_code") state.deviceWizard.pairCode = target.value;
+    } else if (form.id === "device-address-form" && state.deviceAddressEdit) {
+      if (name === "address") state.deviceAddressEdit.address = target.value;
     }
   }
 
@@ -2244,6 +2709,10 @@
     main.addEventListener("change", handleMainChange);
     main.addEventListener("input", (event) => {
       if (event.target.id === "resolve-note") state.resolveNote = event.target.value;
+      syncDeviceEditors(event.target);
+    });
+    main.addEventListener("change", (event) => {
+      syncDeviceEditors(event.target);
     });
     main.addEventListener("submit", handleMainSubmit);
     document.addEventListener("visibilitychange", () => {
@@ -2272,7 +2741,7 @@
         if (typeof saved.prefDevice === "string") {
           state.prefDevice = saved.prefDevice;
         }
-        const view = ["devices", "tasks", "runs", "pending", "plans"]
+        const view = ["devices", "tasks", "runs", "pending", "plans", "system"]
           .includes(saved.view) ? saved.view : "devices";
         if (view === "runs" && saved.selectedJobId) {
           openJob(saved.selectedJobId);

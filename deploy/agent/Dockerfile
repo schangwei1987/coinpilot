@@ -1,8 +1,14 @@
 FROM python:3.13-slim
 
-# scrcpy 包提供与服务端匹配的 scrcpy-server，只用于实时屏幕视频编码。
+ARG SCRCPY_VERSION=3.1
+
+# Debian 提供 adb；scrcpy-server 按固定版本从官方发布下载，只用于实时屏幕视频编码。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends android-tools-adb scrcpy ca-certificates \
+    && apt-get install -y --no-install-recommends adb ca-certificates curl \
+    && mkdir -p /usr/local/share/scrcpy \
+    && curl -fsSL -o /usr/local/share/scrcpy/scrcpy-server \
+       "https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-server-v${SCRCPY_VERSION}" \
+    && chmod 644 /usr/local/share/scrcpy/scrcpy-server \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -13,7 +19,8 @@ COPY coinpilot /app/coinpilot
 COPY main.py /app/main.py
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONUTF8=1
+    PYTHONUTF8=1 \
+    SCRCPY_VERSION=${SCRCPY_VERSION}
 
 # 运行数据（adb 密钥、断点、运行目录和事故现场）必须挂载持久卷。
 RUN mkdir -p /var/lib/coinpilot

@@ -2,6 +2,7 @@
 """代理作业执行：设备槽位、子进程、日志暂存和控制面续传。"""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -29,6 +30,48 @@ _LEASE_LOST_CODES = {
 _PERMANENT_RESULT_ERRORS = {
     "lease_mismatch", "invalid_transition", "not_found", "stale_attempt",
 }
+_PERMANENT_ATTACHMENT_ERRORS = {
+    "lease_mismatch", "invalid_transition", "not_found",
+    "stale_attempt", "bad_attachment", "attachment_store_unavailable",
+}
+_MAX_ATTACHMENTS_PER_ATTEMPT = 50
+_MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+_ATTACHMENT_CONTENT_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".xml": "application/xml",
+    ".json": "application/json",
+    ".txt": "text/plain; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+}
+
+
+def _snapshot_files(root: Path | None) -> dict[str, tuple[int, int]]:
+    if root is None:
+        return {}
+    result: dict[str, tuple[int, int]] = {}
+    try:
+        if not root.exists():
+            return result
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            try:
+                stat = path.stat()
+                rel = path.relative_to(root).as_posix()
+            except OSError:
+                continue
+            result[rel] = (stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return result
+    return result
+
+
+def _attachment_content_type(name: str) -> str:
+    suffix = Path(name).suffix.lower()
+    return _ATTACHMENT_CONTENT_TYPES.get(suffix, "application/octet-stream")
 
 
 class JobStartError(RuntimeError):
@@ -225,13 +268,16 @@ class AgentLogSpool:
 class JobExecution:
     def __init__(self, manager: "AgentJobManager", spec: JobSpec,
                  run_dir: Path, job_path: Path, command: list[str],
-                 spool: AgentLogSpool):
+                 spool: AgentLogSpool, incident_dir: Path | None = None,
+                 incident_baseline: dict[str, tuple[int, int]] | None = None):
         self.manager = manager
         self.spec = spec
         self.run_dir = run_dir
         self.job_path = job_path
         self.command = command
         self.spool = spool
+        self.incident_dir = incident_dir
+        self.incident_baseline = dict(incident_baseline or {})
         self.process: subprocess.Popen | None = None
         self._wake = threading.Event()
         self._abort = threading.Event()
@@ -381,6 +427,109 @@ class JobExecution:
             self.spool.mark_acked(acked)
         return not self.spool.has_pending()
 
+    # ------------------------------------------------------------ 失败附件
+    def _collect_attachments(self) -> list[dict[str, Any]]:
+        if self.incident_dir is None:
+            return []
+        current = _snapshot_files(self.incident_dir)
+        entries: list[dict[str, Any]] = []
+        skipped_large = 0
+        for rel in sorted(current):
+            size, mtime = current[rel]
+            if self.incident_baseline.get(rel) == (size, mtime):
+                continue
+            if size > _MAX_ATTACHMENT_BYTES:
+                skipped_large += 1
+                continue
+            parts = rel.split("/")
+            if len(parts) < 2:
+                incident_id = "_incident"
+                relative_path = rel
+            else:
+                incident_id = parts[0]
+                relative_path = "/".join(parts[1:])
+            if len(entries) >= _MAX_ATTACHMENTS_PER_ATTEMPT:
+                log.warning("失败附件数量超过上限 %d，其余不上传",
+                            _MAX_ATTACHMENTS_PER_ATTEMPT)
+                break
+            entries.append({
+                "incident_id": incident_id,
+                "relative_path": relative_path,
+                "file_name": Path(relative_path).name,
+                "content_type": _attachment_content_type(relative_path),
+                "path": self.incident_dir / rel,
+            })
+        if skipped_large:
+            log.warning("跳过 %d 个超过单文件上限的失败附件", skipped_large)
+        return entries
+
+    def _cleanup_uploaded(self, paths: list[Path]) -> None:
+        root = self.incident_dir
+        if root is None:
+            return
+        stop_at = root.parent
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                continue
+            parent = path.parent
+            while parent != stop_at and parent != root.parent:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                if parent == root:
+                    break
+                parent = parent.parent
+
+    def _upload_attachments(self) -> None:
+        pending = self._collect_attachments()
+        if not pending:
+            return
+        client = self.manager.client
+        uploaded: list[Path] = []
+        while pending and not self._abort.is_set():
+            entry = pending[0]
+            if not client.connected:
+                self._abort.wait(self.manager.config.log_flush_interval)
+                continue
+            try:
+                data = entry["path"].read_bytes()
+            except OSError as e:
+                log.warning("读取失败附件失败，跳过 %s: %s",
+                            entry["relative_path"], e)
+                pending.pop(0)
+                continue
+            if len(data) > _MAX_ATTACHMENT_BYTES:
+                log.warning("失败附件过大，跳过 %s", entry["relative_path"])
+                pending.pop(0)
+                continue
+            payload = {
+                "attempt_id": self.spec.attempt_id,
+                "incident_id": entry["incident_id"],
+                "relative_path": entry["relative_path"],
+                "file_name": entry["file_name"],
+                "content_type": entry["content_type"],
+                "content_base64": base64.b64encode(data).decode("ascii"),
+            }
+            try:
+                ack = client.send_attachment(payload)
+                if not ack.get("accepted"):
+                    raise RuntimeError("控制面未确认附件")
+            except Exception as e:
+                if getattr(e, "code", None) in _PERMANENT_ATTACHMENT_ERRORS:
+                    log.warning("控制面拒绝失败附件，跳过 %s: %s",
+                                entry["relative_path"], e)
+                    pending.pop(0)
+                    continue
+                log.debug("附件上传中断，保留现场待重试: %s", e)
+                self._abort.wait(self.manager.config.log_flush_interval)
+                continue
+            pending.pop(0)
+            uploaded.append(entry["path"])
+        self._cleanup_uploaded(uploaded)
+
     def _read_result(self) -> tuple[str, dict[str, Any] | None, str]:
         path = self.run_dir / "result.json"
         if not path.exists():
@@ -467,6 +616,7 @@ class JobExecution:
                     if self._shutdown_flag:
                         break
                     if self._drain_logs() and not self.spool.has_pending():
+                        self._upload_attachments()
                         break
                 if self._shutdown_flag and exited:
                     break
@@ -617,8 +767,11 @@ class AgentJobManager:
                 raise JobStartError("run_dir_error",
                                     f"无法准备执行目录: {e}") from e
             command = self.command_builder(job_path)
+            incident_dir = self._device_incident_dir(spec.device_id)
             execution = JobExecution(
-                self, spec, run_dir, job_path, command, spool)
+                self, spec, run_dir, job_path, command, spool,
+                incident_dir=incident_dir,
+                incident_baseline=_snapshot_files(incident_dir))
             env = {key: value for key, value in os.environ.items()
                    if key != "COINPILOT_AGENT_TOKEN"}
             env["PYTHONUTF8"] = "1"

@@ -4,6 +4,9 @@
 [control]
 host = "server"
 port = 8765
+# Compose 内部私有网络默认使用明文；多机部署或叠加 TLS 时删除此行，
+# 改为 ca_file = "/etc/coinpilot/tls/agent.crt"（ca_file 优先于该项）。
+allow_insecure = true
 
 [agent]
 id = "替换为 create-agent 输出的 agent_id"

@@ -71,8 +71,13 @@ python -m coinpilot.control.agent_admin --db control.db \
 3. **设备清单**：代理周期性发送 `inventory`，服务端在一个事务中处理全部
    条目并返回逐项结果 `inventory_result`。
 4. **配对**：控制面向指定代理发送 `pair_request`，包含设备地址、配对端口
-   和一次性配对码；代理执行 `adb pair` 后回复 `pair_result`。网页配对
-   向导在后续接口阶段接入。
+   和一次性配对码；代理执行 `adb pair` 后回复 `pair_result`。网页通过
+   `POST /api/devices/pair` 发起配对并分类展示结果。
+5. **设备登记与连接**：控制面通过 `device_add` 向代理登记或修改连接地址与
+   名称（`address`、`name`、可选 `replace_address`），代理把控制面登记的
+   地址持久化到 `state_root/control-devices.json`，随配置地址一起参与清单
+   上报，并立即尝试连接无线地址；`device_reconnect` 只重新连接当前地址。
+   修改地址不会改变稳定设备编号，地址被另一身份占用时仍由清单核对阻止。
 
 协议常量在 `coinpilot/contracts/agent.py`，未知消息类型返回 `bad_message`
 并保持连接，JSON 损坏或消息过大时关闭连接。
@@ -155,7 +160,11 @@ python -m coinpilot.agent --config /etc/coinpilot/agent.toml
 
 ## 7. 当前边界
 
-- 未实现网页设备和配对界面、设备组分配及设备归属迁移；
-- 作业进程启动、结果回收和日志续传见 [AGENT_JOBS.md](AGENT_JOBS.md)；数据库派发与租约尚未接入；
-- 代理连接的 TLS 证书由后续服务端部署配置提供，本步提供接口和客户端校验；
-- 配对结果只返回控制面调用方，不修改手机或设备地址配置。
+- 网页设备管理已接入：登记设备、配对、修改地址、重新连接和暂停/恢复派发
+  见 [WEB_CONSOLE_USAGE.md](WEB_CONSOLE_USAGE.md)；
+- 作业进程、日志、失败附件和租约派发见 [AGENT_JOBS.md](AGENT_JOBS.md)
+  与 [DISPATCH_RECOVERY.md](DISPATCH_RECOVERY.md)；
+- 代理连接 TLS 由控制面启动参数 `--agent-tls-cert/--agent-tls-key` 启用，
+  Compose 部署示例见 `deploy/README.md`；
+- 设备归属迁移仍需人工完成，网页暂不提供迁移操作；配对只建立信任，
+  连接地址仍需按手机当前调试端口登记。

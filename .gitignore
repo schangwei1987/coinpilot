@@ -89,3 +89,6 @@ htmlcov/
 /state/
 # 控制面本地运行数据（SQLite、日志、备份）
 /data/
+# Docker 部署本地配置与 TLS 证书
+/deploy/agent.toml
+/deploy/tls/

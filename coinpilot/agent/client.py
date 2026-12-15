@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
+import os
 import socket
 import ssl
 import threading
@@ -11,6 +13,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 from ..contracts import agent as proto
 from ..contracts.wire import JsonLineSocket, make_message
@@ -73,6 +76,9 @@ class AgentClient:
         self.last_inventory_results: list[dict] = []
         self._last_inventory = float("-inf")
         self._last_heartbeat = float("-inf")
+        self._device_registry_lock = threading.Lock()
+        (self._registered_devices, self._disabled_devices) = (
+            self._load_device_registry())
 
     def capabilities(self) -> dict:
         if self._capabilities_cache is None:
@@ -88,6 +94,8 @@ class AgentClient:
                 "logs": True,
                 "screenshot": True,
                 "screen": True,
+                "device_management": True,
+                "attachments": True,
                 "catalog_version": catalog_version,
             }
         return dict(self._capabilities_cache)
@@ -196,6 +204,14 @@ class AgentClient:
                 if kind == "pair_request":
                     threading.Thread(
                         target=self._handle_pair_request,
+                        args=(wire, message), daemon=True).start()
+                elif kind == "device_add":
+                    threading.Thread(
+                        target=self._handle_device_add,
+                        args=(wire, message), daemon=True).start()
+                elif kind == "device_reconnect":
+                    threading.Thread(
+                        target=self._handle_device_reconnect,
                         args=(wire, message), daemon=True).start()
                 elif kind == "job_start":
                     threading.Thread(
@@ -306,10 +322,148 @@ class AgentClient:
             "capabilities": self.capabilities(),
         }))
 
+    # ------------------------------------------------------------ 控制面登记设备
+    def _device_registry_path(self) -> Path:
+        return (Path(self.config.state_root).expanduser().resolve()
+                / "control-devices.json")
+
+    def _load_device_registry(self) -> tuple[dict[str, str], set[str]]:
+        path = self._device_registry_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}, set()
+        if not isinstance(data, dict):
+            return {}, set()
+        items = data.get("devices")
+        if not isinstance(items, list):
+            items = []
+        result: dict[str, str] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            address = item.get("address")
+            if not isinstance(address, str) or not address.strip():
+                continue
+            name = item.get("name")
+            result[address.strip()] = name.strip() if isinstance(name, str) else ""
+        disabled_raw = data.get("disabled")
+        disabled = set()
+        if isinstance(disabled_raw, list):
+            for item in disabled_raw:
+                if isinstance(item, str) and item.strip():
+                    disabled.add(item.strip())
+        return result, disabled
+
+    def _save_device_registry(self) -> None:
+        path = self._device_registry_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._device_registry_lock:
+            payload = {
+                "devices": [
+                    {"address": address, "name": name}
+                    for address, name in sorted(self._registered_devices.items())
+                ],
+                "disabled": sorted(self._disabled_devices),
+            }
+        temp = path.with_name(
+            f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+        with open(temp, "x", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+
+    def device_addresses(self) -> list[str]:
+        with self._device_registry_lock:
+            registered = list(self._registered_devices)
+            disabled = set(self._disabled_devices)
+        configured = [address for address in self.config.devices
+                      if address not in disabled]
+        return list(dict.fromkeys(configured + registered))
+
+    def device_names(self) -> dict[str, str]:
+        with self._device_registry_lock:
+            return {address: name for address, name in
+                    self._registered_devices.items() if name}
+
+    def _connect_address(self, address: str) -> tuple[bool, str]:
+        if ":" not in address:
+            return True, "USB 设备由 adb 自动发现"
+        connect = getattr(self.backend, "connect", None)
+        if connect is None:
+            return False, "代理后端不支持主动连接"
+        try:
+            result = connect(address, timeout=self.config.connect_timeout)
+            return True, str(result or "")
+        except Exception as e:
+            return False, f"{type(e).__name__}: {e}"
+
+    def _handle_device_add(self, wire: JsonLineSocket,
+                           message: dict) -> None:
+        request_id = message.get("request_id")
+        payload = message.get("payload") or {}
+        address = payload.get("address")
+        name = payload.get("name", "")
+        old_address = payload.get("replace_address", "")
+        if not isinstance(address, str) or not address.strip():
+            self._send_reply(wire, "error", {
+                "code": "invalid_request", "message": "address 不能为空",
+            }, request_id)
+            return
+        if not isinstance(name, str):
+            name = ""
+        if not isinstance(old_address, str):
+            old_address = ""
+        address = address.strip()
+        name = name.strip()
+        old_address = old_address.strip()
+        with self._device_registry_lock:
+            self._disabled_devices.discard(address)
+            if old_address and old_address != address:
+                self._registered_devices.pop(old_address, None)
+                if old_address in self.config.devices:
+                    self._disabled_devices.add(old_address)
+            previous_name = self._registered_devices.get(address)
+            self._registered_devices[address] = name or (previous_name or "")
+        try:
+            self._save_device_registry()
+        except OSError as e:
+            self._send_reply(wire, "error", {
+                "code": "device_registry_error",
+                "message": f"无法保存设备登记: {e}",
+            }, request_id)
+            return
+        connected, detail = self._connect_address(address)
+        self._last_inventory = float("-inf")
+        self._send_reply(wire, "device_added", {
+            "ok": True, "address": address, "name": name,
+            "connected": connected, "message": detail,
+        }, request_id)
+
+    def _handle_device_reconnect(self, wire: JsonLineSocket,
+                                 message: dict) -> None:
+        request_id = message.get("request_id")
+        payload = message.get("payload") or {}
+        address = payload.get("address")
+        if not isinstance(address, str) or not address.strip():
+            self._send_reply(wire, "error", {
+                "code": "invalid_request", "message": "address 不能为空",
+            }, request_id)
+            return
+        address = address.strip()
+        connected, detail = self._connect_address(address)
+        self._last_inventory = float("-inf")
+        self._send_reply(wire, "device_reconnected", {
+            "ok": connected, "address": address, "message": detail,
+        }, request_id)
+
     def sync_inventory(self) -> list[dict]:
         collector = InventoryCollector(
-            self.backend, self.config.devices,
-            self.config.discover_usb, self.config.connect_timeout)
+            self.backend, self.device_addresses(),
+            self.config.discover_usb, self.config.connect_timeout,
+            names=self.device_names())
         entries = collector.collect()
         payload = self._request("inventory", {"devices": entries})
         results = payload.get("results")
@@ -451,6 +605,10 @@ class AgentClient:
     def send_job_result(self, payload: dict, *,
                         timeout: float | None = None) -> dict:
         return self._request("job_result", payload, timeout=timeout)
+
+    def send_attachment(self, payload: dict, *,
+                        timeout: float | None = None) -> dict:
+        return self._request("attachment_upload", payload, timeout=timeout)
 
     def renew_attempt(self, attempt_id: str, lease_token: int, *,
                       timeout: float | None = None) -> dict:

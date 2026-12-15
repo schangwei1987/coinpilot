@@ -71,6 +71,29 @@
 `runtime.state_dir` 使用持久设备状态目录，使同设备后续尝试继续断点；
 `runtime.incident_dir` 使用设备事故目录。
 
+## 2.1 失败附件上传
+
+作业进程退出后，代理比较设备事故目录与启动前快照，收集本次尝试新增或
+修改的现场文件（截图、UI dump、日志尾部、`incident.json`），在发送
+`job_result` 前通过 `attachment_upload` 请求上传：
+
+```json
+{
+  "attempt_id": "attempt-1",
+  "incident_id": "20261215-000001_phone_app_task_1",
+  "relative_path": "screen_before.png",
+  "file_name": "screen_before.png",
+  "content_type": "image/png",
+  "content_base64": "..."
+}
+```
+
+控制面校验执行尝试归属后写入日志卷并把元数据记入 `attachments` 表，
+回复 `attachment_ack`。同一路径重复上传按内容摘要幂等；旧事故目录中的
+文件不会被重复上传。单文件上限 2 MiB，每次尝试最多上传 50 个；超限文件
+跳过并记录警告。控制面不可用时保留本地文件并重试，收到确认后才清理已
+上传的代理侧现场文件。网页作业详情按执行尝试展示这些附件。
+
 ## 3. 取消和退出
 
 - 正常取消先向进程组发送 SIGTERM；Windows 发送 `CTRL_BREAK_EVENT`，失败

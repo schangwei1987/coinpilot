@@ -211,6 +211,20 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 32px; }
 .panel-warning { border-color: #d9a400; background: var(--warning-bg); color: var(--warning-text); }
 .panel-warning h3 { color: inherit; }
 .actions-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.inline-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.inline-form input[type="text"] { min-width: 140px; flex: 1 1 140px; }
+.inline-warning { border: 1px solid #d9a400; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.device-wizard h4 { margin: 14px 0 6px; font-size: 14px; }
+.system-row { padding: 8px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
+.system-row:last-child { border-bottom: 0; }
+.pending-list { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 4px; }
+.pending-device { padding: 8px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
+.pending-device:last-child { border-bottom: 0; }
+.pair-box { margin-top: 12px; }
+.pair-box summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
+.pair-result { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+.pair-result.ok { background: var(--ok-bg); color: var(--ok-text); }
+.pair-result.bad { background: var(--bad-bg); color: var(--bad-text); }
 
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .tabs button.active { border-color: var(--primary); color: var(--primary); }
@@ -290,6 +304,10 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 32px; }
 }
 .log-line { display: block; }
 .log-gap { color: #ffd66b; }
+.attachment-item { padding: 8px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
+.attachment-item:last-child { border-bottom: 0; }
+.attachment-thumb { display: block; max-width: 100%; max-height: 260px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.small-link { color: var(--primary); font-size: 13px; }
 .event-item { padding: 5px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
 .event-item:last-child { border-bottom: 0; }
 

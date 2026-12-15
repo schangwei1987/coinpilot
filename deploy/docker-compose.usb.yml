@@ -1,0 +1,10 @@
+# Linux 宿主机 USB 设备传入代理容器：
+#   docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d
+# 手机重新插拔后如果容器看不到新设备，重启代理容器：
+#   docker compose restart agent
+# Windows 和 macOS 的 Docker Desktop 不能直接传入 USB，请在宿主机运行代理，
+# 控制面仍可使用容器部署。
+services:
+  agent:
+    devices:
+      - /dev/bus/usb:/dev/bus/usb

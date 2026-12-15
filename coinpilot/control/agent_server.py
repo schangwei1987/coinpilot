@@ -114,9 +114,11 @@ class AgentServer:
                  heartbeat_interval: float = proto.DEFAULT_HEARTBEAT_SECONDS,
                  inventory_interval: float = proto.DEFAULT_INVENTORY_SECONDS,
                  log_store=None, job_result_handler=None,
-                 attempt_renew_handler=None, screen_handler=None):
+                 attempt_renew_handler=None, screen_handler=None,
+                 attachment_store=None):
         self.store = store
         self.log_store = log_store
+        self.attachment_store = attachment_store
         self.job_result_handler = job_result_handler
         self.attempt_renew_handler = attempt_renew_handler
         self.screen_handler = screen_handler
@@ -381,6 +383,35 @@ class AgentServer:
                         "attempt_id": ack["attempt_id"],
                         "acked_seq": ack["acked_seq"],
                     }, reply_to=request_id))
+                elif kind == "attachment_upload":
+                    if self.attachment_store is None:
+                        self._send_error(
+                            wire, "attachment_store_unavailable",
+                            "控制面未配置附件存储", request_id)
+                        continue
+                    attempt_id = payload.get("attempt_id")
+                    if not isinstance(attempt_id, str) or not attempt_id.strip():
+                        self._send_error(
+                            wire, "bad_attachment",
+                            "attempt_id 不能为空", request_id)
+                        continue
+                    try:
+                        ack = self.attachment_store.accept(
+                            agent_id, payload)
+                    except NotFoundError as e:
+                        self._send_error(wire, "not_found", str(e),
+                                         request_id)
+                        continue
+                    except ControlError as e:
+                        self._send_error(wire, "bad_attachment", str(e),
+                                         request_id)
+                        continue
+                    except ValueError as e:
+                        self._send_error(wire, "bad_attachment", str(e),
+                                         request_id)
+                        continue
+                    wire.send(make_message(
+                        "attachment_ack", ack, reply_to=request_id))
                 elif kind == "job_result":
                     try:
                         if self.job_result_handler is not None:
@@ -472,6 +503,30 @@ class AgentServer:
             "address": address.strip(),
             "pairing_port": pairing_port,
             "pairing_code": pairing_code.strip(),
+        }, timeout=timeout)
+
+    def add_device(self, agent_id: str, address: str, *, name: str = "",
+                   replace_address: str = "", timeout: float = 12.0) -> dict:
+        if not isinstance(address, str) or not address.strip():
+            raise ControlError("address 不能为空")
+        if not isinstance(name, str):
+            raise ControlError("name 必须是字符串")
+        if not isinstance(replace_address, str):
+            raise ControlError("replace_address 必须是字符串")
+        conn = self._connection(agent_id)
+        return conn.request("device_add", {
+            "address": address.strip(),
+            "name": name.strip(),
+            "replace_address": replace_address.strip(),
+        }, timeout=timeout)
+
+    def reconnect_device(self, agent_id: str, address: str, *,
+                         timeout: float = 15.0) -> dict:
+        if not isinstance(address, str) or not address.strip():
+            raise ControlError("address 不能为空")
+        conn = self._connection(agent_id)
+        return conn.request("device_reconnect", {
+            "address": address.strip(),
         }, timeout=timeout)
 
     def start_job(self, agent_id: str, payload: dict,

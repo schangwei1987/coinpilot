@@ -12,10 +12,11 @@ import logging
 import queue
 import threading
 from collections import Counter
+from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ..apps.registry import UnknownAppError, get_app
 from ..plan import PlanError, plan_from_dict
@@ -24,7 +25,10 @@ from ..tasks.catalog import (build_catalog, get_declaration,
                              validate_task_params)
 from ..tasks.declaration import TaskCatalogError
 from ..tasks.registry import resolve_task_key
+from ..contracts import agent as agent_proto
+from .agent_server import AgentOffline, AgentRemoteError
 from .compat import agent_compatibility_detail
+from .db import LATEST_SCHEMA_VERSION
 from .scheduling import (ScheduleRuleError, create_schedule as create_rule,
                          preview_rule,
                          update_schedule as update_rule)
@@ -67,12 +71,18 @@ class WebApp:
                  session_ttl: float = 43200,
                  secure_cookies: bool = False,
                  stop_event: threading.Event | None = None,
-                 screenshot_provider=None, screen_hub=None):
+                 screenshot_provider=None, screen_hub=None,
+                 agent_server=None, backup_dir=None,
+                 retention_config=None, attachment_store=None):
         self.store = store
         self.dispatcher = dispatcher
         self.log_store = log_store
         self.screenshot_provider = screenshot_provider
         self.screen_hub = screen_hub
+        self.agent_server = agent_server
+        self.attachment_store = attachment_store
+        self.backup_dir = backup_dir
+        self.retention_config = dict(retention_config or {})
         self._screenshot_cache: dict[str, dict] = {}
         self._screenshot_lock = threading.Lock()
         self.web_root = (Path(web_root) if web_root is not None
@@ -107,7 +117,10 @@ def _job_summary(job: dict) -> dict:
 def _job_detail(store: ControlStore, job: dict) -> dict:
     detail = _job_summary(job)
     detail["plan_snapshot"] = job.get("plan_snapshot")
-    detail["attempts"] = store.list_attempts(job["id"])
+    attempts = store.list_attempts(job["id"])
+    for attempt in attempts:
+        attempt["attachments"] = store.list_attachments(attempt["id"])
+    detail["attempts"] = attempts
     detail["events"] = store.list_events(job_id=job["id"], limit=500)
     return detail
 
@@ -421,6 +434,10 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._session(required=True)
             self._send_json(200, build_catalog())
             return
+        if path == "/api/system":
+            self._session(required=True)
+            self._api_system()
+            return
         if path == "/api/agents":
             self._session(required=True)
             agents = []
@@ -544,6 +561,25 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._session(required=True)
             self._api_attempt_log(attempt_id, query)
             return
+        if (path.startswith("/api/attempts/")
+                and path.endswith("/attachments")):
+            attempt_id = path[len("/api/attempts/"):-len("/attachments")]
+            if not attempt_id or "/" in attempt_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self.app.store.get_attempt(attempt_id)
+            self._send_json(200, {
+                "attempt_id": attempt_id,
+                "attachments": self.app.store.list_attachments(attempt_id),
+            })
+            return
+        if path.startswith("/api/attachments/") and path.endswith("/content"):
+            attachment_id = path[len("/api/attachments/"):-len("/content")]
+            if not attachment_id or "/" in attachment_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_attachment_content(attachment_id)
+            return
         if path == "/api/events":
             self._session(required=True)
             self._api_events(query)
@@ -553,6 +589,218 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._api_stream(query)
             return
         raise ApiError(404, "not_found", "接口不存在")
+
+    def _require_agent_channel(self):
+        server = self.app.agent_server
+        if server is None:
+            raise ApiError(503, "agent_channel_unavailable",
+                           "未配置代理连接服务")
+        return server
+
+    @staticmethod
+    def _agent_call(fn):
+        try:
+            return fn()
+        except AgentOffline as e:
+            raise ApiError(503, "agent_offline", str(e))
+        except AgentRemoteError as e:
+            raise ApiError(502, "agent_error",
+                           f"代理返回错误 {e.code}: {e}")
+        except (TimeoutError, ConnectionError, OSError) as e:
+            raise ApiError(504, "agent_timeout", f"代理通信失败: {e}")
+
+    @staticmethod
+    def _device_address_value(value) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ApiError(400, "bad_request", "设备地址不能为空")
+        address = value.strip()
+        if len(address) > 255 or any(ch.isspace() for ch in address):
+            raise ApiError(400, "bad_request", "设备地址格式无效")
+        return address
+
+    def _api_device_register(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        agent_id = body.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ApiError(400, "bad_request", "请选择所属代理")
+        agent_id = agent_id.strip()
+        address = self._device_address_value(body.get("address"))
+        name = body.get("name", "")
+        if not isinstance(name, str) or len(name.strip()) > 100:
+            raise ApiError(400, "bad_request", "设备名称必须是 100 字以内字符串")
+        name = name.strip()
+        self.app.store.get_agent(agent_id)
+        server = self._require_agent_channel()
+        result = self._agent_call(
+            lambda: server.add_device(agent_id, address, name=name))
+        self.app.store.record_event(
+            "device_registration_requested", actor=session["username"],
+            agent_id=agent_id,
+            detail={"address": address, "name": name,
+                    "connected": bool(result.get("connected"))})
+        self._send_json(201, {
+            "ok": True, "agent_id": agent_id, "address": address,
+            "name": name, "result": result,
+        })
+
+    def _api_device_pair(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        agent_id = body.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ApiError(400, "bad_request", "请选择所属代理")
+        agent_id = agent_id.strip()
+        address = self._device_address_value(body.get("address"))
+        port = body.get("pairing_port")
+        if isinstance(port, str) and port.strip().isdigit():
+            port = int(port.strip())
+        if (isinstance(port, bool) or not isinstance(port, int)
+                or not (1 <= port <= 65535)):
+            raise ApiError(400, "bad_request",
+                           "配对端口必须是 1~65535 的整数")
+        code = body.get("pairing_code")
+        if not isinstance(code, str) or not code.strip():
+            raise ApiError(400, "bad_request", "配对码不能为空")
+        self.app.store.get_agent(agent_id)
+        server = self._require_agent_channel()
+        result = self._agent_call(lambda: server.request_pair(
+            agent_id, address, port, code.strip()))
+        ok = bool(result.get("ok"))
+        self.app.store.record_event(
+            "device_paired" if ok else "device_pairing_failed",
+            actor=session["username"], agent_id=agent_id,
+            detail={"address": address, "pairing_port": port,
+                    "code": result.get("code")})
+        self._send_json(200, {"pairing": result})
+
+    def _api_device_address(self, device_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        new_address = self._device_address_value(body.get("address"))
+        device = self.app.store.get_device(device_id)
+        server = self._require_agent_channel()
+        old_address = device.get("address") or ""
+        result = self._agent_call(lambda: server.add_device(
+            device["agent_id"], new_address,
+            name=device.get("name") or "",
+            replace_address=old_address))
+        self.app.store.record_event(
+            "device_address_update_requested", actor=session["username"],
+            device_id=device_id, agent_id=device["agent_id"],
+            detail={"old_address": old_address,
+                    "new_address": new_address,
+                    "connected": bool(result.get("connected"))})
+        self._send_json(200, {
+            "ok": True, "device_id": device_id,
+            "address": new_address, "result": result,
+        })
+
+    def _api_device_reconnect(self, device_id: str):
+        session, _ = self._require_writer()
+        device = self.app.store.get_device(device_id)
+        address = device.get("address") or ""
+        if not address:
+            raise ApiError(400, "bad_request", "设备没有登记的连接地址")
+        server = self._require_agent_channel()
+        result = self._agent_call(
+            lambda: server.reconnect_device(device["agent_id"], address))
+        self.app.store.record_event(
+            "device_reconnect_requested", actor=session["username"],
+            device_id=device_id, agent_id=device["agent_id"],
+            detail={"address": address, "ok": bool(result.get("ok"))})
+        self._send_json(200, {
+            "ok": bool(result.get("ok")), "device_id": device_id,
+            "result": result,
+        })
+
+    def _api_device_pause(self, device_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        paused = body.get("paused")
+        if not isinstance(paused, bool):
+            raise ApiError(400, "bad_request", "paused 必须是布尔值")
+        reason = body.get("reason", "")
+        if not isinstance(reason, str):
+            raise ApiError(400, "bad_request", "reason 必须是字符串")
+        reason = reason.strip()[:200]
+        if paused and not reason:
+            reason = "人工暂停派发"
+        device = self.app.store.set_device_paused(
+            device_id, paused, reason=reason, actor=session["username"])
+        self._send_json(200, {"device": _device_dto(device, None, 0)})
+
+    def _api_system(self):
+        migrations = self.app.store.list_migrations()
+        schema_version = migrations[-1]["version"] if migrations else 0
+        agents = []
+        for agent in self.app.store.list_agents():
+            detail = agent_compatibility_detail(agent)
+            agents.append({
+                "id": agent["id"], "name": agent["name"],
+                "version": agent["version"],
+                "protocol_version": agent["protocol_version"],
+                "status": agent["status"],
+                "last_seen_at": agent["last_seen_at"],
+                "token_revoked_at": agent.get("token_revoked_at"),
+                "compatible": detail["compatible"],
+                "upgrade_reasons": detail["reasons"],
+            })
+        backup_dir = (Path(self.app.backup_dir).expanduser()
+                      if self.app.backup_dir is not None
+                      else Path(self.app.store.path).parent / "backups")
+        backups = []
+        if backup_dir.is_dir():
+            files = []
+            for child in backup_dir.iterdir():
+                try:
+                    if child.is_file() and child.suffix == ".db":
+                        stat = child.stat()
+                        files.append((stat.st_mtime, child, stat))
+                except OSError:
+                    continue
+            files.sort(key=lambda item: item[0], reverse=True)
+            for mtime, child, stat in files[:10]:
+                backups.append({
+                    "name": child.name,
+                    "bytes": stat.st_size,
+                    "modified_at": datetime.fromtimestamp(
+                        mtime, tz=timezone.utc).isoformat(
+                            timespec="milliseconds"),
+                })
+        db_path = Path(self.app.store.path)
+        db_sizes = {}
+        for suffix, key in (("", "database"),
+                            ("-wal", "wal"), ("-shm", "shm")):
+            try:
+                file_path = Path(str(db_path) + suffix)
+                db_sizes[key] = (file_path.stat().st_size
+                                 if file_path.exists() else 0)
+            except OSError:
+                db_sizes[key] = 0
+        log_stats = (self.app.log_store.stats()
+                     if self.app.log_store is not None else None)
+        retention = self.app.retention_config
+        self._send_json(200, {
+            "version": {
+                "app_version": APP_VERSION,
+                "build_id": BUILD_ID,
+                "api_version": API_VERSION,
+                "protocol_version": agent_proto.PROTOCOL_VERSION,
+                "schema_version": schema_version,
+                "schema_latest": LATEST_SCHEMA_VERSION,
+            },
+            "migrations": migrations[-10:],
+            "agents": agents,
+            "backups": backups,
+            "retention": retention,
+            "storage": {
+                "database_bytes": db_sizes["database"],
+                "wal_bytes": db_sizes["wal"],
+                "shm_bytes": db_sizes["shm"],
+                "logs": log_stats,
+            },
+        })
 
     def _api_devices(self):
         jobs = self.app.store.list_jobs(limit=5000)
@@ -574,7 +822,19 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             dto["agent_upgrade_required"] = bool(
                 agent and not agent_compatibility_detail(agent)["compatible"])
             devices.append(dto)
-        self._send_json(200, {"devices": devices})
+        pending = []
+        for item in self.app.store.list_pending_devices():
+            pending.append({
+                "agent_id": item["agent_id"],
+                "address": item["address"],
+                "transport": item.get("transport", ""),
+                "connection_status": item.get("connection_status", ""),
+                "error": item.get("error", ""),
+                "first_seen_at": item.get("first_seen_at"),
+                "last_seen_at": item.get("last_seen_at"),
+            })
+        self._send_json(200, {
+            "devices": devices, "pending_devices": pending})
 
     def _api_device_screenshot(self, device_id: str):
         self.app.store.get_device(device_id)
@@ -682,6 +942,28 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                   reverse=True)
         self._send_json(200, {"jobs": [_job_summary(job) for job in jobs]})
 
+    def _api_attachment_content(self, attachment_id: str):
+        attachment = self.app.store.get_attachment(attachment_id)
+        if self.app.attachment_store is None:
+            raise ApiError(503, "attachment_store_unavailable",
+                           "未配置附件存储")
+        try:
+            content = self.app.attachment_store.read_content(attachment)
+        except ControlError as e:
+            raise ApiError(404, "attachment_unavailable", str(e))
+        name = attachment.get("file_name") or "attachment.bin"
+        ascii_name = "".join(
+            ch if ch.isalnum() or ch in "._-" else "_" for ch in name)[:100]
+        if not ascii_name:
+            ascii_name = "attachment.bin"
+        disposition = (
+            f"inline; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{quote(name, safe='')}")
+        self._send_bytes(
+            200, content,
+            attachment.get("content_type") or "application/octet-stream",
+            headers=[("Content-Disposition", disposition)])
+
     def _api_attempt_log(self, attempt_id: str, query):
         attempt = self.app.store.get_attempt(attempt_id)
         if self.app.log_store is None:
@@ -756,6 +1038,26 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/logout":
             self._api_logout()
             return
+        if path == "/api/devices/register":
+            self._api_device_register()
+            return
+        if path == "/api/devices/pair":
+            self._api_device_pair()
+            return
+        if path.startswith("/api/devices/"):
+            parts = [part for part in path[len("/api/devices/"):].split("/")
+                     if part]
+            if len(parts) == 2:
+                device_id, action = parts
+                if action == "address":
+                    self._api_device_address(device_id)
+                    return
+                if action == "reconnect":
+                    self._api_device_reconnect(device_id)
+                    return
+                if action == "pause":
+                    self._api_device_pause(device_id)
+                    return
         if path == "/api/templates":
             self._api_template_create()
             return

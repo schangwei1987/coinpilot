@@ -212,6 +212,8 @@ class ScrcpySource:
                 "未找到 scrcpy-server，请安装 scrcpy 或配置 scrcpy_server_path")
         version = (config.scrcpy_version or "").strip()
         if not version:
+            version = os.environ.get("SCRCPY_VERSION", "").strip()
+        if not version:
             exe = shutil.which("scrcpy")
             if exe:
                 try:

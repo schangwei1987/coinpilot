@@ -149,12 +149,15 @@ class InventoryCollector:
     """把配置地址和 adb 可见设备整理成上报条目。"""
 
     def __init__(self, backend, addresses=(), discover_usb: bool = True,
-                 connect_timeout: float = 10.0):
+                 connect_timeout: float = 10.0, names=None):
         self.backend = backend
         self.addresses = tuple(dict.fromkeys(
             item.strip() for item in addresses if item.strip()))
         self.discover_usb = bool(discover_usb)
         self.connect_timeout = float(connect_timeout)
+        self.names = {str(k).strip(): str(v).strip()
+                      for k, v in (names or {}).items()
+                      if str(k).strip() and str(v).strip()}
 
     def collect(self) -> list[dict]:
         states: dict[str, str] = {}
@@ -200,18 +203,21 @@ class InventoryCollector:
                 else:
                     identity_error = ""
                 if not identity:
-                    entries.append({
+                    entry = {
                         "kind": "pending", "address": serial,
                         "transport": transport,
                         "connection_status": "unknown",
                         "error": identity_error or "无法读取稳定设备身份",
-                    })
+                    }
+                    if self.names.get(serial):
+                        entry["name"] = self.names[serial]
+                    entries.append(entry)
                     continue
                 try:
                     info = self.backend.device_info(serial) or {}
                 except Exception:
                     info = {}
-                entries.append({
+                entry = {
                     "kind": "device",
                     "identity": identity,
                     "address": serial,
@@ -219,14 +225,20 @@ class InventoryCollector:
                     "connection_status": "online",
                     "model": str(info.get("model") or ""),
                     "android_version": str(info.get("android_version") or ""),
-                })
+                }
+                if self.names.get(serial):
+                    entry["name"] = self.names[serial]
+                entries.append(entry)
             elif state == "unauthorized":
-                entries.append({
+                entry = {
                     "kind": "pending", "address": serial,
                     "transport": transport,
                     "connection_status": "unauthorized",
                     "error": "等待手机确认调试授权",
-                })
+                }
+                if self.names.get(serial):
+                    entry["name"] = self.names[serial]
+                entries.append(entry)
             else:
                 if state is None:
                     detail = (connect_errors.get(serial) or adb_error
@@ -236,10 +248,13 @@ class InventoryCollector:
                 else:
                     detail = f"adb 状态: {state}"
                     status = "offline" if state == "offline" else "unreachable"
-                entries.append({
+                entry = {
                     "kind": "pending", "address": serial,
                     "transport": transport,
                     "connection_status": status,
                     "error": detail,
-                })
+                }
+                if self.names.get(serial):
+                    entry["name"] = self.names[serial]
+                entries.append(entry)
         return entries

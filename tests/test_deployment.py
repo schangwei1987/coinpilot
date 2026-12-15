@@ -152,7 +152,7 @@ class MigrationBackupTest(unittest.TestCase):
                 pass
             self.assertIsNone(
                 _backup_before_migration(latest_db, root / "backups"))
-            self.assertEqual(LATEST_SCHEMA_VERSION, 5)
+            self.assertEqual(LATEST_SCHEMA_VERSION, 6)
 
 
 class AgentCompatibilityTest(unittest.TestCase):
@@ -191,6 +191,69 @@ class AgentCompatibilityTest(unittest.TestCase):
                     {"capabilities": {"inventory": True}}))
             finally:
                 store.close()
+
+
+class DeploymentFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.deploy = Path(__file__).resolve().parents[1] / "deploy"
+
+    def test_compose_does_not_publish_agent_port_or_public_web_by_default(self):
+        compose = (self.deploy / "docker-compose.yml").read_text(
+            encoding="utf-8")
+        self.assertNotIn("8765:8765", compose)
+        self.assertIn("127.0.0.1:${COINPILOT_WEB_PORT:-8080}:8080", compose)
+        self.assertIn("agent-data:/var/lib/coinpilot", compose)
+        tls = (self.deploy / "docker-compose.tls.yml").read_text(
+            encoding="utf-8")
+        self.assertIn("--agent-tls-cert", tls)
+        self.assertIn("--secure-cookies", tls)
+        self.assertIn("nginx", tls)
+        usb = (self.deploy / "docker-compose.usb.yml").read_text(
+            encoding="utf-8")
+        self.assertIn("/dev/bus/usb:/dev/bus/usb", usb)
+        nginx = (self.deploy / "nginx" / "coinpilot.conf").read_text(
+            encoding="utf-8")
+        self.assertIn("proxy_buffering off", nginx)
+        self.assertIn("ssl_certificate", nginx)
+        self.assertTrue((self.deploy / "README.md").exists())
+
+    def test_server_image_runs_non_root_and_excludes_runtime_data(self):
+        dockerfile = (self.deploy / "server" / "Dockerfile").read_text(
+            encoding="utf-8")
+        self.assertIn("USER coinpilot", dockerfile)
+        self.assertIn("VOLUME [\"/data\"]", dockerfile)
+        for forbidden in ("COPY configs", "COPY state", "COPY data",
+                          "COPY debug", "COPY logs"):
+            self.assertNotIn(forbidden, dockerfile)
+        agent_dockerfile = (self.deploy / "agent" / "Dockerfile").read_text(
+            encoding="utf-8")
+        self.assertIn("SCRCPY_VERSION", agent_dockerfile)
+        self.assertIn("/usr/local/share/scrcpy/scrcpy-server",
+                      agent_dockerfile)
+        self.assertIn("adb", agent_dockerfile)
+        template = (self.deploy / "agent" / "agent.docker.toml").read_text(
+            encoding="utf-8")
+        self.assertIn("allow_insecure = true", template)
+
+    def test_agent_tls_context_requires_both_files(self):
+        from coinpilot.control import server as control_server
+        parser = control_server.build_parser()
+        args = parser.parse_args([
+            "--agent-tls-cert", "a.crt", "--agent-tls-key", "a.key"])
+        self.assertEqual(args.agent_tls_cert, "a.crt")
+        self.assertEqual(args.agent_tls_key, "a.key")
+        self.assertIsNone(control_server._agent_ssl_context(None, None))
+        with self.assertRaises(ValueError):
+            control_server._agent_ssl_context("a.crt", None)
+        from unittest import mock
+        fake = mock.Mock()
+        with mock.patch.object(control_server.ssl, "SSLContext",
+                               return_value=fake) as context_cls:
+            result = control_server._agent_ssl_context("a.crt", "a.key")
+        self.assertIs(result, fake)
+        fake.load_cert_chain.assert_called_once_with(
+            certfile="a.crt", keyfile="a.key")
+        self.assertTrue(context_cls.called)
 
 
 if __name__ == "__main__":

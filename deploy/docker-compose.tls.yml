@@ -1,0 +1,43 @@
+# HTTPS 部署叠加文件：
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+# 需要 deploy/tls/web.crt、web.key、agent.crt、agent.key，说明见 deploy/README.md。
+services:
+  server:
+    command:
+      - --db
+      - /data/control.db
+      - --log-root
+      - /data/logs
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --agent-host
+      - 0.0.0.0
+      - --agent-port
+      - "8765"
+      - --secure-cookies
+      - --agent-tls-cert
+      - /etc/coinpilot/tls/agent.crt
+      - --agent-tls-key
+      - /etc/coinpilot/tls/agent.key
+    volumes:
+      - coinpilot-data:/data
+      - ./tls:/etc/coinpilot/tls:ro
+
+  agent:
+    volumes:
+      - agent-data:/var/lib/coinpilot
+      - ./agent.toml:/etc/coinpilot/agent.toml:ro
+      - ./tls:/etc/coinpilot/tls:ro
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on:
+      - server
+    ports:
+      - "${COINPILOT_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./nginx/coinpilot.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./tls:/etc/nginx/tls:ro
+    restart: unless-stopped

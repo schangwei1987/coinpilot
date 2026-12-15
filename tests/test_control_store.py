@@ -53,7 +53,7 @@ class ControlStoreTest(unittest.TestCase):
     def test_schema_migrations_and_backup_restore(self):
         check = connect(self.db)
         try:
-            self.assertEqual(current_schema_version(check), 5)
+            self.assertEqual(current_schema_version(check), 6)
         finally:
             check.close()
         self.store.create_job("d2", PLAN, job_id="job-b")

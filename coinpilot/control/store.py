@@ -162,6 +162,21 @@ class ControlStore:
         with self._lock:
             self._conn.close()
 
+    def checkpoint(self) -> None:
+        """把 WAL 内容合并回主数据库文件，便于独立运维命令的改动立即可见。"""
+        with self._lock:
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
+
+    def list_migrations(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version, name, applied_at FROM schema_migrations "
+                "ORDER BY version").fetchall()
+            return [dict(row) for row in rows]
+
     def __enter__(self):
         return self
 
@@ -471,7 +486,8 @@ class ControlStore:
             return dict(self._device_row(conn, device_id))
 
     def set_device_paused(self, device_id: str, paused: bool, *,
-                          reason: str = "", now=None) -> dict[str, Any]:
+                          reason: str = "", actor: str = "",
+                          now=None) -> dict[str, Any]:
         ts = _stamp(now)
         with self._write() as conn:
             self._device_row(conn, device_id)
@@ -480,7 +496,8 @@ class ControlStore:
                 "updated_at = ? WHERE id = ?",
                 (1 if paused else 0, reason or None, ts, device_id))
             self._event(conn, "device_paused" if paused else "device_resumed",
-                        ts, device_id=device_id, detail={"reason": reason})
+                        ts, device_id=device_id, actor=actor,
+                        detail={"reason": reason})
             return dict(self._device_row(conn, device_id))
 
     def apply_inventory(self, agent_id: str, entries: list[dict[str, Any]],
@@ -1621,6 +1638,69 @@ class ControlStore:
                 conn, schedule, scheduled, device_id, ts)
 
     # ------------------------------------------------------------ 事件
+    # ------------------------------------------------------------ 失败附件
+    def add_attachment(self, *, attempt_id: str, agent_id: str,
+                       incident_id: str, relative_path: str,
+                       file_name: str, content_type: str,
+                       size_bytes: int, sha256: str, now=None
+                       ) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["agent_id"] != agent_id:
+                raise ControlError("执行尝试不属于该代理")
+            existing = conn.execute(
+                "SELECT * FROM attachments WHERE attempt_id = ? "
+                "AND incident_id = ? AND relative_path = ?",
+                (attempt_id, incident_id, relative_path)).fetchone()
+            if existing is not None:
+                if existing["sha256"] != sha256:
+                    raise ControlError("同名附件内容不一致")
+                return dict(existing)
+            identifier = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO attachments(id, attempt_id, job_id, agent_id, "
+                "incident_id, relative_path, file_name, content_type, "
+                "size_bytes, sha256, received_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (identifier, attempt_id, attempt["job_id"], agent_id,
+                 incident_id, relative_path, file_name, content_type,
+                 int(size_bytes), sha256, ts))
+            self._event(
+                conn, "attachment_received", ts, job_id=attempt["job_id"],
+                agent_id=agent_id,
+                detail={"attempt_id": attempt_id, "incident_id": incident_id,
+                        "relative_path": relative_path,
+                        "size_bytes": int(size_bytes)})
+            row = conn.execute(
+                "SELECT * FROM attachments WHERE id = ?",
+                (identifier,)).fetchone()
+            return dict(row)
+
+    def list_attachments(self, attempt_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM attachments WHERE attempt_id = ? "
+                "ORDER BY received_at, incident_id, relative_path",
+                (attempt_id,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_attachment(self, attachment_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM attachments WHERE id = ?",
+                (attachment_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"附件不存在: {attachment_id}")
+            return dict(row)
+
+    def delete_attachments_for_attempt(self, attempt_id: str) -> int:
+        with self._write() as conn:
+            cursor = conn.execute(
+                "DELETE FROM attachments WHERE attempt_id = ?",
+                (attempt_id,))
+            return int(cursor.rowcount or 0)
+
     def prune_events(self, before_iso: str) -> int:
         """清理过期事件，但保留排队、运行和结果未知作业关联的事件。"""
         with self._write() as conn:

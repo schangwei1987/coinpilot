@@ -42,6 +42,7 @@ class RetentionManager:
         log_cutoff = now_dt - timedelta(days=self.retention_days)
         event_cutoff = now_dt - timedelta(days=self.event_retention_days)
         removed_logs = 0
+        removed_attachments = 0
         skipped = 0
         for item in self.store.list_attempts_for_retention():
             if item["job_status"] in _ACTIVE_JOB_STATUSES:
@@ -64,10 +65,13 @@ class RetentionManager:
             if self.log_store is not None and self.log_store.delete_attempt(
                     item["agent_id"], item["id"]):
                 removed_logs += 1
+            removed_attachments += self.store.delete_attachments_for_attempt(
+                item["id"])
         removed_events = self.store.prune_events(
             event_cutoff.isoformat(timespec="milliseconds"))
         return {
             "logs_removed": removed_logs,
+            "attachments_removed": removed_attachments,
             "events_removed": removed_events,
             "skipped": skipped,
             "cutoff": log_cutoff.isoformat(timespec="milliseconds"),
