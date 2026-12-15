@@ -57,6 +57,7 @@
     buildId: "",
     updateAvailable: null,
     updateTimer: null,
+    fullscreenPending: false,
   };
 
   let liveDecoder = null;
@@ -631,7 +632,8 @@
   async function fetchScreenshot(deviceId) {
     if (!deviceId || state.screenLoading) return;
     state.screenLoading = true;
-    if (state.view === "devices") renderDevices();
+    if (state.view === "devices" && !state.screenLive &&
+        !document.fullscreenElement && !state.fullscreenPending) renderDevices();
     let response;
     try {
       response = await fetch(
@@ -642,7 +644,8 @@
         state.screenError = "无法连接服务器";
         state.screenLoading = false;
         state.screenLastFetch = Date.now();
-        if (state.view === "devices") renderDevices();
+        if (state.view === "devices" && !state.screenLive &&
+            !document.fullscreenElement && !state.fullscreenPending) renderDevices();
       }
       return;
     }
@@ -663,7 +666,8 @@
         state.screenError = message;
         state.screenLoading = false;
         state.screenLastFetch = Date.now();
-        if (state.view === "devices") renderDevices();
+        if (state.view === "devices" && !state.screenLive &&
+            !document.fullscreenElement && !state.fullscreenPending) renderDevices();
       }
       return;
     }
@@ -680,7 +684,8 @@
     state.screenError = "";
     state.screenLoading = false;
     state.screenLastFetch = Date.now();
-    if (state.view === "devices") renderDevices();
+    if (state.view === "devices" && !state.screenLive &&
+        !document.fullscreenElement && !state.fullscreenPending) renderDevices();
   }
 
   function renderScreenPanel() {
@@ -2056,7 +2061,13 @@
     if (action === "fullscreen-screen") {
       const frame = $("screen-frame");
       if (frame && frame.requestFullscreen) {
-        frame.requestFullscreen().catch(() => toast("当前浏览器不支持全屏"));
+        state.fullscreenPending = true;
+        frame.requestFullscreen().then(() => {
+          state.fullscreenPending = false;
+        }).catch(() => {
+          state.fullscreenPending = false;
+          toast("当前浏览器不支持全屏");
+        });
       } else {
         toast("当前浏览器不支持全屏");
       }
@@ -2623,7 +2634,9 @@
     try {
       await refreshJobs();
       if (state.view === "devices") {
-        await refreshDevices(!(state.screenLive && state.screenDeviceId));
+        await refreshDevices(
+          !state.screenDeviceId && !state.fullscreenPending &&
+          !document.fullscreenElement);
       }
       if (state.view === "devices" && state.screenDeviceId &&
           !state.screenLive && !state.screenLoading &&
@@ -2715,6 +2728,9 @@
       syncDeviceEditors(event.target);
     });
     main.addEventListener("submit", handleMainSubmit);
+    document.addEventListener("fullscreenchange", () => {
+      state.fullscreenPending = false;
+    });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         if (state.screenLive) stopScreenLive("", false, false);

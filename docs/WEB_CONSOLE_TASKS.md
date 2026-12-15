@@ -104,11 +104,20 @@
   最后一人离开后设备端 scrcpy 进程和 adb forward 均清理。
 - [x] 真机截图：两台设备通过 `/api/devices/{id}/screenshot` 返回真实
   JPEG（201: 591x1280，202: 598x1280），`X-Screenshot-Cached: 0`。
-- [ ] 浏览器 WebCodecs 实际播放、失败自动退回截图的 UI 提示。
-- [ ] 移动浏览器实测：后台暂停、返回后恢复截图、全屏、保存截图；
-  360 像素宽度下无整页横向滚动，能完成提交、查看日志、取消和待办。
+- [x] 浏览器 WebCodecs 实际播放、失败自动退回截图的 UI 提示：
+  已在 Edge 159（Playwright 无头，360px 移动视口与 1280px 桌面视口）
+  针对真实设备通过 WebCodecs 解出 H.264 画面（canvas 非空），两个页面
+  共享一个 scrcpy 会话；无 WebCodecs 时禁用实时按钮并提示，模拟流失败
+  自动退回截图并显示原因；缓存截图显示“上次截图”提示。
+- [x] 移动端 360 像素视口：设备、添加设备向导、系统、任务表单、
+  作业详情、运行列表、实时画面、待处理页均无整页横向滚动；完成登录、
+  截图查看（按需刷新、关闭停止、保存 JPEG、全屏）、任务提交、实时日志、
+  取消作业、处理待处理（强杀代理产生 unknown 后在页面放弃）。
+  （桌面 360px 模拟，不等同真实手机浏览器。）
+- [ ] 真实手机浏览器（Android/iOS 真机浏览器）兼容性实测。
 - [ ] 负载/帧率/分辨率限制验证，确认查看画面不改变作业结果、不中止
   任务。
+- [ ] 应用 T6 浏览器修复后的最终完整浏览器回归（见下方续做记录）。
 
 ### T6 屏幕查看真机与浏览器联调（步骤 10、11 验收）
 
@@ -154,12 +163,46 @@
 - [ ] 为系统页增加备份触发/校验等运维入口时，确认不放进网页请求内
   阻塞执行。
 
+## T6 续做记录（2026-12-16）
+
+已在浏览器联调中发现并修复以下问题（均已有对应前端/单元测试或手工
+验证，修复后尚未完成最终整轮浏览器回归）：
+
+- 360px 下底部 6 个导航按钮和作业事件长 JSON 造成横向溢出（`web/style.css`）；
+- 每秒轮询重绘打断全屏中的 `#screen-frame`（`web/app.js` 增加
+  `fullscreenPending` 和全屏期间跳过重绘）；
+- 截图请求在实时画面启动后返回导致 canvas 被替换、第二观看者空白
+  （`web/app.js` 重绘增加 `!state.screenLive` 保护）；
+- CSP `img-src` 不含 `blob:` 导致 blob URL 截图被拦截（`web_server.py`）；
+- favicon.ico 404（`web/index.html` 增加空 data favicon）；
+- Windows 下 `CTRL_BREAK_EVENT` 对应 `SIGBREAK`，作业取消守卫未处理导致
+  取消变成 `unknown/结果文件缺失`（`job_mode.py` 已处理并加测试）。
+
+### 明天继续
+
+1. 重建本地测试栈（建议沿用临时目录 `tmp/t6`，已清理）：
+   - 下载 `scrcpy-server-v3.1`；
+   - `agent_admin --db tmp/t6/data/control.db create-agent --name t6-agent --id t6-agent`；
+   - 本地启动 `coinpilot.control.server`（18080/18765）和 host agent
+     （`adb_path` 指向 `.venv/.../adbutils/binaries/adb.exe`，
+     `scrcpy_version = "3.1"`，`scrcpy_server_path` 指向下载文件）；
+   - 通过 `/api/devices/register` 登记 `192.168.0.201:5555` 与
+     `192.168.0.202:5555`，确认 `t6-agent` 兼容且两台设备 online。
+2. 用 Playwright（已安装在 `.venv`，Edge 路径
+   `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`）
+   重新跑完整浏览器回归：移动 360px/桌面布局、截图按需刷新与关闭停止、
+   保存截图、全屏、WebCodecs 实时画面双观看者与清理、无 WebCodecs/流失败/
+   缓存截图三种降级提示、任务提交与实时日志、取消、强杀 agent 产生
+   unknown 后在待处理页处理；断言控制台无 404/CSP 报错（仅允许模拟 503）。
+3. 补做负载/帧率/分辨率限制验证（查看画面与任务并发时任务仍成功）。
+4. 真实 Android/iOS 手机浏览器人工冒烟。
+5. 继续完成 T7 多代理部分。
+
 ## 剩余事项
 
 T1–T5 已完成，T8 已完成。剩余：
 
-1. **T6 浏览器部分**：用真实桌面/移动浏览器验证 WebCodecs 实时画面播放、
-   退回截图提示、移动端布局与全屏/保存截图；
+1. **T6**：修复后完整浏览器回归重跑、真实手机浏览器冒烟、负载限制验证；
 2. **T7 多代理部分**：两台代理部署、定时规则真实触发和代理排空滚动升级
    演练。
 

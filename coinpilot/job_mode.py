@@ -294,21 +294,26 @@ def prepare_job(definition: JobDefinition) -> PreparedJob:
 
 
 class _CancelGuard:
-    """把 SIGTERM 转成与 Ctrl+C 相同的收尾中断。"""
+    """把 SIGTERM 和 Windows SIGBREAK 转成与 Ctrl+C 相同的收尾中断。"""
 
     def __init__(self):
         self.requested = False
         self._previous: dict[int, Any] = {}
 
     def install(self) -> None:
-        if not hasattr(signal, "SIGTERM"):
-            return
-        try:
-            previous = signal.getsignal(signal.SIGTERM)
-            signal.signal(signal.SIGTERM, self._handle)
-        except (ValueError, OSError):
-            return
-        self._previous[signal.SIGTERM] = previous
+        names = ["SIGTERM"]
+        if hasattr(signal, "SIGBREAK"):
+            names.append("SIGBREAK")
+        for name in names:
+            sig = getattr(signal, name, None)
+            if sig is None:
+                continue
+            try:
+                previous = signal.getsignal(sig)
+                signal.signal(sig, self._handle)
+            except (ValueError, OSError):
+                continue
+            self._previous[sig] = previous
 
     def _handle(self, signum, frame):
         self.requested = True

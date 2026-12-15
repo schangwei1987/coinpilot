@@ -359,6 +359,18 @@ class JobModeTest(unittest.TestCase):
             self.run_quiet(path)
         self.assertEqual(_FakeDevice.instances, 0)
 
+    def test_sigbreak_guard_on_windows(self):
+        if not hasattr(signal, "SIGBREAK"):
+            self.skipTest("当前平台没有 SIGBREAK")
+        guard = _CancelGuard()
+        guard.install()
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                signal.raise_signal(signal.SIGBREAK)
+            self.assertTrue(guard.requested)
+        finally:
+            guard.restore()
+
     def test_sigterm_guard_turns_signal_into_finally_friendly_interrupt(self):
         guard = _CancelGuard()
         guard.install()
