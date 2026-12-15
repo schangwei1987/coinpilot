@@ -45,7 +45,9 @@ GOLD_CHALLENGE_PAGE_POLL_INTERVAL = 0.5
 GOLD_CHALLENGE_DAILY_POLL_TIMEOUT = 12.0
 GOLD_CHALLENGE_DAILY_POLL_INTERVAL = 1.0
 GOLD_CHALLENGE_POST_ACTION_WAIT = 1.0
-GOLD_CHALLENGE_ENTRY_SCROLLS = 8
+# 任务中心列表很长（当前版本约需 10 次上滑才到底），最多下滑查找多少屏；
+# 与其它任务中心入口任务保持一致，且循环会在到底时提前结束。
+GOLD_CHALLENGE_ENTRY_SCROLLS = 30
 
 # ---- 连续签到X天得X元（2026-12 真机实测，1080×2340）----
 # 任务中心「日常任务」行标题以「连续签到」开头，如「连续签到14天得0.1元」。
@@ -98,6 +100,7 @@ COMMENT_SEND_RID = "com.kuaishou.nebula:id/finish_button"
 # 任务中心「日常任务」里，每行是「标题 + 右侧按钮」，两者在无障碍树里都可读。
 TASK_CENTER_HINT = "日常任务"        # 任务中心页面锚点文案
 TASK_CENTER_TITLE = "任务中心"       # 任务中心标题（GrowthRnActivity 版没有「日常任务」）
+TASK_CENTER_BOTTOM_HINT = "查看活动规则"  # 任务中心列表底部锚点，滑到底才会出现
 
 # ---- 任务中心入口点击策略 ----
 # 任务行整行可点：优先点击标题，并尽量落在标题左侧区域，避开右侧宝箱挂件。

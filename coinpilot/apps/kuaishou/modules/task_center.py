@@ -21,6 +21,11 @@ from .ids import ModuleId
 log = logging.getLogger(__name__)
 
 
+def is_task_center_bottom(screen: Screen) -> bool:
+    """任务中心列表是否已滑到底（底部锚点「查看活动规则」出现）。"""
+    return screen.contains_text(config.TASK_CENTER_BOTTOM_HINT)
+
+
 class TaskCenterModule(BaseModule):
     id = ModuleId.TASK_CENTER
     priority = 60
@@ -173,9 +178,12 @@ class TaskCenter:
                 return result
         for _ in range(scrolls):
             self.scroll_up_once()
-            result = check(Screen.capture(self.device))
+            screen = Screen.capture(self.device)
+            result = check(screen)
             if result is not None:
                 return result
+            if is_task_center_bottom(screen):
+                break
         return None
 
     def find_task_entry(self, title: str, button_text: str, scrolls: int = 0):

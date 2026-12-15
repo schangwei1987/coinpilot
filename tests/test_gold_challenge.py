@@ -215,6 +215,39 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertEqual(ctx.center.scrolls, 4)
         self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
+    def test_start_finds_entry_beyond_eight_scroll_budget(self):
+        task = GoldChallengeTask()
+        empty_screen = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy>任务中心</hierarchy>", ())
+        target = task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial="192.168.0.16:5555",
+            screens=[empty_screen] * 13 + [target])
+
+        self.assertTrue(task.start(ctx))
+        self.assertEqual(ctx.center.scrolls, 13)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
+
+    def test_start_stops_scrolling_when_task_center_reaches_bottom(self):
+        task = GoldChallengeTask()
+        empty_screen = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy>任务中心</hierarchy>", ())
+        bottom_screen = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy>任务中心 "
+            f"{spec.TASK_CENTER_BOTTOM_HINT}</hierarchy>", ())
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            serial="192.168.0.16:5555",
+            screens=[empty_screen, empty_screen, empty_screen, empty_screen,
+                     bottom_screen])
+
+        self.assertFalse(task.start(ctx))
+        self.assertEqual(ctx.center.scrolls, 4)
+
     def test_start_dismisses_chest_popup_and_rechecks_entry(self):
         task = GoldChallengeTask()
         popup = SimpleNamespace(kind="label", bounds=(931, 685, 1004, 758))

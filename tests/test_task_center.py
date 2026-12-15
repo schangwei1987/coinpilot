@@ -21,11 +21,12 @@ def node(text="", desc="", clickable=False, bounds="[0,0][100,100]"):
 
 class FakeDevice:
     def __init__(self, title_y, title="看广告得金币", button="领福利",
-                 progress=None):
+                 progress=None, extra_text=""):
         self.title = title
         self.button = button
         self.title_y = title_y
         self.progress = progress
+        self.extra_text = extra_text
         self.size = (WIDTH, HEIGHT)
         self.swipes = []
 
@@ -42,6 +43,8 @@ class FakeDevice:
             if self.progress:
                 parts.append(node(text=self.progress,
                                   bounds=f"[165,{y + 70}][700,{y + 120}]"))
+        if self.extra_text:
+            parts.append(node(text=self.extra_text))
         return "<hierarchy>" + "".join(parts) + "</hierarchy>"
 
     def window_size(self):
@@ -116,6 +119,16 @@ class TitleClickTest(unittest.TestCase):
             "看热门短剧得海量金币", scrolls=0)
         self.assertEqual(progress, (0, 5))
         self.assertEqual(device.swipes, [])
+
+    def test_search_stops_scrolling_once_bottom_marker_is_visible(self):
+        device = FakeDevice(title_y=5000,
+                            extra_text=config.TASK_CENTER_BOTTOM_HINT)
+        bounds = center(device).find_task_entry(
+            "看广告得金币", "领福利", scrolls=30)
+
+        self.assertIsNone(bounds)
+        up_swipes = [s for s in device.swipes if s[1] > s[3]]
+        self.assertEqual(len(up_swipes), 1)
 
 
 if __name__ == "__main__":

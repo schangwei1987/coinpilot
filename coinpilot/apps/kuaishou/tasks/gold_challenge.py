@@ -5,6 +5,7 @@ import time
 
 from .. import spec as config
 from ..modules.ids import ModuleId
+from ..modules.task_center import is_task_center_bottom
 from ..overlays.daily_task_entry import DailyTaskEntryOverlay
 from ....tasks.base import BaseTask, task_progress
 
@@ -132,6 +133,8 @@ class GoldChallengeTask(BaseTask):
             entry = self._entry_on_screen(ctx, overlay, screen)
             if entry is not None:
                 return entry
+            if is_task_center_bottom(screen):
+                break
         return None
 
     def _entry_on_screen(self, ctx, overlay, screen):
