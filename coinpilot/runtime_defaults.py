@@ -12,6 +12,11 @@ ADB_DUMP_TIMEOUT = 10.0
 DUMP_RESET_COOLDOWN = 30.0
 DUMP_RESET_TIMEOUT = 30.0
 
+# Android 10 等旧系统上 WebView 默认不把 H5 DOM 暴露给无障碍树；给 WebView
+# 进程加 --force-renderer-accessibility 后，uiautomator 才能 dump 到 H5 文本。
+WEBVIEW_COMMAND_LINE_FILE = "/data/local/tmp/webview-command-line"
+WEBVIEW_ACCESSIBILITY_FLAG = "--force-renderer-accessibility"
+
 TAP_JITTER_MAX_PX = 24
 SWIPE_X_JITTER_RATIO = 0.05
 SWIPE_Y_JITTER_RATIO = 0.02

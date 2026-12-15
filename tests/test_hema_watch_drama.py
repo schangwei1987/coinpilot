@@ -414,6 +414,51 @@ class DeviceSwipeTest(unittest.TestCase):
             self.assertTrue(0.18 <= duration <= 0.45, duration)
 
 
+class WebViewAccessibilityTest(unittest.TestCase):
+    """Android 10 WebView 需要启动参数才暴露 H5 DOM。"""
+
+    def _device(self, existing: str = ""):
+        device = Device.__new__(Device)
+        device._adb_shell = mock.Mock(
+            side_effect=lambda cmd, timeout=None: (
+                existing if cmd[0] == "sh" and "cat " in cmd[2] else ""))
+        device.force_stop = mock.Mock()
+        return device
+
+    def test_writes_flag_and_restarts_package(self):
+        device = self._device()
+        changed = device.ensure_webview_accessibility(
+            packages=("com.dz.hmjc",))
+
+        self.assertTrue(changed)
+        device.force_stop.assert_called_once_with("com.dz.hmjc")
+        write_cmd = device._adb_shell.call_args_list[1][0][0][2]
+        self.assertIn("/data/local/tmp/webview-command-line", write_cmd)
+        import base64
+        encoded = write_cmd.split()[1]
+        self.assertEqual(base64.b64decode(encoded).decode("utf-8").strip(),
+                         "--force-renderer-accessibility")
+
+    def test_existing_flag_is_idempotent(self):
+        device = self._device(
+            existing="--force-renderer-accessibility\n")
+        changed = device.ensure_webview_accessibility(
+            packages=("com.dz.hmjc",))
+
+        self.assertFalse(changed)
+        device.force_stop.assert_not_called()
+        self.assertEqual(device._adb_shell.call_count, 1)
+
+    def test_keeps_other_existing_flags(self):
+        device = self._device(existing="--foo\n--bar\n")
+        self.assertTrue(device.ensure_webview_accessibility())
+        write_cmd = device._adb_shell.call_args_list[1][0][0][2]
+        import base64
+        content = base64.b64decode(write_cmd.split()[1]).decode("utf-8")
+        self.assertEqual(content, "--foo\n--bar\n"
+                                   "--force-renderer-accessibility\n")
+
+
 class FakeScreen:
     def __init__(self, pkg=config.APP_PACKAGE,
                  activity=config.HOME_ACTIVITY):
@@ -735,6 +780,15 @@ class WatchDramaTaskTest(unittest.TestCase):
             claimed = task._claim_rewards(ctx)
 
         self.assertEqual(claimed, 2)
+
+    def test_welfare_h5_ready_markers(self):
+        from coinpilot.apps.hema.modules import welfare
+        self.assertFalse(welfare.h5_ready(make_screen(
+            node("福利中心", bounds="[0,0][100,50]"))))
+        self.assertTrue(welfare.h5_ready(make_screen(
+            node("日常任务", bounds="[0,0][100,50]"))))
+        self.assertTrue(welfare.h5_ready(make_screen(
+            node("看剧领金币 13700", bounds="[0,0][100,50]"))))
 
     def test_find_drama_claim_button(self):
         xml = (node("看剧领金币 13700", bounds="[63,1323][789,1389]")

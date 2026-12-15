@@ -2,10 +2,14 @@
 """应用会话：设备 + 应用档案 → 识别器 / 导航器 / 页面门面。"""
 from __future__ import annotations
 
+import logging
+
 from ..navigator import Navigator
 from ..runtime.recognizer import Recognizer
 from ..tasks.base import TaskContext
 from .base import AppProfile
+
+log = logging.getLogger(__name__)
 
 
 class AppSession:
@@ -50,6 +54,13 @@ class AppSession:
         return self.profile.package
 
     def ensure_home(self, timeout: float = None) -> bool:
+        if self.profile.webview_accessibility:
+            hook = getattr(self.device, "ensure_webview_accessibility", None)
+            if hook is not None:
+                try:
+                    hook(packages=(self.profile.package,))
+                except Exception as e:
+                    log.warning("确保 WebView 辅助功能失败（忽略）: %s", e)
         return self.nav.ensure(timeout=timeout)
 
     def restart(self, timeout: float = None) -> bool:

@@ -41,4 +41,5 @@ HEMA = AppProfile(
         config.WELFARE_ACTIVITY,
         config.WEB_ACTIVITY,
     ),
+    webview_accessibility=True,
 )

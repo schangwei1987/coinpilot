@@ -1,0 +1,610 @@
+# -*- coding: utf-8 -*-
+"""河马剧场福利中心统一定位（方案 A）测试。"""
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from PIL import Image
+
+from coinpilot.apps.hema import spec as config
+from coinpilot.apps.hema.modules import welfare
+from coinpilot.apps.hema.modules.welfare_locator import (
+    OcrLine, TaskQuery, WelfareTaskLocator, WelfareTaskRow,
+    rows_from_nodes, rows_from_ocr_lines,
+)
+from coinpilot.apps.hema.tasks.daily_signin import DailySignInTask
+from coinpilot.screen import Screen, parse_nodes
+
+
+def node(text: str = "", bounds: str = "[0,0][10,10]",
+         clickable: bool = False, rid: str = "",
+         cls: str = "android.widget.TextView") -> str:
+    return (f'<node text="{text}" resource-id="{rid}" class="{cls}" '
+            f'content-desc="" bounds="{bounds}" '
+            f'clickable="{str(clickable).lower()}" />')
+
+
+def make_screen(xml: str, activity: str = config.WELFARE_ACTIVITY,
+                pkg: str = config.APP_PACKAGE, image=None) -> Screen:
+    return Screen(pkg, activity, xml, parse_nodes(xml), image)
+
+
+def row_xml(title: str, title_bounds: str, desc: str, desc_bounds: str,
+            button: str, button_bounds: str) -> str:
+    return (node(title, bounds=title_bounds)
+            + node(desc, bounds=desc_bounds)
+            + node(button, bounds=button_bounds, clickable=True))
+
+
+class RowParserTest(unittest.TestCase):
+    XML = (
+        node("福利中心", bounds="[0,0][1080,267]")
+        + node("日常任务", bounds="[27,522][1053,636]")
+        + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                  "观看小视频，得丰厚金币奖励（0/9）",
+                  "[63,738][636,780]", "去观看", "[807,672][1017,774]")
+        + row_xml("看剧领金币 90", "[63,861][789,930]",
+                  "再攒8金币，可领90金币", "[63,933][450,987]",
+                  "去领取", "[807,873][1017,975]")
+        + node("下载并浏览天天快讯极速版", bounds="[172,1295][495,1357]")
+        + node("最高26730", bounds="[558,1295][790,1357]")
+        + node("下载并浏览10秒可获得奖励", bounds="[258,1368][670,1415]")
+        + node("去完成", bounds="[809,1307][1016,1404]", clickable=True)
+        + row_xml("开红包领金币 最高5万", "[63,1503][789,1569]",
+                  "免费开红包，已开0个还剩20个", "[63,1578][537,1620]",
+                  "去领取", "[807,1512][1017,1614]")
+        + row_xml("预约领金币 990", "[63,2118][789,2184]",
+                  "今日预约，明日上线领金币", "[63,2190][480,2235]",
+                  "去预约", "[807,2127][1017,2229]")
+        + node("点击领10金币", bounds="[824,2194][1051,2257]")
+    )
+
+    def rows(self):
+        screen = make_screen(self.XML)
+        return rows_from_nodes(screen.nodes, (1080, 2310))
+
+    def test_pairs_title_description_and_button(self):
+        rows = self.rows()
+        by_title = {r.title: r for r in rows}
+        self.assertIn("看剧领金币 90", by_title)
+        row = by_title["看剧领金币 90"]
+        self.assertEqual(row.description, "再攒8金币，可领90金币")
+        self.assertEqual(row.button_text, "去领取")
+        self.assertEqual(row.title_bounds, (63, 861, 789, 930))
+        self.assertEqual(row.button_bounds, (807, 873, 1017, 975))
+        self.assertEqual(row.bounds, row.button_bounds)
+        self.assertEqual(row.source, "a11y")
+
+    def test_title_wins_over_description_on_same_left_edge(self):
+        rows = self.rows()
+        titles = [r.title for r in rows]
+        self.assertIn("看小视频领金币 最高8910", titles)
+        self.assertNotIn("观看小视频，得丰厚金币奖励（0/9）", titles)
+        self.assertIn("开红包领金币 最高5万", titles)
+
+    def test_extra_reward_node_still_matches_button_to_title(self):
+        rows = self.rows()
+        download = [r for r in rows
+                    if r.title.startswith("下载并浏览天天快讯极速版")]
+        self.assertEqual(len(download), 1)
+        self.assertEqual(download[0].button_text, "去完成")
+        self.assertEqual(download[0].button_bounds, (809, 1307, 1016, 1404))
+
+    def test_floating_box_is_not_a_row(self):
+        self.assertFalse(any(r.button_text == "点击领10金币"
+                             for r in self.rows()))
+
+    def test_non_clickable_header_and_badges_are_not_rows(self):
+        xml = (
+            node("福利中心", bounds="[0,0][1080,2310]")
+            + node("31950金币", bounds="[84,273][270,321]")
+            + node("14.78元", bounds="[360,273][498,321]")
+            + node("去提现", bounds="[912,279][1017,324]", clickable=False)
+            + node("去UC逛逛赚现金 10", bounds="[165,2163][789,2232]")
+            + node("赚更多", bounds="[924,2145][1029,2193]", clickable=False)
+            + node("去赚钱", bounds="[807,2175][1017,2274]", clickable=True)
+            + node("点击领10金币", bounds="[824,2194][1051,2257]")
+        )
+        rows = rows_from_nodes(make_screen(xml).nodes, (1080, 2310))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].title, "去UC逛逛赚现金 10")
+        self.assertEqual(rows[0].button_text, "去赚钱")
+
+    def test_duplicate_download_rows_are_preserved(self):
+        xml = (
+            node("下载并浏览火龙免费漫剧", bounds="[172,1295][523,1357]")
+            + node("去完成", bounds="[809,1307][1016,1404]", clickable=True)
+            + node("下载并浏览火龙免费漫剧", bounds="[172,1711][523,1773]")
+            + node("去完成", bounds="[809,1723][1016,1820]", clickable=True)
+        )
+        rows = rows_from_nodes(make_screen(xml).nodes, (1080, 2310))
+        self.assertEqual(len(rows), 2)
+        self.assertLess(rows[0].button_bounds[1], rows[1].button_bounds[1])
+
+    def test_semantic_query_matches_dynamic_reward_and_button_variants(self):
+        rows = self.rows()
+        drama = [r for r in rows if r.title.startswith("看剧领金币")][0]
+        query = TaskQuery("drama", title_contains="看剧领金币",
+                          button_texts="去领取")
+        self.assertTrue(query.matches(drama))
+
+        appointment = [r for r in rows if r.title.startswith("预约领金币")][0]
+        self.assertTrue(TaskQuery(
+            "appointment", title_prefixes="预约领金币",
+            button_texts=("去预约", "去领取")).matches(appointment))
+        self.assertFalse(TaskQuery(
+            "appointment", title_prefixes="预约领金币",
+            button_texts="去领取").matches(appointment))
+
+    def test_prefix_query_ignores_day_count(self):
+        rows = rows_from_ocr_lines([
+            OcrLine("连续签到14天得5.4元", (63, 1434, 589, 1493)),
+            OcrLine("12.5-12.18 已签到11/14天", (63, 1500, 611, 1552)),
+            OcrLine("查看日历", (880, 1472, 1012, 1516)),
+        ], (1080, 2310))
+        query = TaskQuery("continuous-signin",
+                          title_prefixes="连续签到",
+                          button_texts=("查看日历", "立即签到"))
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(query.matches(rows[0]))
+        self.assertEqual(rows[0].source, "ocr")
+
+
+class FakeDevice:
+    def __init__(self, window=(1080, 2310)):
+        self.window = window
+        self.swipes = []
+        self.clicks = []
+        self.click_bounds_impl = None
+
+    def window_size(self):
+        return self.window
+
+    def swipe(self, *args, **kwargs):
+        self.swipes.append((args, kwargs))
+
+    def click_bounds(self, bounds):
+        self.clicks.append(bounds)
+        if self.click_bounds_impl is not None:
+            self.click_bounds_impl(bounds)
+
+
+class FakeOcr:
+    def __init__(self, lines):
+        self.lines = list(lines)
+        self.calls = 0
+
+    def recognize(self, image):
+        self.calls += 1
+        return list(self.lines)
+
+
+class OcrFallbackTest(unittest.TestCase):
+    LINES = [
+        OcrLine("看剧领金币 10073", (63, 861, 789, 930)),
+        OcrLine("当前可领7962金币", (63, 933, 600, 987)),
+        OcrLine("去领取", (807, 873, 1017, 975)),
+    ]
+
+    def test_uses_ocr_when_a11y_rows_missing(self):
+        screen = make_screen(
+            node("福利中心", bounds="[0,0][1080,267]")
+            + node("点击领643金币", bounds="[824,2194][1051,2257]"),
+            image=Image.new("RGB", (1080, 2310), (255, 255, 255)))
+        ocr = FakeOcr(self.LINES)
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=lambda: screen,
+                                     ocr_engine=ocr)
+        query = TaskQuery("claim", title_contains="看剧领金币",
+                          button_texts="去领取")
+
+        row = locator.find(query, screen=screen, allow_ocr=True)
+
+        self.assertIsNotNone(row)
+        self.assertEqual(row.title, "看剧领金币 10073")
+        self.assertEqual(row.button_bounds, (807, 873, 1017, 975))
+        self.assertEqual(row.source, "ocr")
+        self.assertEqual(row.key, "claim")
+        self.assertEqual(ocr.calls, 1)
+
+    def test_does_not_call_ocr_when_a11y_rows_exist(self):
+        screen = make_screen(RowParserTest.XML)
+        ocr = FakeOcr(self.LINES)
+        locator = WelfareTaskLocator(FakeDevice(), snapshot=lambda: screen,
+                                     ocr_engine=ocr)
+        rows = locator.visible_rows(screen)
+        self.assertTrue(rows)
+        self.assertEqual(ocr.calls, 0)
+
+    def test_ocr_failure_returns_no_rows(self):
+        screen = make_screen("<hierarchy/>",
+                             image=Image.new("RGB", (10, 10)))
+
+        class BrokenOcr:
+            def recognize(self, image):
+                raise RuntimeError("boom")
+
+        locator = WelfareTaskLocator(FakeDevice(), snapshot=lambda: screen,
+                                     ocr_engine=BrokenOcr())
+        self.assertEqual(locator.visible_rows(screen), [])
+
+    def test_visible_texts_uses_ocr_when_nodes_missing(self):
+        screen = make_screen(
+            "<hierarchy/>", image=Image.new("RGB", (10, 10)))
+        ocr = FakeOcr([OcrLine("日常任务", (27, 522, 200, 560))])
+        locator = WelfareTaskLocator(FakeDevice(), snapshot=lambda: screen,
+                                     ocr_engine=ocr)
+        self.assertIn("日常任务", locator.visible_texts(screen))
+
+
+class SnapshotSequence:
+    def __init__(self, screens):
+        self.screens = list(screens)
+        self.index = 0
+
+    def __call__(self):
+        current = self.screens[min(self.index, len(self.screens) - 1)]
+        self.index += 1
+        return current
+
+
+class WaitReadyTest(unittest.TestCase):
+    def test_polls_until_h5_ready(self):
+        native = make_screen(node("福利中心", bounds="[0,0][1080,267]"))
+        ready = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + node("看剧领金币 90", bounds="[63,861][789,930]")
+            + node("去领取", bounds="[807,873][1017,975]", clickable=True))
+        seq = SnapshotSequence([native, native, ready])
+        locator = WelfareTaskLocator(
+            FakeDevice(), snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            screen = locator.wait_ready(timeout=1.0, poll=0.01)
+        self.assertTrue(welfare.h5_ready(screen))
+        self.assertGreaterEqual(seq.index, 3)
+
+    def test_timeout_falls_back_to_ocr(self):
+        native = make_screen(
+            "<hierarchy/>", image=Image.new("RGB", (10, 10)))
+        ocr = FakeOcr(OcrFallbackTest.LINES)
+        locator = WelfareTaskLocator(
+            FakeDevice(), snapshot=lambda: native, ocr_engine=ocr)
+        screen = locator.wait_ready(timeout=0, poll=0)
+        self.assertIs(screen, native)
+        self.assertEqual(ocr.calls, 1)
+
+
+class ScrollToTopTest(unittest.TestCase):
+    def test_loops_until_top_anchor(self):
+        far = make_screen(node("去百度天天领现金", bounds="[63,900][789,960]")
+                          + node("去赚钱", bounds="[807,910][1017,990]",
+                                 clickable=True))
+        top = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + node("看剧领金币 90", bounds="[63,861][789,930]")
+            + node("去领取", bounds="[807,873][1017,975]", clickable=True))
+        screens = [far, far, far, top]
+        seq = SnapshotSequence(screens)
+        device = FakeDevice()
+
+        def swipe(*args, **kwargs):
+            device.swipes.append((args, kwargs))
+
+        device.swipe = swipe
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            ok = locator.scroll_to_top(max_swipes=5, settle=0)
+        self.assertTrue(ok)
+        self.assertEqual(len(device.swipes), 3)
+
+    def test_respects_max_swipes(self):
+        far = make_screen(node("去百度天天领现金", bounds="[63,900][789,960]"))
+        seq = SnapshotSequence([far])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            ok = locator.scroll_to_top(max_swipes=2, settle=0)
+        self.assertFalse(ok)
+        self.assertEqual(len(device.swipes), 2)
+
+
+class LocateTest(unittest.TestCase):
+    def _screen(self, *titles_buttons):
+        parts = [node("日常任务", bounds="[27,522][1053,636]")]
+        y = 663
+        for title, button in titles_buttons:
+            parts.append(node(title, bounds=f"[63,{y}][789,{y + 66}]"))
+            parts.append(node(button, bounds=f"[807,{y + 12}][1017,{y + 114}]",
+                              clickable=True))
+            y += 200
+        return make_screen("".join(parts))
+
+    def test_scans_down_and_returns_matching_row(self):
+        screens = [
+            self._screen(("看小视频领金币 最高8910", "去观看")),
+            self._screen(("开红包领金币 最高5万", "去领取")),
+            self._screen(("看剧领金币 90", "去领取")),
+        ]
+        seq = SnapshotSequence(screens)
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        query = welfare.DRAMA_CLAIM_QUERY
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            row = locator.locate(query, max_scrolls=3, settle=0)
+        self.assertIsNotNone(row)
+        self.assertEqual(row.key, "watch-drama-reward")
+        self.assertEqual(row.title, "看剧领金币 90")
+        self.assertEqual(len(device.swipes), 2)
+
+    def test_returns_none_when_not_found(self):
+        screen = self._screen(("看小视频领金币 最高8910", "去观看"))
+        seq = SnapshotSequence([screen])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            row = locator.locate(welfare.DRAMA_CLAIM_QUERY, screen=screen,
+                                 max_scrolls=2, settle=0)
+        self.assertIsNone(row)
+        self.assertEqual(len(device.swipes), 2)
+
+    def test_stops_scan_at_bottom_anchor(self):
+        bottom = make_screen(
+            node("去百度天天领现金", bounds="[63,900][789,960]")
+            + node("去赚钱", bounds="[807,910][1017,990]", clickable=True)
+            + node("如有疑问参考《活动规则》", bounds="[300,2100][780,2160]"))
+        seq = SnapshotSequence([bottom])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            row = locator.locate(welfare.DRAMA_CLAIM_QUERY, screen=bottom,
+                                 max_scrolls=5, settle=0)
+        self.assertIsNone(row)
+        self.assertEqual(len(device.swipes), 1)
+
+
+class SafeClickTest(unittest.TestCase):
+    def test_safe_click_bounds_inside_center_band(self):
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, use_ocr=False)
+        row = WelfareTaskRow(
+            title="看剧领金币 90", title_bounds=(63, 861, 789, 930),
+            button_text="去领取", button_bounds=(807, 873, 1017, 975))
+        self.assertEqual(locator.safe_click_bounds(row),
+                         (807, 873, 1017, 975))
+
+    def test_rejects_low_target_or_floating_box_overlap(self):
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, use_ocr=False)
+        low = WelfareTaskRow(
+            title="走路赚金币 40", button_text="去走路",
+            button_bounds=(807, 2050, 1017, 2150))
+        self.assertIsNone(locator.safe_click_bounds(low))
+
+        screen = make_screen(
+            node("点击领10金币", bounds="[824,2194][1051,2257]"))
+        low_band = WelfareTaskRow(
+            title="走路赚金币 40", button_text="去走路",
+            button_bounds=(807, 1900, 1017, 2000))
+        self.assertIsNone(locator.safe_click_bounds(low_band, screen=screen))
+
+    def test_click_calls_device_and_verify(self):
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, use_ocr=False)
+        row = WelfareTaskRow(
+            title="看剧领金币 90", button_text="去领取",
+            button_bounds=(807, 873, 1017, 975))
+        verified = []
+        self.assertTrue(locator.click(
+            row, verify=lambda: verified.append(True) or True))
+        self.assertEqual(device.clicks, [(807, 873, 1017, 975)])
+        self.assertEqual(verified, [True])
+
+    def test_unsafe_without_query_is_not_clicked(self):
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, use_ocr=False)
+        row = WelfareTaskRow(
+            title="走路赚金币 40", button_text="去走路",
+            button_bounds=(807, 2050, 1017, 2150))
+        self.assertFalse(locator.click(row))
+        self.assertEqual(device.clicks, [])
+
+    def test_adjust_to_safe_small_scrolls_then_clicks(self):
+        low = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + node("看剧领金币 90", bounds="[63,1900][789,1969]")
+            + node("去领取", bounds="[807,1912][1017,2014]", clickable=True))
+        centered = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + node("看剧领金币 90", bounds="[63,1100][789,1169]")
+            + node("去领取", bounds="[807,1112][1017,1214]", clickable=True))
+        screens = [low, centered]
+        seq = SnapshotSequence(screens)
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        query = welfare.DRAMA_CLAIM_QUERY
+        row = locator.find(query, screen=low)
+        self.assertIsNotNone(row)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            ok = locator.click(row, query=query, screen=low)
+        self.assertTrue(ok)
+        self.assertTrue(device.swipes)
+        self.assertEqual(device.clicks, [(807, 1112, 1017, 1214)])
+
+
+class SigninLocatorTest(unittest.TestCase):
+    def test_signin_state_falls_back_to_ocr_rows(self):
+        native = make_screen(
+            "<hierarchy/>", image=Image.new("RGB", (10, 10)))
+        ocr = FakeOcr([
+            OcrLine("日常任务", (27, 522, 220, 560)),
+            OcrLine("今日签到 3888", (63, 663, 789, 729)),
+            OcrLine("去签到", (807, 672, 1017, 774)),
+        ])
+        locator = WelfareTaskLocator(
+            FakeDevice(), snapshot=lambda: native, ocr_engine=ocr)
+        state, target = welfare.signin_state_with_locator(locator, native)
+        self.assertEqual(state, "pending")
+        self.assertEqual(target.bounds, (807, 672, 1017, 774))
+        self.assertEqual(target.button_bounds, (807, 672, 1017, 774))
+
+    def test_signin_state_does_not_treat_header_alone_as_done(self):
+        native = make_screen(
+            "<hierarchy/>", image=Image.new("RGB", (10, 10)))
+        ocr = FakeOcr([
+            OcrLine("日常任务", (27, 522, 220, 560)),
+            OcrLine("看小视频领金币 最高8910", (63, 663, 789, 729)),
+            OcrLine("去观看", (807, 672, 1017, 774)),
+        ])
+        locator = WelfareTaskLocator(
+            FakeDevice(), snapshot=lambda: native, ocr_engine=ocr)
+        state, target = welfare.signin_state_with_locator(locator, native)
+        self.assertEqual(state, "unknown")
+        self.assertIsNone(target)
+
+    def test_daily_signin_waits_for_h5_before_locating(self):
+        native = make_screen(node("福利中心", bounds="[0,0][1080,267]"))
+        ready = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + node("今日签到 3888", bounds="[63,663][789,729]")
+            + node("去签到", bounds="[807,672][1017,774]", clickable=True))
+        seq = SnapshotSequence([native, native, ready, ready])
+        device = FakeDevice()
+        nav = mock.Mock()
+        nav.snapshot = seq
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return nav.snapshot()
+
+        task = DailySignInTask(max_scrolls=0)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            target = task._locate_entry(
+                SimpleNamespace(device=device), View())
+        self.assertIsNotNone(target)
+        self.assertEqual(target.bounds, (807, 672, 1017, 774))
+
+
+class StrictScanTest(unittest.TestCase):
+    def _img(self, color):
+        return Image.new("RGB", (100, 200), color)
+
+    def _page(self, body_xml="", color=(255, 255, 255)):
+        return make_screen(body_xml, image=self._img(color))
+
+    def test_scan_reaches_bottom_by_screenshot_diff(self):
+        top = self._page(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                      "观看小视频，得丰厚金币奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"),
+            (250, 250, 250))
+        mid = self._page("", (200, 200, 200))
+        bottom = self._page("", (120, 120, 120))
+        seq = SnapshotSequence([top, mid, bottom])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            report = locator.scan_query(
+                welfare.SIGNIN_ROW_QUERY, max_swipes=10, settle=0)
+
+        self.assertIsNone(report.row)
+        self.assertTrue(report.reached_bottom)
+        self.assertGreaterEqual(report.pages, 4)
+        self.assertGreater(report.unreadable_pages, 0)
+        self.assertGreaterEqual(len(device.swipes), 3)
+
+    def test_scan_finds_row_on_later_screen(self):
+        top = self._page(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                      "观看小视频，得丰厚金币奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"),
+            (250, 250, 250))
+        second = self._page(
+            node("今日签到 3888", bounds="[63,663][789,729]")
+            + node("去签到", bounds="[807,672][1017,774]", clickable=True),
+            (220, 220, 220))
+        seq = SnapshotSequence([top, second])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            report = locator.scan_query(
+                welfare.SIGNIN_ROW_QUERY, max_swipes=5, settle=0)
+        self.assertIsNotNone(report.row)
+        self.assertEqual(report.row.key, "daily-signin-row")
+        self.assertEqual(report.row.title, "今日签到 3888")
+        self.assertFalse(report.reached_bottom)
+
+    def test_daily_signin_scrolls_to_bottom_when_entry_absent(self):
+        top = self._page(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                      "观看小视频，得丰厚金币奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"),
+            (250, 250, 250))
+        mid = self._page("", (200, 200, 200))
+        bottom = self._page("", (120, 120, 120))
+        seq = SnapshotSequence([top, mid, bottom])
+        device = FakeDevice()
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return seq()
+
+        task = DailySignInTask(max_scrolls=8, scroll_interval=0)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            target = task._locate_entry(
+                SimpleNamespace(device=device), View())
+        self.assertIsNone(target)
+        self.assertGreaterEqual(len(device.swipes), 3)
+
+    def test_daily_signin_finds_pending_entry_below_first_screen(self):
+        top = self._page(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                      "观看小视频，得丰厚金币奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"),
+            (250, 250, 250))
+        second = self._page(
+            node("今日签到 3888", bounds="[63,663][789,729]")
+            + node("去签到", bounds="[807,672][1017,774]", clickable=True),
+            (220, 220, 220))
+        seq = SnapshotSequence([top, second])
+        device = FakeDevice()
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return seq()
+
+        task = DailySignInTask(max_scrolls=5, scroll_interval=0)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            target = task._locate_entry(
+                SimpleNamespace(device=device), View())
+        self.assertIsNotNone(target)
+        self.assertEqual(target.button_bounds, (807, 672, 1017, 774))
+
+
+if __name__ == "__main__":
+    unittest.main()

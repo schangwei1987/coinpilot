@@ -23,8 +23,9 @@ import time
 
 from .. import spec as config
 from ..modules.ids import ModuleId
-from ..modules.welfare import (enter_welfare, in_welfare, leave_welfare,
-                               scroll_welfare_down)
+from ..modules import welfare as welfare_module
+from ..modules.welfare import (enter_welfare, h5_ready, in_welfare,
+                               leave_welfare, scroll_welfare_down)
 from .... import timing
 from ....tasks.base import BaseTask, task_progress
 
@@ -358,9 +359,12 @@ class WatchDramaTask(BaseTask):
             if not self._enter_welfare(ctx):
                 break
             time.sleep(config.WELFARE_RENDER_WAIT)
-            self._scroll_welfare(ctx)
-            claim = self._find_drama_claim(ctx.nav.snapshot())
+            screen = self._wait_welfare_ready(ctx)
+            claim, screen = self._locate_drama_claim(ctx, screen)
             if claim is None:
+                if not self._h5_visible(screen):
+                    log.warning("福利中心未识别到 H5 任务文本，"
+                                "可能 WebView 未暴露页面控件")
                 log.info("福利中心没有更多「看剧领金币」可领")
                 self._leave_welfare(ctx)
                 break
@@ -382,6 +386,60 @@ class WatchDramaTask(BaseTask):
             if after is not None:
                 prev = after
         return claimed
+
+    def _locate_drama_claim(self, ctx, screen):
+        """定位「看剧领金币」的「去领取」按钮（统一定位，方案 A）。
+
+        当前屏优先；未命中时交给 ``WelfareTaskLocator``：先回顶，再小步
+        向下扫描，H5 无障碍节点缺失时自动走 OCR 兜底。不同账号按钮行
+        位置/文案会变化，因此不依赖固定滚动次数。
+        """
+        claim = self._visible_claim(ctx, screen)
+        if claim is not None or not hasattr(screen, "nodes"):
+            return claim, screen
+        locator = welfare_module.WelfareTaskLocator(
+            ctx.device, snapshot=ctx.nav.snapshot)
+        if not h5_ready(screen) and locator.ocr_engine is None:
+            return None, screen
+        row = locator.locate(
+            welfare_module.DRAMA_CLAIM_QUERY, screen=screen,
+            max_scrolls=config.WELFARE_CLAIM_SCAN_SCROLLS,
+            ensure_top=True)
+        final_screen = locator.last_screen or screen
+        return row, final_screen
+
+    def _visible_claim(self, ctx, screen):
+        claim = self._find_drama_claim(screen)
+        if claim is None:
+            return None
+        bounds = getattr(claim, "bounds", None)
+        if bounds is None:
+            return None
+        win = getattr(ctx.device, "window_size", None)
+        if win is not None:
+            w, h = win()
+            x1, y1, x2, y2 = bounds
+            if x2 <= 0 or y2 <= 0 or x1 >= w or y1 >= h:
+                return None
+        return claim
+
+    def _wait_welfare_ready(self, ctx):
+        """等 H5 日常任务文本渲染出来再滚动/找领取按钮。"""
+        deadline = time.monotonic() + config.WELFARE_CONTENT_WAIT
+        screen = ctx.nav.snapshot()
+        while not self._h5_visible(screen):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(config.WELFARE_CONTENT_POLL)
+            screen = ctx.nav.snapshot()
+        return screen
+
+    @staticmethod
+    def _h5_visible(screen) -> bool:
+        # 测试桩可能只有 pkg/activity 属性，没有节点列表。
+        if not hasattr(screen, "nodes"):
+            return True
+        return h5_ready(screen)
 
     def _enter_welfare(self, ctx) -> bool:
         ok = enter_welfare(ctx, self._ring(ctx),
@@ -407,22 +465,9 @@ class WatchDramaTask(BaseTask):
 
     @staticmethod
     def _find_drama_claim(screen):
-        """找「看剧领金币」同一行的「去领取」按钮。"""
-        row = None
-        for node in screen.nodes:
-            if node.text and config.WELFARE_DRAMA_ROW_TEXT in node.text:
-                row = node
-                break
-        if row is None or row.bounds is None:
-            return None
-        candidates = []
-        for node in screen.nodes:
-            if (not node.clickable or node.bounds is None
-                    or node.text.strip() != config.WELFARE_CLAIM_TEXT):
-                continue
-            if node.bounds[1] <= row.bounds[3] and node.bounds[3] >= row.bounds[1]:
-                candidates.append(node)
-        return min(candidates, key=lambda n: n.bounds[1]) if candidates else None
+        """找「看剧领金币」同一行的「去领取」按钮（复用统一定位解析）。"""
+        return welfare_module.find_task_row(
+            screen, welfare_module.DRAMA_CLAIM_QUERY, allow_ocr=False)
 
     def _leave_welfare(self, ctx) -> None:
         leave_welfare(ctx)

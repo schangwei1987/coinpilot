@@ -298,6 +298,14 @@ python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
 控件变为「领13040金币」，金币环重新开始走动
 ```
 
+Android 10 兼容（2026-12-15，`192.168.43.250:5555`）：
+Android 10 的 Huawei WebView 默认不把 H5 DOM 暴露给 uiautomator，福利中心
+dump 只有 WebView 外壳，找不到「看剧领金币 / 去领取」；会话启动时
+``Device.ensure_webview_accessibility()`` 会写
+``/data/local/tmp/webview-command-line`` 加入
+``--force-renderer-accessibility`` 并重启应用，之后 H5 节点可见。
+进入福利中心后还会轮询等待日常任务文本（最多 6s）再滚动查找按钮。
+
 注意：行标题的 13700 是当日上限，每次领取的是当前红包含量（本次 660），
 不是一次领完 13700；领取后环恢复，任务继续。满环时任务会**循环领取**
 （每领一次重新进入福利中心），直到没有「去领取」或金额连续 2 次不变；

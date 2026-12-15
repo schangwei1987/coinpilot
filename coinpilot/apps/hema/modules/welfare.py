@@ -33,6 +33,11 @@ from .... import timing
 from ....screen import Node, Screen
 from ....modules.base import BaseModule, ModuleMatch
 from .ids import ModuleId
+from .welfare_locator import (
+    OcrLine, TaskQuery, WelfareScanReport, WelfareTaskLocator,
+    WelfareTaskRow, default_ocr_engine, is_h5_ready, rows_from_nodes,
+    rows_from_ocr_lines,
+)
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +100,90 @@ def enter_welfare(ctx, ring=None, timeout: float = None) -> bool:
         lambda: in_welfare(ctx),
         config.WELFARE_ENTER_WAIT if timeout is None else timeout,
         interval=0.5, desc="等待福利中心"))
+
+
+def h5_ready(screen: Screen) -> bool:
+    """福利中心 H5 日常任务文本是否已进入无障碍树。
+
+    旧 Android 上 WebView 默认不暴露 H5 DOM，dump 里只有 WebView 外壳和
+    标题；看到日常任务/看剧领金币/今日签到任一文案才说明页面已可识别。
+    """
+    return is_h5_ready(screen)
+
+
+# ---------- 统一定位（方案 A） ----------
+SIGNIN_QUERY = TaskQuery(
+    key="daily-signin",
+    title_contains=(config.SIGNIN_ROW_TEXT,),
+    button_texts=(config.SIGNIN_ENTRY_TEXT,),
+)
+
+SIGNIN_ROW_QUERY = TaskQuery(
+    key="daily-signin-row",
+    title_contains=(config.SIGNIN_ROW_TEXT,),
+)
+
+DRAMA_CLAIM_QUERY = TaskQuery(
+    key="watch-drama-reward",
+    title_contains=(config.WELFARE_DRAMA_ROW_TEXT,),
+    button_texts=(config.WELFARE_CLAIM_TEXT,),
+)
+
+
+def find_task_rows(screen: Screen, locator: WelfareTaskLocator = None,
+                   allow_ocr: bool = True) -> list[WelfareTaskRow]:
+    """按统一定位器解析当前屏可见任务行（无障碍优先，缺失时 OCR 兜底）。"""
+    if locator is not None:
+        return locator.visible_rows(screen, allow_ocr=allow_ocr)
+    rows = rows_from_nodes(screen.nodes)
+    if rows or not allow_ocr:
+        return rows
+    engine = default_ocr_engine()
+    if engine is None:
+        return []
+    image = getattr(screen, "image", None)
+    if image is None:
+        return []
+    try:
+        lines = engine.recognize(image)
+    except Exception as e:
+        log.warning("OCR 识别福利中心任务失败（忽略）: %s", e)
+        return []
+    return rows_from_ocr_lines(lines)
+
+
+def find_task_row(screen: Screen, query: TaskQuery,
+                  locator: WelfareTaskLocator = None,
+                  allow_ocr: bool = True) -> WelfareTaskRow | None:
+    for row in find_task_rows(screen, locator=locator, allow_ocr=allow_ocr):
+        if query.matches(row):
+            return row.with_key(query.key)
+    return None
+
+
+def signin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
+    """签到状态（严格版：只看当前屏实际找到的「今日签到」行）。
+
+    - 有「今日签到」行 + 「去签到」按钮 → ``pending``；
+    - 有「今日签到」行但按钮不是「去签到」→ ``done``；
+    - 没看到「今日签到」行 → ``unknown``（不能仅凭「日常任务」标题判 done，
+      需要继续扫描全列表，见 ``DailySignInTask._locate_entry``）。
+
+    返回 ``(state, target)``；``target`` 对 ``pending`` 可能是 Node
+    或 ``WelfareTaskRow``，两者都有可点击的 ``bounds``。
+    """
+    button = find_signin_entry(screen)
+    if button is not None:
+        return "pending", button
+    if _find_row_anchor(screen) is not None:
+        return "done", None
+    rows = locator.visible_rows(screen, allow_ocr=True)
+    for row in rows:
+        if config.SIGNIN_ROW_TEXT in row.title:
+            if row.button_text.strip() == config.SIGNIN_ENTRY_TEXT:
+                return "pending", row.with_key(SIGNIN_QUERY.key)
+            return "done", None
+    return "unknown", None
 
 
 def leave_welfare(ctx) -> None:
@@ -239,7 +328,7 @@ class WelfareModule(BaseModule):
 
 
 class WelfareView:
-    """福利中心操作门面：进入、回顶、签到入口与浮层。"""
+    """福利中心操作门面：进入、回顶、签到入口、统一任务定位与浮层。"""
 
     def __init__(self, device, nav, overlays=None):
         self.device = device
@@ -248,6 +337,37 @@ class WelfareView:
 
     def snapshot(self) -> Screen:
         return self.nav.snapshot()
+
+    # ---------- 统一定位（方案 A） ----------
+    def locator(self, **kwargs) -> WelfareTaskLocator:
+        return WelfareTaskLocator(self.device, view=self, **kwargs)
+
+    def wait_ready(self, timeout: float = None, poll: float = None):
+        return self.locator().wait_ready(timeout=timeout, poll=poll)
+
+    def ensure_top(self, max_swipes: int = None, settle: float = None) -> bool:
+        return self.locator().scroll_to_top(max_swipes=max_swipes,
+                                            settle=settle)
+
+    def visible_tasks(self, screen: Screen = None,
+                      allow_ocr: bool = True) -> list[WelfareTaskRow]:
+        return self.locator().visible_rows(screen=screen,
+                                           allow_ocr=allow_ocr)
+
+    def locate_task(self, query: TaskQuery, screen: Screen = None,
+                    **kwargs) -> WelfareTaskRow | None:
+        return self.locator().locate(query, screen=screen, **kwargs)
+
+    def find_task(self, query: TaskQuery, screen: Screen = None,
+                  allow_ocr: bool = True) -> WelfareTaskRow | None:
+        return self.locator().find(query, screen=screen,
+                                   allow_ocr=allow_ocr)
+
+    def click_task(self, row: WelfareTaskRow, query: TaskQuery = None,
+                   screen: Screen = None,
+                   verify=None) -> bool:
+        return self.locator().click(row, query=query, screen=screen,
+                                    verify=verify)
 
     # ---------- 页面 ----------
     def is_visible(self, screen: Screen = None) -> bool:

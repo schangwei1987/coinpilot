@@ -384,8 +384,10 @@ class DailySignInTaskTest(unittest.TestCase):
         ctx = make_ctx(view)
         self.assertFalse(task.is_done(ctx))
 
+        # 严格版本：只有「日常任务」标题没有「今日签到」行时不能直接判 done，
+        # 交给 run 扫描全列表后再判断。
         ctx.nav.screen = make_screen(welfare_xml(signin=False))
-        self.assertTrue(task.is_done(ctx))
+        self.assertIsNone(task.is_done(ctx))
 
         ctx.nav.screen = make_screen("<hierarchy/>",
                                      activity=config.PLAYER_ACTIVITY)

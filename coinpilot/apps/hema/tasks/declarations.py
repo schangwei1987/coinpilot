@@ -37,7 +37,7 @@ _DAILY_SIGNIN = (
        minimum=0, advanced=True, unit="秒"),
     _p("max_attempts", "int", 2, "最大尝试次数",
        "单个动作最多尝试的次数。", minimum=1, unit="次"),
-    _p("max_scrolls", "int", 3, "最多滑动次数",
+    _p("max_scrolls", "int", 30, "最多滑动次数",
        "查找签到入口时最多上滑多少次。",
        minimum=0, advanced=True, unit="次"),
     _p("scroll_interval", "float", 0.8, "滑动间隔",

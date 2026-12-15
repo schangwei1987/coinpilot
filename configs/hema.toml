@@ -47,7 +47,7 @@ task = "daily-signin"
 # modal_timeout = 6
 # confirm_timeout = 10
 # 页面没渲染出签到行时回顶查找的次数
-# max_scrolls = 3
+# max_scrolls = 30
 
 [[tasks]]
 id = "hema-drama"

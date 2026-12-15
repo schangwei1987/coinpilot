@@ -45,6 +45,7 @@ class AppProfile:
         default_factory=dict)
     home_activity_hint: str = "HomeActivity"
     visual_skip_activity_hints: tuple[str, ...] = ()
+    webview_accessibility: bool = False  # 启动前确保 H5 DOM 可被 dump
 
     def __post_init__(self):
         if self.cli_task_params and self.cli_arguments is None:

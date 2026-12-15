@@ -1,0 +1,775 @@
+# -*- coding: utf-8 -*-
+"""河马剧场福利中心统一定位（方案 A）。
+
+福利中心是 H5/WebView：
+- 进入页面后 H5 文本约 1.5~2.5s（点击入口起约 4s）才进入无障碍树；
+- 滚动 2~3 屏后 H5 节点会整体消失，但截图里内容仍可见；
+- 不同账号/活动的任务顺序、金额、按钮文案差异很大。
+
+本模块提供统一入口：
+
+- ``WelfareTaskRow``：一行任务（标题/描述/按钮/bounds/来源）；
+- ``TaskQuery``：按标题前缀/包含 + 按钮候选做语义匹配；
+- ``rows_from_nodes``：从任意节点集合（无障碍或 OCR）解析可见任务行；
+- ``WelfareTaskLocator``：等待渲染、回顶锚点循环、小步扫描、OCR 兜底、
+  安全区点击前微调与点击。
+
+OCR 是可选依赖：默认尝试 ``rapidocr_onnxruntime``（未安装时静默关闭）。
+"""
+from __future__ import annotations
+
+import importlib.util
+import logging
+import re
+import time
+from dataclasses import dataclass, replace
+from typing import Callable, Iterable, Protocol, Sequence
+
+from .. import spec as config
+from ....screen import Bounds, Node, Screen
+
+log = logging.getLogger(__name__)
+
+_AUTO = object()
+
+
+def _compact(text: str) -> str:
+    """匹匹配用：去掉所有空白，兼容 OCR 插入空格。"""
+    return re.sub(r"\s+", "", text or "")
+
+
+def _label(node: Node) -> str:
+    return ((node.text or "") or (node.desc or "")).strip()
+
+
+def _area(bounds: Bounds) -> int:
+    x1, y1, x2, y2 = bounds
+    return max(0, x2 - x1) * max(0, y2 - y1)
+
+
+def _is_system_node(node: Node) -> bool:
+    rid = node.rid or ""
+    return ("status_bar" in rid
+            or "systemui" in rid
+            or "notification_icon" in rid)
+
+
+def _union(bounds_list: Iterable[Bounds]) -> Bounds | None:
+    items = [b for b in bounds_list if b]
+    if not items:
+        return None
+    return (min(b[0] for b in items), min(b[1] for b in items),
+            max(b[2] for b in items), max(b[3] for b in items))
+
+
+@dataclass(frozen=True)
+class OcrLine:
+    """OCR 识别出的一行文字与 bbox。"""
+
+    text: str
+    bounds: Bounds
+
+
+class OcrEngine(Protocol):
+    """OCR 引擎协议：输入 PIL 图片，返回文字行列表。"""
+
+    def recognize(self, image) -> list[OcrLine]:  # pragma: no cover - protocol
+        ...
+
+
+@dataclass(frozen=True)
+class WelfareTaskRow:
+    """福利中心的一行任务，来源可能是无障碍树或 OCR。"""
+
+    title: str
+    title_bounds: Bounds | None = None
+    description: str = ""
+    button_text: str = ""
+    button_bounds: Bounds | None = None
+    row_bounds: Bounds | None = None
+    key: str = ""
+    source: str = "a11y"
+
+    @property
+    def bounds(self) -> Bounds | None:
+        """点击目标 bounds：有按钮用按钮，否则退回标题。"""
+        return self.button_bounds or self.title_bounds
+
+    @property
+    def text(self) -> str:
+        return " ".join(part for part in (
+            self.title, self.description, self.button_text) if part)
+
+    def with_key(self, key: str) -> "WelfareTaskRow":
+        return replace(self, key=key)
+
+
+@dataclass(frozen=True)
+class WelfareScanReport:
+    """一次从上到下的列表扫描结果。"""
+
+    row: WelfareTaskRow | None = None
+    pages: int = 0
+    reached_bottom: bool = False
+    readable_pages: int = 0
+    unreadable_pages: int = 0
+
+
+@dataclass(frozen=True)
+class TaskQuery:
+    """任务语义匹配条件：标题前缀/包含 + 按钮文案候选。"""
+
+    key: str
+    title_prefixes: tuple[str, ...] = ()
+    title_contains: tuple[str, ...] = ()
+    button_texts: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        def _tuple(value):
+            if isinstance(value, str):
+                return (value,)
+            return tuple(value or ())
+        object.__setattr__(self, "title_prefixes",
+                           _tuple(self.title_prefixes))
+        object.__setattr__(self, "title_contains",
+                           _tuple(self.title_contains))
+        object.__setattr__(self, "button_texts", _tuple(self.button_texts))
+
+    def matches_title(self, title: str) -> bool:
+        text = _compact(title)
+        if not text:
+            return False
+        prefix_hit = bool(self.title_prefixes) and any(
+            text.startswith(_compact(p)) for p in self.title_prefixes)
+        contains_hit = bool(self.title_contains) and any(
+            _compact(c) in text for c in self.title_contains)
+        if self.title_prefixes or self.title_contains:
+            return prefix_hit or contains_hit
+        return bool(self.key) and _compact(self.key) in text
+
+    def matches(self, row: WelfareTaskRow) -> bool:
+        if not self.matches_title(row.title):
+            return False
+        if self.button_texts:
+            button = _compact(row.button_text)
+            if not any(button == _compact(b) for b in self.button_texts):
+                return False
+        return True
+
+
+def _description_for(title: Node, nodes: Sequence[Node],
+                     button: Node) -> Node | None:
+    """标题正下方、水平有重叠的行描述节点。"""
+    tx1, ty1, tx2, ty2 = title.bounds
+    best = None
+    for node in nodes:
+        if node is title or node is button or not node.bounds:
+            continue
+        if not _label(node):
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if not (x1 < tx2 and x2 > tx1):
+            continue
+        if not (ty2 - 4 <= y1 <= ty2 + 95):
+            continue
+        if y1 <= ty1:
+            continue
+        if best is None or y1 < best.bounds[1]:
+            best = node
+    return best
+
+
+def rows_from_nodes(nodes: Iterable[Node],
+                    window_size: tuple[int, int] | None = None,
+                    source: str = "a11y") -> list[WelfareTaskRow]:
+    """从节点流解析可见任务行（标题 + 同行按钮 + 描述）。
+
+    兼容 Hema H5 的扁平节点结构，也用于 OCR 行转换后的伪节点：
+    - 按钮：位于屏幕右侧（x1 >= 屏宽 55%）的文本节点；
+    - 标题：与按钮 y 轴重叠、位于按钮左侧的最左文本节点；
+    - 描述：标题正下方、水平重叠的文本节点。
+    """
+    nodes = tuple(nodes or ())
+    visible = [
+        n for n in nodes
+        if n.bounds and _area(n.bounds) > 0 and not _is_system_node(n)
+    ]
+    if window_size is None:
+        w = max((n.bounds[2] for n in visible), default=0)
+        h = max((n.bounds[3] for n in visible), default=0)
+    else:
+        w, h = window_size
+    if w <= 0 or h <= 0:
+        return []
+
+    full_area = w * h * 0.3
+    text_nodes = [
+        n for n in visible
+        if _label(n) and _area(n.bounds) < full_area
+    ]
+
+    def _is_button(node: Node) -> bool:
+        # Hema 无障碍树里任务按钮所在 TextView 为 clickable=true；
+        # 顶部/右下角标签、红包数字、宝箱浮窗等不是按钮。
+        # OCR 伪节点没有 clickable 属性，允许参与配对。
+        return node.cls == "ocr" or node.clickable
+
+    right_nodes = sorted(
+        (n for n in text_nodes
+         if _is_button(n) and n.bounds[0] >= w * 0.55),
+        key=lambda n: (n.bounds[1], n.bounds[0]))
+
+    rows: list[WelfareTaskRow] = []
+    for button in right_nodes:
+        bx1, by1, bx2, by2 = button.bounds
+        candidates = []
+        for node in text_nodes:
+            if node is button or node.bounds[2] > bx1 + 4:
+                continue
+            ox1, oy1, ox2, oy2 = node.bounds
+            if ox2 > bx1 + 4:
+                continue
+            overlap = min(by2, oy2) - max(by1, oy1)
+            if overlap <= 0:
+                continue
+            # 与按钮垂直重叠需达到行高的 25%，避免相邻行/装饰标签误配。
+            if overlap < max(1, int(min(by2 - by1, oy2 - oy1) * 0.25)):
+                continue
+            # 标题与按钮垂直对齐度最高；描述通常在标题下方、重叠更小。
+            candidates.append((-overlap, oy1, ox1, -len(_label(node)), node))
+        if not candidates:
+            continue
+        bad_buttons = (config.CLOSE_LABEL_HINTS
+                       if hasattr(config, "CLOSE_LABEL_HINTS") else ())
+        button_text = _label(button)
+        # 明显不是任务按钮的右侧浮窗/标签跳过（宝箱浮窗文案等）。
+        if button_text.startswith(config.WELFARE_BOX_TEXT_PREFIX):
+            continue
+        if bad_buttons and button_text in bad_buttons:
+            continue
+
+        candidates.sort(key=lambda item: item[:4])
+        title = candidates[0][4]
+        # 标题不能是纯数字/纯符号。
+        if not re.search(r"[一-鿿A-Za-z]", title.text or ""):
+            continue
+        desc = _description_for(title, text_nodes, button)
+        row_bounds = _union([
+            title.bounds, button.bounds,
+            desc.bounds if desc is not None else None,
+        ])
+        rows.append(WelfareTaskRow(
+            title=(title.text or title.desc or "").strip(),
+            title_bounds=title.bounds,
+            description=((desc.text or desc.desc or "").strip()
+                         if desc is not None else ""),
+            button_text=button_text,
+            button_bounds=button.bounds,
+            row_bounds=row_bounds,
+            source=source,
+        ))
+    rows.sort(key=lambda r: (
+        (r.title_bounds or r.button_bounds or (0, 0, 0, 0))[1],
+        (r.title_bounds or r.button_bounds or (0, 0, 0, 0))[0]))
+    return rows
+
+
+def rows_from_ocr_lines(lines: Iterable[OcrLine],
+                        window_size: tuple[int, int] | None = None
+                        ) -> list[WelfareTaskRow]:
+    nodes = [
+        Node(text=line.text, cls="ocr", bounds=line.bounds)
+        for line in lines or ()
+        if (line.text or "").strip() and line.bounds
+    ]
+    return rows_from_nodes(nodes, window_size=window_size, source="ocr")
+
+
+class RapidOcrEngine:
+    """可选 OCR 后端：rapidocr_onnxruntime（懒加载）。"""
+
+    def __init__(self):
+        self._engine = None
+
+    def _load(self):
+        if self._engine is None:
+            from rapidocr_onnxruntime import RapidOCR
+            self._engine = RapidOCR()
+        return self._engine
+
+    def recognize(self, image) -> list[OcrLine]:
+        import numpy as np
+        engine = self._load()
+        result = engine(np.asarray(image.convert("RGB")))
+        items = result[0] if isinstance(result, tuple) else result
+        lines: list[OcrLine] = []
+        for item in items or ():
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
+                continue
+            box, text = item[0], item[1]
+            if not text or not box:
+                continue
+            xs = [point[0] for point in box]
+            ys = [point[1] for point in box]
+            bounds = (int(min(xs)), int(min(ys)),
+                      int(max(xs)), int(max(ys)))
+            lines.append(OcrLine(str(text).strip(), bounds))
+        return lines
+
+
+def default_ocr_engine():
+    """按可用依赖返回默认 OCR 引擎；未安装返回 None。"""
+    if importlib.util.find_spec("rapidocr_onnxruntime") is None:
+        return None
+    try:
+        return RapidOcrEngine()
+    except Exception as e:  # pragma: no cover - 环境相关
+        log.warning("初始化 OCR 引擎失败，将仅使用无障碍节点: %s", e)
+        return None
+
+
+def is_h5_ready(screen: Screen) -> bool:
+    """福利中心 H5 日常任务文本是否已进入无障碍树。"""
+    for node in getattr(screen, "nodes", ()) or ():
+        text = node.text or ""
+        if any(marker in text for marker in (
+                config.DAILY_TASKS_HEADER,
+                config.WELFARE_DRAMA_ROW_TEXT,
+                config.SIGNIN_ROW_TEXT)):
+            return True
+    return False
+
+
+def _has_daily_header(screen: Screen) -> bool:
+    for node in getattr(screen, "nodes", ()) or ():
+        if (config.DAILY_TASKS_HEADER in (node.text or "")
+                and node.bounds and node.area > 0):
+            return True
+    return False
+
+
+class WelfareTaskLocator:
+    """福利中心统一定位器。
+
+    依赖注入：``device``（窗口尺寸/滑动/截图/点击）与可选的 ``view``
+    （``snapshot()``）；既可给任务使用，也方便单测用假对象替换。
+    """
+
+    def __init__(self, device=None, view=None, *, snapshot: Callable | None = None,
+                 ocr_engine=_AUTO, use_ocr: bool = True):
+        self.device = device if device is not None else getattr(view, "device", None)
+        self.view = view
+        self._snapshot_fn = snapshot
+        if ocr_engine is _AUTO:
+            self.ocr_engine = default_ocr_engine() if use_ocr else None
+        else:
+            self.ocr_engine = ocr_engine
+        self._ocr_cache_key = None
+        self._ocr_cache: list[OcrLine] = []
+        self.last_screen: Screen | None = None
+
+    # ---------- 基础 ----------
+    def snapshot(self) -> Screen:
+        if self._snapshot_fn is not None:
+            screen = self._snapshot_fn()
+        elif self.view is not None and hasattr(self.view, "snapshot"):
+            screen = self.view.snapshot()
+        elif self.device is not None and hasattr(self.device, "snapshot"):
+            screen = self.device.snapshot()
+        elif self.device is not None:
+            screen = Screen.capture(self.device)
+        else:
+            raise RuntimeError("WelfareTaskLocator 缺少设备/快照来源")
+        self.last_screen = screen
+        return screen
+
+    def window_size(self) -> tuple[int, int]:
+        for obj in (self.device, getattr(self.view, "device", None),
+                    getattr(self.view, "nav", None)):
+            fn = getattr(obj, "window_size", None)
+            if callable(fn):
+                try:
+                    size = fn()
+                    if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
+                        return int(size[0]), int(size[1])
+                except Exception:
+                    pass
+        if self.last_screen is not None:
+            bounds = [n.bounds for n in
+                      (getattr(self.last_screen, "nodes", ()) or ())
+                      if n.bounds]
+            if bounds:
+                w = max(b[2] for b in bounds)
+                h = max(b[3] for b in bounds)
+                if w > 0 and h > 0:
+                    return w, h
+        return 1080, 2310
+
+    def is_top(self, screen: Screen | None = None) -> bool:
+        screen = screen or self.snapshot()
+        if _has_daily_header(screen):
+            return True
+        # 无障碍节点缺失时，借助 OCR 文本判断顶部锚点。
+        if self.ocr_engine is not None and not is_h5_ready(screen):
+            texts = self.visible_texts(screen)
+            if any(_compact(config.DAILY_TASKS_HEADER) in _compact(t)
+                   for t in texts):
+                return True
+        return False
+
+    # ---------- OCR / 截图兜底 ----------
+    def _screen_image(self, screen: Screen):
+        image = getattr(screen, "image", None)
+        if image is not None:
+            return image
+        dev = self.device or getattr(self.view, "device", None)
+        shot = getattr(dev, "screenshot", None)
+        if callable(shot):
+            try:
+                image = shot()
+            except Exception as e:
+                log.debug("截图失败（忽略）: %s", e)
+                return None
+            try:
+                screen.image = image
+            except Exception:
+                pass
+            return image
+        return None
+
+    def _ocr_lines(self, screen: Screen) -> list[OcrLine]:
+        if self.ocr_engine is None:
+            return []
+        key = id(screen)
+        if self._ocr_cache_key == key:
+            return self._ocr_cache
+        image = self._screen_image(screen)
+        lines: list[OcrLine] = []
+        if image is not None:
+            try:
+                lines = list(self.ocr_engine.recognize(image) or [])
+            except Exception as e:
+                log.warning("OCR 识别失败（忽略）: %s", e)
+        self._ocr_cache_key = key
+        self._ocr_cache = lines
+        return lines
+
+    @staticmethod
+    def _image_changed(prev, curr,
+                       threshold: float = None) -> bool | None:
+        """比较两张截图主体区域是否有变化；无法比较返回 None。"""
+        if prev is None or curr is None:
+            return None
+        from PIL import ImageChops, ImageStat
+        threshold = (config.WELFARE_BOTTOM_DIFF_THRESHOLD
+                     if threshold is None else threshold)
+        a = prev.convert("RGB")
+        b = curr.convert("RGB")
+        if a.size != b.size:
+            b = b.resize(a.size)
+        w, h = a.size
+        box = (0, int(h * 0.08), w, int(h * 0.92))
+        diff = ImageChops.difference(a.crop(box), b.crop(box))
+        stat = ImageStat.Stat(diff)
+        ratio = (sum(stat.mean) / 3.0 / 255.0) if stat.mean else 0.0
+        return ratio >= threshold
+
+    def visible_rows(self, screen: Screen | None = None,
+                     allow_ocr: bool = True) -> list[WelfareTaskRow]:
+        screen = screen or self.snapshot()
+        nodes = getattr(screen, "nodes", ()) or ()
+        rows = rows_from_nodes(nodes, self.window_size())
+        if rows or not allow_ocr or self.ocr_engine is None:
+            return rows
+        lines = self._ocr_lines(screen)
+        return rows_from_ocr_lines(lines, self.window_size()) if lines else []
+
+    def visible_texts(self, screen: Screen | None = None) -> tuple[str, ...]:
+        screen = screen or self.snapshot()
+        nodes = getattr(screen, "nodes", ()) or ()
+        node_texts = tuple((n.text or "").strip() for n in nodes
+                           if (n.text or "").strip())
+        if is_h5_ready(screen) or rows_from_nodes(nodes, self.window_size()):
+            return node_texts
+        if self.ocr_engine is not None:
+            lines = self._ocr_lines(screen)
+            if lines:
+                return tuple(line.text for line in lines)
+        return node_texts
+
+    # ---------- 等待渲染 ----------
+    def wait_ready(self, timeout: float | None = None,
+                   poll: float | None = None,
+                   screen: Screen | None = None) -> Screen:
+        """轮询等待 H5 文本进入无障碍树；超时后尝试 OCR 兜底。"""
+        timeout = (config.WELFARE_CONTENT_WAIT
+                   if timeout is None else timeout)
+        poll = config.WELFARE_CONTENT_POLL if poll is None else poll
+        screen = screen or self.snapshot()
+        if is_h5_ready(screen):
+            self.last_screen = screen
+            return screen
+        deadline = time.monotonic() + max(0.0, timeout)
+        while not is_h5_ready(screen):
+            if time.monotonic() >= deadline:
+                break
+            if poll > 0:
+                time.sleep(poll)
+            else:
+                time.sleep(0)
+            screen = self.snapshot()
+        self.last_screen = screen
+        if not is_h5_ready(screen) and self.ocr_engine is not None:
+            if self.visible_rows(screen, allow_ocr=True):
+                return screen
+        return screen
+
+    # ---------- 滚动 ----------
+    def _swipe_content_down(self) -> None:
+        """手指下拉 = 内容回顶。"""
+        dev = self.device or getattr(self.view, "device", None)
+        w, h = self.window_size()
+        if dev is not None and callable(getattr(dev, "swipe", None)):
+            dev.swipe(w // 2, int(h * config.SIGNIN_SCROLL_TOP_FROM_RATIO),
+                      w // 2, int(h * config.SIGNIN_SCROLL_TOP_TO_RATIO),
+                      duration=0.4)
+        elif self.view is not None and hasattr(self.view, "scroll_to_top"):
+            self.view.scroll_to_top(times=1)
+
+    def _swipe_content_up(self) -> None:
+        """手指上滑 = 内容向下翻一小步，保留重叠。"""
+        dev = self.device or getattr(self.view, "device", None)
+        w, h = self.window_size()
+        if dev is not None and callable(getattr(dev, "swipe", None)):
+            dev.swipe(w // 2, int(h * config.WELFARE_SCAN_FROM_RATIO),
+                      w // 2, int(h * config.WELFARE_SCAN_TO_RATIO),
+                      duration=config.WELFARE_SCAN_DURATION)
+        elif self.view is not None and hasattr(self.view, "scroll_down"):
+            self.view.scroll_down()
+
+    def scroll_to_top(self, max_swipes: int | None = None,
+                      settle: float | None = None,
+                      screen: Screen | None = None) -> bool:
+        max_swipes = (config.WELFARE_TOP_MAX_SWIPES
+                      if max_swipes is None else max_swipes)
+        settle = (config.WELFARE_SCROLL_SETTLE
+                  if settle is None else settle)
+        screen = screen or self.snapshot()
+        for index in range(max(0, max_swipes) + 1):
+            if self.is_top(screen):
+                self.last_screen = screen
+                return True
+            if index >= max_swipes:
+                break
+            self._swipe_content_down()
+            if settle > 0:
+                time.sleep(settle)
+            screen = self.snapshot()
+        self.last_screen = screen
+        return self.is_top(screen)
+
+    def scroll_step_down(self, settle: float | None = None,
+                         screen: Screen | None = None) -> Screen:
+        settle = (config.WELFARE_SCAN_SETTLE
+                  if settle is None else settle)
+        self._swipe_content_up()
+        if settle > 0:
+            time.sleep(settle)
+        return self.snapshot()
+
+    def is_at_bottom(self, screen: Screen | None = None) -> bool:
+        screen = screen or self.last_screen or self.snapshot()
+        texts = self.visible_texts(screen)
+        return any("活动规则" in (t or "") for t in texts)
+
+    # ---------- 定位 ----------
+    def find(self, query: TaskQuery,
+             screen: Screen | None = None,
+             allow_ocr: bool = True) -> WelfareTaskRow | None:
+        screen = screen or self.snapshot()
+        for row in self.visible_rows(screen, allow_ocr=allow_ocr):
+            if query.matches(row):
+                return row.with_key(query.key)
+        return None
+
+    def locate(self, query: TaskQuery,
+               screen: Screen | None = None,
+               max_scrolls: int = 0,
+               ensure_top: bool = False,
+               settle: float | None = None,
+               allow_ocr: bool = True) -> WelfareTaskRow | None:
+        """定位任务行：先看当前屏，再按需回顶并小步向下扫描。"""
+        screen = screen or self.snapshot()
+        if ensure_top and not self.is_top(screen):
+            self.scroll_to_top(screen=screen)
+            screen = self.last_screen or self.snapshot()
+        row = self.find(query, screen=screen, allow_ocr=allow_ocr)
+        if row is not None or max_scrolls <= 0:
+            return row
+        for _ in range(max_scrolls):
+            screen = self.scroll_step_down(settle=settle, screen=screen)
+            row = self.find(query, screen=screen, allow_ocr=allow_ocr)
+            if row is not None:
+                return row
+            if self.is_at_bottom(screen):
+                break
+        return None
+
+    def scan_query(self, query: TaskQuery,
+                   max_swipes: int | None = None,
+                   settle: float | None = None,
+                   allow_ocr: bool = True,
+                   ensure_top: bool = True) -> WelfareScanReport:
+        """严格扫描：从顶部逐屏小步下滑到列表底部，查找匹配任务。
+
+        到底判定同时使用：
+        - 文本锚点「活动规则」；
+        - 连续截图对比不变（不依赖 H5 节点是否还存在）。
+
+        返回扫描报告；调用方可据此区分“到底仍无目标”和“扫描未到底”。
+        """
+        max_swipes = (config.WELFARE_SCAN_MAX_SWIPES
+                      if max_swipes is None else max_swipes)
+        settle = (config.WELFARE_SCAN_SETTLE
+                  if settle is None else settle)
+        screen = self.last_screen or self.snapshot()
+        if ensure_top and not self.is_top(screen):
+            self.scroll_to_top(screen=screen,
+                               settle=config.WELFARE_SCROLL_SETTLE)
+            screen = self.last_screen or self.snapshot()
+        prev_image = self._screen_image(screen)
+        pages = 0
+        readable = 0
+        unreadable = 0
+        unchanged = 0
+        for index in range(max(0, max_swipes) + 1):
+            pages += 1
+            rows = self.visible_rows(screen, allow_ocr=allow_ocr)
+            if rows or is_h5_ready(screen):
+                readable += 1
+            else:
+                unreadable += 1
+            for row in rows:
+                if query.matches(row):
+                    return WelfareScanReport(
+                        row=row.with_key(query.key), pages=pages,
+                        reached_bottom=False, readable_pages=readable,
+                        unreadable_pages=unreadable)
+            if self.is_at_bottom(screen):
+                return WelfareScanReport(
+                    row=None, pages=pages, reached_bottom=True,
+                    readable_pages=readable, unreadable_pages=unreadable)
+            if index >= max_swipes:
+                break
+            self._swipe_content_up()
+            if settle > 0:
+                time.sleep(settle)
+            screen = self.snapshot()
+            image = self._screen_image(screen)
+            changed = self._image_changed(prev_image, image)
+            if changed is False:
+                unchanged += 1
+                if unchanged >= config.WELFARE_BOTTOM_STABLE_SWIPES:
+                    return WelfareScanReport(
+                        row=None, pages=pages, reached_bottom=True,
+                        readable_pages=readable,
+                        unreadable_pages=unreadable)
+            else:
+                unchanged = 0
+            prev_image = image
+        return WelfareScanReport(
+            row=None, pages=pages, reached_bottom=False,
+            readable_pages=readable, unreadable_pages=unreadable)
+
+    # ---------- 点击 ----------
+    def _blocked_regions(self, screen: Screen | None) -> list[Bounds]:
+        regions: list[Bounds] = []
+        if screen is None:
+            return regions
+        for node in getattr(screen, "nodes", ()) or ():
+            if not node.bounds:
+                continue
+            text = (node.text or "").strip()
+            if (text.startswith(config.WELFARE_BOX_TEXT_PREFIX)
+                    or "boxTaskTv" in (node.rid or "")):
+                regions.append(node.bounds)
+        return regions
+
+    def _overlaps(self, a: Bounds, b: Bounds) -> bool:
+        return (min(a[2], b[2]) > max(a[0], b[0])
+                and min(a[3], b[3]) > max(a[1], b[1]))
+
+    def safe_click_bounds(self, row: WelfareTaskRow | None,
+                          screen: Screen | None = None) -> Bounds | None:
+        """返回安全点击 bounds；不在安全区或被宝箱遮挡时返回 None。"""
+        if row is None:
+            return None
+        bounds = row.bounds
+        if bounds is None:
+            return None
+        _, h = self.window_size()
+        cy = (bounds[1] + bounds[3]) / 2.0
+        if not (h * config.WELFARE_SAFE_Y_MIN_RATIO
+                <= cy <= h * config.WELFARE_SAFE_Y_MAX_RATIO):
+            return None
+        for region in self._blocked_regions(screen):
+            if self._overlaps(bounds, region):
+                return None
+        return bounds
+
+    def adjust_to_safe(self, query: TaskQuery, row: WelfareTaskRow | None,
+                       screen: Screen | None = None,
+                       max_steps: int | None = None):
+        """目标行不在安全区时小步滚动微调，返回 (row, screen)。"""
+        max_steps = (config.WELFARE_SAFE_ADJUST_STEPS
+                     if max_steps is None else max_steps)
+        screen = screen or self.snapshot()
+        for _ in range(max_steps):
+            if self.safe_click_bounds(row, screen=screen) is not None:
+                return row, screen
+            if row is None or row.bounds is None:
+                return None, screen
+            w, h = self.window_size()
+            cy = (row.bounds[1] + row.bounds[3]) / 2.0
+            blocked = any(self._overlaps(row.bounds, region)
+                          for region in self._blocked_regions(screen))
+            dev = self.device or getattr(self.view, "device", None)
+            if not callable(getattr(dev, "swipe", None)):
+                return None, screen
+            if blocked or cy > h * config.WELFARE_SAFE_Y_MAX_RATIO:
+                dev.swipe(w // 2, int(h * 0.62), w // 2, int(h * 0.52),
+                          duration=0.35)
+            else:
+                dev.swipe(w // 2, int(h * 0.42), w // 2, int(h * 0.52),
+                          duration=0.35)
+            if config.WELFARE_SCROLL_SETTLE > 0:
+                time.sleep(config.WELFARE_SCROLL_SETTLE)
+            screen = self.snapshot()
+            row = self.find(query, screen=screen) or row
+        if self.safe_click_bounds(row, screen=screen) is None:
+            return None, screen
+        return row, screen
+
+    def click(self, row: WelfareTaskRow | None, device=None,
+              query: TaskQuery | None = None,
+              screen: Screen | None = None,
+              verify: Callable[[], bool] | None = None) -> bool:
+        dev = device or self.device
+        if dev is None or row is None:
+            return False
+        scr = screen if screen is not None else self.last_screen
+        target = self.safe_click_bounds(row, screen=scr)
+        if target is None and query is not None:
+            row, scr = self.adjust_to_safe(query, row, screen=scr)
+            target = self.safe_click_bounds(row, screen=scr)
+        if target is None:
+            log.warning("目标不在安全点击区或被遮挡: %s",
+                        row.title if row is not None else "?")
+            return False
+        dev.click_bounds(target)
+        if verify is not None:
+            try:
+                return bool(verify())
+            except Exception:
+                return False
+        return True

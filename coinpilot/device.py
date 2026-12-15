@@ -503,6 +503,49 @@ class Device:
             raise ValueError("is_foreground requires an application package")
         return self.app_current()[0] == package
 
+    def ensure_webview_accessibility(self, packages=()) -> bool:
+        """确保 WebView 把 H5 DOM 暴露给 uiautomator（Android 10 必需）。
+
+        Android 10（如 43.250）上 Huawei WebView 默认不生成 H5 无障碍节点，
+        福利中心等 H5 页面 dump 只有 WebView 外壳、没有「看剧领金币」等
+        文本，导致领取/签到找不到按钮。WebView 启动时读取
+        ``/data/local/tmp/webview-command-line``，加入
+        ``--force-renderer-accessibility`` 后即可在 dump 中看到 H5 节点。
+
+        命令只在 WebView 初始化时读取，所以首次写入后需要重启应用；
+        传入 ``packages`` 会 force-stop 它们，交由后续导航重新拉起。
+        返回是否发生了写入（已有该 flag 时什么都不做，返回 False）。
+        """
+        path = defaults.WEBVIEW_COMMAND_LINE_FILE
+        flag = defaults.WEBVIEW_ACCESSIBILITY_FLAG
+        try:
+            out = self._adb_shell(
+                ["sh", "-c", f"cat {path} 2>/dev/null || true"]) or ""
+        except Exception as e:
+            log.warning("读取 WebView 启动参数失败（忽略）: %s", e)
+            out = ""
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        if flag in lines:
+            return False
+        lines.append(flag)
+        content = "\n".join(lines) + "\n"
+        encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+        try:
+            self._adb_shell(
+                ["sh", "-c",
+                 f"echo {encoded} | base64 -d > {path}"])
+        except Exception as e:
+            log.warning("写入 WebView 启动参数失败（忽略）: %s", e)
+            return False
+        log.info("已启用 WebView 渲染辅助功能（%s），H5 页面控件将可识别",
+                 flag)
+        for package in packages or ():
+            if not package:
+                continue
+            log.info("WebView 启动参数需重启应用生效，先关闭 %s", package)
+            self.force_stop(package)
+        return True
+
     def force_stop(self, package: str) -> None:
         """强制停止应用（应用切换 / 重启兜底）。"""
         if not package:

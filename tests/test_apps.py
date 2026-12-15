@@ -5,6 +5,7 @@ from unittest import mock
 
 from coinpilot.apps import (APP_PROFILES, AppProfile, AppSession,
                             UnknownAppError, format_app_list, get_app)
+from coinpilot.apps.hema import HEMA
 from coinpilot.apps.kuaishou import KUAISHOU
 from coinpilot.apps.kuaishou import spec as kuaishou_spec
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
@@ -59,6 +60,16 @@ class AppRegistryTest(unittest.TestCase):
 
 
 class AppSessionTest(unittest.TestCase):
+    def test_hema_ensure_home_enables_webview_accessibility(self):
+        device = mock.Mock()
+        session = AppSession(device, HEMA)
+        session.nav.ensure = mock.Mock(return_value=True)
+
+        self.assertTrue(session.ensure_home())
+        device.ensure_webview_accessibility.assert_called_once_with(
+            packages=(HEMA.package,))
+        session.nav.ensure.assert_called_once()
+
     def test_session_rejects_missing_runtime_factories(self):
         profile = AppProfile(key="fake", label="假应用", package="com.fake")
 

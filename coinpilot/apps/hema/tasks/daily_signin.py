@@ -72,11 +72,18 @@ class DailySignInTask(BaseTask):
                 is ModuleId.DRAMA)
 
     def is_done(self, ctx) -> bool | None:
-        """只读探测：已经在福利中心时直接读「今日签到」行状态。"""
+        """只读探测：只在当前屏能确认「今日签到」行状态时给结论。
+
+        - 看到「去签到」→ False；
+        - 看到「今日签到」行但按钮已不是「去签到」→ True；
+        - 只看到「日常任务」标题、没有该行 → None（交给 run 严格扫描全列表）。
+        """
         screen = ctx.nav.snapshot()
         if not welfare.in_welfare_center_screen(screen):
             return None
-        state, _ = welfare.signin_state(screen)
+        locator = welfare.WelfareTaskLocator(
+            ctx.device, snapshot=lambda: screen, use_ocr=False)
+        state, _ = welfare.signin_state_with_locator(locator, screen)
         if state == "pending":
             return False
         if state == "done":
@@ -163,22 +170,60 @@ class DailySignInTask(BaseTask):
 
     # ---------- 定位 ----------
     def _locate_entry(self, ctx, view):
-        """找到「去签到」按钮；必要时先滚回日常任务顶部。"""
-        for attempt in range(self.max_scrolls + 1):
-            screen = view.snapshot()
-            if not welfare.in_welfare_center_screen(screen):
-                log.warning("已离开福利中心，停止定位签到入口")
-                return None
-            state, node = welfare.signin_state(screen)
-            if state == "pending":
-                return node
-            if state == "done":
-                return None
-            time.sleep(self.scroll_interval)
-            if attempt < self.max_scrolls:
-                log.info("未看到「%s」，滚回日常任务顶部后重试",
-                         config.SIGNIN_ROW_TEXT)
-                view.scroll_to_top(times=1)
+        """严格定位「去签到」入口：当前屏没有时，从顶部扫描到列表底部。
+
+        步骤：
+        1. 轮询等待 H5 文本进入无障碍树（超时可走 OCR）；
+        2. 当前屏若直接看到「今日签到」行，按行状态返回 pending/done；
+        3. 否则用 ``WelfareTaskLocator.scan_query`` 逐屏小步下滑，
+           H5 节点缺失时用 OCR 兜底，并用截图对比/「活动规则」确认到底；
+        4. 只有真正到达列表底部仍未发现「今日签到」行，才判定今日已完成
+           （日志会记录扫描屏数、可读/不可读屏数）。
+        """
+        locator = welfare.WelfareTaskLocator(ctx.device, view=view)
+        screen = view.snapshot()
+        if welfare.in_welfare_center_screen(screen):
+            screen = locator.wait_ready(
+                timeout=config.WELFARE_CONTENT_WAIT,
+                poll=config.WELFARE_CONTENT_POLL,
+                screen=screen)
+        if not welfare.in_welfare_center_screen(screen):
+            log.warning("已离开福利中心，停止定位签到入口")
+            return None
+        state, node = welfare.signin_state_with_locator(locator, screen)
+        if state == "pending":
+            return node
+        if state == "done":
+            log.info("当前屏「%s」行按钮已不是「%s」，今日已签到",
+                     config.SIGNIN_ROW_TEXT, config.SIGNIN_ENTRY_TEXT)
+            return None
+
+        report = locator.scan_query(
+            welfare.SIGNIN_ROW_QUERY,
+            max_swipes=self.max_scrolls,
+            settle=self.scroll_interval if self.scroll_interval > 0
+            else config.WELFARE_SCAN_SETTLE,
+            allow_ocr=True,
+            ensure_top=True)
+        if report.row is not None:
+            row = report.row
+            if row.button_text.strip() == config.SIGNIN_ENTRY_TEXT:
+                return row
+            log.info("列表中找到「%s」行，但按钮是「%s」，今日已签到",
+                     row.title, row.button_text)
+            return None
+        if report.reached_bottom:
+            log.info("已遍历福利中心任务列表到底部：共扫描 %d 屏"
+                     "（可读 %d 屏，不可读 %d 屏），未发现「%s」入口",
+                     report.pages, report.readable_pages,
+                     report.unreadable_pages, config.SIGNIN_ENTRY_TEXT)
+            if report.unreadable_pages:
+                log.warning("其中 %d 屏 H5 节点缺失且未启用 OCR，"
+                            "未能逐行核对文字", report.unreadable_pages)
+            return None
+        log.warning("福利中心任务列表未扫描到底部（已扫描 %d 屏，上限 %d），"
+                    "无法确认「%s」入口",
+                    report.pages, self.max_scrolls, config.SIGNIN_ENTRY_TEXT)
         return None
 
     @staticmethod
