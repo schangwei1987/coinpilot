@@ -94,7 +94,18 @@
   启动、帧转发和停止；
 - 浏览器媒体流 NDJSON 的 meta/frame/end、未登录 401 和 503 降级。
 
-当前环境没有安装 scrcpy 和真实设备，`ScrcpySource` 的版本命令、视频套接字
-协议和实际手机编码尚未做真机联调；WebCodecs 播放也只做了接口与脚本语法
-验证，没有浏览器自动化测试。不同 scrcpy 版本的协议差异需要在设备环境
-确认，失败时页面会退回截图。
+已在两台真机（Android 12 / Android 10）和代理容器内使用 scrcpy-server 3.1
+完成真机联调，确认并修正了以下协议细节：
+
+- 官方 `scrcpy-server` 发行包是包含 `classes.dex` 的 zip，推送前需提取为
+  裸 dex，否则 ART 报 `ClassNotFoundException`；
+- 服务端抽象 socket 名为 `scrcpy_%08x`（8 位十六进制补齐）；
+- 视频流前缀为 1 字节哑字节 + 64 字节设备名 + 12 字节编码信息
+  （`h264`/宽/高，大端），之后是带 PTS/flags 和大小的视频包；
+- `tunnel_forward=true` 时 adb forward 在服务端未就绪前会立即断开连接，
+  必须等到服务端首字节后才接受视频连接。
+
+两台真机均可返回 H.264 meta 与关键帧/增量帧；两个观看者共享一个编码
+会话，最后一人离开后设备端 scrcpy 进程和 adb forward 均被清理。WebCodecs
+浏览器播放和移动浏览器兼容性仍未做真实浏览器自动化测试，失败时页面会
+退回截图。

@@ -230,6 +230,8 @@ class DeploymentFilesTest(unittest.TestCase):
         self.assertIn("SCRCPY_VERSION", agent_dockerfile)
         self.assertIn("/usr/local/share/scrcpy/scrcpy-server",
                       agent_dockerfile)
+        self.assertIn("HOME=/var/lib/coinpilot", agent_dockerfile)
+        self.assertIn("/var/lib/coinpilot/.android", agent_dockerfile)
         self.assertIn("adb", agent_dockerfile)
         template = (self.deploy / "agent" / "agent.docker.toml").read_text(
             encoding="utf-8")

@@ -2,17 +2,19 @@
 """实时屏幕：会话扇出、代理视频源、生命周期和 H.264 SPS 解析。"""
 import base64
 import queue
+import socket
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 from coinpilot.agent.client import AgentClient
 from coinpilot.agent.config import AgentConfig
-from coinpilot.agent.screen import (AgentScreenManager, ScreenError,
-                                    parse_h264_sps)
+from coinpilot.agent.screen import (AgentScreenManager, ScrcpySource,
+                                    ScreenError, parse_h264_sps)
 from coinpilot.control import ControlStore
 from coinpilot.control.agent_server import AgentServer, AgentRemoteError
 from coinpilot.control.screen_hub import ScreenHub, ScreenUnavailable
@@ -301,6 +303,74 @@ class ScreenParsingTest(unittest.TestCase):
         self.assertEqual(high["codec"], "avc1.640028")
         self.assertEqual((high["width"], high["height"]), (720, 1280))
         self.assertIsNone(parse_h264_sps(b"not a video"))
+
+
+class ScrcpySourceTest(unittest.TestCase):
+    def test_prepare_server_file_extracts_classes_dex_from_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "scrcpy-server.jar"
+            plain = root / "scrcpy-server.dex"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("classes.dex", b"dex\n035\x00FAKE")
+            plain.write_bytes(b"dex\n035\x00RAW")
+            path, cleanup = ScrcpySource._prepare_server_file(str(plain))
+            self.assertEqual(path, str(plain))
+            self.assertIsNone(cleanup)
+            path, cleanup = ScrcpySource._prepare_server_file(str(archive))
+            try:
+                self.assertEqual(Path(path).read_bytes(),
+                                 b"dex\n035\x00FAKE")
+            finally:
+                Path(path).unlink()
+            self.assertEqual(path, cleanup)
+
+    def test_read_loop_parses_scrcpy_meta_and_packets(self):
+        config = SimpleNamespace(
+            adb_path="adb", scrcpy_version="3.1",
+            screen_max_fps=15, screen_max_size=640,
+            screen_bitrate=500000)
+        source = ScrcpySource("192.0.2.10:5555",
+                              {"fps": 5, "max_size": 640}, config)
+        frames = []
+        ended = []
+        source._on_frame = lambda data, key, pts: frames.append(
+            (data, key, pts))
+        source._on_end = lambda error: ended.append(error)
+        server_sock, client_sock = socket.socketpair()
+        source._sock = client_sock
+        thread = threading.Thread(target=source._read_loop, daemon=True)
+        thread.start()
+        sps = make_sps(640, 360, 66, 31)
+
+        def packet(flags, payload):
+            return (flags.to_bytes(8, "big")
+                    + len(payload).to_bytes(4, "big") + payload)
+
+        stream = (
+            b"\x00" + b"JER-AN20".ljust(64, b"\x00")
+            + b"h264" + (640).to_bytes(4, "big")
+            + (360).to_bytes(4, "big")
+            + packet(1 << 63, sps)
+            + packet(1 << 62 | 1234, b"\x00\x00\x00\x01\x65KEY")
+            + packet(5678, b"\x00\x00\x00\x01\x41DELTA"))
+        server_sock.sendall(stream)
+        self.assertTrue(source._meta_event.wait(2.0))
+        time.sleep(0.2)
+        server_sock.close()
+        thread.join(timeout=2.0)
+        client_sock.close()
+        self.assertIsNotNone(source._meta)
+        self.assertEqual(source._meta["codec"], "avc1.42001F")
+        self.assertEqual(source._meta["width"], 640)
+        self.assertEqual(source._meta["height"], 352)
+        self.assertEqual(source._meta["fps"], 5)
+        self.assertEqual(frames[0][0], sps + b"\x00\x00\x00\x01\x65KEY")
+        self.assertTrue(frames[0][1])
+        self.assertEqual(frames[0][2], 1234)
+        self.assertFalse(frames[1][1])
+        self.assertEqual(frames[1][2], 5678)
+        self.assertTrue(ended)
 
 
 class ScreenIntegrationTest(unittest.TestCase):

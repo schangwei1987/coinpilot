@@ -76,8 +76,9 @@ docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d
 `scrcpy_server_path` 和 `scrcpy_version` 覆盖。找不到或版本不匹配时设备
 截图仍然可用，网页实时画面退回截图并说明原因。
 
-`/var/lib/coinpilot` 持久卷保存 adb 密钥、设备断点、作业运行目录、日志
-暂存和事故现场；重建或升级容器必须继续挂载同一个卷，避免手机重新授权。
+`/var/lib/coinpilot` 持久卷保存 adb 密钥（`/var/lib/coinpilot/.android`，
+镜像设置 `HOME=/var/lib/coinpilot`）、设备断点、作业运行目录、日志暂存和
+事故现场；重建或升级容器必须继续挂载同一个卷，避免手机重新授权。
 
 ## 5. 升级与备份
 

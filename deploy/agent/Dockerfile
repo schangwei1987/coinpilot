@@ -6,8 +6,10 @@ ARG SCRCPY_VERSION=3.1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends adb ca-certificates curl \
     && mkdir -p /usr/local/share/scrcpy \
-    && curl -fsSL -o /usr/local/share/scrcpy/scrcpy-server \
+    && curl -fsSL -o /tmp/scrcpy-server.jar \
        "https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-server-v${SCRCPY_VERSION}" \
+    && python -c "import zipfile; from pathlib import Path; src=Path('/tmp/scrcpy-server.jar'); dst=Path('/usr/local/share/scrcpy/scrcpy-server'); dst.write_bytes(zipfile.ZipFile(src).read('classes.dex') if zipfile.is_zipfile(src) else src.read_bytes())" \
+    && rm -f /tmp/scrcpy-server.jar \
     && chmod 644 /usr/local/share/scrcpy/scrcpy-server \
     && rm -rf /var/lib/apt/lists/*
 
@@ -20,10 +22,12 @@ COPY main.py /app/main.py
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONUTF8=1 \
-    SCRCPY_VERSION=${SCRCPY_VERSION}
+    SCRCPY_VERSION=${SCRCPY_VERSION} \
+    HOME=/var/lib/coinpilot
 
 # 运行数据（adb 密钥、断点、运行目录和事故现场）必须挂载持久卷。
-RUN mkdir -p /var/lib/coinpilot
+# HOME 指向持久卷，adb 密钥保存在 /var/lib/coinpilot/.android。
+RUN mkdir -p /var/lib/coinpilot/.android
 VOLUME ["/var/lib/coinpilot"]
 
 ENTRYPOINT ["python", "-m", "coinpilot.agent"]

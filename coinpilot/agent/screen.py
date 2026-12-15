@@ -15,8 +15,10 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -185,6 +187,9 @@ class ScrcpySource:
         self._config_data: bytes | None = None
         self._meta: dict | None = None
         self._meta_event = threading.Event()
+        self._stream_codec = ""
+        self._stream_width = 0
+        self._stream_height = 0
 
     def _run_adb(self, args: list[str], timeout: float = 15.0):
         return subprocess.run(
@@ -240,10 +245,29 @@ class ScrcpySource:
         probe.close()
         return port
 
+    @staticmethod
+    def _prepare_server_file(server_path: str) -> tuple[str, str | None]:
+        """官方 scrcpy-server 发行包是包含 classes.dex 的 zip，ART 需要裸 dex。"""
+        path = Path(server_path)
+        if not zipfile.is_zipfile(path):
+            return str(path), None
+        with zipfile.ZipFile(path) as archive:
+            try:
+                data = archive.read("classes.dex")
+            except KeyError:
+                return str(path), None
+        handle, temp_path = tempfile.mkstemp(
+            prefix="scrcpy-server-", suffix=".dex")
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        return temp_path, temp_path
+
     def _launch(self) -> None:
         server_path, version = self._resolve_server(self.config)
         scid = secrets.randbelow(0x7FFFFFFF) + 1
-        socket_name = f"scrcpy_{scid:x}"
+        # 服务端按 8 位十六进制创建抽象 socket：scrcpy_%08x。
+        socket_name = f"scrcpy_{scid:08x}"
+        push_path, cleanup_path = self._prepare_server_file(server_path)
         port = self._free_port()
         max_size = int(self.options.get("max_size")
                        or self.config.screen_max_size)
@@ -255,8 +279,15 @@ class ScrcpySource:
         max_fps = max(1, min(30, max_fps))
         bitrate = max(300_000, min(8_000_000, bitrate))
 
-        pushed = self._run_adb(
-            ["push", server_path, "/data/local/tmp/scrcpy-server"])
+        try:
+            pushed = self._run_adb(
+                ["push", push_path, "/data/local/tmp/scrcpy-server"])
+        finally:
+            if cleanup_path:
+                try:
+                    os.unlink(cleanup_path)
+                except OSError:
+                    pass
         if pushed.returncode != 0:
             raise ScreenError(
                 "scrcpy_launch_failed",
@@ -271,7 +302,7 @@ class ScrcpySource:
         remote = (
             "CLASSPATH=/data/local/tmp/scrcpy-server app_process / "
             f"com.genymobile.scrcpy.Server {version} "
-            f"scid={scid:x} tunnel_forward=true log_level=error "
+            f"scid={scid:08x} tunnel_forward=true log_level=error "
             f"audio=false video=true control=false cleanup=true "
             f"max_size={max_size} max_fps={max_fps} "
             f"video_bit_rate={bitrate}")
@@ -288,11 +319,36 @@ class ScrcpySource:
             try:
                 sock = socket.create_connection(("127.0.0.1", port),
                                                 timeout=1.0)
-                self._sock = sock
-                return
             except OSError as e:
                 last_error = e
-                time.sleep(0.15)
+                time.sleep(0.1)
+                continue
+            # adb forward 在服务端尚未创建抽象 socket 时会立即关闭连接，
+            # 必须等到服务端真正发送首字节才算连接就绪。
+            sock.settimeout(0.3)
+            connected = False
+            while time.monotonic() < deadline and not self._stopped:
+                if self._proc.poll() is not None:
+                    sock.close()
+                    raise ScreenError("scrcpy_launch_failed",
+                                      "scrcpy 服务端进程已退出")
+                try:
+                    ready = sock.recv(1, socket.MSG_PEEK)
+                except socket.timeout:
+                    continue
+                except OSError as e:
+                    ready = b""
+                    last_error = e
+                if ready:
+                    sock.settimeout(None)
+                    self._sock = sock
+                    return
+                sock.close()
+                connected = True
+                break
+            if not connected:
+                sock.close()
+            time.sleep(0.05)
         raise ScreenError("scrcpy_launch_failed",
                           f"连接 scrcpy 视频流失败: {last_error}")
 
@@ -339,9 +395,23 @@ class ScrcpySource:
             if sock is None:
                 raise ConnectionError("没有视频连接")
             sock.settimeout(10.0)
+            # 协议开头：1 字节连接检测哑字节 + 64 字节设备名 +
+            # 12 字节视频编码信息（4 字节 codec id、宽、高，大端）。
+            dummy = self._recv_exact(sock, 1)
+            if dummy is None:
+                raise ConnectionError("scrcpy 未发送连接检测字节")
             meta_name = self._recv_exact(sock, _DEVICE_NAME_LEN)
             if meta_name is None:
                 raise ConnectionError("scrcpy 未发送设备信息")
+            codec_meta = self._recv_exact(sock, 12)
+            if codec_meta is None:
+                raise ConnectionError("scrcpy 未发送视频编码信息")
+            try:
+                self._stream_codec = codec_meta[:4].decode("ascii").strip()
+            except UnicodeDecodeError:
+                self._stream_codec = ""
+            self._stream_width = int.from_bytes(codec_meta[4:8], "big")
+            self._stream_height = int.from_bytes(codec_meta[8:12], "big")
             sock.settimeout(None)
             while not self._stopped:
                 header = self._recv_exact(sock, 12)
@@ -359,18 +429,25 @@ class ScrcpySource:
                 pts = pts_flags & _PTS_MASK
                 if is_config:
                     self._config_data = payload
-                    parsed = parse_h264_sps(payload)
+                    parsed = parse_h264_sps(payload) or {}
+                    fallback_codec = (
+                        "avc1.42E01E"
+                        if self._stream_codec in ("", "h264")
+                        else f"{self._stream_codec}")
                     self._set_meta({
-                        "codec": (parsed or {}).get("codec", "avc1.42E01E"),
-                        "width": (parsed or {}).get("width", 0),
-                        "height": (parsed or {}).get("height", 0),
+                        "codec": parsed.get("codec") or fallback_codec,
+                        "width": parsed.get("width") or self._stream_width,
+                        "height": (parsed.get("height")
+                                   or self._stream_height),
                         "fps": int(self.options.get("fps", 0)
                                    or self.config.screen_max_fps),
                     })
                     continue
                 if self._meta is None:
                     self._set_meta({
-                        "codec": "avc1.42E01E", "width": 0, "height": 0,
+                        "codec": "avc1.42E01E",
+                        "width": self._stream_width,
+                        "height": self._stream_height,
                         "fps": self.config.screen_max_fps,
                     })
                 data = payload

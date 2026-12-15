@@ -115,8 +115,10 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
 
 - 服务端镜像包含接口、调度、迁移入口和前端，使用非 root 用户
   `coinpilot` 运行；`/data` 保存数据库、日志和备份。
-- 代理镜像包含 adb、scrcpy 和任务执行依赖；`/var/lib/coinpilot` 必须挂
-  持久卷，保存 adb 密钥、设备断点、运行目录、日志暂存和事故现场。
+- 代理镜像包含 adb、scrcpy 和任务执行依赖；镜像将 `HOME` 指向
+  `/var/lib/coinpilot`，因此 adb 密钥保存在持久卷
+  `/var/lib/coinpilot/.android`，与设备断点、运行目录、日志暂存和事故现场
+  一起随卷保留。
 - 镜像不包含运行数据和密钥；重建容器沿用卷，因此 adb 授权不因重建失效。
 - 代理使用 USB 时按宿主机条件传入设备权限；通过无线 adb 时不需要 USB。
 - Compose 中服务端和代理使用独立卷；基础 Compose 只把 Web 绑定到
