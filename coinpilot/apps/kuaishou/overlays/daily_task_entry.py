@@ -3,6 +3,10 @@
 
 每行是「标题 TextView + 右侧按钮」，两者在垂直方向重叠。按重叠度配对，
 返回按钮 bounds；不滚动（滚动策略由调用方决定）。
+
+点击目标优先取标题：整行容器可点击，标题位于左侧，不会和右侧宝箱挂件
+重叠；``target_bounds`` 还会把标题点击范围收窄到左侧一段，进一步避开
+右侧遮挡。
 """
 from __future__ import annotations
 
@@ -12,20 +16,63 @@ from .. import spec as config
 from ....screen import Screen
 
 
+def title_click_bounds(bounds):
+    """把标题 bounds 收窄为左侧一段，作为点击范围（尽量靠左侧）。"""
+    if not bounds:
+        return None
+    x1, y1, x2, y2 = bounds
+    width = x2 - x1
+    if width <= 0 or y2 <= y1:
+        return bounds
+    span = max(config.TASK_TITLE_CLICK_MIN_WIDTH,
+               int(width * config.TASK_TITLE_CLICK_WIDTH_RATIO))
+    span = min(width, span)
+    return (x1, y1, x1 + span, y2)
+
+
 class DailyTaskEntryOverlay:
     key = "daily_task_entry"
 
     def __init__(self, device):
         self.device = device
 
+    @staticmethod
+    def _title_node(title: str, screen: Screen):
+        node = screen.find_text(title)
+        if node is None:
+            node = screen.find_text(title, exact=False)
+        if node is None or not node.bounds:
+            return None
+        return node
+
+    def title_bounds(self, title: str, screen: Screen = None):
+        """返回任务行标题节点的 bounds；找不到返回 None。"""
+        screen = screen or Screen.capture(self.device)
+        node = self._title_node(title, screen)
+        return node.bounds if node is not None else None
+
+    def target_bounds(self, title: str, button_text: str,
+                      screen: Screen = None):
+        """返回任务行的点击 bounds：优先标题左侧区域，找不到标题才退回按钮。
+
+        仍要求同一行存在文案为 ``button_text`` 的按钮，避免把已完成/不可用
+        的任务行误判为可进入入口。
+        """
+        screen = screen or Screen.capture(self.device)
+        button_bounds = self.find(title, button_text, screen=screen)
+        if button_bounds is None:
+            return None
+        title_bounds = self.title_bounds(title, screen=screen)
+        if title_bounds is None:
+            return button_bounds
+        return title_click_bounds(title_bounds)
+
     def find(self, title: str, button_text: str,
              screen: Screen = None):
         """返回标题同一行右侧按钮的 bounds；找不到返回 None。"""
         screen = screen or Screen.capture(self.device)
 
-        title_node = screen.find_text(title)
-        if title_node is None:
-            title_node = screen.find_text(title, exact=False)
+        title_node = self._title_node(title, screen)
         if title_node is None or not title_node.bounds:
             return None
 

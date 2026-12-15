@@ -196,6 +196,26 @@ class DailyTaskEntryTest(unittest.TestCase):
         overlay = DailyTaskEntryOverlay(FakeDevice(xml))
         self.assertIsNone(overlay.find("看广告得金币", "领福利"))
 
+    def test_target_bounds_prefers_left_part_of_title(self):
+        # 点击整行可点的标题左侧，避开右侧宝箱/按钮遮挡
+        xml = ("<hierarchy>"
+               + node(text="看广告得金币", bounds="[165,1323][429,1382]")
+               + node(desc="领福利", clickable=True,
+                      bounds="[852,1336][1039,1429]")
+               + "</hierarchy>")
+        overlay = DailyTaskEntryOverlay(FakeDevice(xml))
+        bounds = overlay.target_bounds("看广告得金币", "领福利")
+        self.assertEqual(bounds, (165, 1323, 270, 1382))
+
+    def test_target_bounds_requires_matching_button(self):
+        xml = ("<hierarchy>"
+               + node(text="看广告得金币", bounds="[165,1323][429,1382]")
+               + node(text="已完成", clickable=True,
+                      bounds="[852,1336][1039,1429]")
+               + "</hierarchy>")
+        overlay = DailyTaskEntryOverlay(FakeDevice(xml))
+        self.assertIsNone(overlay.target_bounds("看广告得金币", "领福利"))
+
 
 class CountdownTest(unittest.TestCase):
     def test_wait_valid_and_claimed(self):

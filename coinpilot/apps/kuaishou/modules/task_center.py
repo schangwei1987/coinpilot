@@ -88,13 +88,19 @@ class TaskCenter:
         return self.nav.identify().module is ModuleId.TASK_CENTER
 
     # ---------- 日常任务入口 ----------
-    def find_daily_task_action(self, title: str, button_text: str):
-        """在任务中心找指定日常任务行右侧的按钮（不滚动）。"""
-        return self.overlays.daily_task_entry.find(title, button_text)
+    def find_daily_task_action(self, title: str, button_text: str,
+                               screen: Screen = None):
+        """在任务中心找指定日常任务行的点击目标（不滚动）。
 
-    def daily_task_progress(self, title: str):
+        优先返回标题左侧区域的 bounds（整行可点，且能避开右侧宝箱/按钮
+        遮挡）；行不存在或按钮文案不匹配时返回 None。
+        """
+        return self.overlays.daily_task_entry.target_bounds(
+            title, button_text, screen=screen)
+
+    def daily_task_progress(self, title: str, screen: Screen = None):
         """读指定日常任务行描述里的 ``(X, Y)`` 进度（不滚动）。"""
-        return self.overlays.daily_task_entry.progress(title)
+        return self.overlays.daily_task_entry.progress(title, screen=screen)
 
     def clear_popups(self, visual: bool = False, timeout: float = None) -> bool:
         """关闭任务中心上的入口弹窗（默认只做 XML 轻量检测）。"""
@@ -103,98 +109,128 @@ class TaskCenter:
             return True
         return bool(clear(visual=visual, timeout=timeout, settle=0.0))
 
-    def find_task_entry(self, title: str, button_text: str, scrolls: int = 0):
-        """找任务行右侧按钮；就地找不到时回顶，再逐屏下滑查找。
+    # ---------- 入口查找：标题居中 ----------
+    def _title_in_center(self, bounds) -> bool:
+        _, h = self.device.window_size()
+        cy = (bounds[1] + bounds[3]) / 2.0
+        return (h * config.TASK_TITLE_CENTER_MIN_RATIO
+                <= cy
+                <= h * config.TASK_TITLE_CENTER_MAX_RATIO)
 
-        任务中心列表很长且是懒加载，入口位置会随版本/账号变化
-        （实测「连续打卡白拿新款手机」有时在 1 屏、有时在列表底部）。
-        ``scrolls`` 控制最多向下翻几屏。
-        """
-        self.clear_popups(visual=False)
-        bounds = self.find_daily_task_action(title, button_text)
-        if bounds is not None or scrolls <= 0:
-            return bounds
+    def _scroll_title_to_center(self, bounds) -> None:
+        """按标题当前位置反向滚动，把它带到屏幕中间附近。"""
+        w, h = self.device.window_size()
+        cy = (bounds[1] + bounds[3]) // 2
+        target = int(h * config.TASK_TITLE_CENTER_TARGET_RATIO)
+        delta = cy - target
+        if delta == 0:
+            return
+        x = w // 2
+        if delta > 0:
+            # 标题偏下：上滑让内容上移 delta 像素
+            start_y = int(h * 0.72)
+            end_y = max(int(h * 0.18), start_y - delta)
+        else:
+            # 标题偏上：下滑让内容下移
+            start_y = int(h * 0.30)
+            end_y = min(int(h * 0.82), start_y - delta)
+        log.info("任务标题不在屏幕中间（y=%d），滚动到中部", cy)
+        self.device.swipe(x, start_y, x, end_y, duration=0.35)
+        time.sleep(config.TASK_TITLE_CENTER_WAIT)
+
+    def _settle_title(self, title, finder, screen, result):
+        """找到入口后确认标题位于中间区域；否则滚动后再重新定位。"""
+        for _ in range(config.TASK_TITLE_CENTER_MAX_ATTEMPTS):
+            node_bounds = self.overlays.daily_task_entry.title_bounds(
+                title, screen=screen)
+            if node_bounds is None or self._title_in_center(node_bounds):
+                return result
+            self._scroll_title_to_center(node_bounds)
+            screen = Screen.capture(self.device)
+            result = finder(screen)
+            if result is None:
+                return None
+        return result
+
+    def _search_entry(self, title, finder, scrolls: int = 0,
+                      center: bool = True):
+        """当前屏查找；找不到时回顶后逐屏下滑，命中后把标题滚到中间。"""
+
+        def check(screen):
+            result = finder(screen)
+            if result is None or not center:
+                return result
+            return self._settle_title(title, finder, screen, result)
+
+        result = check(Screen.capture(self.device))
+        if result is not None or scrolls <= 0:
+            return result
         # 先快速回到顶部（列表可能很长），回顶途中也可能顺手找到
         for _ in range(3):
             self.scroll_to_top()
-            bounds = self.find_daily_task_action(title, button_text)
-            if bounds is not None:
-                return bounds
+            result = check(Screen.capture(self.device))
+            if result is not None:
+                return result
         for _ in range(scrolls):
             self.scroll_up_once()
-            bounds = self.find_daily_task_action(title, button_text)
-            if bounds is not None:
-                return bounds
+            result = check(Screen.capture(self.device))
+            if result is not None:
+                return result
         return None
+
+    def find_task_entry(self, title: str, button_text: str, scrolls: int = 0):
+        """找任务行入口；就地找不到时回顶，再逐屏下滑查找。
+
+        返回点击目标 bounds（标题左侧区域）。任务中心列表很长且是懒加载，
+        入口位置会随版本/账号变化（实测「连续打卡白拿新款手机」有时在
+        1 屏、有时在列表底部）。``scrolls`` 控制最多向下翻几屏；命中后
+        会把标题滚到屏幕中间区域，避免停在底部显示不完整。
+        """
+        self.clear_popups(visual=False)
+        return self._search_entry(
+            title,
+            lambda screen: self.find_daily_task_action(
+                title, button_text, screen=screen),
+            scrolls=scrolls)
 
     def find_task_entry_any(self, title: str, button_texts, scrolls: int = 0):
         """按多个候选按钮文案找任务行入口。
 
-        返回 ``(button_text, bounds)``；找不到返回 ``None``。任务行按钮文案会
-        随状态变化（如「去补签」/「去查看」），一次快照内依次尝试候选文案，
-        避免为每个候选重复 dump。滚动策略与 ``find_task_entry`` 一致。
+        返回 ``(button_text, click_bounds)``；找不到返回 ``None``。任务行
+        按钮文案会随状态变化（如「去补签」/「去查看」），一次快照内依次
+        尝试候选文案，避免为每个候选重复 dump。滚动/居中策略与
+        ``find_task_entry`` 一致。
         """
         button_texts = tuple(button_texts)
         self.clear_popups(visual=False)
 
         def find(screen):
             for text in button_texts:
-                bounds = self.overlays.daily_task_entry.find(
+                bounds = self.find_daily_task_action(
                     title, text, screen=screen)
                 if bounds is not None:
                     return text, bounds
             return None
 
-        screen = Screen.capture(self.device)
-        found = find(screen)
-        if found is not None or scrolls <= 0:
-            return found
-        for _ in range(3):
-            self.scroll_to_top()
-            screen = Screen.capture(self.device)
-            found = find(screen)
-            if found is not None:
-                return found
-        for _ in range(scrolls):
-            self.scroll_up_once()
-            screen = Screen.capture(self.device)
-            found = find(screen)
-            if found is not None:
-                return found
-        return None
+        return self._search_entry(title, find, scrolls=scrolls)
 
     def find_task_progress(self, title: str, scrolls: int = 0):
         """读任务行 ``X/Y`` 进度；当前屏没有时回顶后逐屏下滑查找。
 
         与 ``find_task_entry`` 同样处理懒加载长列表。``scrolls=0`` 时只读
-        当前屏（不改变界面状态），适合作 ``is_done``/``can_start`` 的只读
-        探测；任务主体可以传入较大的 ``scrolls`` 以便在列表任意位置取进度。
+        当前屏（不滚动、不改变界面状态），适合作 ``is_done``/``can_start``
+        的只读探测；任务主体可以传入较大的 ``scrolls`` 以便在列表任意位置
+        取进度。
         """
-        progress = self.daily_task_progress(title)
-        if progress is not None or scrolls <= 0:
-            return progress
-        for _ in range(3):
-            self.scroll_to_top()
-            progress = self.daily_task_progress(title)
-            if progress is not None:
-                return progress
-        for _ in range(scrolls):
-            self.scroll_up_once()
-            progress = self.daily_task_progress(title)
-            if progress is not None:
-                return progress
-        return None
+        return self._search_entry(
+            title,
+            lambda screen: self.daily_task_progress(title, screen=screen),
+            scrolls=scrolls, center=scrolls > 0)
 
     def find_ad_entry(self, scrolls: int = 3):
-        """找「看广告得金币」行的「领福利」按钮；找不到时上滑页面继续找。"""
-        for i in range(scrolls + 1):
-            bounds = self.find_daily_task_action(config.AD_TASK_TITLE,
-                                                 config.AD_CLAIM_TEXT)
-            if bounds:
-                return bounds
-            if i < scrolls:
-                self.scroll_up_once()
-        return None
+        """找「看广告得金币」行的入口点击目标；找不到时上滑页面继续找。"""
+        return self.find_task_entry(config.AD_TASK_TITLE,
+                                    config.AD_CLAIM_TEXT, scrolls=scrolls)
 
     def scroll_to_top(self, times: int = 1) -> None:
         """手指下拉 = 页面回到顶部。

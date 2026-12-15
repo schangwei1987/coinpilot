@@ -65,6 +65,18 @@ COMMENT_SEND_RID = "com.kuaishou.nebula:id/finish_button"
 # 任务中心「日常任务」里，每行是「标题 + 右侧按钮」，两者在无障碍树里都可读。
 TASK_CENTER_HINT = "日常任务"        # 任务中心页面锚点文案
 TASK_CENTER_TITLE = "任务中心"       # 任务中心标题（GrowthRnActivity 版没有「日常任务」）
+
+# ---- 任务中心入口点击策略 ----
+# 任务行整行可点：优先点击标题，并尽量落在标题左侧区域，避开右侧宝箱挂件。
+TASK_TITLE_CLICK_WIDTH_RATIO = 0.40  # 取标题左起 40% 宽度作为点击范围
+TASK_TITLE_CLICK_MIN_WIDTH = 24      # 标题很窄时保留的最小点击宽度（px）
+# 滚动查找任务标题时，把标题滚到屏幕中间区域再点击，避免停在底部
+# 显示不完整/被底栏或宝箱遮挡导致点不中。
+TASK_TITLE_CENTER_MIN_RATIO = 0.30
+TASK_TITLE_CENTER_MAX_RATIO = 0.70
+TASK_TITLE_CENTER_TARGET_RATIO = 0.50
+TASK_TITLE_CENTER_MAX_ATTEMPTS = 2
+TASK_TITLE_CENTER_WAIT = 1.0
 AD_TASK_TITLE = "看广告得金币"      # 任务行标题
 AD_CLAIM_TEXT = "领福利"            # 该行右侧按钮文案
 AD_ACTIVITY_HINT = "AwardVideoPlayActivity"  # 奖励视频页 Activity

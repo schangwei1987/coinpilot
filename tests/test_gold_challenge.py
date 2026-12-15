@@ -144,7 +144,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         task.run(ctx)
         task.run(ctx)
 
-        self.assertEqual(ctx.device.clicks[0], (165, 960, 385, 1019))
+        self.assertEqual(ctx.device.clicks[0], (165, 960, 253, 1019))
         self.assertEqual(ctx.device.clicks[1], _signup_button_bounds(
             signup_image()))
         self.assertEqual(len(ctx.device.clicks), 2)
@@ -165,7 +165,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         task.run(ctx)
         self.assertEqual(ctx.device.clicks, [
-            (165, 960, 385, 1019),
+            (165, 960, 253, 1019),
             _signup_button_bounds(signup_image()),
         ])
 
@@ -183,7 +183,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         task.run(ctx)
         self.assertEqual(ctx.device.clicks, [
-            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
 
     def test_go_view_entry_means_today_is_done_and_is_not_clicked(self):
         task = GoldChallengeTask()
@@ -214,7 +214,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertEqual(ctx.nav.snapshots, 0)
         self.assertTrue(task.start(ctx))
         self.assertEqual(ctx.center.scrolls, 4)
-        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_start_dismisses_chest_popup_and_rechecks_entry(self):
         task = GoldChallengeTask()
@@ -227,7 +227,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
 
         self.assertEqual(ctx.nav.overlays.close_button.clicks, [popup])
-        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_start_stops_if_chest_popup_remains(self):
         task = GoldChallengeTask()
@@ -249,7 +249,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "uncertain"):
             task.start(ctx)
         self.assertFalse(task.start(ctx))
-        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_finished_task_can_reenter_after_recovery(self):
         # 恢复重试会对同一实例再次调用 start；finish 后必须允许重新进入。
@@ -262,7 +262,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         retry = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
         self.assertTrue(task.start(retry))
-        self.assertEqual(retry.device.clicks, [(165, 960, 385, 1019)])
+        self.assertEqual(retry.device.clicks, [(165, 960, 253, 1019)])
 
     def test_daily_checkin_is_detected_and_verified_once(self):
         task = GoldChallengeTask()
@@ -279,7 +279,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         task.run(ctx)
 
         self.assertEqual(ctx.device.clicks, [
-            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
         self.assertEqual(ctx.nav.snapshots, 5)
 
     def test_daily_checkin_already_done_is_not_clicked_again(self):
@@ -295,7 +295,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
 
         self.assertTrue(task.start(ctx))
         task.run(ctx)
-        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_claim_stage_is_detected_and_confirmed(self):
         task = GoldChallengeTask()
@@ -315,7 +315,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         task.run(ctx)
         self.assertEqual(ctx.device.clicks, [
-            (165, 960, 385, 1019), (350, 1900, 730, 1980)])
+            (165, 960, 253, 1019), (350, 1900, 730, 1980)])
         self.assertEqual(_claim_button_bounds(claim_screen),
                          (350, 1900, 730, 1980))
 
@@ -359,7 +359,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         task.run(ctx)
         self.assertEqual(ctx.device.clicks, [
-            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
 
     def test_daily_checkin_ignores_claim_stage_label(self):
         task = GoldChallengeTask()
@@ -377,7 +377,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         task.run(ctx)
         self.assertEqual(ctx.device.clicks, [
-            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
 
     def test_ambiguous_claim_buttons_fail_closed(self):
         screen = event_screen((
@@ -408,7 +408,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         with self.assertRaisesRegex(GoldChallengeStageError, "无法安全识别"):
             task.run(ctx)
-        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_signup_button_detector_requires_orange_cta_region(self):
         self.assertIsNotNone(_signup_button_bounds(signup_image()))
@@ -435,7 +435,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
                 "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
             task.run(ctx)
         self.assertEqual(ctx.device.clicks, [
-            (165, 960, 385, 1019), (822, 1916, 930, 1965)])
+            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
 
     def test_unknown_or_wrong_event_page_does_not_click_stage_action(self):
         task = GoldChallengeTask()
@@ -450,7 +450,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         with mock.patch.object(spec, "GOLD_CHALLENGE_PAGE_WAIT", 0):
             with self.assertRaisesRegex(GoldChallengeStageError, "活动页超时"):
                 task.run(ctx)
-        self.assertEqual(ctx.device.clicks, [(165, 960, 385, 1019)])
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_today_progress_uses_the_row_adjacent_to_its_title(self):
         self.assertEqual(_today_progress(daily_screen(0, 1)), (0, 1))

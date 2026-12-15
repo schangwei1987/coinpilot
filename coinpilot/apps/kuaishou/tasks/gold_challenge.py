@@ -62,10 +62,8 @@ class GoldChallengeTask(BaseTask):
                      button_text)
             return True
 
-        title_node = screen.find_text(self.title)
-        click_bounds = (title_node.bounds
-                        if title_node is not None and title_node.bounds
-                        else bounds)
+        # target_bounds 已优先返回同一行标题左侧区域的点击范围，避开右侧遮挡。
+        click_bounds = bounds
 
         log.info("识别到金币大挑战「%s」环节，点击「%s」入口 @ %s",
                  stage, button_text, click_bounds)
@@ -138,7 +136,8 @@ class GoldChallengeTask(BaseTask):
     def _entry_on_screen(self, ctx, overlay, screen):
         for stage, button_texts in _ENTRY_ACTIONS:
             for button_text in button_texts:
-                bounds = overlay.find(self.title, button_text, screen=screen)
+                bounds = overlay.target_bounds(
+                    self.title, button_text, screen=screen)
                 if bounds is None:
                     continue
                 return stage, button_text, bounds, screen

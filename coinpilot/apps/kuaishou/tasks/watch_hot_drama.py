@@ -149,12 +149,9 @@ class WatchHotDramaTask(BaseTask):
                          config.HOT_DRAMA_TASK_TITLE, *self._initial_progress)
                 return False
 
-            # 右侧按钮的文字在 WebView 里不一定能点开；点同一行的标题
-            # （整行容器可点击）实测更可靠。找不到标题时退回按钮 bounds。
+            # find_task_entry 已优先返回同一行标题左侧区域的点击 bounds
+            # （整行容器可点击，且避开右侧宝箱），找不到标题才退回按钮。
             click_bounds = bounds
-            title = ctx.nav.snapshot().find_text(config.HOT_DRAMA_TASK_TITLE)
-            if title is not None and title.bounds:
-                click_bounds = title.bounds
             log.info("点击「%s」行 @ %s（第 %d/%d 次）",
                      config.HOT_DRAMA_TASK_TITLE, click_bounds,
                      attempt, self.entry_attempts)
