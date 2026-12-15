@@ -1058,9 +1058,10 @@ finish:
 | 进入后 Activity | `com.yxcorp.gifshow.webview.KwaiYodaWebViewActivity` |
 | 页面标题 | `完成365天打卡任务 白拿好礼`（H5 TextView） |
 | 今日进度 | `今日打卡任务` + `X/Y`（两个 TextView，同一行）；实测三子任务时为 `0/3` |
-| 子任务行 | `观看精彩视频`（`看5分钟完成打卡`）/ `每日签到`（`点击签到按钮`）/ `观看广告（n/10）`（`观看10个广告完成打卡`）；右侧 `android.widget.Button` |
-| 子任务按钮 | 视频/广告都是 `text="去观看"`；签到 `text="去签到"`；完成后 `text="已完成"`；只能靠同一行标题区分 |
-| 子任务弹窗 | 底部抽屉，`text="可任选一方式完成任务"`；底部按钮 `Button "去看视频" / "去看广告"`，bounds `[198,1965][882,2154]`；右上角 X 是匿名 `android.view.View`（`[963,942][1041,1020]`），现有 `CloseButtonOverlay` 的 anonymous 链路找不到 |
+| 子任务行 | `观看精彩视频`（`看5分钟完成打卡`）/ `每日签到`（`点击签到按钮`）/ `观看广告（n/10）`（`观看10个广告完成打卡`）/ `下载并体验XXX`（如 `下载并体验元宝`，`问问 AI，完成一次有效体验`）；右侧 `android.widget.Button` |
+| 子任务按钮 | 视频/广告都是 `text="去观看"`；签到 `text="去签到"`；下载体验初始 `text="去下载"`，触发后变 `text="去体验"`（仍待完成）；完成后 `text="已完成"`；只能靠同一行标题区分 |
+| 子任务弹窗 | 底部抽屉，`text="可任选一方式完成任务"`；底部按钮 `Button "去看视频" / "去看广告" / "去下载"`，bounds `[198,1965][882,2154]`；右上角 X 是匿名 `android.view.View`（`[963,942][1041,1020]`），现有 `CloseButtonOverlay` 的 anonymous 链路找不到 |
+| 下载体验子任务 | 行按钮「去下载」→ 弹窗默认选中「1.下载指定APP并体验」，底部「去下载」→ 跳到华为应用市场 `com.huawei.appmarket/...DisFullDetailActivity`；等待 30 秒后 `Device.launch()` 拉回快手仍在打卡 H5，弹窗保持打开（需关闭）；行按钮变「去体验」，进度 `X/Y` 不立即增加，本次运行直接跳过该子任务 |
 | 视频子任务 | 弹窗「去看视频」→ HomeActivity 视频流；左上角挂件 `resource-id=com.kuaishou.nebula:id/pendant_task_status`，`text="倒计时 mm:ss"`；视频播完停「点击重播」，上滑后倒计时继续 |
 | 广告子任务 | 弹窗「去看广告」→ `AwardVideoPlayActivity`；倒计时结束「已成功领取奖励」后按一次返回回到打卡 H5，行标题 `观看广告（n/10）` 递增；弹窗保持/重新打开 |
 | 弹窗第二项 | `跳过今日任务 / 快速通`，消耗 800（视频）或 9000（广告）金币，**自动化不能点** |
@@ -1106,7 +1107,11 @@ finish:
   - 每日签到：点按钮 → 等这一行「已完成」；
   - 观看广告：弹窗「去看广告」→ `AdSession` 看完一个 → 回 H5 →
     `观看广告（n/10）` 递增 → 循环到该行完成；
-  → `X == Y` 时结束 → `finish()` 由 `CheckinModule.leave_step()` 返回任务中心。
+  - 下载并体验XXX：点击行按钮 → 弹窗「去下载」→ 等待离开快手（跳到
+    应用商店）→ 等 `download_wait`（默认 30 秒）→ `Device.launch()` 拉回
+    快手并确认回到打卡页 → 关闭弹窗 → 记入本轮跳过集合，继续下一个子任务；
+  → `X == Y` 时结束（只剩已跳过的下载体验任务时也结束）→ `finish()` 由
+  `CheckinModule.leave_step()` 返回任务中心。
 
 ### 16.3 参数
 
@@ -1134,7 +1139,11 @@ finish:
 | `CHECKIN_AD_MAX_FAILURES` | apps/kuaishou/spec.py | 3 | 连续广告失败 → 放弃广告子任务 |
 | `CHECKIN_AD_PROGRESS_TIMEOUT` | apps/kuaishou/spec.py | 10s | 回 H5 后等行内进度增加 |
 | `CHECKIN_POPUP_HINT` | apps/kuaishou/spec.py | 可任选一方式完成任务 | 子任务弹窗锚点 |
-| `CHECKIN_POPUP_ACTION_VIDEO/AD` | apps/kuaishou/spec.py | 去看视频 / 去看广告 | 弹窗底部按钮 |
+| `CHECKIN_POPUP_ACTION_VIDEO/AD/DOWNLOAD` | apps/kuaishou/spec.py | 去看视频 / 去看广告 / 去下载 | 弹窗底部按钮 |
+| `CHECKIN_DOWNLOAD_TITLE_PREFIX` | apps/kuaishou/spec.py | 下载并体验 | 下载体验子任务行标题前缀 |
+| `CHECKIN_DOWNLOAD_WAIT` | apps/kuaishou/spec.py | 30s | 跳到应用商店后的等待时间（任务参数 `download_wait`） |
+| `CHECKIN_DOWNLOAD_LAUNCH_TIMEOUT` | apps/kuaishou/spec.py | 12s | 点击去下载后等待离开快手的上限 |
+| `CHECKIN_DOWNLOAD_RETURN_TIMEOUT` | apps/kuaishou/spec.py | 15s | 拉回快手后等待回到打卡页的上限 |
 | `CHECKIN_POPUP_BUTTON_Y_RATIO` | apps/kuaishou/spec.py | 0.89 | 弹窗按钮不在无障碍树时的兜底点 |
 | `CHECKIN_VIDEO_COUNTDOWN_RID` | apps/kuaishou/spec.py | `...:id/pendant_task_status` | 视频倒计时挂件 |
 | `CHECKIN_VIDEO_COUNTDOWN_RE` | apps/kuaishou/spec.py | `倒计时\s*(\d+):(\d+)` | 倒计时解析 |
@@ -1142,7 +1151,7 @@ finish:
 | `CHECKIN_VIDEO_POLL_INTERVAL` | apps/kuaishou/spec.py | 3s | 倒计时采样间隔 |
 | `CHECKIN_VIDEO_MAX_SECONDS` | apps/kuaishou/spec.py | 420s | 单次视频子任务安全上限 |
 | `max_rounds` / `action_timeout` / `max_attempts` | 任务参数 | 同上 | 配置文件和 `--max-checkin` 可覆盖 |
-| `nav_max_attempts` / `ad_max_ads` / `ad_max_failures` / `video_*` | 任务参数 | 同上 | 配置文件可直接覆盖 |
+| `nav_max_attempts` / `ad_max_ads` / `ad_max_failures` / `video_*` / `download_wait` | 任务参数 | 同上 | 配置文件可直接覆盖 |
 
 ### 16.4 扩展子任务
 

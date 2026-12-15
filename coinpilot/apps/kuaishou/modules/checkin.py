@@ -359,11 +359,12 @@ class CheckinView:
 
     # ---------- 子任务弹窗 ----------
     def popup_action(self, screen: Screen = None):
-        """弹窗底部的「去看视频/去看广告」按钮；没有返回 None。"""
+        """弹窗底部的「去看视频/去看广告/去下载」按钮；没有返回 None。"""
         screen = screen or self.snapshot()
         _, h = self._screen_size()
         for text in (config.CHECKIN_POPUP_ACTION_VIDEO,
-                     config.CHECKIN_POPUP_ACTION_AD):
+                     config.CHECKIN_POPUP_ACTION_AD,
+                     config.CHECKIN_POPUP_ACTION_DOWNLOAD):
             for node in screen.nodes:
                 label = node.text.strip() or node.desc.strip()
                 if (label == text and node.bounds

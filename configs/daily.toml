@@ -146,3 +146,10 @@ task = "meal-subsidy"
 id = "ks-walk-coin"
 app = "kuaishou"
 task = "walk-coin"
+
+# 10. 连续签到X天得X元：任务中心标题以「连续签到」开头的任务行，
+#     点击标题直接完成当日签到；已签到（按钮变为「查看日历」）则跳过。
+[[tasks]]
+id = "ks-continuous-signin"
+app = "kuaishou"
+task = "continuous-signin"

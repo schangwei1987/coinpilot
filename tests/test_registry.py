@@ -4,6 +4,7 @@ import unittest
 
 from coinpilot.apps.kuaishou.tasks.claim_chest import ClaimChestTask
 from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
+from coinpilot.apps.kuaishou.tasks.continuous_signin import ContinuousSigninTask
 from coinpilot.apps.kuaishou.tasks.gold_challenge import GoldChallengeTask
 from coinpilot.apps.kuaishou.tasks.meal_subsidy import MealSubsidyTask
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
@@ -35,7 +36,8 @@ class RegistryTest(unittest.TestCase):
             ["watch-video", "watch-ad", "watch-ad-video",
              "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
              "checkin-phone", "gold-challenge", "watch-novel",
-             "search-coin", "claim-chest", "meal-subsidy", "walk-coin"])
+             "search-coin", "claim-chest", "meal-subsidy", "walk-coin",
+             "continuous-signin"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(self.parse_tasks(None), list(TASK_SPECS))
@@ -118,6 +120,11 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(walk.max_rounds, 2)
         self.assertEqual(self.resolve_key("\u8d70\u8def\u8d5a\u91d1\u5e01"), "walk-coin")
         self.assertEqual(self.resolve_key("\u8d70\u8def"), "walk-coin")
+
+        signin = self.build_task("continuous-signin", {"max_attempts": 1})
+        self.assertIsInstance(signin, ContinuousSigninTask)
+        self.assertEqual(signin.max_attempts, 1)
+        self.assertEqual(self.resolve_key("\u8fde\u7eed\u7b7e\u5230"), "continuous-signin")
 
     def test_build_task_rejects_unknown_param(self):
         with self.assertRaisesRegex(TaskRegistryError, "不支持参数"):

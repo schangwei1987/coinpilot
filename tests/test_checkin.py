@@ -83,6 +83,30 @@ def multi_page_xml(ad_progress=(2, 10), ad_button="去观看",
     return xml + "</hierarchy>"
 
 
+def download_page_xml(button_text="去下载", popup=False,
+                      popup_action="去下载"):
+    """下载并体验子任务页；可选带底部子任务弹窗。"""
+    xml = ("<hierarchy>"
+           + node("完成365天打卡任务 白拿好礼", bounds="[120,132][960,219]")
+           + node("今日打卡任务", bounds="[57,786][309,840]")
+           + node("2/3", bounds="[327,780][399,840]")
+           + node("下载并体验元宝", bounds="[255,900][792,954]")
+           + node("问问 AI，完成一次有效体验", bounds="[255,963][792,1011]")
+           + node(button_text, cls=config.CHECKIN_BUTTON_CLASS,
+                  clickable=True, bounds="[819,900][1038,1008]"))
+    if popup:
+        xml += (node("可任选一方式完成任务", bounds="[225,1173][855,1260]")
+                + node("1.下载指定APP并体验", bounds="[87,1335][513,1422]")
+                + node("下载指定APP并体验", bounds="[150,1440][744,1506]")
+                + node("2.跳过今日任务", bounds="[87,1617][567,1704]")
+                + node("支付0.55元+9500金币", bounds="[150,1722][744,1788]")
+                + node(popup_action, cls="android.widget.Button", clickable=True,
+                       bounds="[198,1965][882,2154]")
+                + node("", cls="android.view.View", clickable=True,
+                       bounds="[963,942][1041,1020]"))
+    return xml + "</hierarchy>"
+
+
 def countdown_xml(text="倒计时 04:55"):
     return ("<hierarchy>"
             + f'<node text="{text}" resource-id="{config.CHECKIN_VIDEO_COUNTDOWN_RID}" '
@@ -264,6 +288,20 @@ class CheckinSubtaskParsingTest(unittest.TestCase):
         # 弹窗底部「去看广告」没有行标题，不能混进子任务
         self.assertNotIn("去看广告", [s.button_text for s in subs])
 
+    def test_pending_download_subtask_pairs_title(self):
+        screen = make_screen(download_page_xml())
+        subs = find_pending_subtasks(screen)
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0].title, "下载并体验元宝")
+        self.assertEqual(subs[0].key, "下载并体验元宝")
+        self.assertEqual(subs[0].button_text, "去下载")
+
+    def test_popup_action_download(self):
+        screen = make_screen(download_page_xml(button_text="去体验",
+                                               popup=True))
+        view = CheckinView(device=None, nav=None)
+        self.assertEqual(view.popup_action_text(screen), "去下载")
+
     def test_parse_subtask_progress_fullwidth(self):
         self.assertEqual(parse_subtask_progress("观看广告（2/10）"), (2, 10))
         self.assertEqual(parse_subtask_progress("观看广告(3/10)"), (3, 10))
@@ -328,6 +366,37 @@ class CheckinSubtaskParsingTest(unittest.TestCase):
         tap.assert_called_once()
         ad.assert_called_once()
 
+    def test_dispatch_download_subtask(self):
+        task = CheckinPhoneTask()
+        subs = find_pending_subtasks(make_screen(download_page_xml()))
+        with mock.patch.object(task, "_run_download_subtask",
+                               return_value=True) as download:
+            task._run_pending(None, mock.Mock(), subs[0])
+        download.assert_called_once()
+
+    def test_pick_skips_download_task_already_handled(self):
+        task = CheckinPhoneTask()
+        subs = find_pending_subtasks(make_screen(download_page_xml()))
+        self.assertIsNotNone(task._pick(subs, {}))
+        self.assertIsNone(task._pick(subs, {}, {subs[0].key}))
+
+    def test_run_handles_download_once_then_ends(self):
+        task = CheckinPhoneTask()
+        sub = find_pending_subtasks(
+            make_screen(download_page_xml()))[0]
+        page = mock.Mock()
+        page.snapshot.return_value = object()
+        page.is_checkin_page.return_value = True
+        page.progress.return_value = (2, 3)
+        page.is_finished.return_value = False
+        page.pending_subtasks.return_value = [sub]
+        ctx = FakeCtx(FakeCenter(in_center=True), page)
+        with mock.patch.object(task, "_run_download_subtask",
+                               return_value=True) as download, \
+                mock.patch("coinpilot.apps.kuaishou.tasks.checkin_phone.timing.pause"):
+            task.run(ctx)
+        download.assert_called_once()
+
 
 class FakeAdPage:
     """广告子任务测试页：每次 watch_one 进度 +1，10/10 时按钮变已完成。"""
@@ -366,6 +435,47 @@ class FakeAdPage:
     def watch_one(self):
         self.done += 1
         return "claimed"
+
+
+class FakeDownloadPage:
+    """下载并体验子任务测试页：popup 关闭 -> tap_subtask 打开 -> 点去下载。"""
+
+    def __init__(self):
+        self.popup = False
+        self.subtask_taps = 0
+        self.action_taps = 0
+        self.closed = 0
+
+    def subtask(self, hint):
+        button = SimpleNamespace(text="去下载",
+                                 bounds=(819, 900, 1038, 1008))
+        return Subtask("下载并体验元宝", "问问 AI", button)
+
+    def popup_open(self):
+        return self.popup
+
+    def popup_action_text(self):
+        return config.CHECKIN_POPUP_ACTION_DOWNLOAD if self.popup else ""
+
+    def tap_subtask(self, subtask):
+        self.subtask_taps += 1
+        self.popup = True
+        return True
+
+    def wait_popup(self):
+        return True
+
+    def tap_popup_action(self):
+        self.action_taps += 1
+        return True
+
+    def close_popup(self):
+        self.closed += 1
+        self.popup = False
+        return True
+
+    def is_checkin_page(self):
+        return True
 
 
 class FakeFeed:
@@ -448,6 +558,39 @@ class CheckinSubtaskFlowTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(page.taps, 2)
         self.assertEqual(page.closed, 1)
+
+    def test_download_subtask_waits_and_returns_to_app(self):
+        task = CheckinPhoneTask(download_wait=30.0)
+        page = FakeDownloadPage()
+        device = SimpleNamespace(
+            app_current=lambda: ("com.huawei.appmarket",
+                                 ".service.distribution.deeplink."
+                                 "fulldetail.DisFullDetailActivity"),
+            launch=mock.Mock(return_value=True))
+        ctx = SimpleNamespace(device=device, nav=mock.Mock())
+        with mock.patch("coinpilot.apps.kuaishou.tasks.checkin_phone.time.sleep") \
+                as sleep:
+            ok = task._run_download_subtask(ctx, page, page.subtask("下载并体验"))
+        self.assertTrue(ok)
+        self.assertEqual(page.subtask_taps, 1)
+        self.assertEqual(page.action_taps, 1)
+        self.assertEqual(page.closed, 1)
+        device.launch.assert_called_once_with(PKG, name=config.APP_NAME)
+        sleep.assert_called_once_with(30.0)
+
+    def test_download_subtask_fails_when_still_in_app(self):
+        task = CheckinPhoneTask(download_wait=30.0)
+        page = FakeDownloadPage()
+        device = SimpleNamespace(app_current=lambda: (PKG, ACT),
+                                 launch=mock.Mock(return_value=True))
+        ctx = SimpleNamespace(device=device, nav=mock.Mock())
+        with mock.patch("coinpilot.apps.kuaishou.tasks.checkin_phone."
+                        "timing.wait_until", return_value=False):
+            ok = task._run_download_subtask(ctx, page,
+                                            page.subtask("下载并体验"))
+        self.assertFalse(ok)
+        self.assertEqual(page.closed, 1)
+        device.launch.assert_not_called()
 
     def test_ensure_checkin_already_on_page(self):
         task = CheckinPhoneTask()

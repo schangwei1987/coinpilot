@@ -22,7 +22,10 @@
     - 观看精彩视频：弹窗「去看视频」→ 原生视频流 + 倒计时挂件，
       持续上滑保持播放，倒计时结束回 H5 校验；
     - 观看广告：弹窗「去看广告」→ ``AwardVideoPlayActivity``，每看完
-      一个返回 H5，行内「（n/10）」递增，循环到该子任务完成。
+      一个返回 H5，行内「（n/10）」递增，循环到该子任务完成；
+    - 下载并体验XXX：点行按钮 → 弹窗「去下载」→ 跳到外部应用商店，
+      等待 ``download_wait`` 秒后拉回快手并关闭弹窗。该子任务不会立即
+      变成「已完成」，本次运行直接跳过它，继续处理下一个子任务。
 
     未来新增子任务时：点一下就完成的自动走默认分支；需要跳转的再按
     标题关键字加一个 handler。
@@ -56,6 +59,7 @@ class CheckinPhoneTask(BaseTask):
                  video_poll_interval: float = None,
                  video_stall_polls: int = None,
                  video_max_seconds: float = None,
+                 download_wait: float = None,
                  round_delay_min: float = None,
                  round_delay_max: float = None):
         """
@@ -69,6 +73,7 @@ class CheckinPhoneTask(BaseTask):
         video_poll_interval: 读取视频倒计时的间隔（秒）
         video_stall_polls: 倒计时连续几次不变就上滑换视频
         video_max_seconds: 单次视频子任务的安全上限（秒）
+        download_wait: 跳到外部应用商店后等待多久再拉回快手（秒）
         round_delay_min / round_delay_max: 两个子任务之间的随机间隔
         """
         self.max_rounds = (config.CHECKIN_MAX_ROUNDS
@@ -96,6 +101,8 @@ class CheckinPhoneTask(BaseTask):
         self.video_max_seconds = (config.CHECKIN_VIDEO_MAX_SECONDS
                                   if video_max_seconds is None
                                   else video_max_seconds)
+        self.download_wait = (config.CHECKIN_DOWNLOAD_WAIT
+                              if download_wait is None else download_wait)
         self.round_delay_min = (config.CHECKIN_ROUND_DELAY_MIN
                                 if round_delay_min is None else round_delay_min)
         self.round_delay_max = (config.CHECKIN_ROUND_DELAY_MAX
@@ -162,6 +169,7 @@ class CheckinPhoneTask(BaseTask):
         page = ctx.nav.view(ModuleId.CHECKIN)
         rounds = 0
         attempts = {}
+        skipped = set()
         idle = 0
 
         while True:
@@ -200,10 +208,15 @@ class CheckinPhoneTask(BaseTask):
                 time.sleep(1.0)
                 continue
 
-            subtask = self._pick(pending, attempts)
+            subtask = self._pick(pending, attempts, skipped)
             if subtask is None:
-                log.warning("剩余打卡子任务多次尝试仍未完成：%s，结束「%s」",
-                            "、".join(s.title for s in pending), self.name)
+                remaining = [s for s in pending if s.key not in skipped]
+                if not remaining:
+                    log.info("剩余打卡子任务均为已跳过的下载体验任务，结束「%s」",
+                             self.name)
+                else:
+                    log.warning("剩余打卡子任务多次尝试仍未完成：%s，结束「%s」",
+                                "、".join(s.title for s in remaining), self.name)
                 return
 
             limit = self._attempt_limit(subtask)
@@ -212,6 +225,9 @@ class CheckinPhoneTask(BaseTask):
             if not self._run_pending(ctx, page, subtask):
                 log.warning("子任务「%s」本次未完成（%d/%d）",
                             subtask.key, attempts[subtask.key], limit)
+            elif self._is_download_subtask(subtask):
+                # 下载体验类任务不会立即变成「已完成」，本次运行直接跳过
+                skipped.add(subtask.key)
             timing.pause(self.round_delay_min, self.round_delay_max)
 
     def finish(self, ctx) -> None:
@@ -229,14 +245,24 @@ class CheckinPhoneTask(BaseTask):
     def _is_ad_subtask(subtask) -> bool:
         return config.CHECKIN_AD_TITLE_HINT in subtask.title
 
+    @staticmethod
+    def _is_download_subtask(subtask) -> bool:
+        return subtask.title.strip().startswith(
+            config.CHECKIN_DOWNLOAD_TITLE_PREFIX)
+
     def _attempt_limit(self, subtask) -> int:
-        if self._is_video_subtask(subtask) or self._is_ad_subtask(subtask):
+        if (self._is_video_subtask(subtask)
+                or self._is_ad_subtask(subtask)
+                or self._is_download_subtask(subtask)):
             return self.nav_max_attempts
         return self.max_attempts
 
-    def _pick(self, pending, attempts):
-        """选一个还允许重试的待完成子任务。"""
+    def _pick(self, pending, attempts, skipped=None):
+        """选一个还允许重试、且没被本次运行跳过的待完成子任务。"""
+        skipped = skipped or ()
         for subtask in pending:
+            if subtask.key in skipped:
+                continue
             if attempts.get(subtask.key, 0) < self._attempt_limit(subtask):
                 return subtask
         return None
@@ -244,15 +270,70 @@ class CheckinPhoneTask(BaseTask):
     def _run_pending(self, ctx, page, subtask) -> bool:
         """按子任务行标题分流。
 
-        视频/广告需要跳到原生页面驱动；其它子任务（如每日签到）保持
-        「点一下按钮 → 等这一行变已完成」。未来出现新的子任务时，
-        如果只是点一下完成，会自动走默认分支；需要额外步骤再在这里加。
+        视频/广告/下载体验需要跳到原生页面或外部应用驱动；其它子任务
+        （如每日签到）保持「点一下按钮 → 等这一行变已完成」。未来出现
+        新的子任务时，如果只是点一下完成，会自动走默认分支；需要额外
+        步骤再在这里加。
         """
         if self._is_video_subtask(subtask):
             return self._run_video_subtask(ctx, page, subtask)
         if self._is_ad_subtask(subtask):
             return self._run_ad_subtask(ctx, page, subtask)
+        if self._is_download_subtask(subtask):
+            return self._run_download_subtask(ctx, page, subtask)
         return self._run_tap_subtask(page, subtask)
+
+    # ---------- 下载并体验 ----------
+    def _run_download_subtask(self, ctx, page, subtask) -> bool:
+        """点「去下载」跳应用商店，等待后拉回快手；不要求该行立刻完成。"""
+        if not self._ensure_popup(page, subtask,
+                                  config.CHECKIN_POPUP_ACTION_DOWNLOAD):
+            return False
+        if not page.tap_popup_action():
+            return False
+
+        if not timing.wait_until(lambda: self._left_app(ctx),
+                                 config.CHECKIN_DOWNLOAD_LAUNCH_TIMEOUT,
+                                 interval=0.5, desc="等待跳转应用商店"):
+            log.warning("点击「%s」后未离开快手",
+                        config.CHECKIN_POPUP_ACTION_DOWNLOAD)
+            page.close_popup()
+            return False
+
+        log.info("已跳转到应用商店，等待 %.0fs 后拉回快手", self.download_wait)
+        time.sleep(self.download_wait)
+        if not self._bring_back_app(ctx, page):
+            return False
+
+        if page.popup_open():
+            page.close_popup()
+        log.info("「%s」不会立即标记完成，跳过继续下一个子任务", subtask.key)
+        return True
+
+    @staticmethod
+    def _left_app(ctx) -> bool:
+        try:
+            pkg, _ = ctx.device.app_current()
+        except Exception:
+            return False
+        return bool(pkg) and pkg != config.APP_PACKAGE
+
+    def _bring_back_app(self, ctx, page) -> bool:
+        """把快手拉回前台并确认回到打卡 H5。"""
+        for _ in range(2):
+            if ctx.device.launch(config.APP_PACKAGE, name=config.APP_NAME):
+                break
+        else:
+            log.warning("拉回快手失败")
+            return False
+
+        if not timing.wait_until(page.is_checkin_page,
+                                 config.CHECKIN_DOWNLOAD_RETURN_TIMEOUT,
+                                 interval=0.5,
+                                 desc="等待回到打卡活动页"):
+            log.warning("拉回快手后不在打卡活动页，尝试重新进入")
+            return self._ensure_checkin(ctx, page)
+        return True
 
     def _run_tap_subtask(self, page, subtask) -> bool:
         if not page.tap_subtask(subtask):

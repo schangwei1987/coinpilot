@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 from coinpilot.apps.kuaishou import spec
 from coinpilot.apps.kuaishou.tasks.gold_challenge import (
     GoldChallengeStageError, GoldChallengeTask, _claim_button_bounds,
-    _signup_button_bounds, _today_progress)
+    _daily_completed, _signup_button_bounds, _today_progress)
 from coinpilot.plan import load_plan
 from coinpilot.screen import Node, Screen
 
@@ -88,13 +88,12 @@ def event_screen(nodes=(), *, activity="com.kwai.kds.krn.api.page.KwaiRnActivity
         nodes)
 
 
-def task_center_screen(action):
+def task_center_screen(action, title=spec.GOLD_CHALLENGE_TASK_TITLE):
     return Screen(
         spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
         "<hierarchy>任务中心</hierarchy>",
         (
-            Node(text=spec.GOLD_CHALLENGE_TASK_TITLE,
-                 bounds=(165, 960, 385, 1019)),
+            Node(text=title, bounds=(165, 960, 385, 1019)),
             Node(text=action, bounds=(822, 960, 930, 1019)),
         ))
 
@@ -280,7 +279,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
 
         self.assertEqual(ctx.device.clicks, [
             (165, 960, 253, 1019), (822, 1916, 930, 1965)])
-        self.assertEqual(ctx.nav.snapshots, 5)
+        self.assertEqual(ctx.nav.snapshots, 4)
 
     def test_daily_checkin_already_done_is_not_clicked_again(self):
         task = GoldChallengeTask()
@@ -341,6 +340,63 @@ class GoldChallengeTaskTest(unittest.TestCase):
             Node(clickable=True, bounds=(0, 0, 1080, 2340)),
         ))
         self.assertIsNone(_claim_button_bounds(screen))
+
+    def test_daily_completion_popup_is_recognized_and_dismissed(self):
+        task = GoldChallengeTask()
+        button = SimpleNamespace(kind="label", bounds=(291, 1306, 791, 1478))
+        popup = event_screen((
+            Node(text="成今日任务", bounds=(427, 777, 712, 832)),
+            Node(text="明日记得来瓜分", bounds=(223, 853, 859, 905)),
+            Node(text="我知道了", bounds=(449, 1361, 633, 1423)),
+            Node(clickable=True, bounds=(291, 1306, 791, 1478)),
+            Node(clickable=True, bounds=(0, 0, 1080, 2340)),
+        ))
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                daily_screen(0, 1), popup,
+            ])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            task.run(ctx)
+
+        self.assertTrue(_daily_completed(popup))
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 253, 1019), (822, 1916, 930, 1965),
+            button.bounds,
+        ])
+
+    def test_ongoing_signin_entry_with_alternate_title_is_clicked(self):
+        # 签到进行中时任务行标题可能是「投币瓜分百亿金币」+「去打卡」
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=[
+                task_center_screen(
+                    spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+                    title=spec.GOLD_CHALLENGE_DONE_TASK_TITLE),
+                daily_screen(0, 1), daily_screen(1, 1),
+            ])
+
+        self.assertTrue(task.start(ctx))
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
+
+    def test_completed_entry_with_renamed_title_is_not_clicked(self):
+        task = GoldChallengeTask()
+        completed = task_center_screen(
+            "明天再来", title=spec.GOLD_CHALLENGE_DONE_TASK_TITLE)
+        ctx = make_context(
+            task, action="明天再来", screens=[completed])
+
+        self.assertTrue(task.start(ctx))
+        task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [])
 
     def test_daily_completion_with_success_popup_does_not_trigger_claim(self):
         task = GoldChallengeTask()

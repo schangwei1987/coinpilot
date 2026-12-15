@@ -11,7 +11,7 @@ from ....tasks.base import BaseTask, task_progress
 log = logging.getLogger(__name__)
 _PROGRESS_RE = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
 _ENTRY_ACTIONS = (
-    ("complete", (config.GOLD_CHALLENGE_COMPLETE_TEXT,)),
+    ("complete", config.GOLD_CHALLENGE_COMPLETE_ENTRY_TEXTS),
     ("claim", config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS),
     ("signup", (config.GOLD_CHALLENGE_SIGNUP_TEXT,)),
     ("daily", (config.GOLD_CHALLENGE_DAILY_OPEN_TEXT,)),
@@ -92,6 +92,7 @@ class GoldChallengeTask(BaseTask):
                 self._submit_signup(ctx, bounds)
             elif stage == "daily":
                 self._submit_daily_checkin(ctx, screen, bounds)
+                return
             elif stage == "claim":
                 self._submit_claim(ctx, bounds)
                 return
@@ -135,12 +136,13 @@ class GoldChallengeTask(BaseTask):
 
     def _entry_on_screen(self, ctx, overlay, screen):
         for stage, button_texts in _ENTRY_ACTIONS:
-            for button_text in button_texts:
-                bounds = overlay.target_bounds(
-                    self.title, button_text, screen=screen)
-                if bounds is None:
-                    continue
-                return stage, button_text, bounds, screen
+            for title in config.GOLD_CHALLENGE_TASK_TITLES:
+                for button_text in button_texts:
+                    bounds = overlay.target_bounds(
+                        title, button_text, screen=screen)
+                    if bounds is None:
+                        continue
+                    return stage, button_text, bounds, screen
         return None
 
     def _event_screen(self, ctx):
@@ -238,6 +240,10 @@ class GoldChallengeTask(BaseTask):
         while True:
             task_progress(ctx, "金币大挑战每日打卡")
             result = ctx.nav.snapshot()
+            if _daily_completed(result):
+                log.info("金币大挑战今日打卡完成（页面提示已完成）")
+                self._dismiss_daily_done_popup(ctx, result)
+                return
             progress = _today_progress(result)
             if progress is not None and progress[0] >= progress[1]:
                 log.info("金币大挑战今日打卡完成 %d/%d", *progress)
@@ -247,6 +253,19 @@ class GoldChallengeTask(BaseTask):
             time.sleep(config.GOLD_CHALLENGE_DAILY_POLL_INTERVAL)
         raise GoldChallengeStageError(
             "打卡按钮已点击一次，但未观察到今日任务完成；不重试")
+
+    def _dismiss_daily_done_popup(self, ctx, screen) -> bool:
+        """点掉「完成今日任务」浮层的「我知道了」按钮。"""
+        for text in config.GOLD_CHALLENGE_DAILY_DONE_OK_TEXTS:
+            node = screen.find_text(text)
+            if node is None or not node.bounds:
+                continue
+            bounds = _clickable_target_bounds(screen, node)
+            log.info("关闭打卡完成弹窗「%s」@ %s", text, bounds)
+            ctx.device.click_bounds(bounds)
+            time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+            return True
+        return False
 
     def _submit_claim(self, ctx, bounds) -> None:
         if bounds is None:
@@ -284,16 +303,24 @@ def _claim_button_bounds(screen):
 
 
 def _has_clickable_target(screen, node) -> bool:
-    """节点本身可点击，或被一个按钮级可点击容器包住。
+    """节点本身可点击，或被一个按钮级可点击容器包住。"""
+    return _enclosing_clickable_bounds(screen, node) is not None
+
+
+def _enclosing_clickable_bounds(screen, node):
+    """节点本身或其最小按钮级可点击容器的 bounds；没有返回 None。
 
     按钮文案常放在不可点击的 TextView 里，所以要向上找可点击容器。但弹窗
     遮罩、页面根容器同样 ``clickable=true`` 且覆盖整屏，此时按坐标包含关系
     会把页面里的普通标签也算成按钮；按钮容器只占屏幕一小部分，用面积排除。
     """
+    if not node.bounds:
+        return None
     if node.clickable:
-        return True
+        return node.bounds
     x1, y1, x2, y2 = node.bounds
     screen_area = _screen_area(screen)
+    best = None
     for other in screen.nodes:
         if not other.clickable or not other.bounds:
             continue
@@ -301,8 +328,19 @@ def _has_clickable_target(screen, node) -> bool:
             continue
         ox1, oy1, ox2, oy2 = other.bounds
         if ox1 <= x1 and oy1 <= y1 and x2 <= ox2 and y2 <= oy2:
-            return True
-    return False
+            if best is None or other.area < best.area:
+                best = other
+    return best.bounds if best is not None else None
+
+
+def _clickable_target_bounds(screen, node):
+    """点击文字按钮时优先用它的可点击容器，退回到文字自身 bounds。"""
+    return _enclosing_clickable_bounds(screen, node) or node.bounds
+
+
+def _daily_completed(screen) -> bool:
+    """活动页出现「完成今日任务 / 明日记得来瓜分」等完成提示。"""
+    return _screen_has_any(screen, config.GOLD_CHALLENGE_DAILY_DONE_HINTS)
 
 
 def _screen_area(screen) -> int:

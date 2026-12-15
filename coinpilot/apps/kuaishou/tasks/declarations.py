@@ -155,6 +155,9 @@ _META = {
     "video_max_seconds": _meta(
         "float", "视频最长观看", "子任务中单个视频的最长观看时间。",
         minimum=0, advanced=True, unit="秒"),
+    "download_wait": _meta(
+        "float", "下载等待时间", "跳转到应用商店后等待多久再拉回快手。",
+        minimum=0, advanced=True, unit="秒"),
     "max_pages": _meta(
         "int", "最多页数", "最多翻阅多少页；0 表示不限制。",
         minimum=0, advanced=True, unit="页"),
@@ -181,6 +184,9 @@ _META = {
         minimum=0, advanced=True, unit="秒"),
     "click_wait": _meta(
         "float", "点击后等待", "点击时段后等待页面响应的时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "poll_interval": _meta(
+        "float", "轮询间隔", "等待页面或任务行状态更新的轮询间隔。",
         minimum=0, advanced=True, unit="秒"),
     "slot_update_timeout": _meta(
         "float", "时段状态超时", "等待时段按钮状态更新的最长时间。",
@@ -324,6 +330,7 @@ TASK_DECLARATIONS = {
             P("video_poll_interval", 3.0),
             P("video_stall_polls", 2),
             P("video_max_seconds", 420.0),
+            P("download_wait", 30.0),
             P("round_delay_min", 1.0),
             P("round_delay_max", 3.0),
         ),
@@ -407,6 +414,19 @@ TASK_DECLARATIONS = {
             P("action_timeout", 10.0),
             P("round_delay_min", 1.0),
             P("round_delay_max", 3.0),
+        ),
+    ),
+    "continuous-signin": TaskDeclaration(
+        key="continuous-signin",
+        label="连续签到X天得X元",
+        description="在任务中心查找标题以「连续签到」开头的任务行，点击标题完成当日签到。",
+        resume_policy="auto",
+        estimate_minutes=(1, 3),
+        params=(
+            P("entry_scrolls", 30),
+            P("action_timeout", 10.0),
+            P("max_attempts", 2),
+            P("poll_interval", 0.5),
         ),
     ),
 }

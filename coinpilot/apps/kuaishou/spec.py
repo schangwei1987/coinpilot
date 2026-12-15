@@ -12,9 +12,14 @@ RED_PACKET_DESC = "tk_uge_red_packet"  # 看视频页左上角红包进度挂件
 
 # ---- 金币大挑战 ----
 GOLD_CHALLENGE_TASK_TITLE = "金币大挑战"
+GOLD_CHALLENGE_DONE_TASK_TITLE = "投币瓜分百亿金币"  # 打卡完成后任务中心行标题会变
+GOLD_CHALLENGE_TASK_TITLES = (
+    GOLD_CHALLENGE_TASK_TITLE, GOLD_CHALLENGE_DONE_TASK_TITLE,
+)
 GOLD_CHALLENGE_SIGNUP_TEXT = "去报名"
 GOLD_CHALLENGE_DAILY_OPEN_TEXT = "去打卡"
 GOLD_CHALLENGE_COMPLETE_TEXT = "去查看"
+GOLD_CHALLENGE_COMPLETE_ENTRY_TEXTS = ("去查看", "明天再来")
 GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS = (
     "领奖", "去领奖", "立即领奖", "领取奖励", "去领取", "立即领取", "领取",
 )
@@ -26,12 +31,40 @@ GOLD_CHALLENGE_SIGNUP_DONE_HINTS = ("报名成功", "已报名", "已参与")
 GOLD_CHALLENGE_EVENT_HINT = "报名后，完成5日挑战任务，瓜分金币奖池"
 GOLD_CHALLENGE_DAILY_TASK_TITLE = "打卡任务"
 GOLD_CHALLENGE_DAILY_CLAIM_TEXT = "去签到"
+# 点击「去签到」成功后会弹出「完成今日任务 / 明日记得来瓜分」浮层
+# （实测无障碍树里标题可能丢掉「完」字，变成「成今日任务」），
+# 此时底下的今日任务进度不再暴露；识别到浮层即视为打卡成功，
+# 点「我知道了」关闭后结束，不再等待 1/1。
+GOLD_CHALLENGE_DAILY_DONE_HINTS = (
+    "明日记得来瓜分", "完成今日任务", "成今日任务",
+    "已完成全部任务", "今日任务已完成",
+)
+GOLD_CHALLENGE_DAILY_DONE_OK_TEXTS = ("我知道了", "知道了", "好的", "确定", "完成")
 GOLD_CHALLENGE_PAGE_WAIT = 20.0
 GOLD_CHALLENGE_PAGE_POLL_INTERVAL = 0.5
 GOLD_CHALLENGE_DAILY_POLL_TIMEOUT = 12.0
 GOLD_CHALLENGE_DAILY_POLL_INTERVAL = 1.0
 GOLD_CHALLENGE_POST_ACTION_WAIT = 1.0
 GOLD_CHALLENGE_ENTRY_SCROLLS = 8
+
+# ---- 连续签到X天得X元（2026-12 真机实测，1080×2340）----
+# 任务中心「日常任务」行标题以「连续签到」开头，如「连续签到14天得0.1元」。
+# 待签到：描述「12.4-12.17 | 点击领取今天奖励」，右侧按钮「立即签到」；
+# 已签到：描述变为「12.4-12.17 | 已签到12/14天」，按钮变「查看日历」。
+# 点击该行标题左侧区域即可直接完成签到（无活动页、无广告），金币到账后
+# 同一行状态立即更新；已签到的行不能重复点击，否则可能打开日历页。
+CONTINUOUS_SIGNIN_TITLE_PREFIX = "连续签到"
+CONTINUOUS_SIGNIN_TASK_TITLE = "连续签到X天得X元"
+CONTINUOUS_SIGNIN_PENDING_HINTS = (
+    "点击领取今天奖励", "立即签到", "去签到", "待签到",
+)
+CONTINUOUS_SIGNIN_DONE_HINTS = (
+    "已签到", "查看日历", "已完成", "已领取",
+)
+CONTINUOUS_SIGNIN_ENTRY_SCROLLS = 30           # 任务中心列表很长，最多下滑查找多少屏
+CONTINUOUS_SIGNIN_ACTION_TIMEOUT = 10.0        # 点击标题后等待行状态变为已签到的秒数
+CONTINUOUS_SIGNIN_MAX_ATTEMPTS = 2             # 同一行最多点击尝试次数
+CONTINUOUS_SIGNIN_POLL_INTERVAL = 0.5          # 等待状态更新的轮询间隔
 
 # 视频流页面的特征控件。红包挂件偶尔不渲染，用这些兜底判断"在看视频页"
 FEED_HINTS = ("暂停视频", "未点赞", "评论", "分享", "音乐转盘", "作者头像")
@@ -326,6 +359,7 @@ CHECKIN_AD_PROGRESS_TIMEOUT = 10.0   # 看完广告回到 H5 后等行内进度�
 CHECKIN_POPUP_HINT = "可任选一方式完成任务"
 CHECKIN_POPUP_ACTION_VIDEO = "去看视频"
 CHECKIN_POPUP_ACTION_AD = "去看广告"
+CHECKIN_POPUP_ACTION_DOWNLOAD = "去下载"
 CHECKIN_POPUP_OPEN_TIMEOUT = 6.0
 CHECKIN_POPUP_CLOSE_TIMEOUT = 5.0
 CHECKIN_POPUP_BUTTON_Y_RATIO = 0.89  # 底部「去看视频/去看广告」按钮中心（屏高比例）
@@ -345,6 +379,17 @@ CHECKIN_VIDEO_POLL_INTERVAL = 3.0
 CHECKIN_VIDEO_STALL_POLLS = 2        # 连续几次读到的倒计时不变就上滑
 CHECKIN_VIDEO_MAX_SECONDS = 420.0    # 安全上限（正常 5 分钟 + 缓冲）
 CHECKIN_VIDEO_EXTRA_BUFFER = 60.0
+
+# 下载并体验子任务（2026-12 真机实测，1080×2310）：
+# 行标题形如「下载并体验元宝」，右侧按钮「去下载」（点击后变「去体验」）。
+# 点击行按钮弹出底部抽屉，默认选中「1.下载指定APP并体验」，底部按钮「去下载」；
+# 点击后跳到外部应用商店（实测华为应用市场 DisFullDetailActivity），等待 30 秒
+# 后用 Device.launch() 拉回快手，仍停留在打卡 H5 且抽屉保持打开。
+# 该子任务不会立即标记完成（进度 X/Y 暂不增加），处理完直接跳过做下一个。
+CHECKIN_DOWNLOAD_TITLE_PREFIX = "下载并体验"
+CHECKIN_DOWNLOAD_WAIT = 30.0          # 跳到外部应用商店后的等待秒数
+CHECKIN_DOWNLOAD_LAUNCH_TIMEOUT = 12.0  # 点击去下载后等待离开快手的秒数
+CHECKIN_DOWNLOAD_RETURN_TIMEOUT = 15.0  # 拉回快手后等待回到打卡页的秒数
 
 # ---- 看小说领金币（2026-12 真机实测，基础模块 + 组合任务）----
 # 入口：任务中心「看小说领金币」+ 右侧「领福利」→ 小说频道。
