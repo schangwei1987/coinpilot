@@ -21,11 +21,27 @@ GOLD_CHALLENGE_DAILY_OPEN_TEXT = "去打卡"
 GOLD_CHALLENGE_COMPLETE_TEXT = "去查看"
 GOLD_CHALLENGE_COMPLETE_ENTRY_TEXTS = ("去查看", "明天再来")
 GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS = (
+    "去瓜分", "立即瓜分",
     "领奖", "去领奖", "立即领奖", "领取奖励", "去领取", "立即领取", "领取",
+)
+# 领奖浮层上的操作按钮：点击后领取本期奖励并支付下一期报名费。
+GOLD_CHALLENGE_CLAIM_POPUP_TEXTS = ("再来一轮",)
+# 领奖浮层文案：第N期挑战成功 / 成功获得瓜分奖励 / 审核成功后立刻到账。
+# 用「第N期挑战成功」而不是「挑战成功」，避免匹配到页面下方的
+# 「挑战成功人数」统计文案。
+GOLD_CHALLENGE_CLAIM_POPUP_RE = r"第\s*\d+\s*期挑战成功"
+GOLD_CHALLENGE_CLAIM_POPUP_HINTS = (
+    "成功获得瓜分奖励", "审核成功后立刻到账",
 )
 GOLD_CHALLENGE_CLAIMED_HINTS = (
     "领奖成功", "已领奖", "奖励已到账", "已获得奖励",
 )
+# 点击「再来一轮」后弹出「报名成功 / 已报名N期瓜分竞赛」浮层，
+# 关闭按钮文案形如「记得12.17日来打卡」。
+GOLD_CHALLENGE_CLAIM_RENEWED_RE = r"已报名\s*\d+\s*期"
+GOLD_CHALLENGE_CLAIM_RENEWED_BUTTON_RE = r"记得.*来打卡"
+GOLD_CHALLENGE_CLAIM_POLL_TIMEOUT = 8.0
+GOLD_CHALLENGE_CLAIM_POLL_INTERVAL = 0.5
 GOLD_CHALLENGE_SIGNUP_HINTS = ("投币报名", "立即报名")
 GOLD_CHALLENGE_SIGNUP_DONE_HINTS = ("报名成功", "已报名", "已参与")
 GOLD_CHALLENGE_EVENT_HINT = "报名后，完成5日挑战任务，瓜分金币奖池"

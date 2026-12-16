@@ -11,6 +11,14 @@ from ....tasks.base import BaseTask, task_progress
 
 log = logging.getLogger(__name__)
 _PROGRESS_RE = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
+_CLAIM_POPUP_RE = re.compile(config.GOLD_CHALLENGE_CLAIM_POPUP_RE)
+_CLAIM_RENEWED_RE = re.compile(config.GOLD_CHALLENGE_CLAIM_RENEWED_RE)
+_CLAIM_RENEWED_BUTTON_RE = re.compile(
+    config.GOLD_CHALLENGE_CLAIM_RENEWED_BUTTON_RE)
+_CLAIM_BUTTON_TEXTS = (
+    config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS
+    + config.GOLD_CHALLENGE_CLAIM_POPUP_TEXTS
+)
 _ENTRY_ACTIONS = (
     ("complete", config.GOLD_CHALLENGE_COMPLETE_ENTRY_TEXTS),
     ("claim", config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS),
@@ -174,9 +182,17 @@ class GoldChallengeTask(BaseTask):
                 screen, config.GOLD_CHALLENGE_CLAIMED_HINTS):
             return "complete", None
 
+        if _claim_page_done(screen):
+            return "complete", None
+
+        if _claim_popup_visible(screen):
+            raise GoldChallengeStageError(
+                "已识别金币大挑战领奖浮层，但未找到明确的领奖按钮")
+
         signup_done = _screen_has_any(
             screen, config.GOLD_CHALLENGE_SIGNUP_DONE_HINTS)
         if (not signup_done
+                and self._entry_stage != "claim"
                 and (self._entry_stage == "signup"
                      or _screen_has_any(
                          screen, config.GOLD_CHALLENGE_SIGNUP_HINTS))):
@@ -259,16 +275,14 @@ class GoldChallengeTask(BaseTask):
 
     def _dismiss_daily_done_popup(self, ctx, screen) -> bool:
         """点掉「完成今日任务」浮层的「我知道了」按钮。"""
-        for text in config.GOLD_CHALLENGE_DAILY_DONE_OK_TEXTS:
-            node = screen.find_text(text)
-            if node is None or not node.bounds:
-                continue
-            bounds = _clickable_target_bounds(screen, node)
-            log.info("关闭打卡完成弹窗「%s」@ %s", text, bounds)
-            ctx.device.click_bounds(bounds)
-            time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
-            return True
-        return False
+        node, label = _popup_dismiss_node(screen)
+        if node is None:
+            return False
+        bounds = _clickable_target_bounds(screen, node)
+        log.info("关闭打卡完成弹窗「%s」@ %s", label, bounds)
+        ctx.device.click_bounds(bounds)
+        time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+        return True
 
     def _submit_claim(self, ctx, bounds) -> None:
         if bounds is None:
@@ -277,12 +291,29 @@ class GoldChallengeTask(BaseTask):
         ctx.device.click_bounds(bounds)
         time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
 
-        result = ctx.nav.snapshot()
-        if _screen_has_any(result, config.GOLD_CHALLENGE_CLAIMED_HINTS):
-            log.info("活动页显示领奖成功")
-            return
+        deadline = time.monotonic() + config.GOLD_CHALLENGE_CLAIM_POLL_TIMEOUT
+        while True:
+            result = ctx.nav.snapshot()
+            if _claim_succeeded(result):
+                log.info("金币大挑战领奖/续期成功")
+                self._dismiss_claim_popup(ctx, result)
+                return
+            if time.monotonic() >= deadline:
+                break
+            task_progress(ctx, "金币大挑战领奖确认")
+            time.sleep(config.GOLD_CHALLENGE_CLAIM_POLL_INTERVAL)
         raise GoldChallengeStageError(
             "已点击一次领奖，但页面未显示成功状态；不重试")
+
+    def _dismiss_claim_popup(self, ctx, screen) -> bool:
+        """点掉领奖续期后的「报名成功 / 记得N日来打卡」浮层。"""
+        for node, label in _claim_dismiss_candidates(screen):
+            bounds = _clickable_target_bounds(screen, node)
+            log.info("关闭领奖续期弹窗「%s」@ %s", label, bounds)
+            ctx.device.click_bounds(bounds)
+            time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+            return True
+        return False
 
 
 def _claim_button_bounds(screen):
@@ -290,9 +321,8 @@ def _claim_button_bounds(screen):
     for node in screen.nodes:
         if node.bounds is None:
             continue
-        if (node.text.strip() not in config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS
-                and node.desc.strip()
-                not in config.GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS):
+        if (node.text.strip() not in _CLAIM_BUTTON_TEXTS
+                and node.desc.strip() not in _CLAIM_BUTTON_TEXTS):
             continue
         # 页面顶部阶段进度条里的「领奖」只是阶段名（不可点击、也没有可点击
         # 容器），不能当成领奖按钮；否则打卡阶段一进活动页就会误点阶段标签。
@@ -344,6 +374,67 @@ def _clickable_target_bounds(screen, node):
 def _daily_completed(screen) -> bool:
     """活动页出现「完成今日任务 / 明日记得来瓜分」等完成提示。"""
     return _screen_has_any(screen, config.GOLD_CHALLENGE_DAILY_DONE_HINTS)
+
+
+def _claim_popup_visible(screen) -> bool:
+    """活动页出现「第N期挑战成功 / 成功获得瓜分奖励」领奖浮层。"""
+    return (_screen_has_regex(screen, _CLAIM_POPUP_RE)
+            or _screen_has_any(
+                screen, config.GOLD_CHALLENGE_CLAIM_POPUP_HINTS))
+
+
+def _claim_page_done(screen) -> bool:
+    """领奖续期已完成：页面显示「已报名N期」或「记得…来打卡」。"""
+    return (_screen_has_regex(screen, _CLAIM_RENEWED_RE)
+            or _screen_has_regex(screen, _CLAIM_RENEWED_BUTTON_RE))
+
+
+def _claim_succeeded(screen) -> bool:
+    """点击领奖/再来一轮后出现成功状态。"""
+    return (_screen_has_any(screen, config.GOLD_CHALLENGE_CLAIMED_HINTS)
+            or _screen_has_any(screen, ("报名成功", "名成功"))
+            or _screen_has_regex(screen, _CLAIM_RENEWED_RE)
+            or _screen_has_regex(screen, _CLAIM_RENEWED_BUTTON_RE))
+
+
+def _popup_dismiss_node(screen):
+    """「完成今日任务」等浮层的通用关闭按钮节点。"""
+    for text in config.GOLD_CHALLENGE_DAILY_DONE_OK_TEXTS:
+        node = screen.find_text(text)
+        if node is not None and node.bounds:
+            return node, text
+    return None, None
+
+
+def _claim_dismiss_candidates(screen):
+    """领奖续期「报名成功」浮层上可关闭弹窗的按钮。"""
+    for node in screen.nodes:
+        if not node.bounds:
+            continue
+        label = _node_label(node)
+        if label and _CLAIM_RENEWED_BUTTON_RE.fullmatch(label):
+            yield node, label
+    if not (_screen_has_any(screen, ("报名成功", "名成功"))
+            or _claim_popup_visible(screen)):
+        return
+    for text in ("我知道了", "知道了", "好的"):
+        node = screen.find_text(text)
+        if node is not None and node.bounds:
+            yield node, text
+
+
+def _node_label(node) -> str:
+    return (node.text or "").strip() or (node.desc or "").strip()
+
+
+def _screen_has_regex(screen, pattern) -> bool:
+    if pattern.search(screen.joined_text()):
+        return True
+    for node in screen.nodes:
+        for value in (node.text, node.desc):
+            if value and pattern.search(value):
+                return True
+    return False
 
 
 def _screen_area(screen) -> int:

@@ -110,6 +110,48 @@ def make_context(task, *, action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
     return SimpleNamespace(device=device, center=center, nav=nav)
 
 
+def claim_entry_screen():
+    """2026-12-16 真机 0.201：领奖阶段任务中心入口「去瓜分」。"""
+    return Screen(
+        spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+        "<hierarchy>任务中心</hierarchy>",
+        (
+            Node(text="金币大挑战", desc="金币大挑战",
+                 bounds=(165, 1251, 385, 1310)),
+            Node(text="今日可以瓜分金币啦！", bounds=(165, 1317, 525, 1369)),
+            Node(text="去瓜分", desc="去瓜分", bounds=(896, 1289, 995, 1333)),
+            Node(clickable=True, bounds=(852, 1264, 1039, 1357)),
+        ))
+
+
+def claim_popup_screen():
+    """进入领奖阶段活动页后的「第N期挑战成功」浮层。"""
+    return event_screen((
+        Node(text="领奖", bounds=(788, 471, 854, 515)),
+        Node(text="第1210期挑战成功", bounds=(170, 600, 910, 700)),
+        Node(text="本期你淘汰了30194人，成功获得瓜分奖励",
+             bounds=(170, 720, 910, 780)),
+        Node(text="+7783", bounds=(400, 900, 680, 1020)),
+        Node(text="再来一轮", bounds=(346, 1550, 737, 1620)),
+        Node(clickable=True, bounds=(267, 1500, 813, 1710)),
+        Node(text="1000金币", bounds=(400, 1640, 680, 1690)),
+        Node(text="审核成功后立刻到账", bounds=(260, 1760, 820, 1810)),
+    ))
+
+
+def claim_signup_success_screen():
+    """点击「再来一轮」后的「报名成功」浮层。"""
+    return event_screen((
+        Node(text="领奖", bounds=(788, 471, 854, 515)),
+        Node(text="报名成功", bounds=(420, 760, 660, 840)),
+        Node(text="已报名1216期瓜分竞赛", bounds=(223, 853, 859, 905)),
+        Node(text="记得12.17日来打卡", bounds=(346, 1361, 737, 1423)),
+        Node(clickable=True, bounds=(291, 1306, 791, 1478)),
+        Node(text="打卡中断金币不予退还", bounds=(188, 1509, 894, 1555)),
+        Node(clickable=True, bounds=(0, 0, 1080, 2340)),
+    ))
+
+
 def daily_screen(current, total):
     return event_screen((
         Node(text="今日任务", bounds=(113, 1734, 288, 1796)),
@@ -498,6 +540,85 @@ class GoldChallengeTaskTest(unittest.TestCase):
         with self.assertRaisesRegex(GoldChallengeStageError, "无法安全识别"):
             task.run(ctx)
         self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
+
+    def test_claim_stage_go_split_entry_renews_once_and_dismisses_popup(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action="去瓜分",
+            screens=[claim_entry_screen(), claim_popup_screen(),
+                     claim_signup_success_screen()])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks, [
+            (165, 1251, 253, 1310),
+            (346, 1550, 737, 1620),
+            (291, 1306, 791, 1478),
+        ])
+
+    def test_claim_stage_already_renewed_page_is_not_clicked(self):
+        task = GoldChallengeTask()
+        done_page = event_screen((
+            Node(text="领奖", bounds=(788, 471, 854, 515)),
+            Node(text="记得来打卡", bounds=(346, 1361, 737, 1423)),
+            Node(text="12月17日", bounds=(463, 1424, 619, 1473)),
+        ))
+        ctx = make_context(
+            task, action="去瓜分",
+            screens=[claim_entry_screen(), done_page])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks, [(165, 1251, 253, 1310)])
+
+    def test_claim_popup_without_action_button_fails_closed(self):
+        task = GoldChallengeTask()
+        popup = event_screen((
+            Node(text="领奖", bounds=(788, 471, 854, 515)),
+            Node(text="第1210期挑战成功", bounds=(170, 600, 910, 700)),
+            Node(text="本期你淘汰了30194人，成功获得瓜分奖励",
+                 bounds=(170, 720, 910, 780)),
+        ))
+        ctx = make_context(
+            task, action="去瓜分",
+            screens=[claim_entry_screen(), popup])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            with self.assertRaisesRegex(
+                    GoldChallengeStageError, "领奖浮层"):
+                task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks, [(165, 1251, 253, 1310)])
+
+    def test_claim_click_without_success_is_not_retried(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action="去瓜分",
+            screens=[claim_entry_screen(), claim_popup_screen(),
+                     claim_popup_screen()])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"), \
+                mock.patch.object(
+                    spec, "GOLD_CHALLENGE_CLAIM_POLL_TIMEOUT", 0):
+            self.assertTrue(task.start(ctx))
+            with self.assertRaisesRegex(
+                    GoldChallengeStageError, "未显示成功状态"):
+                task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks, [
+            (165, 1251, 253, 1310),
+            (346, 1550, 737, 1620),
+        ])
+
+    def test_claim_popup_button_inside_clickable_container_is_recognized(self):
+        self.assertEqual(
+            _claim_button_bounds(claim_popup_screen()),
+            (346, 1550, 737, 1620))
 
     def test_signup_button_detector_requires_orange_cta_region(self):
         self.assertIsNotNone(_signup_button_bounds(signup_image()))
