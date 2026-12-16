@@ -8,8 +8,10 @@ from pathlib import Path
 
 from coinpilot.control import (ControlError, ControlStore,
                                IdempotencyConflict, InvalidTransition,
-                               LeaseMismatch, backup_database, connect,
+                               LeaseMismatch, NotFoundError,
+                               backup_database, connect,
                                current_schema_version, restore_database)
+from coinpilot.control.auth import verify_token
 from coinpilot.control.db import apply_migrations
 
 BASE = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
@@ -375,6 +377,32 @@ class ControlStoreTest(unittest.TestCase):
             now=BASE)
         self.assertEqual(updated["revision"], template["revision"] + 1)
         self.assertEqual(len(updated["definition"]["tasks"]), 2)
+
+    def test_rotate_agent_token_replaces_hash_and_clears_revocation(self):
+        agent, old_token = self.store.create_agent_with_token(
+            "local", now=BASE)
+        revoked = self.store.revoke_agent_token(agent["id"], now=BASE)
+        self.assertTrue(revoked["token_revoked_at"])
+
+        rotated, new_token = self.store.rotate_agent_token(
+            agent["id"], now=BASE)
+        self.assertNotEqual(new_token, old_token)
+        self.assertIsNone(rotated["token_revoked_at"])
+        self.assertEqual(rotated["status"], "offline")
+        self.assertTrue(verify_token(new_token, rotated["token_hash"]))
+        self.assertFalse(verify_token(old_token, rotated["token_hash"]))
+
+    def test_set_user_password_invalidates_sessions(self):
+        user = self.store.create_user("admin", "secret123", now=BASE)
+        session = self.store.create_session(user["id"], now=BASE)
+        self.assertIsNotNone(self.store.verify_user("admin", "secret123"))
+
+        self.store.set_user_password("admin", "newpass456", now=BASE)
+        self.assertIsNone(self.store.verify_user("admin", "secret123"))
+        self.assertIsNotNone(self.store.verify_user("admin", "newpass456"))
+        self.assertIsNone(self.store.get_session(session["token"], now=BASE))
+        with self.assertRaises(NotFoundError):
+            self.store.set_user_password("nobody", "newpass456", now=BASE)
 
 
 if __name__ == "__main__":

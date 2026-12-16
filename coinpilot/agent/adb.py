@@ -78,8 +78,9 @@ class AdbutilsBackend:
 
     def list_devices(self) -> dict[str, str]:
         adbutils = self._adbutils()
-        return {device.serial: getattr(device, "state", "device")
-                for device in adbutils.adb.device_list()}
+        # device_list() 只返回 state == "device" 的设备，会吞掉
+        # unauthorized / offline 状态，导致界面把等待授权的手机误报为不可达。
+        return {info.serial: info.state for info in adbutils.adb.list()}
 
     def connect(self, address: str, timeout: float = 10.0) -> str:
         adbutils = self._adbutils()

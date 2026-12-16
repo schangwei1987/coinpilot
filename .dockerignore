@@ -1,0 +1,19 @@
+# 运行时与本地产物不进镜像构建上下文
+.git
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+data
+logs
+tmp
+temp
+debug
+state
+tests
+docs
+deploy/tls
+deploy/agent.toml
+.env
+.env.*
+*.log

@@ -1,5 +1,10 @@
 # Docker 部署说明
 
+> 当前处于**本机开发模式**：日常用 `python scripts/dev.py all` 在宿主机
+> 直接运行，不需要 Docker。`deploy/` 下的镜像和 Compose 文件保留给正式
+> 部署，届时按下面的步骤执行即可。开发模式说明见
+> `docs/WEB_CONSOLE_USAGE.md` §1 和 `docs/DEPLOYMENT_UPGRADE.md` §6。
+
 ## 1. 首次初始化
 
 在 `deploy/` 目录执行：

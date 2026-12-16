@@ -4,6 +4,8 @@
 用法：
     COINPILOT_ADMIN_PASSWORD=secret python -m coinpilot.control.user_admin \
         --db control.db create-user --username admin
+    COINPILOT_ADMIN_PASSWORD=newpass python -m coinpilot.control.user_admin \
+        --db control.db reset-password --username admin
 """
 from __future__ import annotations
 
@@ -25,6 +27,10 @@ def main(argv=None) -> int:
     create.add_argument("--username", required=True)
     create.add_argument("--password-stdin", action="store_true",
                         help="从标准输入读取密码")
+    reset = sub.add_parser("reset-password", help="重置登录密码并踢掉旧会话")
+    reset.add_argument("--username", required=True)
+    reset.add_argument("--password-stdin", action="store_true",
+                       help="从标准输入读取密码")
     args = parser.parse_args(argv)
     password = os.environ.get("COINPILOT_ADMIN_PASSWORD", "")
     if args.password_stdin:
@@ -33,9 +39,12 @@ def main(argv=None) -> int:
         password = getpass.getpass("密码: ")
     try:
         with ControlStore(args.db) as store:
-            user = store.create_user(args.username, password)
+            if args.command == "create-user":
+                user = store.create_user(args.username, password)
+            else:
+                user = store.set_user_password(args.username, password)
             store.checkpoint()
-        print(f"已创建用户: {user['username']} ({user['id']})")
+        print(f"已保存用户: {user['username']} ({user['id']})")
     except ControlError as e:
         print(f"操作失败: {e}", file=sys.stderr)
         return 1

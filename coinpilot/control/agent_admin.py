@@ -6,6 +6,8 @@
         create-agent --name linux-1 [--id AGENT_ID]
     python -m coinpilot.control.agent_admin --db control.db \
         revoke-agent --agent-id AGENT_ID
+    python -m coinpilot.control.agent_admin --db control.db \
+        rotate-token --agent-id AGENT_ID
 """
 from __future__ import annotations
 
@@ -31,6 +33,10 @@ def main(argv=None) -> int:
     revoke = sub.add_parser("revoke-agent", help="撤销代理令牌")
     revoke.add_argument("--agent-id", required=True)
 
+    rotate = sub.add_parser(
+        "rotate-token", help="重新签发代理令牌（本机开发取回明文用）")
+    rotate.add_argument("--agent-id", required=True)
+
     args = parser.parse_args(argv)
     try:
         with ControlStore(args.db) as store:
@@ -42,6 +48,15 @@ def main(argv=None) -> int:
                     "name": agent["name"],
                     "token": token,
                     "note": "令牌只显示一次，请立即配置到代理",
+                }, ensure_ascii=False, indent=2))
+                store.checkpoint()
+            elif args.command == "rotate-token":
+                agent, token = store.rotate_agent_token(args.agent_id)
+                print(json.dumps({
+                    "agent_id": agent["id"],
+                    "name": agent["name"],
+                    "token": token,
+                    "note": "旧令牌立即失效，请把新令牌写入代理环境变量",
                 }, ensure_ascii=False, indent=2))
                 store.checkpoint()
             else:

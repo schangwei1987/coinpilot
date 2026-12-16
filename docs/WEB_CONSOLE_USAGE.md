@@ -6,18 +6,34 @@
 
 ## 1. 启动
 
-### 创建登录用户
+日常开发在本机直接运行，不走 Docker（Docker 只用于正式部署，见
+[DEPLOYMENT_UPGRADE.md](DEPLOYMENT_UPGRADE.md) 和 `deploy/README.md`）。
+
+### 本机开发（推荐）
 
 ```text
-COINPILOT_ADMIN_PASSWORD=secret123 \
-python -m coinpilot.control.user_admin --db data/control.db \
-    create-user --username admin
+python scripts/dev.py setup     # 初始化本机数据库、登录用户、代理令牌和代理配置
+python scripts/dev.py all       # 控制面 + 代理，Ctrl+C 依次排空停止
 ```
 
-服务首次启动时也可以通过环境变量 `COINPILOT_ADMIN_USER` 和
-`COINPILOT_ADMIN_PASSWORD` 自动创建一个用户；数据库已有用户时不会覆盖。
+`setup` 幂等，可重复执行：
 
-### 启动控制面
+- 生成根目录 `.env`（已 gitignore），保存登录用户、密码、代理令牌和端口；
+  缺密码或密码与数据库不一致时自动写入，`--reset-password` 强制重置并
+  让旧会话失效；
+- 生成 `data/agent.toml`，路径指向仓库内 `data/agent-data/`，adb 使用
+  `.venv` 内 adbutils 自带版本；
+- 明文代理令牌只存一次摘要，`.env` 里没有有效令牌时自动轮换
+  （`rotate-token`），无需删库重建代理。
+
+也可以只启动其中一半（`server` / `agent`），或直接用 VS Code 的
+F5「coinpilot: 全部」。脚本会用文件锁拦住重复启动，并用 Windows 作业对象
+保证启动器被强制结束时子进程一并退出。
+
+改代码后重启脚本即可生效；`web/` 静态文件由控制面直接托管，改完刷新
+浏览器，不需要构建步骤。
+
+### 手动启动控制面
 
 ```text
 python -m coinpilot.control.server \
@@ -43,9 +59,10 @@ python -m coinpilot.control.agent_admin --db data/control.db \
 
 记下输出的一次性令牌和 `agent_id`，配置到代理环境变量
 `COINPILOT_AGENT_TOKEN` 和代理配置 `[agent].id`。代理配置示例见
-`deploy/agent/agent.example.toml`。
+`deploy/agent/agent.example.toml`。令牌明文无法找回，丢失时用
+`rotate-token --agent-id <ID>` 重新签发（旧令牌立即失效）。
 
-### Docker Compose
+### Docker Compose（正式部署）
 
 `deploy/docker-compose.yml` 包含 `server` 和 `agent`，Web 默认只绑定
 `127.0.0.1:8080`，不向宿主机暴露代理端口 8765：

@@ -175,7 +175,8 @@ def main(argv=None) -> int:
     def _stop(signum, frame):
         stop_event.set()
 
-    for name in ("SIGINT", "SIGTERM"):
+    # Windows 上本机开发由 scripts/dev.py 用 CTRL_BREAK_EVENT 优雅停止。
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is not None:
             try:

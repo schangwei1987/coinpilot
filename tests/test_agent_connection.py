@@ -401,6 +401,25 @@ class AgentHelpersTest(unittest.TestCase):
         self.assertEqual(image.format, "JPEG")
         self.assertEqual(image.size, (50, 25))
 
+    def test_list_devices_keeps_non_ready_adb_states(self):
+        backend = AdbutilsBackend()
+        fake_adb = mock.Mock()
+        fake_adb.list.return_value = [
+            mock.Mock(serial="192.0.2.10:5555", state="unauthorized"),
+            mock.Mock(serial="192.0.2.11:5555", state="offline"),
+            mock.Mock(serial="usb-serial", state="device"),
+        ]
+        fake_module = type("Module", (), {"adb": fake_adb})
+        with mock.patch.object(backend, "_adbutils",
+                               return_value=fake_module):
+            states = backend.list_devices()
+        self.assertEqual(states, {
+            "192.0.2.10:5555": "unauthorized",
+            "192.0.2.11:5555": "offline",
+            "usb-serial": "device",
+        })
+        fake_adb.list.assert_called_once_with()
+
     def test_inventory_reports_unreachable_configured_address(self):
         backend = FakeBackend()
         backend.states = {}

@@ -43,7 +43,9 @@ def main(argv=None) -> int:
     def _stop(signum, frame):
         stop.set()
 
-    for name in ("SIGINT", "SIGTERM"):
+    # Windows 上本机开发由 scripts/dev.py 用 CTRL_BREAK_EVENT 优雅停止；
+    # 只注册 SIGINT 时 Ctrl+Break 会直接杀进程，跳过排空。
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is not None:
             try:

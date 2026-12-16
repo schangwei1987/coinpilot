@@ -3,6 +3,9 @@
 第十二步完成可部署收尾：构建标识、数据库迁移前备份、代理版本兼容、
 代理排空、历史数据清理和容器运行约定。
 
+当前日常开发在本机直接运行（`python scripts/dev.py`），Docker Compose
+保留给正式部署；两者关系见 §6。
+
 ## 1. 版本和构建标识
 
 `coinpilot/version.py` 保存：
@@ -117,7 +120,26 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
 时间；确认上传后代理清理本地现场文件。保留清理同时删除过期终态尝试的
 附件文件和记录，排队、运行和结果未知作业不受影响。
 
-## 6. 容器约定
+## 6. 运行方式：本机开发与 Docker 部署
+
+开发阶段在本机直接运行，Docker 只用于正式部署。两条路径使用同一份代码和
+同一套入口（`coinpilot.control.server` / `coinpilot.agent`），差别只在
+依赖、路径和进程管理：
+
+| | 本机开发 | Docker 部署 |
+| --- | --- | --- |
+| 启动 | `python scripts/dev.py all` | `docker compose up -d --build` |
+| 配置 | 根目录 `.env` + `data/agent.toml` | `deploy/.env` + `deploy/agent.toml` |
+| 数据 | 仓库内 `data/` | `coinpilot-data` / `agent-data` 卷 |
+| adb | `.venv` 内 adbutils 自带 | 镜像内 Debian `adb` 包 |
+| 代码生效 | 重启脚本 | 重建镜像 |
+| TLS / 反向代理 | 不需要（回环地址明文） | `docker-compose.tls.yml` |
+
+本机开发说明见 [WEB_CONSOLE_USAGE.md](WEB_CONSOLE_USAGE.md) §1；`setup`
+可重复执行，负责初始化用户、轮换失效的代理令牌、生成代理配置，并可在
+数据库迁移前自动备份。
+
+## 7. 容器约定
 
 - 服务端镜像包含接口、调度、迁移入口和前端，使用非 root 用户
   `coinpilot` 运行；`/data` 保存数据库、日志和备份。
@@ -136,7 +158,7 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
   Docker Desktop 宿主机需要把代理直接运行在宿主机上。详细步骤见
   `deploy/README.md`。
 
-## 7. 升级步骤
+## 8. 升级步骤
 
 1. 停止接收新作业或进入维护窗口；控制面保留当前进程直到当前请求结束。
 2. 备份数据库；停止控制面进程。
@@ -148,7 +170,7 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
 7. 观察日志和事件，确认新版本构建号已更新，旧页面自动刷新或提示刷新。
 8. 下一发布版本再执行数据库收缩和旧数据清理，不在本次升级中删除兼容字段。
 
-## 8. 验证范围和当前边界
+## 9. 验证范围和当前边界
 
 自动化测试覆盖：
 

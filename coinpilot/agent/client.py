@@ -181,6 +181,8 @@ class AgentClient:
         self._reader.start()
         self._last_inventory = float("-inf")
         self._last_heartbeat = float("-inf")
+        log.info("已连接控制面 %s:%d（代理 %s）", self.config.server_host,
+                 self.config.server_port, self.config.agent_id)
         return payload
 
     @staticmethod
@@ -476,6 +478,9 @@ class AgentClient:
                     proto.INVENTORY_OWNERSHIP_CONFLICT,
                     proto.INVENTORY_INVALID):
                 log.warning("设备清单被控制面拒绝: %s", result)
+            elif result.get("new_device"):
+                log.info("登记新设备 %s（%s）", result.get("device_id"),
+                         result.get("address", ""))
         return results
 
     def _handle_pair_request(self, wire: JsonLineSocket,

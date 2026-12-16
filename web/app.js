@@ -62,8 +62,31 @@
 
   let liveDecoder = null;
   let liveGeneration = 0;
+  let devicesRenderKey = "";
+  let runsRenderKey = "";
+  let pendingRenderKey = "";
 
   const $ = (id) => document.getElementById(id);
+
+  // 用户正在主区域输入/选择时不要整块重写 DOM，否则输入框会立刻失去焦点。
+  function isEditingMain() {
+    const active = document.activeElement;
+    if (!active) return false;
+    const main = $("main");
+    if (!main || !main.contains(active)) return false;
+    if (active.isContentEditable) return true;
+    return ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName);
+  }
+
+  function devicesDataKey() {
+    return JSON.stringify([state.devices, state.pendingDevices]);
+  }
+
+  function canAutoRenderDevices() {
+    return state.view === "devices" && !isEditingMain() &&
+      !state.screenLive && !document.fullscreenElement &&
+      !state.fullscreenPending;
+  }
 
   function pageBuildId() {
     const meta = document.querySelector('meta[name="coinpilot-build"]');
@@ -249,15 +272,26 @@
     const data = await api("/api/jobs?limit=300");
     state.jobs = data.jobs || [];
     updatePendingBadge();
-    if (state.view === "runs" && !state.selectedJobId) renderRunsList();
-    if (state.view === "pending") renderPending();
+    if (isEditingMain()) return;
+    if (state.view === "runs" && !state.selectedJobId) {
+      const key = JSON.stringify([state.jobs, state.runFilter]);
+      if (key !== runsRenderKey) renderRunsList();
+    }
+    if (state.view === "pending") {
+      const pending = state.jobs.filter((job) => job.status === "unknown");
+      const key = JSON.stringify(pending);
+      if (key !== pendingRenderKey) renderPending();
+    }
   }
 
   async function refreshDevices(render = true) {
     const data = await api("/api/devices");
     state.devices = data.devices || [];
     state.pendingDevices = data.pending_devices || [];
-    if (state.view === "devices" && render) renderDevices();
+    if (state.view !== "devices" || !render) return;
+    if (isEditingMain()) return;
+    if (devicesDataKey() === devicesRenderKey) return;
+    renderDevices();
   }
 
   async function refreshAgents() {
@@ -426,6 +460,7 @@
       ${renderDeviceWizard()}
       ${pendingBanner}
       ${cards ? `<div class="device-grid">${cards}</div>` : `<div class="card empty">还没有登记设备</div>`}`;
+    devicesRenderKey = devicesDataKey();
   }
 
   function liveSupported() {
@@ -470,7 +505,7 @@
     if (typeof fallbackMessage === "string") {
       state.screenLiveFallback = fallbackMessage;
     }
-    if (rerender !== false && state.view === "devices") renderDevices();
+    if (rerender !== false && state.view === "devices" && !isEditingMain()) renderDevices();
     if (resume !== false && state.view === "devices" && state.screenDeviceId) {
       state.screenLastFetch = 0;
       fetchScreenshot(state.screenDeviceId);
@@ -632,8 +667,7 @@
   async function fetchScreenshot(deviceId) {
     if (!deviceId || state.screenLoading) return;
     state.screenLoading = true;
-    if (state.view === "devices" && !state.screenLive &&
-        !document.fullscreenElement && !state.fullscreenPending) renderDevices();
+    if (canAutoRenderDevices()) renderDevices();
     let response;
     try {
       response = await fetch(
@@ -644,8 +678,7 @@
         state.screenError = "无法连接服务器";
         state.screenLoading = false;
         state.screenLastFetch = Date.now();
-        if (state.view === "devices" && !state.screenLive &&
-            !document.fullscreenElement && !state.fullscreenPending) renderDevices();
+        if (canAutoRenderDevices()) renderDevices();
       }
       return;
     }
@@ -666,8 +699,7 @@
         state.screenError = message;
         state.screenLoading = false;
         state.screenLastFetch = Date.now();
-        if (state.view === "devices" && !state.screenLive &&
-            !document.fullscreenElement && !state.fullscreenPending) renderDevices();
+        if (canAutoRenderDevices()) renderDevices();
       }
       return;
     }
@@ -684,8 +716,7 @@
     state.screenError = "";
     state.screenLoading = false;
     state.screenLastFetch = Date.now();
-    if (state.view === "devices" && !state.screenLive &&
-        !document.fullscreenElement && !state.fullscreenPending) renderDevices();
+    if (canAutoRenderDevices()) renderDevices();
   }
 
   function renderScreenPanel() {
@@ -1102,6 +1133,7 @@
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       <div class="job-list">${rows || `<div class="card empty">暂无作业</div>`}</div>`;
+    runsRenderKey = JSON.stringify([state.jobs, state.runFilter]);
   }
 
   function renderPending() {
@@ -1118,6 +1150,7 @@
       ${pending.length ? `<div class="card panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>
       <div class="job-list">${pending.map(jobRow).join("")}</div>` :
         `<div class="card empty">没有待处理作业</div>`}`;
+    pendingRenderKey = JSON.stringify(pending);
   }
 
   function openJob(jobId) {

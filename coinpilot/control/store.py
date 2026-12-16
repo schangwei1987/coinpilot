@@ -233,6 +233,30 @@ class ControlStore:
                 "SELECT COUNT(*) AS n FROM users").fetchone()
             return int(row["n"])
 
+    def set_user_password(self, username: str, password: str, *,
+                          now=None) -> dict[str, Any]:
+        """重置登录密码并让该用户的旧会话全部失效。"""
+        name = str(username or "").strip()
+        try:
+            password_hash = hash_password(password)
+        except ValueError as e:
+            raise ControlError(str(e)) from e
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT id, username FROM users WHERE username = ?",
+                (name,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"用户不存在: {name}")
+            conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? "
+                "WHERE id = ?", (password_hash, ts, row["id"]))
+            conn.execute(
+                "DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+            self._event(conn, "web_user_password_reset", ts, actor=name)
+        return {"id": row["id"], "username": row["username"],
+                "updated_at": ts}
+
     def verify_user(self, username: str, password: str) -> dict | None:
         with self._lock:
             row = self._conn.execute(
@@ -375,6 +399,24 @@ class ControlStore:
                 "updated_at = ? WHERE id = ?", (ts, ts, agent_id))
             self._event(conn, "agent_token_revoked", ts, agent_id=agent_id)
             return _decode_agent(self._agent_row(conn, agent_id))
+
+    def rotate_agent_token(self, agent_id: str, *, now=None
+                           ) -> tuple[dict[str, Any], str]:
+        """重新签发代理令牌并返回只显示一次的明文令牌。
+
+        用于本机开发：代理令牌只保存摘要，明文无法找回，只能轮换。
+        轮换同时清除撤销标记并恢复为离线，代理重连后重新上线。
+        """
+        token = generate_token()
+        ts = _stamp(now)
+        with self._write() as conn:
+            self._agent_row(conn, agent_id)
+            conn.execute(
+                "UPDATE agents SET token_hash = ?, token_revoked_at = NULL, "
+                "status = 'offline', updated_at = ? WHERE id = ?",
+                (hash_token(token), ts, agent_id))
+            self._event(conn, "agent_token_rotated", ts, agent_id=agent_id)
+            return _decode_agent(self._agent_row(conn, agent_id)), token
 
     def get_or_create_server_id(self) -> str:
         with self._write() as conn:

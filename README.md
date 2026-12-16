@@ -132,6 +132,21 @@
 > 快手配置、视觉识别、页面模块、Overlay 和任务实现已隔离在
 > `coinpilot/apps/kuaishou/`；新增应用复用公共运行时并提供独立实现。
 
+## Web 控制台（多设备任务调度）
+
+日常开发在本机直接运行，不需要 Docker（Docker 仅用于正式部署）：
+
+```bash
+python scripts/dev.py setup   # 初始化本机数据库、登录用户、代理令牌和代理配置
+python scripts/dev.py all     # 控制面 + 设备代理，Ctrl+C 依次排空停止
+```
+
+浏览器打开 `http://127.0.0.1:8080`，用 `.env` 里的管理员账号登录。代码改完
+重启脚本即可；`web/` 静态文件改完刷新浏览器。详见
+[docs/WEB_CONSOLE_USAGE.md](docs/WEB_CONSOLE_USAGE.md)，
+模块与功能清单见 [docs/WEB_MODULES.md](docs/WEB_MODULES.md)，
+部署与升级见 [docs/DEPLOYMENT_UPGRADE.md](docs/DEPLOYMENT_UPGRADE.md)。
+
 ## 快速开始
 
 ```bash
