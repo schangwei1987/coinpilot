@@ -188,6 +188,9 @@ _META = {
     "poll_interval": _meta(
         "float", "轮询间隔", "等待页面或任务行状态更新的轮询间隔。",
         minimum=0, advanced=True, unit="秒"),
+    "state_retries": _meta(
+        "int", "状态重试次数", "任务行状态无法识别时重抓快照的次数。",
+        minimum=0, advanced=True, unit="次"),
     "slot_update_timeout": _meta(
         "float", "时段状态超时", "等待时段按钮状态更新的最长时间。",
         minimum=0, advanced=True, unit="秒"),
@@ -419,7 +422,7 @@ TASK_DECLARATIONS = {
     "continuous-signin": TaskDeclaration(
         key="continuous-signin",
         label="连续签到X天得X元",
-        description="在任务中心查找标题以「连续签到」开头的任务行，点击标题完成当日签到。",
+        description="在任务中心按标题格式与右侧按钮识别连续签到任务行，点击标题完成当日签到。",
         resume_policy="auto",
         estimate_minutes=(1, 3),
         params=(
@@ -427,6 +430,7 @@ TASK_DECLARATIONS = {
             P("action_timeout", 10.0),
             P("max_attempts", 2),
             P("poll_interval", 0.5),
+            P("state_retries", 2),
         ),
     ),
 }

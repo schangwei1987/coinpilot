@@ -66,15 +66,27 @@ GOLD_CHALLENGE_POST_ACTION_WAIT = 1.0
 GOLD_CHALLENGE_ENTRY_SCROLLS = 30
 
 # ---- 连续签到X天得X元（2026-12 真机实测，1080×2340）----
-# 任务中心「日常任务」行标题以「连续签到」开头，如「连续签到14天得0.1元」。
-# 待签到：描述「12.4-12.17 | 点击领取今天奖励」，右侧按钮「立即签到」；
-# 已签到：描述变为「12.4-12.17 | 已签到12/14天」，按钮变「查看日历」。
+# 任务中心「日常任务」行标题形如「连续签到14天得0.1元」/「连续签到14天得5.4元」，
+# 天数和金额会随活动/账号变化。行描述是运营文案，不稳定（见过「点击领取今天奖励」
+# 和「看广告领取今天奖励」），不能作为待签到的唯一依据。
+# 待签到：右侧按钮「立即签到」/「去签到」；
+# 已签到：描述「12.4-12.17 | 已签到12/14天」，按钮变「查看日历」。
 # 点击该行标题左侧区域即可直接完成签到（无活动页、无广告），金币到账后
 # 同一行状态立即更新；已签到的行不能重复点击，否则可能打开日历页。
+# 任务中心入口弹窗的标题同样是「连续签到14天得X元」，因此必须把标题和同一行
+# 右侧的可点击按钮配对后才能认作任务行，按钮/描述都识别不了时视为未知状态，
+# 重抓快照重试，不能当成「今日已完成」。
 CONTINUOUS_SIGNIN_TITLE_PREFIX = "连续签到"
 CONTINUOUS_SIGNIN_TASK_TITLE = "连续签到X天得X元"
+CONTINUOUS_SIGNIN_TITLE_RE = (
+    r"^连续签到\s*\d+\s*天\s*得\s*\d+(?:\.\d+)?\s*元"
+)
+CONTINUOUS_SIGNIN_PENDING_BUTTONS = ("立即签到", "去签到")
+CONTINUOUS_SIGNIN_DONE_BUTTONS = ("查看日历",)
+CONTINUOUS_SIGNIN_SIGNED_RE = r"已签到\s*\d+\s*/\s*\d+\s*天"
+# 兼容旧提示文案（不再作为待签到/已完成的核心判定依据）
 CONTINUOUS_SIGNIN_PENDING_HINTS = (
-    "点击领取今天奖励", "立即签到", "去签到", "待签到",
+    "点击领取今天奖励", "看广告领取今天奖励", "立即签到", "去签到", "待签到",
 )
 CONTINUOUS_SIGNIN_DONE_HINTS = (
     "已签到", "查看日历", "已完成", "已领取",
@@ -83,6 +95,7 @@ CONTINUOUS_SIGNIN_ENTRY_SCROLLS = 30           # 任务中心列表很长，最�
 CONTINUOUS_SIGNIN_ACTION_TIMEOUT = 10.0        # 点击标题后等待行状态变为已签到的秒数
 CONTINUOUS_SIGNIN_MAX_ATTEMPTS = 2             # 同一行最多点击尝试次数
 CONTINUOUS_SIGNIN_POLL_INTERVAL = 0.5          # 等待状态更新的轮询间隔
+CONTINUOUS_SIGNIN_STATE_RETRIES = 2            # 行状态未知时重抓快照的次数
 
 # 视频流页面的特征控件。红包挂件偶尔不渲染，用这些兜底判断"在看视频页"
 FEED_HINTS = ("暂停视频", "未点赞", "评论", "分享", "音乐转盘", "作者头像")
