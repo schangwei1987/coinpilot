@@ -162,6 +162,7 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
   见 [SCREEN_LIVE.md](SCREEN_LIVE.md)，部署升级、代理排空和保留清理见
   [DEPLOYMENT_UPGRADE.md](DEPLOYMENT_UPGRADE.md)；
 - 默认 Compose 不配置 TLS 和反向代理，需叠加 `deploy/docker-compose.tls.yml`；
-- 浏览器端仅做语法检查与接口测试，尚未进行真实移动浏览器兼容性测试。
+- 桌面 1280px 与移动 360px 视口已用 Edge 无头浏览器完成回归；真实
+  Android/iOS 手机浏览器人工冒烟尚未进行。
 - 真实 Docker 构建、真机、多代理和实时屏幕联调的验收清单见
   [WEB_CONSOLE_TASKS.md](WEB_CONSOLE_TASKS.md)。

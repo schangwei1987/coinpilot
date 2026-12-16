@@ -115,13 +115,14 @@ class AgentServer:
                  inventory_interval: float = proto.DEFAULT_INVENTORY_SECONDS,
                  log_store=None, job_result_handler=None,
                  attempt_renew_handler=None, screen_handler=None,
-                 attachment_store=None):
+                 attachment_store=None, agent_connected_handler=None):
         self.store = store
         self.log_store = log_store
         self.attachment_store = attachment_store
         self.job_result_handler = job_result_handler
         self.attempt_renew_handler = attempt_renew_handler
         self.screen_handler = screen_handler
+        self.agent_connected_handler = agent_connected_handler
         self._job_results: dict[str, dict] = {}
         self.host = host
         self.port = port
@@ -292,6 +293,11 @@ class AgentServer:
                 self._connections[agent_id] = conn
             if old is not None:
                 old.close(ConnectionError("同一代理建立了新连接"))
+            if self.agent_connected_handler is not None:
+                try:
+                    self.agent_connected_handler(agent_id)
+                except Exception:
+                    log.exception("代理连接回调处理失败")
 
             while not self._stop.is_set():
                 try:

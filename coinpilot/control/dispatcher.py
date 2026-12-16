@@ -22,6 +22,7 @@ _SAFE_REJECT = {
     "device_unavailable", "device_identity_mismatch", "invalid_job",
     "spawn_failed", "run_dir_error", "agent_stopping",
 }
+_REJECT_BACKOFF_SECONDS = 2.0
 
 
 class ControlDispatcher:
@@ -42,12 +43,17 @@ class ControlDispatcher:
         self._lock = threading.RLock()
         self._inflight: set[str] = set()
         self._retry_after: dict[str, float] = {}
+        # 安全拒绝后的代理冷却，避免设备短暂掉线/重连时持续生成新尝试。
+        self._agent_retry_after: dict[str, float] = {}
+        # 正在排空的代理：不再向它派发新作业，直到它断开并由新连接替换。
+        self._draining_agents: set[str] = set()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._started: float | None = None
         server.job_result_handler = self._handle_job_result
         server.attempt_renew_handler = self._handle_attempt_renew
+        server.agent_connected_handler = self._handle_agent_connected
 
     # ------------------------------------------------------------ 生命周期
     def start(self) -> "ControlDispatcher":
@@ -91,10 +97,27 @@ class ControlDispatcher:
         self.retry_offered(now_dt)
         self.dispatch_available(now_dt)
 
+    def _handle_agent_connected(self, agent_id: str) -> None:
+        with self._lock:
+            self._draining_agents.discard(agent_id)
+            self._agent_retry_after.pop(agent_id, None)
+
     def dispatch_available(self, now: datetime | None = None) -> int:
         now_dt = now or self._now()
         created = 0
-        for agent_id in self.server.connected_agent_ids():
+        connected = self.server.connected_agent_ids()
+        now_mono = time.monotonic()
+        with self._lock:
+            # 排空代理退出断开后清除标记；重连由连接回调清除。
+            self._draining_agents.intersection_update(connected)
+            draining = set(self._draining_agents)
+            self._agent_retry_after = {
+                key: until for key, until in self._agent_retry_after.items()
+                if until > now_mono and key in connected}
+            cooling = set(self._agent_retry_after)
+        for agent_id in connected:
+            if agent_id in draining or agent_id in cooling:
+                continue
             try:
                 agent = self.store.get_agent(agent_id)
             except ControlError:
@@ -251,12 +274,27 @@ class ControlDispatcher:
     def _handle_start_error(self, agent_id: str, attempt_id: str,
                             lease_token: int, code: str, message: str) -> None:
         now = self._now()
+        if code == "agent_draining":
+            # 代理正在排空，作业尚未开始执行：保持排队，停止向该代理派发，
+            # 等它退出并由新代理连接接管。
+            with self._lock:
+                self._draining_agents.add(agent_id)
+            try:
+                self.store.reject_attempt(
+                    attempt_id, lease_token,
+                    reason=f"{code}: {message}", now=now)
+            except ControlError:
+                pass
+            return
         if code in _RETRY_SAME_ATTEMPT:
             with self._lock:
                 self._retry_after[attempt_id] = (
                     time.monotonic() + max(0.05, self.tick_interval))
             return
         if code in _SAFE_REJECT:
+            with self._lock:
+                self._agent_retry_after[agent_id] = (
+                    time.monotonic() + _REJECT_BACKOFF_SECONDS)
             try:
                 self.store.reject_attempt(
                     attempt_id, lease_token,

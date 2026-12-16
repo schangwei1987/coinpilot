@@ -221,6 +221,77 @@ class DispatcherTest(unittest.TestCase):
         self.assertIsNone(
             self.store.get_device("serial:D1")["blocked_by_job_id"])
 
+    def test_draining_agent_keeps_job_queued_until_replacement_connects(self):
+        client = self.add_client("a1", "serial:D1", "192.0.2.10:5555")
+        client.jobs.begin_drain()
+        self.store.create_job(
+            "serial:D1", self.snapshot("ok", lines=1), job_id="j-drain")
+        self.start_dispatcher(lease_seconds=1.5)
+        self.assertTrue(wait_until(
+            lambda: len(self.store.list_attempts("j-drain")) == 1
+            and self.store.list_attempts("j-drain")[0]["status"]
+            == "rejected", timeout=5.0))
+        time.sleep(0.3)
+        attempts = self.store.list_attempts("j-drain")
+        # 排空期间不再向该代理重复投递，也不把作业标成结果未知。
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("agent_draining", attempts[0]["error"])
+        self.assertEqual(self.store.get_job("j-drain")["status"], "queued")
+        self.assertIsNone(
+            self.store.get_device("serial:D1")["blocked_by_job_id"])
+
+        # 旧代理退出，新代理连接接管后继续派发同一作业。
+        client.jobs.shutdown()
+        client.close()
+        self.assertTrue(wait_until(
+            lambda: not self.server.is_connected("a1"), timeout=3.0))
+        backend = MultiBackend(
+            {"192.0.2.10:5555": "device"},
+            {"192.0.2.10:5555": "serial:D1"})
+        replacement = AgentClient(client.config, backend)
+        replacement.jobs = AgentJobManager(
+            replacement, client.config, backend,
+            command_builder=lambda path: [sys.executable, str(self.script),
+                                          "--job-file", str(path)])
+        self.clients["a1"] = replacement
+        replacement.connect()
+        self.assertTrue(wait_until(
+            lambda: self.server.is_connected("a1"), timeout=3.0))
+        done = self.wait_job("j-drain", timeout=8.0)
+        self.assertEqual(done["status"], "succeeded")
+        attempts = self.store.list_attempts("j-drain")
+        self.assertEqual([item["number"] for item in attempts], [1, 2])
+        self.assertEqual([item["status"] for item in attempts],
+                         ["rejected", "succeeded"])
+        self.assertIsNone(
+            self.store.get_device("serial:D1")["blocked_by_job_id"])
+
+    def test_device_unavailable_rejects_without_retry_storm(self):
+        client = self.add_client("a1", "serial:D1", "192.0.2.10:5555")
+        client.jobs.backend.states.clear()
+        self.store.create_job(
+            "serial:D1", self.snapshot("ok", lines=1), job_id="j-unavailable")
+        self.start_dispatcher(lease_seconds=1.5)
+        self.assertTrue(wait_until(
+            lambda: len(self.store.list_attempts("j-unavailable")) == 1
+            and self.store.list_attempts("j-unavailable")[0]["status"]
+            == "rejected", timeout=5.0))
+        time.sleep(0.4)
+        attempts = self.store.list_attempts("j-unavailable")
+        # 冷却期间不重复创建拒绝尝试，也不把作业标成结果未知。
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("device_unavailable", attempts[0]["error"])
+        self.assertEqual(
+            self.store.get_job("j-unavailable")["status"], "queued")
+        self.assertIsNone(
+            self.store.get_device("serial:D1")["blocked_by_job_id"])
+        client.jobs.backend.states["192.0.2.10:5555"] = "device"
+        done = self.wait_job("j-unavailable", timeout=8.0)
+        self.assertEqual(done["status"], "succeeded")
+        attempts = self.store.list_attempts("j-unavailable")
+        self.assertEqual([item["status"] for item in attempts],
+                         ["rejected", "succeeded"])
+
     def test_template_import_preserves_plan_snapshot(self):
         path = self.root / "plan.toml"
         path.write_text(
