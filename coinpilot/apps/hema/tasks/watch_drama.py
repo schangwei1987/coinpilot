@@ -22,6 +22,7 @@ import re
 import time
 
 from .. import spec as config
+from ..modules.ad import looks_like_ad_screen
 from ..modules.ids import ModuleId
 from ..modules import welfare as welfare_module
 from ..modules.welfare import (enter_welfare, h5_ready, in_welfare,
@@ -169,7 +170,7 @@ class WatchDramaTask(BaseTask):
                 continue
 
             module = ctx.nav.identify_screen(screen).module
-            if module is ModuleId.AD:
+            if module is ModuleId.AD or self._screen_ad_like(screen):
                 if not self._handle_ad(ctx, screen):
                     return
                 continue
@@ -194,7 +195,7 @@ class WatchDramaTask(BaseTask):
                         return
                     continue
                 module = ctx.nav.identify_screen(screen).module
-                if module is ModuleId.AD:
+                if module is ModuleId.AD or self._screen_ad_like(screen):
                     if not self._handle_ad(ctx, screen):
                         return
                     continue
@@ -216,6 +217,10 @@ class WatchDramaTask(BaseTask):
                 return
 
             self._episodes += 1
+            # 成功看完一集说明页面已恢复正常：重置连续跳转/重启计数，
+            # 避免数小时运行里偶发切走或广告重启累积到上限导致任务中断。
+            self._jumps = 0
+            self._restarts = 0
             if self._caps_reached():
                 return
             if self._skip_swipe:
@@ -505,18 +510,29 @@ class WatchDramaTask(BaseTask):
                   reason, self._restarts, self.max_app_restarts)
         return True
 
-    def _note_jump(self, ctx, screen) -> bool:
-        """记一次「被切到其它应用」；超过上限则保存现场并结束。"""
+    def _note_jump(self, ctx, screen=None, pkg: str = None,
+                   activity: str = None) -> bool:
+        """记一次「被切到其它应用」；连续超过上限则保存现场并结束。
+
+        只统计当前前台确实不是河马剧场的情况；同包名站内广告落地页
+        （如 BeiZiLandingPageActivity）不计入跳转次数。
+        """
+        if pkg is None:
+            pkg = getattr(screen, "pkg", "?")
+        if activity is None:
+            activity = getattr(screen, "activity", "?")
+        if pkg == config.APP_PACKAGE:
+            log.warning("当前仍在河马剧场内（%s/%s），不计为切到其它应用",
+                        pkg, activity)
+            return True
         self._jumps += 1
-        log.warning("河马剧场不在前台（当前 %s/%s），第 %d/%d 次被切走",
-                    getattr(screen, "pkg", "?"),
-                    getattr(screen, "activity", "?"),
-                    self._jumps, self.max_app_jumps)
+        log.warning("河马剧场不在前台（当前 %s/%s），连续第 %d/%d 次被切走",
+                    pkg, activity, self._jumps, self.max_app_jumps)
         if self._jumps < self.max_app_jumps:
             return True
         self._record_anomaly(
             ctx,
-            f"累计 {self._jumps} 次被切换到其它应用",
+            f"连续 {self._jumps} 次被切换到其它应用",
             screen=screen,
             jumps=self._jumps,
         )
@@ -538,6 +554,16 @@ class WatchDramaTask(BaseTask):
                   screen.pkg, screen.activity)
         return self._restart_app(ctx, "拉回河马剧场失败", screen=screen)
 
+    def _relaunch_after_back(self, ctx, screen) -> bool:
+        """处理广告时按返回退出 App：重新拉起但不计为「被切走」。"""
+        if ctx.device.launch(config.APP_PACKAGE, name=config.APP_NAME):
+            log.info("返回后已重新拉起河马剧场前台，继续关闭广告")
+            self._missing = 0
+            return True
+        log.error("重新拉起河马剧场失败（%s/%s）",
+                  screen.pkg, screen.activity)
+        return self._restart_app(ctx, "重新拉起河马剧场失败", screen=screen)
+
     def _recover_page(self, ctx, screen, reason: str) -> bool:
         """河马在前台但不在看剧页（福利中心/H5/转场）：交给导航退出。"""
         if ctx.nav.ensure(ModuleId.DRAMA,
@@ -549,7 +575,12 @@ class WatchDramaTask(BaseTask):
 
     def _recover_missing_ring(self, ctx, ring, screen,
                               reason: str = "金币控件丢失") -> bool:
-        """控件暂时消失时先等它回来；宽限期后计一次丢失并上滑一次。"""
+        """控件暂时消失时先等它回来；宽限期后计一次丢失并上滑一次。
+
+        宽限期结束仍缺控件时，先重新确认一次页面：外部应用/广告/非看剧页
+        一律走对应恢复，只有干净的看剧页才允许上滑，避免在广告页上上滑
+        触发广告深链跳出应用。
+        """
         deadline = time.monotonic() + self.missing_grace
         snap = screen
         while time.monotonic() < deadline:
@@ -559,7 +590,7 @@ class WatchDramaTask(BaseTask):
             if snap.pkg != config.APP_PACKAGE:
                 return self._recover_from_jump(ctx, snap)
             module = ctx.nav.identify_screen(snap).module
-            if module is ModuleId.AD:
+            if module is ModuleId.AD or self._screen_ad_like(snap):
                 return self._handle_ad(ctx, snap)
             if module is not ModuleId.DRAMA:
                 return self._recover_page(ctx, snap, "等待期间离开看剧页")
@@ -567,6 +598,16 @@ class WatchDramaTask(BaseTask):
                 log.info("金币控件恢复显示，继续观看")
                 self._missing = 0
                 return True
+
+        # 宽限期到：上滑前再确认一次当前页面，绝不在广告/非看剧页上上滑。
+        snap = ctx.nav.snapshot()
+        if snap.pkg != config.APP_PACKAGE:
+            return self._recover_from_jump(ctx, snap)
+        module = ctx.nav.identify_screen(snap).module
+        if module is ModuleId.AD or self._screen_ad_like(snap):
+            return self._handle_ad(ctx, snap)
+        if module is not ModuleId.DRAMA:
+            return self._recover_page(ctx, snap, "控件丢失后离开看剧页")
 
         restarts = self._restarts
         if not self._on_missing(ctx, reason, screen=snap):
@@ -586,7 +627,8 @@ class WatchDramaTask(BaseTask):
         """
         log.info("检测到广告/看视频页（%s/%s），按返回关闭",
                  screen.pkg, screen.activity)
-        deadline = time.monotonic() + self.ad_wait
+        started = time.monotonic()
+        deadline = started + self.ad_wait
         backs = 0
         snap = screen
         while time.monotonic() < deadline:
@@ -595,22 +637,26 @@ class WatchDramaTask(BaseTask):
                        else self.ad_back_interval)
             snap = ctx.nav.snapshot()
             if snap.pkg != config.APP_PACKAGE:
-                if not self._recover_from_jump(ctx, snap):
+                # 返回键退出 App 属于广告关闭链路，不计入「被切到其它应用」。
+                if not self._relaunch_after_back(ctx, snap):
                     return False
                 continue
             module = ctx.nav.identify_screen(snap).module
-            if (module is ModuleId.DRAMA
+            ad_like = self._screen_ad_like(snap)
+            if (module is ModuleId.DRAMA and not ad_like
                     and self._ring(ctx).find(snap) is not None):
                 log.info("广告已关闭，回到看剧页")
                 self._missing = 0
                 return True
-            if module is not ModuleId.AD:
+            if module is not ModuleId.AD and not ad_like:
                 return self._recover_page(ctx, snap, "广告后离开看剧页")
             if backs >= self.max_ad_backs:
                 break
             backs += 1
             ctx.device.press_back()
-        log.warning("广告/看视频页处理 %.0fs 仍未关闭", self.ad_wait)
+        elapsed = time.monotonic() - started
+        log.warning("广告/看视频页处理 %.1fs 仍未关闭（已按返回 %d 次）",
+                    elapsed, backs)
         return self._restart_app(ctx, "广告/看视频页无法关闭", screen=snap)
 
     def _recover_after_sample(self, ctx, ring, reason) -> bool:
@@ -619,7 +665,7 @@ class WatchDramaTask(BaseTask):
         if screen.pkg != config.APP_PACKAGE:
             return self._recover_from_jump(ctx, screen)
         module = ctx.nav.identify_screen(screen).module
-        if module is ModuleId.AD:
+        if module is ModuleId.AD or self._screen_ad_like(screen):
             return self._handle_ad(ctx, screen)
         if module is not ModuleId.DRAMA:
             return self._recover_page(ctx, screen, reason or "离开看剧页")
@@ -631,6 +677,14 @@ class WatchDramaTask(BaseTask):
         return self._on_missing(ctx, reason or "有效采样不足", screen=screen)
 
     # ---------- 辅助 ----------
+    @staticmethod
+    def _screen_ad_like(screen) -> bool:
+        """页面是否命中广告容器/文案（无金币控件）；伪快照按否处理。"""
+        try:
+            return looks_like_ad_screen(screen)
+        except Exception:
+            return False
+
     def _at_drama(self, ctx) -> bool:
         try:
             return ctx.nav.identify().module is ModuleId.DRAMA
@@ -691,7 +745,17 @@ class WatchDramaTask(BaseTask):
                 x_range=config.SWIPE_X_RANGE,
                 duration_range=config.SWIPE_DURATION_RANGE):
             log.warning("上滑时离开看剧页，已拉回；本次不再重复上滑")
-            return self._note_jump(ctx, ctx.nav.snapshot())
+            # swipe_up_in_app 已把河马拉回，不能再拿拉回后的快照判断是否
+            # 「在外应用」；优先使用它记录的真实跳转目标。
+            jump = getattr(ctx.nav, "last_swipe_jump", None)
+            if jump is not None:
+                pkg, activity = jump
+                return self._note_jump(ctx, pkg=pkg, activity=activity)
+            snap = ctx.nav.snapshot()
+            if getattr(snap, "pkg", None) == config.APP_PACKAGE:
+                log.warning("上滑后已回到河马剧场内，本次不计为切到其它应用")
+                return True
+            return self._note_jump(ctx, snap)
         timing.pause(self.post_swipe_min, self.post_swipe_max)
         return True
 

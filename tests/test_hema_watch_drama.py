@@ -85,11 +85,19 @@ class DramaModuleTest(unittest.TestCase):
 
     def test_player(self):
         xml = (node("第1集", config.EPISODE_RID)
+               + node("", config.WELFARE_RING_RID)
                + node("领1267金币", config.WELFARE_TEXT_RID))
         match = self.module.detect(make_screen(xml, config.PLAYER_ACTIVITY))
         self.assertIsNotNone(match)
         self.assertIs(match.module, ModuleId.DRAMA)
         self.assertEqual(match.score, 80)
+
+    def test_player_without_ring_is_not_drama(self):
+        # 播放页被广告覆盖时没有金币控件，不能仅凭 Activity 判成看剧页。
+        xml = (node("第1集", config.EPISODE_RID)
+               + node("领1267金币", config.WELFARE_TEXT_RID))
+        self.assertIsNone(
+            self.module.detect(make_screen(xml, config.PLAYER_ACTIVITY)))
 
     def test_home_feed_with_bottom_tabs(self):
         xml = "".join(node(text, config.BOTTOM_TAB_RID)
@@ -338,6 +346,60 @@ class AdModuleTest(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertIs(match.module, ModuleId.AD)
 
+    def test_in_feed_native_ad_on_player_without_ring(self):
+        # 2026-12-16 真机现场：播放页被原生广告覆盖，Activity 不变，
+        # 出现 cl_ad_container / tv_slide_up 等容器和「广告/点击查看」文案。
+        base = (node("", "com.dz.hmjc:id/cl_ad_container")
+                + node("广告", "com.dz.hmjc:id/tv_sky_text")
+                + node("VIP免广告", "com.dz.hmjc:id/llOpenVip")
+                + node("免20分钟广告", "com.dz.hmjc:id/llRewardAd")
+                + node("上滑继续观看短剧", "com.dz.hmjc:id/tv_slide_up")
+                + node("点击查看", "com.dz.hmjc:id/tv_bottom_btn"))
+        reward = (node("", "com.dz.hmjc:id/coinDropTaskComp")
+                  + node("只领 105金币",
+                         "com.dz.hmjc:id/onlyClaimButton")
+                  + node("点击查看领 211金币",
+                         "com.dz.hmjc:id/primaryButtonText"))
+        for xml in (base, base + reward):
+            screen = make_screen(xml, config.PLAYER_ACTIVITY)
+            match = self.module.detect(screen)
+            self.assertIsNotNone(match)
+            self.assertIs(match.module, ModuleId.AD)
+            self.assertIsNone(DramaModule().detect(screen))
+
+    def test_in_feed_native_ad_by_text_only(self):
+        xml = (node("广告") + node("点击查看")
+               + node("上滑继续观看短剧"))
+        match = self.module.detect(
+            make_screen(xml, config.PLAYER_ACTIVITY))
+        self.assertIsNotNone(match)
+        self.assertIs(match.module, ModuleId.AD)
+
+    def test_in_feed_ad_beats_drama_in_recognizer(self):
+        xml = (node("", "com.dz.hmjc:id/cl_ad_container")
+               + node("广告", "com.dz.hmjc:id/tv_sky_text")
+               + node("上滑继续观看短剧",
+                      "com.dz.hmjc:id/tv_slide_up"))
+        screen = make_screen(xml, config.PLAYER_ACTIVITY)
+        from coinpilot.apps.hema.modules import OtherModule
+        from coinpilot.runtime.recognizer import Recognizer
+        recognizer = Recognizer(
+            object(), [AdModule(), DramaModule(), OtherModule()],
+            overlay_detector=lambda s: set(),
+            unknown_module=ModuleId.OTHER)
+        match = recognizer.identify_screen(screen)
+        self.assertIs(match.module, ModuleId.AD)
+
+    def test_native_ad_markers_with_ring_stay_drama(self):
+        xml = (node("", config.WELFARE_RING_RID)
+               + node("", "com.dz.hmjc:id/cl_ad_container")
+               + node("VIP免广告"))
+        screen = make_screen(xml, config.PLAYER_ACTIVITY)
+        self.assertIsNone(self.module.detect(screen))
+        match = DramaModule().detect(screen)
+        self.assertIsNotNone(match)
+        self.assertIs(match.module, ModuleId.DRAMA)
+
 
 class NavigatorSwipeTest(unittest.TestCase):
     """共享上滑保护：任何一次上滑前/后都确认还在本应用。"""
@@ -377,6 +439,29 @@ class NavigatorSwipeTest(unittest.TestCase):
         device.swipe_up.assert_called_once()
         device.launch.assert_called_once_with(
             config.APP_PACKAGE, name="河马剧场")
+        self.assertEqual(
+            nav.last_swipe_jump,
+            ("com.ss.android.ugc.aweme.lite", "BulletContainerActivity"))
+
+    def test_not_foreground_before_swipe_records_target(self):
+        nav, device = self._nav([False])
+        self.assertFalse(nav.swipe_up_in_app(settle=0))
+        device.swipe_up.assert_not_called()
+        self.assertEqual(
+            nav.last_swipe_jump,
+            ("com.ss.android.ugc.aweme.lite", "BulletContainerActivity"))
+
+    def test_same_package_landing_page_is_not_jump(self):
+        # 201 现场：上滑后 is_foreground 瞬时返回 False，但 app_current 显示
+        # 仍在河马包内（BeiZiLandingPageActivity），不应拉回/计为跳转。
+        nav, device = self._nav([True, False])
+        device.app_current.return_value = (
+            config.APP_PACKAGE,
+            "com.beizi.ad.v2.activity.BeiZiLandingPageActivity")
+        self.assertTrue(nav.swipe_up_in_app(settle=0))
+        device.swipe_up.assert_called_once()
+        device.launch.assert_not_called()
+        self.assertIsNone(nav.last_swipe_jump)
 
     def test_swipe_ratios_are_forwarded(self):
         nav, device = self._nav([True, True])
@@ -599,7 +684,7 @@ def make_task(**kwargs) -> WatchDramaTask:
                     missing_grace=0, ad_wait=10, max_app_jumps=5,
                     max_app_restarts=5, full_ring_episodes=2,
                     max_claim_steps=30, grace_interval=0, ad_settle=0,
-                    ad_back_interval=0, max_ad_backs=3)
+                    ad_back_interval=0, max_ad_backs=config.MAX_AD_BACKS)
     defaults.update(kwargs)
     return WatchDramaTask(**defaults)
 
@@ -627,6 +712,8 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(task._episodes, 1)
         self.assertEqual(nav.restart_calls, 1)
         self.assertEqual(ctx.device.swipes, 0)
+        # 重启后成功看完一集，连续重启计数清零
+        self.assertEqual(task._restarts, 0)
 
     def test_missing_restart_budget_ends(self):
         ring = FakeRing([False, False], [])
@@ -647,9 +734,53 @@ class WatchDramaTaskTest(unittest.TestCase):
         task.run(ctx)
 
         self.assertEqual(task._episodes, 2)
-        self.assertEqual(task._jumps, 1)
+        # 成功看完一集后连续跳转计数清零（起始被切走 1 次不算累计）。
+        self.assertEqual(task._jumps, 0)
         self.assertEqual(ctx.device.swipes, 1)
         self.assertEqual(ctx.device.launches, 1)
+
+    def test_consecutive_jumps_without_episode_end_task(self):
+        ring = FakeRing([], [])
+        incident = FakeIncident()
+        nav = FakeNav(ring, pkg="com.ss.android.ugc.aweme.lite")
+        ctx = FakeCtx(nav, incident)
+        # 每次 launch 后前台仍不是河马，模拟连续被切走
+        ctx.device.launch = lambda package, name=None: True
+        task = make_task(max_app_jumps=2)
+        task.run(ctx)
+
+        self.assertEqual(task._jumps, 2)
+        self.assertEqual(len(incident.calls), 1)
+        self.assertIn("连续 2 次", incident.calls[0]["reason"])
+
+    def test_note_jump_same_package_not_counted(self):
+        nav = FakeNav(FakeRing([], []))
+        ctx = FakeCtx(nav)
+        task = make_task()
+        self.assertTrue(task._note_jump(
+            ctx, FakeScreen(
+                config.APP_PACKAGE,
+                "com.beizi.ad.v2.activity.BeiZiLandingPageActivity")))
+        self.assertEqual(task._jumps, 0)
+
+    def test_swipe_jump_uses_reported_external_target(self):
+        ring = FakeRing([], [])
+        nav = FakeNav(ring, swipe_ok=False)
+        nav.last_swipe_jump = (
+            "com.huawei.hwid",
+            "com.huawei.openalliance.ad.ppskit.activity.PPSActivity")
+        ctx = FakeCtx(nav)
+        task = make_task(max_app_jumps=5)
+        self.assertTrue(task._swipe_next(ctx))
+        self.assertEqual(task._jumps, 1)
+
+    def test_swipe_left_without_external_target_not_counted(self):
+        ring = FakeRing([], [])
+        nav = FakeNav(ring, swipe_ok=False)
+        ctx = FakeCtx(nav)
+        task = make_task(max_app_jumps=5)
+        self.assertTrue(task._swipe_next(ctx))
+        self.assertEqual(task._jumps, 0)
 
     def test_left_page_recovers_without_swiping(self):
         ring = FakeRing([True, True], [10, 20])
@@ -686,6 +817,46 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(ctx.device.backs, 1)
         self.assertEqual(ctx.device.swipes, 0)
 
+    def test_missing_ring_on_ad_page_never_swipes(self):
+        ring = FakeRing([True], [])
+        nav = FakeNav(ring, module=ModuleId.AD)
+        ctx = FakeCtx(nav)
+        ctx.device.back_module = ModuleId.DRAMA
+        task = make_task(missing_grace=0)
+        self.assertTrue(
+            task._recover_missing_ring(ctx, ring, nav.snapshot()))
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertEqual(ctx.device.backs, 1)
+
+    def test_missing_ring_with_ad_signals_never_swipes(self):
+        ad_xml = (node("", "com.dz.hmjc:id/cl_ad_container")
+                  + node("广告", "com.dz.hmjc:id/tv_sky_text")
+                  + node("上滑继续观看短剧",
+                         "com.dz.hmjc:id/tv_slide_up"))
+        ad_screen = make_screen(ad_xml, config.PLAYER_ACTIVITY)
+        clean_screen = make_screen(
+            node("", config.WELFARE_RING_RID), config.PLAYER_ACTIVITY)
+        screens = iter([ad_screen, ad_screen, clean_screen])
+        ring = FakeRing([True], [])
+        nav = FakeNav(ring, module=ModuleId.DRAMA)
+        nav.snapshot = lambda: next(screens, clean_screen)
+        ctx = FakeCtx(nav)
+        ctx.device.back_module = ModuleId.DRAMA
+        task = make_task(missing_grace=0)
+        self.assertTrue(
+            task._recover_missing_ring(ctx, ring, ad_screen))
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertEqual(ctx.device.backs, 1)
+
+    def test_missing_ring_on_clean_page_still_swipes(self):
+        ring = FakeRing([], [])
+        nav = FakeNav(ring, module=ModuleId.DRAMA)
+        ctx = FakeCtx(nav)
+        task = make_task(missing_grace=0)
+        self.assertTrue(
+            task._recover_missing_ring(ctx, ring, nav.snapshot()))
+        self.assertEqual(ctx.device.swipes, 1)
+
     def test_ad_failure_restarts_app(self):
         ring = FakeRing([True, True], [10, 20])
         nav = FakeNav(ring, module=ModuleId.AD)
@@ -696,6 +867,37 @@ class WatchDramaTaskTest(unittest.TestCase):
         self.assertEqual(task._episodes, 1)
         self.assertEqual(ctx.device.backs, 1)
         self.assertEqual(nav.restart_calls, 1)
+
+    def test_ad_keeps_backing_until_max_ad_backs(self):
+        ring = FakeRing([], [])
+        nav = FakeNav(ring, module=ModuleId.AD)
+        ctx = FakeCtx(nav)
+        task = make_task()
+        with self.assertLogs(
+                "coinpilot.apps.hema.tasks.watch_drama",
+                level="WARNING") as logs:
+            self.assertTrue(task._handle_ad(ctx, FakeScreen()))
+        self.assertEqual(ctx.device.backs, config.MAX_AD_BACKS)
+        self.assertEqual(nav.restart_calls, 1)
+        warning = "\n".join(logs.output)
+        self.assertIn(f"已按返回 {config.MAX_AD_BACKS} 次", warning)
+        # 日志显示真实耗时，而不是配置的 ad_wait（45s）
+        self.assertNotIn("45s", warning)
+
+    def test_ad_back_exiting_app_relaunches_without_jump_count(self):
+        ring = FakeRing([], [])
+        nav = FakeNav(ring, module=ModuleId.AD)
+        ctx = FakeCtx(nav)
+
+        def press_back():
+            ctx.device.backs += 1
+            nav.pkg = "com.ss.android.ugc.aweme.lite"
+
+        ctx.device.press_back = press_back
+        task = make_task()
+        self.assertTrue(task._handle_ad(ctx, FakeScreen()))
+        self.assertEqual(task._jumps, 0)
+        self.assertGreaterEqual(ctx.device.launches, 1)
 
     def test_ad_restart_budget_ends(self):
         ring = FakeRing([], [])

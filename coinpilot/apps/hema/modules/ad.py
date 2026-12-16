@@ -19,6 +19,50 @@ from .ids import ModuleId
 log = logging.getLogger(__name__)
 
 
+def _has_ring(screen: Screen) -> bool:
+    return (has_rid(screen, config.WELFARE_RING_RID)
+            or has_rid(screen, config.WELFARE_BKG_RID))
+
+
+def ad_rid_signal(screen: Screen) -> str | None:
+    """无金币控件时命中的广告容器/控件 resource-id。"""
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return None
+    if not hasattr(screen, "nodes"):
+        return None
+    for rid in config.AD_CONTAINER_RIDS:
+        if has_rid(screen, rid):
+            return rid
+    return None
+
+
+def ad_text_signal(screen: Screen) -> str | None:
+    """无金币控件时命中的广告文案。"""
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return None
+    if not hasattr(screen, "contains_text"):
+        return None
+    for hint in config.AD_TEXT_HINTS:
+        if hint and screen.contains_text(hint):
+            return hint
+    return None
+
+
+def looks_like_ad_screen(screen: Screen) -> bool:
+    """疑似广告页：金币控件不存在，且出现广告容器或文案。
+
+    用于任务在上滑前做最后一道保护：即使页面识别被误判成看剧页，
+    只要命中广告信号就绝不在该页面上滑。
+    """
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return False
+    if not hasattr(screen, "nodes"):
+        return False
+    if _has_ring(screen):
+        return False
+    return bool(ad_rid_signal(screen) or ad_text_signal(screen))
+
+
 class AdModule(BaseModule):
     id = ModuleId.AD
     priority = 90
@@ -36,18 +80,21 @@ class AdModule(BaseModule):
             return ModuleMatch(self.id, 90,
                                [f"activity:{screen.activity}"])
 
-        # 信息流广告通常仍在 MainActivity/播放页：金币控件消失 + 广告文案。
-        # 控件还在时绝不当成广告，避免把正常剧集误判。
+        # 信息流广告通常仍在 MainActivity/播放页：金币控件消失 + 广告容器/
+        # 文案。控件还在时绝不当成广告，避免把正常剧集误判。
         if self._has_ring(screen):
             return None
-        if screen.contains_text(*config.AD_TEXT_HINTS):
-            return ModuleMatch(self.id, 85, ["text:ad-hint"])
+        rid = ad_rid_signal(screen)
+        if rid is not None:
+            return ModuleMatch(self.id, 86, [f"rid:{rid}"])
+        hint = ad_text_signal(screen)
+        if hint is not None:
+            return ModuleMatch(self.id, 85, [f"text:{hint}"])
         return None
 
     @staticmethod
     def _has_ring(screen: Screen) -> bool:
-        return (has_rid(screen, config.WELFARE_RING_RID)
-                or has_rid(screen, config.WELFARE_BKG_RID))
+        return _has_ring(screen)
 
     def leave_step(self, nav) -> bool:
         """广告页按返回关闭。

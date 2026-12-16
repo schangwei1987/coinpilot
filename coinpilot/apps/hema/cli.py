@@ -107,12 +107,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     group.add_argument(
         "--hema-max-jumps", dest="hema_max_jumps", type=int,
         default=config.MAX_APP_JUMPS, metavar="N",
-        help=f"累计被切到其它应用 N 次后结束并保存现场"
+        help=f"连续被切到其它应用 N 次后结束并保存现场（成功看剧后清零）"
              f"（默认 {config.MAX_APP_JUMPS}）")
     group.add_argument(
         "--hema-max-restarts", dest="hema_max_restarts", type=int,
         default=config.MAX_APP_RESTARTS, metavar="N",
-        help=f"恢复失败时关闭并重启河马 N 次后仍失败才结束"
+        help=f"连续恢复失败时关闭并重启河马 N 次后仍失败才结束"
              f"（默认 {config.MAX_APP_RESTARTS}）")
     group.add_argument(
         "--hema-full-ring-episodes", dest="hema_full_ring_episodes",

@@ -85,8 +85,24 @@ SWIPE_DURATION_RANGE = (0.18, 0.45)
 # 信息流会插入穿山甲/BeiZi 等广告。广告页没有金币控件，而且整屏都会把
 # 上滑当成「打开详情」跳到抖音/闲鱼/落地页，所以只能用返回键关闭。
 AD_ACTIVITY_HINTS = ("openadsdk", "bytedance", "adsdk", "adactivity", "beizi")
+# 播放页里的原生/激励广告仍停留在 NewPlayDetailActivity，只靠 Activity 和
+# 旧文案识别不到。实测（2026-12-16，202）覆盖在播放页上的广告会暴露
+# cl_ad_container / tv_slide_up 等容器，以及「广告 / 点击查看 /
+# 上滑继续观看短剧 / VIP免广告 / 免20分钟广告」等文案。
+AD_CONTAINER_RIDS = (
+    "com.dz.hmjc:id/cl_ad_container",
+    "com.dz.hmjc:id/tv_slide_up",
+    "com.dz.hmjc:id/iv_slide_up",
+    "com.dz.hmjc:id/tv_sky_text",
+    "com.dz.hmjc:id/tv_bottom_btn",
+    "com.dz.hmjc:id/llOpenVip",
+    "com.dz.hmjc:id/llRewardAd",
+    "com.dz.hmjc:id/coinDropTaskComp",
+)
 AD_TEXT_HINTS = ("跳过", "查看详情", "了解详情", "立即下载",
-                 "摇一摇", "翻转手机", "关闭广告")
+                 "摇一摇", "翻转手机", "关闭广告",
+                 "上滑继续观看短剧", "点击查看", "VIP免广告",
+                 "免20分钟广告", "广告")
 
 # ---- 金币环形进度视觉标定 ----
 # 实测黄色约 RGB(254, 208, 94)，环带在控件 bounds 的 0.90R~1.02R。
@@ -129,9 +145,9 @@ GRACE_INTERVAL = 0.5          # 宽限期内轮询间隔
 AD_WAIT = 45.0                # 广告/看视频页最长处理时间
 AD_SETTLE = 1.5               # 命中广告后先等画面/关闭按钮渲染
 AD_BACK_INTERVAL = 1.5        # 广告页两次返回之间的间隔
-MAX_AD_BACKS = 3              # 单次广告处理最多按返回次数
-MAX_APP_RESTARTS = 5          # 恢复失败时关闭并重启河马的累计上限
-MAX_APP_JUMPS = 5             # 累计被切到其它应用 N 次后结束并保存现场
+MAX_AD_BACKS = 8              # 单次广告处理最多按返回次数（落地页可能需多次）
+MAX_APP_RESTARTS = 5          # 连续恢复失败时关闭并重启河马的次数上限
+MAX_APP_JUMPS = 5             # 连续被切到其它应用 N 次后结束并保存现场
 
 # ---- 金币环满 / 自动领取 ----
 FULL_RING_MIN_DEG = 355       # 环角度 >= 该值视为满环（测量噪声约 ±2°）

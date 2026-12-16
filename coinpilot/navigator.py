@@ -53,6 +53,10 @@ class Navigator:
         self._views = dict(
             self.app.build_views(device, self, self.overlays))
         self.incident = None  # Optional[IncidentRecorder]，由任务执行器挂载
+        # 最近一次 swipe_up_in_app 检测到的外部应用 (package, activity)；
+        # 未离开本应用时为 None，供任务准确记录「被切走」而不是依赖拉回后
+        # 的快照（拉回后快照已经是本应用）。
+        self.last_swipe_jump = None
         self.center = self._views.get(self.home_module)
         if self.center is None:
             raise ValueError(
@@ -275,13 +279,21 @@ class Navigator:
         原样传给 ``Device.swipe_up``，支持传入区间做手势随机化。
 
         返回 True 表示这次上滑确实发生在本应用内；False 表示没有滑或
-        滑完后跳出应用（已尝试拉回）。
+        滑完后跳出应用（已尝试拉回）。真正切到其它应用时，
+        ``last_swipe_jump`` 记录 ``(package, activity)``，任务据此准确计数；
+        同包名的站内落地页（如 BeiZiLandingPageActivity）不算切走。
         """
+        self.last_swipe_jump = None
         if not self.device.is_foreground(self.app.package):
-            log.warning("上滑前 %s 不在前台，跳过上滑并拉回前台",
-                        self.app.label)
-            self.device.launch(self.app.package, name=self.app.label)
-            return False
+            pkg, activity = self.device.app_current()
+            if pkg != self.app.package:
+                log.warning("上滑前 %s 不在前台（当前 %s/%s），"
+                            "跳过上滑并拉回前台",
+                            self.app.label, pkg or "?", activity or "?")
+                self.last_swipe_jump = (pkg or "?", activity or "?")
+                self.device.launch(self.app.package, name=self.app.label)
+                return False
+            # 两次查询不一致（页面切换瞬间）：仍在本应用，继续上滑。
 
         self.device.swipe_up(start_ratio=start_ratio, end_ratio=end_ratio,
                              x_range=x_range, duration_range=duration_range)
@@ -290,8 +302,18 @@ class Navigator:
 
         if not self.device.is_foreground(self.app.package):
             pkg, activity = self.device.app_current()
+            if pkg == self.app.package:
+                # is_foreground 误判：app_current 确认仍在本应用（例如刚切到
+                # 同包的广告落地页），不拉回、不计为跳转。
+                log.debug("上滑后前台查询瞬时不一致，当前仍在本应用（%s/%s）",
+                          pkg, activity)
+                return True
+            if not pkg and self.device.is_foreground(self.app.package):
+                return True
+            jpkg, jactivity = pkg or "?", activity or "?"
             log.warning("上滑后跳到其它应用（%s/%s），拉回 %s ...",
-                        pkg, activity, self.app.label)
+                        jpkg, jactivity, self.app.label)
+            self.last_swipe_jump = (jpkg, jactivity)
             self.device.launch(self.app.package, name=self.app.label)
             return False
         return True

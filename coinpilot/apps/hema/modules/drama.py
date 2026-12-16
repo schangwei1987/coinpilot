@@ -55,7 +55,13 @@ class DramaModule(BaseModule):
             return self._detect_home(screen)
         return None
 
-    def _detect_player(self, screen: Screen) -> ModuleMatch:
+    def _detect_player(self, screen: Screen) -> ModuleMatch | None:
+        # 播放页上的信息流/激励广告仍停留在 NewPlayDetailActivity，并会盖住
+        # 金币控件。没有金币控件时不能再凭 Activity 直接判成看剧页，否则
+        # 任务会把广告页当成看剧页并在上面上滑，触发广告深链跳出应用。
+        if not (has_rid(screen, config.WELFARE_RING_RID)
+                or has_rid(screen, config.WELFARE_BKG_RID)):
+            return None
         signals = [f"activity:{config.PLAYER_ACTIVITY}"]
         score = 70
         if has_rid(screen, config.EPISODE_RID):
