@@ -35,7 +35,7 @@ class TaskCenterModule(BaseModule):
         # 顶部标题是「任务中心」，列表标题可能还没渲染出来，用标题兜底。
         hints = [hint for hint in (config.TASK_CENTER_HINT,
                                    config.TASK_CENTER_TITLE)
-                 if hint in screen.xml]
+                 if screen.contains_text(hint)]
         if not hints:
             return None
 

@@ -66,6 +66,33 @@ class ScreenParseTest(unittest.TestCase):
         n = Node(text="评论", desc="打开评论")
         self.assertEqual(n.label, "打开评论 评论")
 
+    def test_ignores_system_ui_nodes_in_queries_and_text(self):
+        # 状态栏/导航栏节点（com.android.systemui）不属于当前应用页面，
+        # 其通知文案不能命中业务锚点。
+        xml = """<hierarchy rotation="0">
+<node index="0" text="" resource-id="" class="android.widget.FrameLayout"
+      package="com.kuaishou.nebula" content-desc="" clickable="false"
+      bounds="[0,0][1080,2310]">
+  <node index="1" text="" resource-id="com.android.systemui:id/status_bar_container"
+        class="android.widget.FrameLayout" package="com.android.systemui"
+        content-desc="" clickable="false" bounds="[0,0][1080,117]">
+    <node index="0" text="" resource-id="" class="android.widget.ImageView"
+          package="com.android.systemui"
+          content-desc="云空间通知：【任务中心】您有免费云空间待领取"
+          clickable="false" bounds="[448,21][487,108]"/>
+  </node>
+  <node index="2" text="最近阅读" resource-id="" class="android.widget.TextView"
+        content-desc="" clickable="false" bounds="[57,1023][273,1096]"/>
+</node>
+</hierarchy>"""
+        screen = Screen("com.kuaishou.nebula", "NovelHomeActivity",
+                        xml, parse_nodes(xml))
+        self.assertEqual([n.text for n in screen.nodes if n.text], ["最近阅读"])
+        self.assertFalse(screen.contains_text("任务中心"))
+        self.assertFalse(screen.contains_text("云空间通知"))
+        self.assertTrue(screen.contains_text("最近阅读"))
+        self.assertIsNone(screen.find_desc("云空间通知：【任务中心】您有免费云空间待领取"))
+
 
 if __name__ == "__main__":
     unittest.main()

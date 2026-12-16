@@ -23,9 +23,9 @@ def detect_overlays(screen: Screen) -> set[str]:
         keys.add("close_button")
     if any(n.rid in config.AD_LIVE_CLOSE_RIDS for n in screen.nodes):
         keys.add("close_button")
-    if any(h in screen.xml for h in config.AD_SURPRISE_HINTS):
+    if screen.contains_text(*config.AD_SURPRISE_HINTS):
         keys.add("close_button")
-    if config.CHEST_REWARD_TITLE in screen.xml:
+    if screen.contains_text(config.CHEST_REWARD_TITLE):
         keys.add("reward_modal")
     if any(n.text.strip() == config.SHORT_DRAMA_WIDGET_TEXT
            for n in screen.nodes):
@@ -35,8 +35,8 @@ def detect_overlays(screen: Screen) -> set[str]:
            for n in screen.nodes):
         keys.add("checkin_pending")
     novel_page = (
-        any(hint in screen.xml for hint in
-            config.NOVEL_CHANNEL_HINTS + config.NOVEL_READER_HINTS)
+        screen.contains_text(*(config.NOVEL_CHANNEL_HINTS
+                               + config.NOVEL_READER_HINTS))
         or any(rid in screen.xml for rid in
                config.NOVEL_CHANNEL_RIDS + config.NOVEL_READER_RIDS
                + config.NOVEL_INTRO_RIDS))

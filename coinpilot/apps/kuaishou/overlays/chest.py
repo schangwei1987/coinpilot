@@ -195,9 +195,8 @@ class ChestOverlay(BaseOverlay):
     def find_video_choice(self, screen: Screen = None):
         """找奖励选择弹窗里的高奖励视频选项。"""
         screen = screen or Screen.capture(self.device)
-        has_choice_context = any(
-            hint in screen.xml
-            for hint in config.CHEST_CHOICE_TITLE_HINTS + ("开宝箱奖励", "直接领")
+        has_choice_context = screen.contains_text(
+            *(config.CHEST_CHOICE_TITLE_HINTS + ("开宝箱奖励", "直接领"))
         )
         candidates = []
         for node in screen.nodes:
@@ -234,9 +233,9 @@ class ChestOverlay(BaseOverlay):
             screen = Screen.capture(self.device)
             if self.find_video_choice(screen) is not None:
                 return "video"
-            if config.CHEST_REWARD_TITLE in screen.xml:
+            if screen.contains_text(config.CHEST_REWARD_TITLE):
                 return "reward"
-            if config.CHEST_COOLDOWN_TITLE in screen.xml:
+            if screen.contains_text(config.CHEST_COOLDOWN_TITLE):
                 return "cooling"
             return None
 
@@ -246,7 +245,7 @@ class ChestOverlay(BaseOverlay):
     # ---------- 奖励弹窗 ----------
     def reward_visible(self, screen: Screen = None) -> bool:
         screen = screen or Screen.capture(self.device)
-        return any(title in screen.xml for title in config.CHEST_MODAL_TITLES)
+        return screen.contains_text(*config.CHEST_MODAL_TITLES)
 
     def wait_reward(self, timeout: float = None) -> bool:
         timeout = config.CHEST_REWARD_TIMEOUT if timeout is None else timeout

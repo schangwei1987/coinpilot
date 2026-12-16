@@ -211,10 +211,10 @@ class CheckinModule(BaseModule):
         if screen.pkg != config.APP_PACKAGE:
             return None
 
-        if config.CHECKIN_PAGE_HINT in screen.xml:
+        if screen.contains_text(config.CHECKIN_PAGE_HINT):
             match = ModuleMatch(self.id, 66,
                                 [f"text:{config.CHECKIN_PAGE_HINT}"])
-        elif config.CHECKIN_PAGE_TITLE_HINT in screen.xml:
+        elif screen.contains_text(config.CHECKIN_PAGE_TITLE_HINT):
             # H5 还在渲染、子任务区没出来时的兜底
             match = ModuleMatch(self.id, 64,
                                 [f"text:{config.CHECKIN_PAGE_TITLE_HINT}"])
@@ -381,7 +381,7 @@ class CheckinView:
     def popup_open(self, screen: Screen = None) -> bool:
         """H5 底部子任务弹窗是否打开。"""
         screen = screen or self.snapshot()
-        if config.CHECKIN_POPUP_HINT in screen.xml:
+        if screen.contains_text(config.CHECKIN_POPUP_HINT):
             return True
         if self.popup_action(screen) is not None:
             return True

@@ -87,8 +87,8 @@ def is_novel_channel(screen: Screen) -> bool:
     if screen.pkg != config.APP_PACKAGE:
         return False
     # 任务中心里也有「看小说领金币」入口行，不能把入口当成频道
-    if (config.TASK_CENTER_HINT in screen.xml
-            or config.TASK_CENTER_TITLE in screen.xml):
+    if screen.contains_text(config.TASK_CENTER_HINT,
+                            config.TASK_CENTER_TITLE):
         return False
     if _contains_any(screen, config.NOVEL_CHANNEL_HINTS):
         return True
@@ -425,8 +425,8 @@ class NovelModule(BaseModule):
             return None
 
         # 任务中心里的「看小说领金币」入口不是小说页
-        if (config.TASK_CENTER_HINT in screen.xml
-                or config.TASK_CENTER_TITLE in screen.xml) \
+        if screen.contains_text(config.TASK_CENTER_HINT,
+                                config.TASK_CENTER_TITLE) \
                 and not is_novel_reader(screen):
             return None
 
@@ -461,7 +461,7 @@ class NovelModule(BaseModule):
         """退出阅读页/频道页：先处理退出确认弹窗，再按返回键。"""
         screen = nav.snapshot()
 
-        if any(hint in screen.xml for hint in config.NOVEL_EXIT_CONFIRM_HINTS):
+        if screen.contains_text(*config.NOVEL_EXIT_CONFIRM_HINTS):
             for text in config.NOVEL_EXIT_CONFIRM_BUTTONS:
                 node = screen.find_text(text)
                 if node is not None and node.bounds:

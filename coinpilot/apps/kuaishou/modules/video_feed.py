@@ -30,7 +30,7 @@ class VideoFeedModule(BaseModule):
         if screen.pkg != config.APP_PACKAGE or "HomeActivity" not in screen.activity:
             return None
 
-        hints = [h for h in config.FEED_HINTS if h in screen.xml]
+        hints = [h for h in config.FEED_HINTS if screen.contains_text(h)]
         if not hints:
             return None
         return ModuleMatch(self.id, 52, [f"feed_hint:{h}" for h in hints])

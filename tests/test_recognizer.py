@@ -26,10 +26,11 @@ DRAMA_TOTAL_RID = "com.kuaishou.nebula:id/nasa_continue_title"
 
 
 def node(text="", desc="", rid="", cls="android.widget.TextView",
-         clickable=False, bounds="[0,0][100,100]"):
+         clickable=False, bounds="[0,0][100,100]", package=None):
+    pkg_attr = f' package="{package}"' if package else ""
     return (f'<node text="{text}" resource-id="{rid}" class="{cls}" '
             f'content-desc="{desc}" clickable="{"true" if clickable else "false"}" '
-            f'bounds="{bounds}"/>')
+            f'bounds="{bounds}"{pkg_attr}/>')
 
 
 def screen(*nodes, activity=HOME, pkg=PKG):
@@ -167,6 +168,25 @@ class RecognizerTest(unittest.TestCase):
                               node(text="看小说领金币"),
                               node(text="去领取"))
         self.assertIs(match.module, ModuleId.TASK_CENTER)
+
+    def test_system_notification_task_center_does_not_shadow_novel(self):
+        # 202 真机：系统通知「云空间通知：【任务中心】您有免费云空间待领取」
+        # 曾让通道页被误判为任务中心，导致小说频道识别失败。
+        match = self.identify(
+            node(desc="云空间通知：【任务中心】您有免费云空间待领取",
+                 package="com.android.systemui"),
+            node(text="最近阅读"),
+            node(text="推荐小说"),
+            activity="com.kuaishou.novel.home.NovelHomeActivity")
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertIn("novel_page", match.overlays)
+
+    def test_system_notification_alone_is_not_task_center(self):
+        match = self.identify(
+            node(desc="云空间通知：【任务中心】您有免费云空间待领取",
+                 package="com.android.systemui"),
+            node(text="推荐小说"))
+        self.assertIsNot(match.module, ModuleId.TASK_CENTER)
 
     def test_short_drama_timer_cap_cta(self):
         # 真机实测文案是「查看完整短剧继续计时」

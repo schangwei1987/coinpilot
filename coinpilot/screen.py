@@ -42,6 +42,7 @@ class Node:
     cls: str = ""
     clickable: bool = False
     bounds: Optional[Bounds] = None
+    package: str = ""
 
     @property
     def label(self) -> str:
@@ -68,6 +69,7 @@ def parse_nodes(xml: str) -> tuple[Node, ...]:
             cls=attrs.get("class", ""),
             clickable=attrs.get("clickable") == "true",
             bounds=parse_bounds(attrs.get("bounds", "")),
+            package=attrs.get("package", ""),
         ))
     return tuple(nodes)
 
@@ -82,6 +84,25 @@ class Screen:
     nodes: tuple[Node, ...]
     image: Optional[Image.Image] = None
     captured_at: float = 0.0
+
+    def __post_init__(self):
+        # uiautomator dump 会带上系统状态栏/导航栏节点（package 可能是
+        # com.android.systemui 等）。它们的通知文案可能碰巧包含「任务中心」
+        # 等业务锚点导致页面误识别，因此节点列表和原始 XML 都只保留当前
+        # 应用自己的节点。测试节点/旧 dump 没有 package 属性时按应用节点处理。
+        self.nodes = tuple(
+            node for node in self.nodes
+            if not node.package or node.package == self.pkg
+        )
+        if self.xml:
+            self.xml = _NODE_RE.sub(self._keep_app_node_tag, self.xml)
+
+    def _keep_app_node_tag(self, match) -> str:
+        tag = match.group(0)
+        pkg = re.search(r'\bpackage="([^"]*)"', tag)
+        if pkg and pkg.group(1) and pkg.group(1) != self.pkg:
+            return ""
+        return tag
 
     # ---------- 采集 ----------
     @classmethod
@@ -152,7 +173,7 @@ class Screen:
         return sep.join(n.text for n in self.nodes if n.text)
 
     def contains_text(self, *hints: str) -> bool:
-        """整棵 dump 里是否出现任一文案（页面锚点判断用）。"""
+        """当前应用 dump 里是否出现任一文案（页面锚点判断用）。"""
         return any(h in self.xml for h in hints if h)
 
     def contains_node(self, *hints: str) -> bool:

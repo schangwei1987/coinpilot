@@ -60,11 +60,7 @@ class PopupRule:
             return False
         if screen.contains_text(*self.xml_anchors):
             return True
-        return any(
-            anchor in node.label
-            for node in screen.nodes
-            for anchor in self.xml_anchors
-        )
+        return screen.contains_text(*self.xml_anchors)
 
 
 # 已知弹窗（template 资产是 270 宽缩略图坐标系里的标题裁片）。

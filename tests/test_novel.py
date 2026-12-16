@@ -24,10 +24,11 @@ HOME = "com.kuaishou.nebula.HomeActivity"
 
 
 def node(text="", desc="", rid="", cls="android.widget.TextView",
-         clickable=False, bounds="[0,0][100,100]"):
+         clickable=False, bounds="[0,0][100,100]", package=None):
+    pkg_attr = f' package="{package}"' if package else ""
     return (f'<node text="{text}" resource-id="{rid}" class="{cls}" '
             f'content-desc="{desc}" clickable="{"true" if clickable else "false"}" '
-            f'bounds="{bounds}"/>')
+            f'bounds="{bounds}"{pkg_attr}/>')
 
 
 def make_screen(*nodes, activity=HOME, pkg=PKG):
@@ -91,6 +92,19 @@ class NovelParsingTest(unittest.TestCase):
                              node("去领取"))
         self.assertFalse(is_novel_channel(screen))
         self.assertIsNone(NovelModule().detect(screen))
+
+    def test_system_notification_does_not_block_novel_channel(self):
+        screen = make_screen(
+            node(desc="云空间通知：【任务中心】您有免费云空间待领取",
+                 package="com.android.systemui",
+                 bounds="[448,21][487,108]"),
+            node("最近阅读", bounds="[57,1023][273,1096]"),
+            node("推荐小说", bounds="[57,1582][261,1674]"),
+            activity="com.kuaishou.novel.home.NovelHomeActivity")
+        self.assertTrue(is_novel_channel(screen))
+        match = NovelModule().detect(screen)
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertEqual(match.score, 68)
 
     def test_find_section_book_skips_more_and_picks_first_title(self):
         header, book = find_section_book(channel_screen(),

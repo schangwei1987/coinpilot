@@ -34,7 +34,7 @@ class RewardModalOverlay(BaseOverlay):
 
     def visible(self, screen: Screen = None) -> bool:
         screen = screen or Screen.capture(self.device)
-        return any(title in screen.xml for title in config.CHEST_MODAL_TITLES)
+        return screen.contains_text(*config.CHEST_MODAL_TITLES)
 
     def dismiss(self, timeout: float = None) -> bool:
         """点右上角 X 直到奖励/冷却弹窗标题消失。

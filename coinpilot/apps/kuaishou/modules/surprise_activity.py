@@ -29,7 +29,8 @@ class SurpriseActivityModule(BaseModule):
                 h in (countdown.text or "") for h in config.AD_VALID_HINTS):
             return None
 
-        hits = [h for h in config.AD_SURPRISE_HINTS if h in screen.xml]
+        hits = [h for h in config.AD_SURPRISE_HINTS
+                if screen.contains_text(h)]
         if not hits:
             return None
         return ModuleMatch(self.id, 82, [f"text:{h}" for h in hits])
