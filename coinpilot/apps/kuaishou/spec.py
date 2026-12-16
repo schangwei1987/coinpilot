@@ -11,17 +11,23 @@ HOME_TAB_DESC = "首页"             # 底部「首页」标签（看视频任�
 RED_PACKET_DESC = "tk_uge_red_packet"  # 看视频页左上角红包进度挂件
 
 # ---- 金币大挑战 ----
+# 任务中心入口只认这一个标题，且必须精确匹配（任务标题是唯一确认点）。
 GOLD_CHALLENGE_TASK_TITLE = "金币大挑战"
-GOLD_CHALLENGE_DONE_TASK_TITLE = "投币瓜分百亿金币"  # 打卡完成后任务中心行标题会变
-GOLD_CHALLENGE_TASK_TITLES = (
-    GOLD_CHALLENGE_TASK_TITLE, GOLD_CHALLENGE_DONE_TASK_TITLE,
-)
+# 任务中心里另有独立活动「投币瓜分百亿金币」（3 天挑战，落地页是 H5
+# KwaiYodaWebViewActivity）。它与金币大挑战不是同一行、不是同一活动，
+# 不能当作本任务的别名入口（曾因此误点进另一个活动，见 12-17 真机日志）。
+GOLD_CHALLENGE_FOREIGN_TITLE = "投币瓜分百亿金币"
+# 误入「投币瓜分百亿金币」H5 页时的页面特征；金币大挑战 RN 页没有这段文案。
+# 注意不要用「瓜分百亿金币」做特征：它是「投币瓜分百亿金币」的子串，
+# 任务中心列表里就有这行，会被误判。
+GOLD_CHALLENGE_FOREIGN_PAGE_HINTS = ("3步立赚金币",)
 GOLD_CHALLENGE_SIGNUP_TEXT = "去报名"
 GOLD_CHALLENGE_DAILY_OPEN_TEXT = "去打卡"
 GOLD_CHALLENGE_COMPLETE_TEXT = "去查看"
 GOLD_CHALLENGE_COMPLETE_ENTRY_TEXTS = ("去查看", "明天再来")
+# 「去瓜分 / 立即瓜分」属于 3 天挑战（投币瓜分百亿金币）的按钮文案，
+# 不能出现在本任务的候选入口里。
 GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS = (
-    "去瓜分", "立即瓜分",
     "领奖", "去领奖", "立即领奖", "领取奖励", "去领取", "立即领取", "领取",
 )
 # 领奖浮层上的操作按钮：点击后领取本期奖励并支付下一期报名费。

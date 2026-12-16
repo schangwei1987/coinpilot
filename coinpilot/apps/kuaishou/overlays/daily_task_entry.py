@@ -54,32 +54,40 @@ class DailyTaskEntryOverlay:
         self.device = device
 
     @staticmethod
-    def _title_node(title: str, screen: Screen):
+    def _title_node(title: str, screen: Screen, partial: bool = True):
+        """任务行标题节点。
+
+        ``partial=True``（默认）先精确匹配，找不到再退回子串匹配（兼容
+        标题带动态后缀的任务）；``partial=False`` 只接受精确标题，用于
+        「任务标题是唯一确认点」的任务，避免误命中其它任务行。
+        """
         node = screen.find_text(title)
-        if node is None:
+        if node is None and partial:
             node = screen.find_text(title, exact=False)
         if node is None or not node.bounds:
             return None
         return node
 
-    def title_bounds(self, title: str, screen: Screen = None):
+    def title_bounds(self, title: str, screen: Screen = None,
+                     partial: bool = True):
         """返回任务行标题节点的 bounds；找不到返回 None。"""
         screen = screen or Screen.capture(self.device)
-        node = self._title_node(title, screen)
+        node = self._title_node(title, screen, partial=partial)
         return node.bounds if node is not None else None
 
     def target_bounds(self, title: str, button_text: str,
-                      screen: Screen = None):
+                      screen: Screen = None, partial: bool = True):
         """返回任务行的点击 bounds：优先标题左侧区域，找不到标题才退回按钮。
 
         仍要求同一行存在文案为 ``button_text`` 的按钮，避免把已完成/不可用
-        的任务行误判为可进入入口。
+        的任务行误判为可进入入口。``partial=False`` 时标题必须精确匹配。
         """
         screen = screen or Screen.capture(self.device)
-        button_bounds = self.find(title, button_text, screen=screen)
+        button_bounds = self.find(title, button_text, screen=screen,
+                                  partial=partial)
         if button_bounds is None:
             return None
-        title_bounds = self.title_bounds(title, screen=screen)
+        title_bounds = self.title_bounds(title, screen=screen, partial=partial)
         if title_bounds is None:
             return button_bounds
         return title_click_bounds(title_bounds)
@@ -177,11 +185,11 @@ class DailyTaskEntryOverlay:
         return rows
 
     def find(self, title: str, button_text: str,
-             screen: Screen = None):
+             screen: Screen = None, partial: bool = True):
         """返回标题同一行右侧按钮的 bounds；找不到返回 None。"""
         screen = screen or Screen.capture(self.device)
 
-        title_node = self._title_node(title, screen)
+        title_node = self._title_node(title, screen, partial=partial)
         if title_node is None or not title_node.bounds:
             return None
 

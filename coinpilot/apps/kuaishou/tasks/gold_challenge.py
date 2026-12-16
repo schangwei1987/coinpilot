@@ -146,14 +146,16 @@ class GoldChallengeTask(BaseTask):
         return None
 
     def _entry_on_screen(self, ctx, overlay, screen):
+        # 任务标题是唯一确认点：只认精确标题「金币大挑战」，
+        # 绝不接受任务中心里其它活动（如「投币瓜分百亿金币」）的行。
+        title = config.GOLD_CHALLENGE_TASK_TITLE
         for stage, button_texts in _ENTRY_ACTIONS:
-            for title in config.GOLD_CHALLENGE_TASK_TITLES:
-                for button_text in button_texts:
-                    bounds = overlay.target_bounds(
-                        title, button_text, screen=screen)
-                    if bounds is None:
-                        continue
-                    return stage, button_text, bounds, screen
+            for button_text in button_texts:
+                bounds = overlay.target_bounds(
+                    title, button_text, screen=screen, partial=False)
+                if bounds is None:
+                    continue
+                return stage, button_text, bounds, screen
         return None
 
     def _event_screen(self, ctx):
@@ -161,11 +163,15 @@ class GoldChallengeTask(BaseTask):
         screen = None
         while True:
             screen = ctx.nav.snapshot()
-            if (screen.pkg == config.APP_PACKAGE
-                    and "KwaiRnActivity" in screen.activity
-                    and screen.contains_text(
-                        config.GOLD_CHALLENGE_EVENT_HINT)):
+            if _is_gold_challenge_page(screen):
                 return screen
+            if _is_foreign_challenge_page(screen):
+                # 进了别的活动页（如「投币瓜分百亿金币」3 天挑战 H5），
+                # 立刻停止并说明原因，不要干等超时，更不要在新页面上操作。
+                raise GoldChallengeStageError(
+                    "进入了「%s」活动页，不是金币大挑战，停止当前阶段 (%s/%s)"
+                    % (config.GOLD_CHALLENGE_FOREIGN_TITLE,
+                       screen.pkg, screen.activity))
             if time.monotonic() >= deadline:
                 raise GoldChallengeStageError(
                     "等待金币大挑战活动页超时，停止当前阶段 "
@@ -314,6 +320,22 @@ class GoldChallengeTask(BaseTask):
             time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
             return True
         return False
+
+
+def _is_gold_challenge_page(screen) -> bool:
+    """金币大挑战活动页：5 日挑战 RN 页（KwaiRnActivity）。"""
+    return (screen.pkg == config.APP_PACKAGE
+            and "KwaiRnActivity" in screen.activity
+            and screen.contains_text(config.GOLD_CHALLENGE_EVENT_HINT))
+
+
+def _is_foreign_challenge_page(screen) -> bool:
+    """任务中心另一个活动「投币瓜分百亿金币」（3 天挑战 H5 页）。"""
+    if screen.pkg != config.APP_PACKAGE:
+        return False
+    if screen.contains_text(*config.GOLD_CHALLENGE_FOREIGN_PAGE_HINTS):
+        return True
+    return "KwaiYodaWebViewActivity" in screen.activity
 
 
 def _claim_button_bounds(screen):

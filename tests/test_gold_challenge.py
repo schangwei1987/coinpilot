@@ -111,7 +111,7 @@ def make_context(task, *, action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
 
 
 def claim_entry_screen():
-    """2026-12-16 真机 0.201：领奖阶段任务中心入口「去瓜分」。"""
+    """领奖阶段任务中心入口：标题「金币大挑战」+「去领奖」。"""
     return Screen(
         spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
         "<hierarchy>任务中心</hierarchy>",
@@ -119,7 +119,7 @@ def claim_entry_screen():
             Node(text="金币大挑战", desc="金币大挑战",
                  bounds=(165, 1251, 385, 1310)),
             Node(text="今日可以瓜分金币啦！", bounds=(165, 1317, 525, 1369)),
-            Node(text="去瓜分", desc="去瓜分", bounds=(896, 1289, 995, 1333)),
+            Node(text="去领奖", desc="去领奖", bounds=(896, 1289, 995, 1333)),
             Node(clickable=True, bounds=(852, 1264, 1039, 1357)),
         ))
 
@@ -443,35 +443,72 @@ class GoldChallengeTaskTest(unittest.TestCase):
             button.bounds,
         ])
 
-    def test_ongoing_signin_entry_with_alternate_title_is_clicked(self):
-        # 签到进行中时任务行标题可能是「投币瓜分百亿金币」+「去打卡」
+    def test_foreign_task_row_is_not_used_as_entry(self):
+        # 「投币瓜分百亿金币」是任务中心里另一个 3 天挑战活动，
+        # 不能当作金币大挑战的入口（12-17 真机误点根因）。
         task = GoldChallengeTask()
+        foreign = task_center_screen(
+            spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            title=spec.GOLD_CHALLENGE_FOREIGN_TITLE)
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-            screens=[
-                task_center_screen(
-                    spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
-                    title=spec.GOLD_CHALLENGE_DONE_TASK_TITLE),
-                daily_screen(0, 1), daily_screen(1, 1),
-            ])
+            screens=[foreign] * 40)
 
-        self.assertTrue(task.start(ctx))
-        with mock.patch(
-                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
-            task.run(ctx)
-        self.assertEqual(ctx.device.clicks, [
-            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
+        self.assertFalse(task.start(ctx))
+        self.assertEqual(ctx.device.clicks, [])
 
-    def test_completed_entry_with_renamed_title_is_not_clicked(self):
+    def test_foreign_title_with_claim_button_is_not_used_as_entry(self):
         task = GoldChallengeTask()
-        completed = task_center_screen(
-            "明天再来", title=spec.GOLD_CHALLENGE_DONE_TASK_TITLE)
+        foreign = task_center_screen(
+            "去瓜分", title=spec.GOLD_CHALLENGE_FOREIGN_TITLE)
+        ctx = make_context(task, action="去瓜分", screens=[foreign] * 40)
+
+        self.assertFalse(task.start(ctx))
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_task_title_must_match_exactly(self):
+        task = GoldChallengeTask()
+        similar = task_center_screen(
+            spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            title=spec.GOLD_CHALLENGE_TASK_TITLE + "报名")
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=[similar] * 40)
+
+        self.assertFalse(task.start(ctx))
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_completed_entry_with_done_button_is_not_clicked(self):
+        task = GoldChallengeTask()
+        completed = task_center_screen("明天再来")
         ctx = make_context(
             task, action="明天再来", screens=[completed])
 
         self.assertTrue(task.start(ctx))
         task.run(ctx)
         self.assertEqual(ctx.device.clicks, [])
+
+    def test_foreign_activity_page_is_rejected_without_waiting(self):
+        # 点进「投币瓜分百亿金币」的 3 天挑战 H5 页时立即报错，不等超时。
+        task = GoldChallengeTask()
+        foreign = Screen(
+            spec.APP_PACKAGE,
+            "com.yxcorp.gifshow.webview.KwaiYodaWebViewActivity",
+            "<hierarchy>3步立赚金币 瓜分百亿金币</hierarchy>", ())
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                foreign,
+            ])
+
+        self.assertTrue(task.start(ctx))
+        with mock.patch.object(spec, "GOLD_CHALLENGE_PAGE_WAIT", 999):
+            with self.assertRaisesRegex(
+                    GoldChallengeStageError, "投币瓜分百亿金币"):
+                task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_daily_completion_with_success_popup_does_not_trigger_claim(self):
         task = GoldChallengeTask()
@@ -541,10 +578,10 @@ class GoldChallengeTaskTest(unittest.TestCase):
             task.run(ctx)
         self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
-    def test_claim_stage_go_split_entry_renews_once_and_dismisses_popup(self):
+    def test_claim_stage_entry_renews_once_and_dismisses_popup(self):
         task = GoldChallengeTask()
         ctx = make_context(
-            task, action="去瓜分",
+            task, action="去领奖",
             screens=[claim_entry_screen(), claim_popup_screen(),
                      claim_signup_success_screen()])
         with mock.patch(
@@ -566,7 +603,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
             Node(text="12月17日", bounds=(463, 1424, 619, 1473)),
         ))
         ctx = make_context(
-            task, action="去瓜分",
+            task, action="去领奖",
             screens=[claim_entry_screen(), done_page])
         with mock.patch(
                 "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
@@ -584,7 +621,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
                  bounds=(170, 720, 910, 780)),
         ))
         ctx = make_context(
-            task, action="去瓜分",
+            task, action="去领奖",
             screens=[claim_entry_screen(), popup])
         with mock.patch(
                 "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
@@ -598,7 +635,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
     def test_claim_click_without_success_is_not_retried(self):
         task = GoldChallengeTask()
         ctx = make_context(
-            task, action="去瓜分",
+            task, action="去领奖",
             screens=[claim_entry_screen(), claim_popup_screen(),
                      claim_popup_screen()])
         with mock.patch(
