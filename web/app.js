@@ -162,6 +162,25 @@
     try { sessionStorage.removeItem("coinpilot.ui"); } catch (e) {}
   }
 
+  function applySidebarCollapsed(collapsed) {
+    const app = $("app-view");
+    if (app) app.classList.toggle("side-collapsed", Boolean(collapsed));
+    const button = $("sidebar-toggle");
+    if (button) {
+      const label = collapsed ? "展开侧边栏" : "收起侧边栏";
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    }
+  }
+
+  function loadSidebarCollapsed() {
+    try {
+      return localStorage.getItem("coinpilot.sidebarCollapsed") === "1";
+    } catch (e) {
+      return false;
+    }
+  }
+
   const STATUS_LABELS = {
     queued: "排队中", leased: "已分配", running: "运行中",
     succeeded: "成功", failed: "失败", cancelled: "已取消", unknown: "结果未知",
@@ -1275,18 +1294,37 @@
   }
 
   function jobRow(job) {
+    const source = job.source_label || job.source || "手动";
+    const error = job.error ? String(job.error) : "";
     return `
       <button type="button" class="job-row" data-action="open-job" data-job-id="${esc(job.id)}">
-        <span class="job-main">${badge(job.status)} <strong>${esc(jobTitle(job))}</strong></span>
-        <span class="job-device">${esc(deviceLabel(job.device_id, job.device_name))}</span>
-        <span class="job-meta">
-          <span class="job-id">${esc(job.id.slice(0, 12))}</span>
-          <span>${esc(job.source_label || job.source || "手动")}</span>
-          <span>${esc(fmtTime(job.created_at))}</span>
-          <span>耗时 ${esc(jobDuration(job))}</span>
-        </span>
-        ${job.error ? `<span class="muted">${esc(String(job.error).slice(0, 60))}</span>` : ""}
+        <span class="job-status">${badge(job.status)}</span>
+        <span class="job-main"><strong>${esc(jobTitle(job))}</strong></span>
+        <span class="job-device" title="${esc(deviceLabel(job.device_id, job.device_name))}">${esc(deviceLabel(job.device_id, job.device_name))}</span>
+        <span class="job-id" title="${esc(job.id)}">${esc(job.id.slice(0, 12))}</span>
+        <span class="job-source" title="${esc(source)}">${esc(source)}</span>
+        <span class="job-time">${esc(fmtTime(job.created_at))}</span>
+        <span class="job-duration">${esc(jobDuration(job))}</span>
+        <span class="job-result${error ? " has-error" : ""}" title="${esc(error)}">${error ? esc(error.slice(0, 60)) : "—"}</span>
       </button>`;
+  }
+
+  function jobListHtml(jobs) {
+    const rows = jobs.map(jobRow).join("");
+    if (!rows) return "";
+    return `<div class="job-list">
+      <div class="job-list-head" aria-hidden="true">
+        <span class="job-status">状态</span>
+        <span class="job-main">任务</span>
+        <span class="job-device">设备</span>
+        <span class="job-id">作业号</span>
+        <span class="job-source">来源</span>
+        <span class="job-time">创建时间</span>
+        <span class="job-duration">耗时</span>
+        <span class="job-result">结果</span>
+      </div>
+      ${rows}
+    </div>`;
   }
 
   const FILTERS = [
@@ -1333,7 +1371,7 @@
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       <div class="tabs">${chips}</div>
-      ${rows ? `<div class="job-list">${rows}</div>` : `<div class="card empty-state"><b>暂无作业</b>在设备页选择一台设备即可提交任务。</div>`}
+      ${rows ? jobListHtml(filteredJobs()) : `<div class="card empty-state"><b>暂无作业</b>在设备页选择一台设备即可提交任务。</div>`}
       ${more}`;
     runsRenderKey = JSON.stringify([state.jobs, state.runFilter]);
   }
@@ -1350,7 +1388,7 @@
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       ${pending.length ? `<div class="panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>
-      <div class="job-list">${pending.map(jobRow).join("")}</div>` :
+      ${jobListHtml(pending)}` :
         `<div class="card empty-state"><b>没有待处理作业</b>只有结果文件缺失、租约到期失联或代理回报结果不确定时，作业才会出现在这里。</div>`}`;
     pendingRenderKey = JSON.stringify(pending);
   }
@@ -1800,6 +1838,7 @@
         <div id="template-steps">${steps}</div>
         <div class="form-actions">
           <button type="button" class="small" data-action="template-add-step">添加步骤</button>
+          <span class="spacer"></span>
           <button type="submit" class="primary">保存模板</button>
           <button type="button" data-action="template-cancel">取消</button>
         </div>
@@ -3329,6 +3368,16 @@
         setView(button.dataset.view);
       });
     });
+    const sidebarToggle = $("sidebar-toggle");
+    if (sidebarToggle) {
+      sidebarToggle.addEventListener("click", () => {
+        const collapsed = !$("app-view").classList.contains("side-collapsed");
+        applySidebarCollapsed(collapsed);
+        try {
+          localStorage.setItem("coinpilot.sidebarCollapsed", collapsed ? "1" : "0");
+        } catch (e) {}
+      });
+    }
     // 点菜单外部时收起行尾菜单
     document.addEventListener("click", (event) => {
       document.querySelectorAll("details.menu[open]").forEach((menu) => {
@@ -3392,6 +3441,7 @@
 
   async function init() {
     state.buildId = pageBuildId();
+    applySidebarCollapsed(loadSidebarCollapsed());
     bindEvents();
     try {
       const data = await api("/api/session");
