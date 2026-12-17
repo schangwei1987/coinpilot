@@ -27,7 +27,7 @@ from ..tasks.registry import resolve_task_key
 from ..contracts import agent as agent_proto
 from .agent_server import AgentOffline, AgentRemoteError
 from .compat import agent_compatibility_detail
-from .db import LATEST_SCHEMA_VERSION
+from .db import LATEST_SCHEMA_VERSION, backup_database
 from .scheduling import (ScheduleRuleError, create_schedule as create_rule,
                          preview_rule,
                          update_schedule as update_rule)
@@ -180,13 +180,21 @@ def _job_summary(job: dict, device_name: str | None = None,
 
 
 def _device_name_map(store: ControlStore) -> dict[str, str]:
+    # 历史作业仍需显示已归档设备的名称。
     return {device["id"]: device.get("name") or ""
-            for device in store.list_devices()}
+            for device in store.list_devices(include_archived=True)}
 
 
 def _schedule_name_map(store: ControlStore) -> dict[str, str]:
+    # 已删除规则的历史作业仍显示原规则名。
     return {schedule["id"]: schedule.get("name") or ""
-            for schedule in store.list_schedules()}
+            for schedule in store.list_schedules(include_deleted=True)}
+
+
+def _backup_directory(app: "WebApp") -> Path:
+    return (Path(app.backup_dir).expanduser()
+            if app.backup_dir is not None
+            else Path(app.store.path).parent / "backups")
 
 
 def _job_detail(store: ControlStore, job: dict) -> dict:
@@ -282,7 +290,7 @@ def _device_dto(device: dict, active_job: dict | None, queued: int,
     keys = ("id", "agent_id", "name", "transport", "address", "port",
             "model", "android_version", "connection_status",
             "dispatch_paused", "paused_reason", "blocked_by_job_id",
-            "blocked_reason", "last_seen_at")
+            "blocked_reason", "last_seen_at", "archived_at")
     data = {key: device.get(key) for key in keys}
     name = device.get("name") or (device_name or "")
     data["active_job"] = (_job_summary(active_job, name)
@@ -367,17 +375,23 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(403, "csrf_invalid", "请求校验失败，请刷新页面")
         return session, token
 
-    def _json_body(self) -> dict:
+    def _read_body(self) -> bytes:
+        """POST 请求体在分发前一次性读完，避免 keep-alive 连接残留字节。"""
         length_header = self.headers.get("Content-Length", "0")
         try:
             length = int(length_header)
         except ValueError:
             raise ApiError(400, "bad_request", "Content-Length 无效")
         if length <= 0:
-            return {}
+            return b""
         if length > 1024 * 1024:
             raise ApiError(413, "payload_too_large", "请求体过大")
-        raw = self.rfile.read(length)
+        return self.rfile.read(length)
+
+    def _json_body(self) -> dict:
+        raw = getattr(self, "_raw_body", b"")
+        if not raw:
+            return {}
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -403,6 +417,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self, method: str) -> None:
         try:
+            if method == "POST":
+                self._raw_body = self._read_body()
             self._route(method)
         except ApiError as e:
             self._error(e.status, e.code, e.message)
@@ -537,7 +553,11 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/devices":
             self._session(required=True)
-            self._api_devices()
+            self._api_devices(query)
+            return
+        if path == "/api/users":
+            self._session(required=True)
+            self._send_json(200, {"users": self.app.store.list_users()})
             return
         if path.startswith("/api/devices/") and path.endswith("/screenshot"):
             device_id = path[len("/api/devices/"):-len("/screenshot")]
@@ -603,7 +623,7 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/schedules/") and path.endswith("/occurrences"):
             schedule_id = path[len("/api/schedules/"):-len("/occurrences")]
             self._session(required=True)
-            self.app.store.get_schedule(schedule_id)
+            self.app.store.get_schedule(schedule_id, include_deleted=True)
             limit_text = self._query_one(query, "limit", "200")
             try:
                 limit = max(1, min(1000, int(limit_text)))
@@ -808,6 +828,18 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             device_id, name, actor=session["username"])
         self._send_json(200, {"device": _device_dto(device, None, 0)})
 
+    def _api_device_delete(self, device_id: str):
+        session, _ = self._require_writer()
+        device = self.app.store.archive_device(
+            device_id, actor=session["username"])
+        self._send_json(200, {"ok": True, "device": _device_dto(device, None, 0)})
+
+    def _api_device_restore(self, device_id: str):
+        session, _ = self._require_writer()
+        device = self.app.store.restore_device(
+            device_id, actor=session["username"])
+        self._send_json(200, {"ok": True, "device": _device_dto(device, None, 0)})
+
     def _api_device_pause(self, device_id: str):
         session, _ = self._require_writer()
         body = self._json_body()
@@ -840,9 +872,7 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 "compatible": detail["compatible"],
                 "upgrade_reasons": detail["reasons"],
             })
-        backup_dir = (Path(self.app.backup_dir).expanduser()
-                      if self.app.backup_dir is not None
-                      else Path(self.app.store.path).parent / "backups")
+        backup_dir = _backup_directory(self.app)
         backups = []
         if backup_dir.is_dir():
             files = []
@@ -896,13 +926,46 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             },
         })
 
-    def _api_devices(self):
+    def _api_system_backup(self):
+        session, _ = self._require_writer()
+        backup_dir = _backup_directory(self.app)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        source = Path(self.app.store.path)
+        destination = backup_dir / f"{source.stem}-manual-{stamp}.db"
+        suffix = 2
+        while destination.exists():
+            destination = backup_dir / f"{source.stem}-manual-{stamp}-{suffix}.db"
+            suffix += 1
+        try:
+            self.app.store.checkpoint()
+            path = backup_database(source, destination)
+        except Exception as e:
+            raise ApiError(500, "backup_failed", f"备份失败: {e}")
+        stat = path.stat()
+        backup = {
+            "name": path.name,
+            "bytes": stat.st_size,
+            "modified_at": datetime.fromtimestamp(
+                stat.st_mtime, tz=timezone.utc).isoformat(
+                    timespec="milliseconds"),
+        }
+        self.app.store.record_event(
+            "system_backup_created", actor=session["username"],
+            detail={"name": backup["name"], "bytes": backup["bytes"]})
+        self._send_json(201, {"backup": backup})
+
+    def _api_devices(self, query=None):
+        include_archived = bool(
+            self._query_one(query or {}, "include_archived") in
+            ("1", "true", "yes"))
         active = self.app.store.active_jobs_by_device()
         counts = self.app.store.job_status_counts()
         agents = {agent["id"]: agent
                   for agent in self.app.store.list_agents()}
         devices = []
-        for device in self.app.store.list_devices():
+        for device in self.app.store.list_devices(
+                include_archived=include_archived):
             device_counts = counts.get(device["id"], {})
             active_job = active.get(device["id"])
             active_name = device.get("name") or ""
@@ -1168,23 +1231,44 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 if action == "name":
                     self._api_device_name(device_id)
                     return
+                if action == "delete":
+                    self._api_device_delete(device_id)
+                    return
+                if action == "restore":
+                    self._api_device_restore(device_id)
+                    return
         if path == "/api/templates":
             self._api_template_create()
             return
         if path.startswith("/api/templates/"):
-            template_id = path[len("/api/templates/"):]
-            if not template_id or "/" in template_id:
+            parts = [part for part in path[len("/api/templates/"):].split("/")
+                     if part]
+            if len(parts) == 2:
+                template_id, action = parts
+                if action == "delete":
+                    self._api_template_delete(template_id)
+                    return
+                if action == "copy":
+                    self._api_template_copy(template_id)
+                    return
+            if len(parts) != 1:
                 raise ApiError(404, "not_found", "接口不存在")
-            self._api_template_update(template_id)
+            self._api_template_update(parts[0])
             return
         if path == "/api/groups":
             self._api_group_create()
             return
         if path.startswith("/api/groups/"):
-            group_id = path[len("/api/groups/"):]
-            if not group_id or "/" in group_id:
+            parts = [part for part in path[len("/api/groups/"):].split("/")
+                     if part]
+            if len(parts) == 2:
+                group_id, action = parts
+                if action == "delete":
+                    self._api_group_delete(group_id)
+                    return
+            if len(parts) != 1:
                 raise ApiError(404, "not_found", "接口不存在")
-            self._api_group_update(group_id)
+            self._api_group_update(parts[0])
             return
         if path == "/api/schedules/preview":
             self._api_schedule_preview_post()
@@ -1193,10 +1277,33 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._api_schedule_create()
             return
         if path.startswith("/api/schedules/"):
-            schedule_id = path[len("/api/schedules/"):]
-            if not schedule_id or "/" in schedule_id:
+            parts = [part for part in path[len("/api/schedules/"):].split("/")
+                     if part]
+            if len(parts) == 2:
+                schedule_id, action = parts
+                if action == "delete":
+                    self._api_schedule_delete(schedule_id)
+                    return
+            if len(parts) != 1:
                 raise ApiError(404, "not_found", "接口不存在")
-            self._api_schedule_update(schedule_id)
+            self._api_schedule_update(parts[0])
+            return
+        if path == "/api/users":
+            self._api_user_create()
+            return
+        if path.startswith("/api/users/"):
+            parts = [part for part in path[len("/api/users/"):].split("/")
+                     if part]
+            if len(parts) == 2:
+                username, action = parts
+                if action == "password":
+                    self._api_user_password(username)
+                    return
+                if action == "kick":
+                    self._api_user_kick(username)
+                    return
+        if path == "/api/system/backup":
+            self._api_system_backup()
             return
         if path == "/api/jobs":
             self._api_submit_job()
@@ -1252,6 +1359,23 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                     "revision": template["revision"]})
         self._send_json(200, {"template": template})
 
+    def _api_template_delete(self, template_id: str):
+        session, _ = self._require_writer()
+        deleted = self.app.store.delete_template(
+            template_id, actor=session["username"])
+        self._send_json(200, {"ok": True, "template": deleted})
+
+    def _api_template_copy(self, template_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        name = body.get("name")
+        if name is not None and (not isinstance(name, str)
+                                 or len(name.strip()) > 100):
+            raise ApiError(400, "bad_request", "模板名称必须是 100 字以内字符串")
+        template = self.app.store.copy_template(
+            template_id, name=name, actor=session["username"])
+        self._send_json(201, {"template": template})
+
     def _validate_devices(self, device_ids) -> list[str]:
         if not isinstance(device_ids, list):
             raise ApiError(400, "bad_request", "device_ids 必须是数组")
@@ -1296,6 +1420,12 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             "group_updated", actor=session["username"],
             detail={"group_id": group_id})
         self._send_json(200, {"group": group})
+
+    def _api_group_delete(self, group_id: str):
+        session, _ = self._require_writer()
+        deleted = self.app.store.delete_device_group(
+            group_id, actor=session["username"])
+        self._send_json(200, {"ok": True, "group": deleted})
 
     def _preview_count(self, query) -> int:
         try:
@@ -1438,6 +1568,39 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             "schedule_updated", actor=session["username"],
             detail={"schedule_id": schedule_id})
         self._send_json(200, {"schedule": schedule})
+
+    def _api_schedule_delete(self, schedule_id: str):
+        session, _ = self._require_writer()
+        deleted = self.app.store.delete_schedule(
+            schedule_id, actor=session["username"])
+        self._send_json(200, {"ok": True, "schedule": deleted})
+
+    def _api_user_create(self):
+        self._require_writer()
+        body = self._json_body()
+        username = body.get("username")
+        password = body.get("password")
+        if not isinstance(username, str) or not username.strip():
+            raise ApiError(400, "bad_request", "用户名不能为空")
+        if not isinstance(password, str) or not password:
+            raise ApiError(400, "bad_request", "密码不能为空")
+        user = self.app.store.create_user(username.strip(), password)
+        self._send_json(201, {"user": user})
+
+    def _api_user_password(self, username: str):
+        self._require_writer()
+        body = self._json_body()
+        password = body.get("password")
+        if not isinstance(password, str) or not password:
+            raise ApiError(400, "bad_request", "密码不能为空")
+        user = self.app.store.set_user_password(username, password)
+        self._send_json(200, {"ok": True, "user": user})
+
+    def _api_user_kick(self, username: str):
+        session, _ = self._require_writer()
+        result = self.app.store.kick_user_sessions(
+            username, actor=session["username"])
+        self._send_json(200, {"ok": True, "result": result})
 
     def _api_submit_job(self):
         session, _ = self._require_writer()

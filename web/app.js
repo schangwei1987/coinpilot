@@ -13,8 +13,11 @@
     pairResult: null,
     deviceAddressEdit: null,
     deviceNameEdit: null,
+    showArchivedDevices: false,
     runsCursor: null,
     runsLoadingMore: false,
+    users: [],
+    userPasswordEdit: null,
     systemInfo: null,
     systemError: "",
     jobAttachments: [],
@@ -316,7 +319,8 @@
   }
 
   async function refreshDevices(render = true) {
-    const data = await api("/api/devices");
+    const query = state.showArchivedDevices ? "?include_archived=1" : "";
+    const data = await api("/api/devices" + query);
     state.devices = data.devices || [];
     state.pendingDevices = data.pending_devices || [];
     if (state.view !== "devices" || !render) return;
@@ -329,6 +333,13 @@
     const data = await api("/api/agents");
     state.agents = data.agents || [];
     return state.agents;
+  }
+
+  async function refreshUsers() {
+    const data = await api("/api/users");
+    state.users = data.users || [];
+    if (state.view === "users" && !isEditingMain()) renderUsers();
+    return state.users;
   }
 
   const PAIR_LABELS = {
@@ -352,7 +363,7 @@
     const pending = state.pendingDevices.map((item) => `
       <div class="pending-device">
         <div class="device-head">
-          <span class="device-name">${esc(item.address)}</span>
+          <span class="device-name">${esc(item.name ? item.name + " · " + item.address : item.address)}</span>
           ${badge(item.connection_status || "unknown")}
           <span class="muted">代理 ${esc(item.agent_id)}</span>
         </div>
@@ -431,76 +442,120 @@
   }
 
   // ------------------------------------------------------------ 设备
+  function deviceMeta(device) {
+    const parts = [];
+    if (device.address) parts.push(device.address);
+    const hardware = [device.model,
+      device.android_version ? "Android " + device.android_version : ""]
+      .filter(Boolean).join(" · ");
+    if (hardware) parts.push(hardware);
+    if (device.agent_id) {
+      parts.push(device.agent_id + (device.agent_version ? " · " + device.agent_version : ""));
+    }
+    return parts;
+  }
+
   function renderDevices() {
     const main = $("main");
-    const cards = state.devices.map((device) => {
+    const rows = state.devices.map((device) => {
       const connection = device.connection_status || "offline";
+      const archived = Boolean(device.archived_at);
       const flags = [];
+      if (archived) flags.push(`<span class="badge status-cancelled">已删除</span>`);
       if (device.dispatch_paused) flags.push(`<span class="badge status-paused">已暂停</span>`);
       if (device.blocked_by_job_id) flags.push(`<span class="badge status-unknown">结果未知封锁</span>`);
       if (device.agent_upgrade_required) flags.push(`<span class="badge status-unknown">代理需升级</span>`);
       const active = device.active_job
         ? `<button type="button" class="small" data-action="open-job" data-job-id="${esc(device.active_job.id)}">${badge(device.active_job.status)} ${esc(device.active_job.id.slice(0, 8))}</button>`
-        : (device.queued_jobs ? `<span class="muted">排队 ${device.queued_jobs}</span>` : `<span class="muted">空闲</span>`);
-      const editing = state.deviceAddressEdit &&
+        : (device.queued_jobs ? `<span>排队 ${device.queued_jobs}</span>` : `<span>空闲</span>`);
+
+      const editingAddress = state.deviceAddressEdit &&
         state.deviceAddressEdit.deviceId === device.id;
-      const addressBlock = editing ? `
-        <form id="device-address-form" class="inline-form" data-device-id="${esc(device.id)}">
-          <input name="address" type="text" required value="${esc(state.deviceAddressEdit.address || "")}" placeholder="192.168.1.10:5555">
-          <button type="submit" class="primary small">保存地址</button>
-          <button type="button" class="small" data-action="cancel-device-address">取消</button>
-        </form>` : `<span>${esc(device.address || "-")}</span>`;
       const renaming = state.deviceNameEdit &&
         state.deviceNameEdit.deviceId === device.id;
-      const nameBlock = renaming ? `
-        <form id="device-name-form" class="inline-form" data-device-id="${esc(device.id)}">
-          <input name="name" type="text" maxlength="100" value="${esc(state.deviceNameEdit.name || "")}" placeholder="设备显示名（留空恢复上报名）">
-          <button type="submit" class="primary small">保存名称</button>
-          <button type="button" class="small" data-action="cancel-device-name">取消</button>
-        </form>` : `
-        <span class="device-name">${esc(device.name || device.id)}</span>
-        <button type="button" class="small icon-button" data-action="edit-device-name" data-device-id="${esc(device.id)}" aria-label="重命名设备" title="重命名设备">✎</button>`;
+      if (editingAddress || renaming) {
+        const form = editingAddress ? `
+          <form id="device-address-form" class="inline-form" data-device-id="${esc(device.id)}">
+            <input name="address" type="text" required value="${esc(state.deviceAddressEdit.address || "")}" placeholder="192.168.1.10:5555">
+            <button type="submit" class="primary small">保存地址</button>
+            <button type="button" class="small" data-action="cancel-device-address">取消</button>
+          </form>` : `
+          <form id="device-name-form" class="inline-form" data-device-id="${esc(device.id)}">
+            <input name="name" type="text" maxlength="100" value="${esc(state.deviceNameEdit.name || "")}" placeholder="设备显示名（留空恢复上报名）">
+            <button type="submit" class="primary small">保存名称</button>
+            <button type="button" class="small" data-action="cancel-device-name">取消</button>
+          </form>`;
+        return `
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title"><span class="row-name">${esc(device.name || device.id)}</span></div>
+              <div class="row-sub">${editingAddress ? "修改连接地址" : "重命名设备"}</div>
+            </div>
+            <div class="row-side">${form}</div>
+          </div>`;
+      }
+
+      const actions = archived ? `
+          <button type="button" class="primary small" data-action="restore-device" data-device-id="${esc(device.id)}">恢复设备</button>` : `
+          <button type="button" class="primary small" data-action="submit-device" data-device-id="${esc(device.id)}">提交任务</button>
+          <details class="menu">
+            <summary aria-label="更多操作" title="更多操作">⋯</summary>
+            <div class="menu-pop">
+              <button type="button" data-action="view-screen" data-device-id="${esc(device.id)}">查看屏幕</button>
+              <button type="button" data-action="toggle-device-pause" data-device-id="${esc(device.id)}" data-paused="${device.dispatch_paused ? "0" : "1"}">${device.dispatch_paused ? "恢复派发" : "暂停派发"}</button>
+              <button type="button" data-action="reconnect-device" data-device-id="${esc(device.id)}">重新连接</button>
+              <button type="button" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
+              <div class="sep"></div>
+              <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
+            </div>
+          </details>`;
+
+      const meta = deviceMeta(device);
+      const extra = [];
+      if (device.archived_at) extra.push("删除于 " + fmtTime(device.archived_at));
+      if (device.last_seen_at) extra.push("最后联系 " + fmtTime(device.last_seen_at));
+      if (device.blocked_reason) extra.push("封锁：" + device.blocked_reason);
+      if (device.paused_reason) extra.push("暂停：" + device.paused_reason);
       return `
-        <article class="card device-card">
-          <div class="device-head">
-            ${nameBlock}
-            ${badge(connection)}
-            ${flags.join(" ")}
+        <div class="row">
+          <div class="row-main">
+            <div class="row-title">
+              <button type="button" class="row-name name-button" data-action="edit-device-name" data-device-id="${esc(device.id)}" title="重命名设备">${esc(device.name || device.id)}</button>
+              ${badge(connection)}
+              ${flags.join(" ")}
+              ${device.name && device.name !== device.id ? `<span class="row-sub-inline">${esc(device.id)}</span>` : ""}
+            </div>
+            <div class="row-sub">
+              ${meta.map((item) => `<span>${esc(item)}</span>`).join("<span>·</span>")}
+              ${meta.length ? "<span>·</span>" : ""}
+              ${active}
+              ${extra.map((item) => `<span>· ${esc(item)}</span>`).join("")}
+            </div>
+            ${connection === "identity_conflict" ? `<div class="row-sub row-sub-warn">当前地址上是另一台设备，已阻止执行。请核对两台设备信息后再修改地址。</div>` : ""}
           </div>
-          ${connection === "identity_conflict" ? `<div class="panel-warning inline-warning">当前地址上是另一台设备，已阻止执行。请核对两台设备信息后再修改地址。</div>` : ""}
-          <dl class="kv">
-            <dt>设备</dt><dd>${esc(device.id)}</dd>
-            <dt>地址</dt><dd>${addressBlock}</dd>
-            <dt>代理</dt><dd>${esc(device.agent_id)}${device.agent_version ? " · " + esc(device.agent_version) : ""}</dd>
-            <dt>当前作业</dt><dd>${active}</dd>
-            <dt>最后联系</dt><dd>${esc(fmtTime(device.last_seen_at))}</dd>
-            ${device.blocked_reason ? `<dt>封锁原因</dt><dd>${esc(device.blocked_reason)}</dd>` : ""}
-            ${device.paused_reason ? `<dt>暂停原因</dt><dd>${esc(device.paused_reason)}</dd>` : ""}
-          </dl>
-          <div class="actions-row">
-            <button type="button" class="primary small" data-action="submit-device" data-device-id="${esc(device.id)}">提交任务</button>
-            <button type="button" class="small" data-action="view-screen" data-device-id="${esc(device.id)}">查看屏幕</button>
-            <button type="button" class="small" data-action="toggle-device-pause" data-device-id="${esc(device.id)}" data-paused="${device.dispatch_paused ? "0" : "1"}">${device.dispatch_paused ? "恢复派发" : "暂停派发"}</button>
-            <button type="button" class="small" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
-            <button type="button" class="small" data-action="reconnect-device" data-device-id="${esc(device.id)}">重新连接</button>
-          </div>
-        </article>`;
+          <div class="row-side">${actions}</div>
+        </div>`;
     }).join("");
+
     const pendingBanner = state.pendingDevices.length && !state.deviceWizard
-      ? `<div class="card"><div class="device-head"><h3>待确认设备</h3><span class="muted">${state.pendingDevices.length} 台等待授权、配对或连接</span></div>${state.pendingDevices.map((item) => `<div class="pending-device"><span class="device-name">${esc(item.name ? item.name + " · " + item.address : item.address)}</span> ${badge(item.connection_status || "unknown")} <span class="muted">${esc(item.agent_id)} · ${esc(item.error || "")}</span></div>`).join("")}</div>`
+      ? `<div class="card">
+          <div class="device-head"><h3>待确认设备</h3><span class="muted">${state.pendingDevices.length} 台等待授权、配对或连接</span></div>
+          ${state.pendingDevices.map((item) => `<div class="pending-device"><span class="device-name">${esc(item.name ? item.name + " · " + item.address : item.address)}</span> ${badge(item.connection_status || "unknown")} <span class="muted">${esc(item.agent_id)} · ${esc(item.error || "")}</span></div>`).join("")}
+        </div>`
       : "";
     main.innerHTML = `
       ${renderScreenPanel()}
       <div class="page-head">
         <h2>设备</h2>
         <span class="muted">共 ${state.devices.length} 台</span>
+        <label class="field checkbox"><input id="show-archived-devices" type="checkbox" ${state.showArchivedDevices ? "checked" : ""}><span>显示已删除</span></label>
         <span class="spacer"></span>
         <button type="button" class="small primary" data-action="open-device-wizard">添加设备</button>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       ${renderDeviceWizard()}
       ${pendingBanner}
-      ${cards ? `<div class="device-grid">${cards}</div>` : `<div class="card empty">还没有登记设备</div>`}`;
+      ${rows ? `<div class="list device-list">${rows}</div>` : `<div class="card empty-state"><b>还没有登记设备</b>在手机上启动代理后，这里会出现待确认设备。</div>`}`;
     devicesRenderKey = devicesDataKey();
   }
 
@@ -824,6 +879,68 @@
       </div>`;
   }
 
+  // ------------------------------------------------------------ 用户
+  function renderUsers() {
+    const main = $("main");
+    if (!main) return;
+    const current = state.user ? state.user.username : "";
+    const rows = state.users.map((user) => {
+      const editing = state.userPasswordEdit === user.username;
+      return `
+        <div class="row">
+          <div class="row-main">
+            <div class="row-title">
+              <span class="row-name">${esc(user.username)}</span>
+              ${user.username === current ? `<span class="badge status-online">当前登录</span>` : ""}
+            </div>
+            <div class="row-sub">
+              <span>${esc(user.active_sessions || 0)} 个活动会话</span>
+              <span>·</span>
+              <span>创建于 ${esc(fmtTime(user.created_at))}</span>
+            </div>
+            ${editing ? `
+              <form id="user-password-form" class="inline-form row-form" data-username="${esc(user.username)}">
+                <input name="password" type="password" required placeholder="新密码" autocomplete="new-password">
+                <button type="submit" class="primary small">保存新密码</button>
+                <button type="button" class="small" data-action="user-password-cancel">取消</button>
+              </form>` : ""}
+          </div>
+          <div class="row-side">
+            <button type="button" class="small" data-action="user-password-open" data-username="${esc(user.username)}">重置密码</button>
+            <details class="menu">
+              <summary aria-label="更多操作" title="更多操作">⋯</summary>
+              <div class="menu-pop">
+                <button type="button" class="danger" data-action="user-kick" data-username="${esc(user.username)}">踢下线</button>
+              </div>
+            </details>
+          </div>
+        </div>`;
+    }).join("");
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>用户</h2>
+        <span class="muted">共 ${state.users.length} 个登录用户</span>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="refresh-view">刷新</button>
+      </div>
+      <form id="user-create-form" class="card">
+        <h3>新建登录用户</h3>
+        <div class="form-grid">
+          <label class="field">用户名
+            <input id="user-create-username" name="username" type="text" required maxlength="80" autocomplete="off">
+          </label>
+          <label class="field">密码
+            <input id="user-create-password" name="password" type="password" required autocomplete="new-password">
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="primary">创建用户</button>
+        </div>
+        <p id="user-create-error" class="error" role="alert"></p>
+      </form>
+      ${rows ? `<div class="list">${rows}</div>` : `<div class="card empty-state"><b>还没有登录用户</b>用上面的表单创建第一个控制台账号。</div>`}`;
+  }
+
   // ------------------------------------------------------------ 系统
   async function loadSystem() {
     try {
@@ -849,6 +966,7 @@
     if (!info) {
       main.innerHTML = `
         <div class="page-head"><h2>系统</h2><span class="spacer"></span>
+          <button type="button" class="small" data-action="system-backup">立即备份</button>
           <button type="button" class="small" data-action="system-refresh">刷新</button></div>
         <div class="card ${state.systemError ? "" : "empty"}">${esc(state.systemError || "加载中…")}</div>`;
       return;
@@ -881,6 +999,7 @@
       <div class="page-head">
         <h2>系统</h2>
         <span class="spacer"></span>
+        <button type="button" class="small" data-action="system-backup">立即备份</button>
         <button type="button" class="small" data-action="system-refresh">刷新</button>
       </div>
       ${state.systemError ? `<div class="card error">${esc(state.systemError)}</div>` : ""}
@@ -1041,6 +1160,10 @@
         <form id="task-form" novalidate>
           <div class="form-grid">
             ${basic.map((p) => renderParamField(p, "task")).join("")}
+            <label class="field">优先级
+              <input id="task-priority" type="number" step="1" value="0">
+              <small>数字越大越先派发，默认 0</small>
+            </label>
           </div>
           ${advanced.length ? `
             <details class="card">
@@ -1092,6 +1215,13 @@
       errorEl.textContent = "请检查参数格式和范围";
       return;
     }
+    const priorityEl = $("task-priority");
+    const priority = priorityEl && priorityEl.value !== ""
+      ? parseInt(priorityEl.value, 10) : 0;
+    if (!Number.isInteger(priority)) {
+      errorEl.textContent = "优先级必须是整数";
+      return;
+    }
     if (!state.formKey) state.formKey = newKey();
     button.disabled = true;
     try {
@@ -1100,6 +1230,7 @@
         idempotencyKey: state.formKey,
         body: {
           device_id: deviceId,
+          priority,
           tasks: [{
             app: found.app.key,
             task: found.task.key,
@@ -1145,10 +1276,10 @@
 
   function jobRow(job) {
     return `
-      <button type="button" class="card job-row" data-action="open-job" data-job-id="${esc(job.id)}">
+      <button type="button" class="job-row" data-action="open-job" data-job-id="${esc(job.id)}">
         <span class="job-main">${badge(job.status)} <strong>${esc(jobTitle(job))}</strong></span>
         <span class="job-device">${esc(deviceLabel(job.device_id, job.device_name))}</span>
-        <span class="job-meta muted">
+        <span class="job-meta">
           <span class="job-id">${esc(job.id.slice(0, 12))}</span>
           <span>${esc(job.source_label || job.source || "手动")}</span>
           <span>${esc(fmtTime(job.created_at))}</span>
@@ -1188,23 +1319,21 @@
 
   function renderRunsList() {
     const main = $("main");
-    const filterOptions = FILTERS.map(([value, label]) =>
-      `<option value="${value}" ${value === state.runFilter ? "selected" : ""}>${label}</option>`).join("");
+    const chips = FILTERS.map(([value, label]) =>
+      `<button type="button" data-action="set-run-filter" data-filter="${value}" class="${value === state.runFilter ? "active" : ""}">${label}</button>`).join("");
     const rows = filteredJobs().map(jobRow).join("");
     const more = state.runsCursor
-      ? `<div class="actions-row"><button type="button" class="small" data-action="load-more-jobs" ${state.runsLoadingMore ? "disabled" : ""}>${state.runsLoadingMore ? "加载中…" : "加载更多"}</button></div>`
+      ? `<div class="list-more"><button type="button" class="small" data-action="load-more-jobs" ${state.runsLoadingMore ? "disabled" : ""}>${state.runsLoadingMore ? "加载中…" : "加载更多"}</button></div>`
       : "";
     main.innerHTML = `
       <div class="page-head">
         <h2>运行</h2>
         <span class="muted">共显示 ${filteredJobs().length} 个作业</span>
         <span class="spacer"></span>
-        <label class="muted">筛选
-          <select id="run-filter">${filterOptions}</select>
-        </label>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
-      <div class="job-list">${rows || `<div class="card empty">暂无作业</div>`}</div>
+      <div class="tabs">${chips}</div>
+      ${rows ? `<div class="job-list">${rows}</div>` : `<div class="card empty-state"><b>暂无作业</b>在设备页选择一台设备即可提交任务。</div>`}
       ${more}`;
     runsRenderKey = JSON.stringify([state.jobs, state.runFilter]);
   }
@@ -1220,9 +1349,9 @@
         <span class="spacer"></span>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
-      ${pending.length ? `<div class="card panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>
+      ${pending.length ? `<div class="panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>
       <div class="job-list">${pending.map(jobRow).join("")}</div>` :
-        `<div class="card empty">没有待处理作业</div>`}`;
+        `<div class="card empty-state"><b>没有待处理作业</b>只有结果文件缺失、租约到期失联或代理回报结果不确定时，作业才会出现在这里。</div>`}`;
     pendingRenderKey = JSON.stringify(pending);
   }
 
@@ -1392,6 +1521,10 @@
           ${job.error ? `<dt>错误</dt><dd class="error">${esc(job.error)}</dd>` : ""}
         </dl>
       </div>
+      <details class="card">
+        <summary>计划快照（实际提交参数）</summary>
+        <pre class="snapshot-json">${esc(JSON.stringify(job.plan_snapshot == null ? {} : job.plan_snapshot, null, 2))}</pre>
+      </details>
       <div class="card"><h3>步骤结果</h3><div id="job-steps">${renderStepsHtml(job)}</div></div>
       <div class="card"><h3>执行尝试</h3><div id="job-attempts">${renderAttemptsHtml(job)}</div></div>
       <div class="card"><h3>任务日志</h3>
@@ -1698,6 +1831,10 @@
                 <option value="fresh">忽略已完成记录重新执行</option>
               </select>
             </label>
+            <label class="field">优先级
+              <input id="template-submit-priority" type="number" step="1" value="0">
+              <small>数字越大越先派发，默认 0</small>
+            </label>
           </div>
           <div class="form-actions">
             <button type="submit" class="primary">提交作业</button>
@@ -1710,17 +1847,34 @@
       const plan = template.definition && template.definition.plan
         ? template.definition.plan : {};
       const count = Array.isArray(plan.tasks) ? plan.tasks.length : 0;
+      const used = state.schedules.filter((item) => item.template_id === template.id).length;
+      const steps = (plan.tasks || []).map((task) => task.app + "/" + task.task).join(" → ");
       return `
-        <div class="card">
-          <div class="device-head">
-            <strong>${esc(template.name)}</strong>
-            <span class="muted">修订 ${esc(template.revision)}</span>
-            <span class="muted">${count} 个步骤 · ${esc(plan.rounds || 1)} 轮</span>
-            <span class="spacer"></span>
-            <button type="button" class="small" data-action="template-edit" data-template-id="${esc(template.id)}">编辑</button>
-            <button type="button" class="primary small" data-action="template-submit-open" data-template-id="${esc(template.id)}">提交</button>
+        <div class="row">
+          <div class="row-main">
+            <div class="row-title">
+              <span class="row-name">${esc(template.name)}</span>
+              <span class="row-sub-inline">修订 ${esc(template.revision)}</span>
+            </div>
+            <div class="row-sub">
+              <span>${count} 个步骤</span><span>·</span>
+              <span>${esc(plan.rounds || 1)} 轮</span>
+              ${used ? `<span>·</span><span>被 ${used} 条定时规则使用</span>` : ""}
+              ${steps ? `<span>·</span><span>${esc(steps)}</span>` : ""}
+            </div>
           </div>
-          <div class="muted">${esc((plan.tasks || []).map((task) => task.app + "/" + task.task).join(" → "))}</div>
+          <div class="row-side">
+            <button type="button" class="primary small" data-action="template-submit-open" data-template-id="${esc(template.id)}">提交</button>
+            <details class="menu">
+              <summary aria-label="更多操作" title="更多操作">⋯</summary>
+              <div class="menu-pop">
+                <button type="button" data-action="template-edit" data-template-id="${esc(template.id)}">编辑</button>
+                <button type="button" data-action="template-copy" data-template-id="${esc(template.id)}">复制</button>
+                <div class="sep"></div>
+                <button type="button" class="danger" data-action="template-delete" data-template-id="${esc(template.id)}" data-name="${esc(template.name)}" ${used ? "disabled" : ""}>删除模板</button>
+              </div>
+            </details>
+          </div>
         </div>`;
     }).join("");
     return `
@@ -1730,7 +1884,7 @@
         <span class="spacer"></span>
         <button type="button" class="primary small" data-action="template-new">新建模板</button>
       </div>
-      ${rows || `<div class="card empty">还没有模板</div>`}`;
+      ${rows ? `<div class="list">${rows}</div>` : `<div class="card empty-state"><b>还没有模板</b>模板是可复用的多步骤计划，可手动提交或交给定时规则执行。</div>`}`;
   }
 
   function collectTemplateStepsFromDom() {
@@ -1808,8 +1962,15 @@
       errorEl.textContent = "请选择目标和模板";
       return;
     }
+    const priorityEl = $("template-submit-priority");
+    const priority = priorityEl && priorityEl.value !== ""
+      ? parseInt(priorityEl.value, 10) : 0;
+    if (!Number.isInteger(priority)) {
+      errorEl.textContent = "优先级必须是整数";
+      return;
+    }
     if (!state.templateSubmitKey) state.templateSubmitKey = newKey();
-    const body = { template_id: templateId, resume };
+    const body = { template_id: templateId, resume, priority };
     if (target.startsWith("device:")) body.device_id = target.slice(7);
     else body.group_id = target.slice(6);
     try {
@@ -1840,23 +2001,41 @@
       const device = state.devices.find((item) => item.id === id);
       return device ? (device.name || device.id) : id;
     };
-    const rows = state.groups.map((group) => `
-      <div class="card">
-        <div class="device-head">
-          <strong>${esc(group.name)}</strong>
-          <span class="muted">${group.device_ids.length} 台设备</span>
-          <span class="spacer"></span>
-          <button type="button" class="small" data-action="group-edit" data-group-id="${esc(group.id)}">编辑</button>
+    const rows = state.groups.map((group) => {
+      const used = state.schedules.filter((item) =>
+        item.target_type === "group" && item.target_id === group.id).length;
+      const members = group.device_ids.map(deviceName).join("、");
+      return `
+      <div class="row">
+        <div class="row-main">
+          <div class="row-title">
+            <span class="row-name">${esc(group.name)}</span>
+          </div>
+          <div class="row-sub">
+            <span>${group.device_ids.length} 台设备</span>
+            ${used ? `<span>·</span><span>被 ${used} 条定时规则使用</span>` : ""}
+            <span>·</span><span>${esc(members || "没有成员")}</span>
+          </div>
         </div>
-        <div class="muted">${esc(group.device_ids.map(deviceName).join("、") || "没有成员")}</div>
-      </div>`).join("");
+        <div class="row-side">
+          <details class="menu">
+            <summary aria-label="更多操作" title="更多操作">⋯</summary>
+            <div class="menu-pop">
+              <button type="button" data-action="group-edit" data-group-id="${esc(group.id)}">编辑</button>
+              <div class="sep"></div>
+              <button type="button" class="danger" data-action="group-delete" data-group-id="${esc(group.id)}" data-name="${esc(group.name)}" ${used ? "disabled" : ""}>删除设备组</button>
+            </div>
+          </details>
+        </div>
+      </div>`;
+    }).join("");
     return `
       <div class="page-head">
         <span class="muted">共 ${state.groups.length} 个设备组</span>
         <span class="spacer"></span>
         <button type="button" class="primary small" data-action="group-new">新建设备组</button>
       </div>
-      ${rows || `<div class="card empty">还没有设备组</div>`}`;
+      ${rows ? `<div class="list">${rows}</div>` : `<div class="card empty-state"><b>还没有设备组</b>把多台设备编成一组，定时规则可以一次投给整组。</div>`}`;
   }
 
   function renderGroupEditor() {
@@ -1929,40 +2108,72 @@
     };
     let occurrencesHtml = "";
     if (state.occurrencesScheduleId && state.scheduleOccurrences) {
-      const rows = state.scheduleOccurrences.map((item) => `
-        <div class="event-item">
-          <span class="muted">${esc(fmtTime(item.scheduled_for))}</span>
-          <strong>${esc(item.device_name ? item.device_name + " · " + item.device_id : item.device_id)}</strong>
-          ${badge(item.outcome === "queued" ? "queued" : "skipped")}
-          <span class="muted">${esc(item.outcome === "queued" ? "已生成作业" : (item.reason || "跳过"))}</span>
+      const occRows = state.scheduleOccurrences.map((item) => `
+        <div class="row">
+          <div class="row-main">
+            <div class="row-title">
+              <span class="row-name">${esc(item.device_name ? item.device_name + " · " + item.device_id : item.device_id)}</span>
+              ${badge(item.outcome === "queued" ? "queued" : "skipped")}
+            </div>
+            <div class="row-sub">
+              <span>${esc(fmtTime(item.scheduled_for))}</span>
+              <span>·</span>
+              <span>${esc(item.outcome === "queued" ? "已生成作业" : (item.reason || "跳过"))}</span>
+            </div>
+          </div>
         </div>`).join("");
       occurrencesHtml = `
-        <div class="card">
-          <div class="device-head"><h3>触发记录</h3><span class="spacer"></span>
-            <button type="button" class="small" data-action="schedule-occurrences-close">关闭</button>
-          </div>
-          ${rows || `<div class="muted">暂无触发记录</div>`}
-        </div>`;
-    }
-    const rows = state.schedules.map((schedule) => `
-      <div class="card">
-        <div class="device-head">
-          <strong>${esc(schedule.name)}</strong>
-          ${schedule.enabled ? badge("online") : badge("offline")}
-          <span class="muted">${esc(schedule.cron)} · ${esc(schedule.timezone)}</span>
+        <div class="page-head">
+          <h3 class="section-title">触发记录</h3>
           <span class="spacer"></span>
-          <button type="button" class="small" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">编辑</button>
-          <button type="button" class="small" data-action="schedule-toggle" data-schedule-id="${esc(schedule.id)}">${schedule.enabled ? "停用" : "启用"}</button>
-          <button type="button" class="small" data-action="schedule-occurrences" data-schedule-id="${esc(schedule.id)}">触发记录</button>
+          <button type="button" class="small" data-action="schedule-occurrences-close">关闭</button>
         </div>
-        <dl class="kv">
-          <dt>目标</dt><dd>${esc(schedule.target_type === "group" ? "设备组 " : "设备 ")}${esc(schedule.target_id)}</dd>
-          <dt>计划</dt><dd>${esc(templateName(schedule.template_id))}</dd>
-          <dt>下次触发</dt><dd>${esc(fmtTime(schedule.next_fire_at))}</dd>
-          <dt>设备忙时</dt><dd>${schedule.busy_policy === "queue" ? "排队" : "跳过"}</dd>
-          <dt>错过触发</dt><dd>${schedule.misfire_policy === "latest" ? "补最近一次（宽限 " + esc(schedule.grace_seconds) + " 秒）" : "不补"}</dd>
-        </dl>
-      </div>`).join("");
+        ${occRows ? `<div class="list">${occRows}</div>` : `<div class="card empty">暂无触发记录</div>`}`;
+    }
+    const rows = state.schedules.map((schedule) => {
+      const target = schedule.target_type === "group"
+        ? "设备组 " + (state.groups.find((g) => g.id === schedule.target_id) || { name: schedule.target_id }).name
+        : "设备 " + deviceLabel(schedule.target_id,
+          (state.devices.find((d) => d.id === schedule.target_id) || {}).name);
+      const policies = [
+        schedule.resume === "fresh" ? "忽略已完成记录重新执行" : "继续原断点",
+        "忙时" + (schedule.busy_policy === "queue" ? "排队" : "跳过"),
+        schedule.misfire_policy === "latest"
+          ? "补最近一次（宽限 " + schedule.grace_seconds + " 秒）" : "不补触发",
+      ].join(" · ");
+      return `
+      <div class="row">
+        <div class="row-main">
+          <div class="row-title">
+            <span class="row-name">${esc(schedule.name)}</span>
+            <span class="badge ${schedule.enabled ? "status-online" : "status-offline"}">${schedule.enabled ? "已启用" : "已停用"}</span>
+          </div>
+          <div class="row-sub">
+            <span class="job-id">${esc(schedule.cron)}</span>
+            <span>·</span>
+            <span>${esc(target)}</span>
+            <span>·</span>
+            <span>${esc(templateName(schedule.template_id))}</span>
+            <span>·</span>
+            <span>下次 ${esc(fmtTime(schedule.next_fire_at))}</span>
+            <span>·</span>
+            <span>${esc(policies)}</span>
+          </div>
+        </div>
+        <div class="row-side">
+          <button type="button" class="small" data-action="schedule-occurrences" data-schedule-id="${esc(schedule.id)}">触发记录</button>
+          <details class="menu">
+            <summary aria-label="更多操作" title="更多操作">⋯</summary>
+            <div class="menu-pop">
+              <button type="button" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">编辑</button>
+              <button type="button" data-action="schedule-toggle" data-schedule-id="${esc(schedule.id)}">${schedule.enabled ? "停用" : "启用"}</button>
+              <div class="sep"></div>
+              <button type="button" class="danger" data-action="schedule-delete" data-schedule-id="${esc(schedule.id)}" data-name="${esc(schedule.name)}">删除规则</button>
+            </div>
+          </details>
+        </div>
+      </div>`;
+    }).join("");
     return `
       <div class="page-head">
         <span class="muted">共 ${state.schedules.length} 条规则</span>
@@ -1970,7 +2181,7 @@
         <button type="button" class="primary small" data-action="schedule-new">新建定时规则</button>
       </div>
       ${occurrencesHtml}
-      ${rows || `<div class="card empty">还没有定时规则</div>`}`;
+      ${rows ? `<div class="list">${rows}</div>` : `<div class="card empty-state"><b>还没有定时规则</b>按 Cron 表达式把模板定期投给设备或设备组。</div>`}`;
   }
 
   function renderScheduleEditor() {
@@ -2007,6 +2218,12 @@
           </label>
           <label class="field">时区
             <input id="schedule-timezone" type="text" value="${esc(editor.timezone)}" required>
+          </label>
+          <label class="field">断点方式
+            <select id="schedule-resume">
+              <option value="continue" ${editor.resume !== "fresh" ? "selected" : ""}>继续原断点</option>
+              <option value="fresh" ${editor.resume === "fresh" ? "selected" : ""}>忽略已完成记录重新执行</option>
+            </select>
           </label>
           <label class="field">设备忙时
             <select id="schedule-busy">
@@ -2050,6 +2267,7 @@
     editor.targetId = read("schedule-target", editor.targetId);
     editor.cron = read("schedule-cron", editor.cron);
     editor.timezone = read("schedule-timezone", editor.timezone);
+    editor.resume = read("schedule-resume", editor.resume);
     editor.busyPolicy = read("schedule-busy", editor.busyPolicy);
     editor.misfirePolicy = read("schedule-misfire", editor.misfirePolicy);
     editor.graceSeconds = Number(read("schedule-grace", editor.graceSeconds));
@@ -2088,6 +2306,7 @@
       timezone: editor.timezone,
       target_type: editor.targetType,
       target_id: editor.targetId,
+      resume: editor.resume || "continue",
       busy_policy: editor.busyPolicy,
       misfire_policy: editor.misfirePolicy,
       grace_seconds: editor.graceSeconds,
@@ -2278,6 +2497,39 @@
       } catch (e) { toast(e.message); }
       return;
     }
+    if (action === "delete-device") {
+      const deviceId = target.dataset.deviceId;
+      const device = state.devices.find((item) => item.id === deviceId);
+      const label = device ? (device.name || device.id) : deviceId;
+      if (!window.confirm(`确认删除设备「${label}」？删除后将从列表隐藏并停止派发，历史作业保留。`)) return;
+      target.disabled = true;
+      try {
+        await api("/api/devices/" + encodeURIComponent(deviceId) + "/delete", {
+          method: "POST", body: {},
+        });
+        toast("设备已删除");
+        await refreshDevices();
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
+      return;
+    }
+    if (action === "restore-device") {
+      const deviceId = target.dataset.deviceId;
+      target.disabled = true;
+      try {
+        await api("/api/devices/" + encodeURIComponent(deviceId) + "/restore", {
+          method: "POST", body: {},
+        });
+        toast("设备已恢复");
+        await refreshDevices();
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
+      return;
+    }
     if (action === "reconnect-device") {
       const deviceId = target.dataset.deviceId;
       target.disabled = true;
@@ -2297,6 +2549,19 @@
     }
     if (action === "system-refresh") {
       await loadSystem();
+      return;
+    }
+    if (action === "system-backup") {
+      if (!window.confirm("立即生成一份数据库在线备份？")) return;
+      target.disabled = true;
+      try {
+        const data = await api("/api/system/backup", {
+          method: "POST", body: {},
+        });
+        toast(`已生成备份：${data.backup.name}`);
+        await loadSystem();
+      } catch (e) { toast(e.message); }
+      finally { target.disabled = false; }
       return;
     }
     if (action === "plans-refresh") {
@@ -2341,6 +2606,38 @@
     if (action === "template-cancel") {
       state.templateEditor = null;
       renderPlansContent();
+      return;
+    }
+    if (action === "template-copy") {
+      const templateId = target.dataset.templateId;
+      target.disabled = true;
+      try {
+        const data = await api(
+          "/api/templates/" + encodeURIComponent(templateId) + "/copy",
+          { method: "POST", body: {} });
+        toast(`已复制为「${data.template.name}」`);
+        await loadPlanData();
+        renderPlansContent();
+      } catch (e) { toast(e.message); target.disabled = false; }
+      return;
+    }
+    if (action === "template-delete") {
+      const templateId = target.dataset.templateId;
+      const name = target.dataset.name || templateId;
+      if (!window.confirm(`确认删除模板「${name}」？历史作业会保留计划快照。`)) return;
+      target.disabled = true;
+      try {
+        await api(
+          "/api/templates/" + encodeURIComponent(templateId) + "/delete",
+          { method: "POST", body: {} });
+        toast("模板已删除");
+        if (state.templateEditor && state.templateEditor.id === templateId) {
+          state.templateEditor = null;
+        }
+        if (state.templateSubmitId === templateId) state.templateSubmitId = null;
+        await loadPlanData();
+        renderPlansContent();
+      } catch (e) { toast(e.message); target.disabled = false; }
       return;
     }
     if (action === "template-add-step") {
@@ -2396,6 +2693,24 @@
       renderPlansContent();
       return;
     }
+    if (action === "group-delete") {
+      const groupId = target.dataset.groupId;
+      const name = target.dataset.name || groupId;
+      if (!window.confirm(`确认删除设备组「${name}」？成员设备本身不会被删除。`)) return;
+      target.disabled = true;
+      try {
+        await api(
+          "/api/groups/" + encodeURIComponent(groupId) + "/delete",
+          { method: "POST", body: {} });
+        toast("设备组已删除");
+        if (state.groupEditor && state.groupEditor.id === groupId) {
+          state.groupEditor = null;
+        }
+        await loadPlanData();
+        renderPlansContent();
+      } catch (e) { toast(e.message); target.disabled = false; }
+      return;
+    }
     if (action === "schedule-new") {
       const firstTemplate = state.templates[0];
       const firstDevice = state.devices[0];
@@ -2409,7 +2724,7 @@
           ? (firstDevice ? firstDevice.id : "")
           : (firstGroup ? firstGroup.id : ""),
         cron: "0 8 * * *", timezone: "Asia/Shanghai",
-        busyPolicy: "skip", misfirePolicy: "skip",
+        resume: "continue", busyPolicy: "skip", misfirePolicy: "skip",
         graceSeconds: 300, priority: 0, enabled: true,
       };
       state.schedulePreviewTimes = [];
@@ -2426,6 +2741,7 @@
           targetType: schedule.target_type,
           targetId: schedule.target_id,
           cron: schedule.cron, timezone: schedule.timezone,
+          resume: schedule.resume || "continue",
           busyPolicy: schedule.busy_policy,
           misfirePolicy: schedule.misfire_policy,
           graceSeconds: schedule.grace_seconds,
@@ -2462,6 +2778,28 @@
       } catch (e) { toast(e.message); target.disabled = false; }
       return;
     }
+    if (action === "schedule-delete") {
+      const scheduleId = target.dataset.scheduleId;
+      const name = target.dataset.name || scheduleId;
+      if (!window.confirm(`确认删除定时规则「${name}」？历史触发记录会保留。`)) return;
+      target.disabled = true;
+      try {
+        await api(
+          "/api/schedules/" + encodeURIComponent(scheduleId) + "/delete",
+          { method: "POST", body: {} });
+        toast("定时规则已删除");
+        if (state.scheduleEditor && state.scheduleEditor.id === scheduleId) {
+          state.scheduleEditor = null;
+        }
+        if (state.occurrencesScheduleId === scheduleId) {
+          state.occurrencesScheduleId = null;
+          state.scheduleOccurrences = null;
+        }
+        await loadPlanData();
+        renderPlansContent();
+      } catch (e) { toast(e.message); target.disabled = false; }
+      return;
+    }
     if (action === "schedule-occurrences") {
       const scheduleId = target.dataset.scheduleId;
       try {
@@ -2480,12 +2818,47 @@
       renderPlansContent();
       return;
     }
+    if (action === "user-password-open") {
+      state.userPasswordEdit = target.dataset.username || null;
+      renderUsers();
+      return;
+    }
+    if (action === "user-password-cancel") {
+      state.userPasswordEdit = null;
+      renderUsers();
+      return;
+    }
+    if (action === "user-kick") {
+      const username = target.dataset.username || "";
+      if (!window.confirm(`确认让用户「${username}」的所有登录会话失效？`)) return;
+      target.disabled = true;
+      try {
+        const data = await api(
+          "/api/users/" + encodeURIComponent(username) + "/kick",
+          { method: "POST", body: {} });
+        const revoked = data.result ? data.result.revoked : 0;
+        toast(`已踢下线，失效 ${revoked} 个会话`);
+        if (state.user && username === state.user.username) {
+          showLogin();
+        } else {
+          await refreshUsers();
+        }
+      } catch (e) { toast(e.message); target.disabled = false; }
+      return;
+    }
+    if (action === "set-run-filter") {
+      state.runFilter = target.dataset.filter || "all";
+      saveUiState();
+      renderRunsList();
+      return;
+    }
     if (action === "refresh-view") {
       try {
         await Promise.all([
           refreshJobs(),
           refreshDevices(!(state.view === "devices" && state.screenLive &&
             state.screenDeviceId)),
+          refreshUsers(),
         ]);
         if (state.selectedJobId) {
           await refreshJobDetail();
@@ -2571,10 +2944,10 @@
     if (target.id === "task-select") {
       state.selectedTaskKey = target.value;
       renderTaskForm();
-    } else if (target.id === "run-filter") {
-      state.runFilter = target.value;
-      saveUiState();
-      renderRunsList();
+    } else if (target.id === "show-archived-devices") {
+      state.showArchivedDevices = target.checked;
+      target.blur();
+      refreshDevices().catch((e) => toast(e.message));
     } else if (target.id === "resolve-note") {
       state.resolveNote = target.value;
     } else if (target.matches && target.matches("[data-template-task]")) {
@@ -2629,6 +3002,12 @@
     } else if (event.target.id === "device-name-form") {
       event.preventDefault();
       await submitDeviceName(event.target);
+    } else if (event.target.id === "user-create-form") {
+      event.preventDefault();
+      await submitUserCreate(event.target);
+    } else if (event.target.id === "user-password-form") {
+      event.preventDefault();
+      await submitUserPassword(event.target);
     }
   }
 
@@ -2748,10 +3127,80 @@
     }
   }
 
+  async function submitUserCreate(form) {
+    const errorEl = $("user-create-error");
+    errorEl.textContent = "";
+    const username = ((form.querySelector("[name=username]") || {}).value || "").trim();
+    const password = (form.querySelector("[name=password]") || {}).value || "";
+    if (!username) { errorEl.textContent = "请填写用户名"; return; }
+    if (!password) { errorEl.textContent = "请填写密码"; return; }
+    const button = form.querySelector("button[type=submit]");
+    if (button) button.disabled = true;
+    try {
+      await api("/api/users", {
+        method: "POST", body: { username, password },
+      });
+      toast("用户已创建");
+      form.reset();
+      await refreshUsers();
+    } catch (e) {
+      errorEl.textContent = e.message;
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function submitUserPassword(form) {
+    const username = form.dataset.username || "";
+    const password = (form.querySelector("[name=password]") || {}).value || "";
+    if (!password) { toast("请输入新密码"); return; }
+    if (!window.confirm(`确认重置用户「${username}」的密码？该用户所有登录会失效。`)) return;
+    const button = form.querySelector("button[type=submit]");
+    if (button) button.disabled = true;
+    try {
+      await api("/api/users/" + encodeURIComponent(username) + "/password", {
+        method: "POST", body: { password },
+      });
+      toast("密码已重置");
+      state.userPasswordEdit = null;
+      if (state.user && username === state.user.username) {
+        showLogin();
+      } else {
+        await refreshUsers();
+      }
+    } catch (e) {
+      toast(e.message);
+      if (button) button.disabled = false;
+    }
+  }
+
+  const VIEW_META = {
+    devices: { group: "工作", label: "设备" },
+    tasks: { group: "工作", label: "任务" },
+    runs: { group: "工作", label: "运行" },
+    pending: { group: "工作", label: "待处理" },
+    plans: { group: "配置", label: "计划" },
+    users: { group: "配置", label: "用户" },
+    system: { group: "配置", label: "系统" },
+  };
+
   function updateNav() {
-    document.querySelectorAll(".nav-button").forEach((button) => {
+    const meta = VIEW_META[state.view] || VIEW_META.devices;
+    document.querySelectorAll("[data-view]").forEach((button) => {
       button.classList.toggle("active", button.dataset.view === state.view);
     });
+    const crumb = $("crumb");
+    if (crumb) {
+      crumb.innerHTML = `<span>${esc(meta.group)}</span><i>/</i><b>${esc(meta.label)}</b>`;
+    }
+    // 「更多」在小屏替代三个配置页：当前页在其中时，它自己也亮起
+    const more = document.querySelector(".nav-more");
+    if (more) {
+      const inside = Boolean(more.querySelector(
+        `[data-view="${state.view}"]`));
+      more.classList.toggle("active", inside);
+      more.open = false;
+    }
   }
 
   function setView(view) {
@@ -2773,6 +3222,9 @@
       refreshJobs().catch(() => {});
     } else if (view === "plans") {
       renderPlans();
+    } else if (view === "users") {
+      renderUsers();
+      refreshUsers().catch(() => {});
     } else if (view === "system") {
       renderSystem();
       loadSystem();
@@ -2797,6 +3249,9 @@
       if (state.view === "runs" && state.selectedJobId) {
         await refreshJobDetail();
         await refreshLogs();
+      }
+      if (state.view === "users") {
+        await refreshUsers();
       }
       setOnline(true);
     } catch (e) {
@@ -2867,8 +3322,18 @@
       state.selectedJobId = null;
       showLogin();
     });
-    document.querySelectorAll(".nav-button").forEach((button) => {
-      button.addEventListener("click", () => setView(button.dataset.view));
+    document.querySelectorAll("[data-view]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const more = button.closest(".nav-more");
+        if (more) more.open = false;
+        setView(button.dataset.view);
+      });
+    });
+    // 点菜单外部时收起行尾菜单
+    document.addEventListener("click", (event) => {
+      document.querySelectorAll("details.menu[open]").forEach((menu) => {
+        if (!menu.contains(event.target)) menu.open = false;
+      });
     });
     const main = $("main");
     main.addEventListener("click", handleMainClick);
@@ -2910,7 +3375,7 @@
         if (typeof saved.prefDevice === "string") {
           state.prefDevice = saved.prefDevice;
         }
-        const view = ["devices", "tasks", "runs", "pending", "plans", "system"]
+        const view = ["devices", "tasks", "runs", "pending", "plans", "users", "system"]
           .includes(saved.view) ? saved.view : "devices";
         if (view === "runs" && saved.selectedJobId) {
           openJob(saved.selectedJobId);

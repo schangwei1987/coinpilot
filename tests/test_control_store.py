@@ -55,7 +55,7 @@ class ControlStoreTest(unittest.TestCase):
     def test_schema_migrations_and_backup_restore(self):
         check = connect(self.db)
         try:
-            self.assertEqual(current_schema_version(check), 7)
+            self.assertEqual(current_schema_version(check), 8)
         finally:
             check.close()
         self.store.create_job("d2", PLAN, job_id="job-b")
@@ -465,6 +465,114 @@ class ControlStoreTest(unittest.TestCase):
         self.assertIsNone(self.store.get_session(session["token"], now=BASE))
         with self.assertRaises(NotFoundError):
             self.store.set_user_password("nobody", "newpass456", now=BASE)
+
+
+    def test_template_revision_copy_and_delete(self):
+        template = self.store.create_template(
+            "模板A", PLAN, template_id="t1", now=BASE)
+        renamed = self.store.update_template("t1", name="模板B", now=BASE)
+        self.assertEqual(renamed["revision"], template["revision"])
+        self.assertEqual(renamed["name"], "模板B")
+        changed = self.store.update_template(
+            "t1", definition={"version": 2, "tasks": [
+                {"task": "walk-coin"}, {"task": "search-coin"}]},
+            now=BASE)
+        self.assertEqual(changed["revision"], template["revision"] + 1)
+
+        copied = self.store.copy_template("t1", now=BASE)
+        self.assertEqual(copied["name"], "模板B 副本")
+        self.assertEqual(copied["revision"], 1)
+        self.assertEqual(copied["definition"], changed["definition"])
+        copied2 = self.store.copy_template("t1", now=BASE)
+        self.assertEqual(copied2["name"], "模板B 副本 2")
+
+        # 被定时规则引用时拒绝删除。
+        self.store.create_schedule(
+            "每日", "0 8 * * *", "Asia/Shanghai", "device", "d1",
+            changed["definition"], schedule_id="s1", template_id="t1",
+            now=BASE)
+        with self.assertRaises(ControlError):
+            self.store.delete_template("t1", now=BASE)
+
+        # 删除规则后可删除；历史作业只解除模板外键引用。
+        self.store.delete_schedule("s1", now=BASE)
+        job = self.store.create_job(
+            "d1", changed["definition"], template_id="t1", now=BASE)
+        deleted = self.store.delete_template("t1", now=BASE)
+        self.assertEqual(deleted["name"], "模板B")
+        self.assertIsNone(self.store.get_job(job["id"])["template_id"])
+        with self.assertRaises(NotFoundError):
+            self.store.get_template("t1")
+
+    def test_group_delete_and_schedule_soft_delete(self):
+        self.store.create_device_group("一组", group_id="g1", now=BASE)
+        self.store.set_group_members("g1", ["d1", "d2"], now=BASE)
+        schedule = self.store.create_schedule(
+            "早八", "0 8 * * *", "Asia/Shanghai", "group", "g1", PLAN,
+            schedule_id="s1", now=BASE)
+        self.store.trigger_schedule_occurrence(
+            "s1", "2026-12-15T00:00:00+00:00", "d1", now=BASE)
+        with self.assertRaises(ControlError):
+            self.store.delete_device_group("g1", now=BASE)
+
+        self.store.delete_schedule("s1", now=BASE)
+        self.assertEqual(self.store.list_schedules(), [])
+        self.assertEqual(len(self.store.list_schedules(include_deleted=True)), 1)
+        with self.assertRaises(NotFoundError):
+            self.store.get_schedule("s1")
+        self.assertEqual(
+            self.store.get_schedule("s1", include_deleted=True)["id"], "s1")
+        # 历史触发记录保留。
+        self.assertEqual(len(self.store.list_schedule_occurrences("s1")), 1)
+        with self.assertRaises(NotFoundError):
+            self.store.trigger_schedule_occurrence(
+                "s1", "2026-12-16T00:00:00+00:00", "d1", now=BASE)
+        with self.assertRaises(NotFoundError):
+            self.store.update_schedule("s1", name="新名", now=BASE)
+
+        self.store.delete_device_group("g1", now=BASE)
+        with self.assertRaises(NotFoundError):
+            self.store.get_device_group("g1")
+
+    def test_archive_device_soft_delete_and_restore(self):
+        self.store.create_device_group("一组", group_id="g1", now=BASE)
+        self.store.set_group_members("g1", ["d1"], now=BASE)
+        job = self.store.create_job("d1", PLAN, now=BASE)
+        with self.assertRaises(ControlError):
+            self.store.archive_device("d1", now=BASE)
+        self.store.cancel_job(job["id"], now=BASE)
+
+        archived = self.store.archive_device("d1", actor="admin", now=BASE)
+        self.assertIsNotNone(archived["archived_at"])
+        self.assertEqual([d["id"] for d in self.store.list_devices()], ["d2"])
+        self.assertEqual(
+            sorted(d["id"] for d in self.store.list_devices(
+                include_archived=True)), ["d1", "d2"])
+        self.assertEqual(self.store.list_group_devices("g1"), [])
+
+        # 归档设备不会被派发。
+        self.store.create_job("d1", PLAN, now=BASE)
+        self.assertIsNone(self.store.dispatch_next("a1", device_id="d1",
+                                                   now=BASE))
+
+        restored = self.store.restore_device("d1", actor="admin", now=BASE)
+        self.assertIsNone(restored["archived_at"])
+        self.assertEqual(
+            [d["id"] for d in self.store.list_devices()], ["d1", "d2"])
+
+    def test_users_list_and_kick_sessions(self):
+        user = self.store.create_user("admin", "secret123", now=BASE)
+        session = self.store.create_session(user["id"], now=BASE)
+        users = self.store.list_users(now=BASE)
+        self.assertEqual(users[0]["username"], "admin")
+        self.assertEqual(users[0]["active_sessions"], 1)
+        result = self.store.kick_user_sessions(
+            "admin", actor="admin", now=BASE)
+        self.assertEqual(result["revoked"], 1)
+        self.assertIsNone(self.store.get_session(session["token"], now=BASE))
+        self.assertEqual(self.store.list_users(now=BASE)[0]["active_sessions"], 0)
+        with self.assertRaises(NotFoundError):
+            self.store.kick_user_sessions("nobody", now=BASE)
 
 
 if __name__ == "__main__":

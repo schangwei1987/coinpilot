@@ -519,6 +519,134 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(data["error"]["code"], "invalid_schedule")
 
+    def test_crud_delete_copy_archive_users_and_backup(self):
+        self.add_device()
+        self.login()
+        status, data, _ = self.client.request(
+            "POST", "/api/templates", {
+                "name": "模板一", "rounds": 1,
+                "tasks": [{"app": "kuaishou", "task": "walk-coin"}],
+            })
+        self.assertEqual(status, 201, data)
+        template_id = data["template"]["id"]
+
+        # 仅改名不递增修订号。
+        status, data, _ = self.client.request(
+            "POST", f"/api/templates/{template_id}", {"name": "模板一改"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["template"]["revision"], 1)
+        self.assertEqual(data["template"]["name"], "模板一改")
+
+        status, data, _ = self.client.request(
+            "POST", f"/api/templates/{template_id}/copy", {})
+        self.assertEqual(status, 201, data)
+        copied_id = data["template"]["id"]
+        self.assertEqual(data["template"]["name"], "模板一改 副本")
+        status, data, _ = self.client.request(
+            "POST", f"/api/templates/{copied_id}/delete", {})
+        self.assertEqual(status, 200, data)
+
+        status, data, _ = self.client.request(
+            "POST", "/api/groups", {"name": "一组", "device_ids": ["serial:DEV1"]})
+        self.assertEqual(status, 201, data)
+        group_id = data["group"]["id"]
+        status, data, _ = self.client.request(
+            "POST", "/api/schedules", {
+                "name": "早八", "cron": "0 8 * * *",
+                "timezone": "Asia/Shanghai", "target_type": "device",
+                "target_id": "serial:DEV1", "template_id": template_id,
+                "resume": "fresh",
+            })
+        self.assertEqual(status, 201, data)
+        schedule_id = data["schedule"]["id"]
+        self.assertEqual(data["schedule"]["resume"], "fresh")
+        # 被定时规则引用的模板/设备组不能删除。
+        status, data, _ = self.client.request(
+            "POST", f"/api/templates/{template_id}/delete", {})
+        self.assertEqual(status, 400)
+        self.assertIn("定时规则", data["error"]["message"])
+        status, data, _ = self.client.request(
+            "POST", f"/api/groups/{group_id}/delete", {})
+        self.assertEqual(status, 200, data)
+
+        # 删除定时规则后模板可删除，历史触发记录仍可读取。
+        self.store.trigger_schedule_occurrence(
+            schedule_id, "2026-12-17T00:00:00+00:00", "serial:DEV1")
+        status, data, _ = self.client.request(
+            "POST", f"/api/schedules/{schedule_id}/delete", {})
+        self.assertEqual(status, 200, data)
+        status, data, _ = self.client.request("GET", "/api/schedules")
+        self.assertEqual(data["schedules"], [])
+        status, data, _ = self.client.request(
+            "GET", f"/api/schedules/{schedule_id}/occurrences")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(data["occurrences"]), 1)
+        status, data, _ = self.client.request(
+            "POST", f"/api/templates/{template_id}/delete", {})
+        self.assertEqual(status, 200, data)
+
+        # 手动提交优先级。
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs", {
+                "device_id": "serial:DEV1", "priority": 7,
+                "tasks": [{"app": "kuaishou", "task": "walk-coin"}],
+            }, headers={"Idempotency-Key": "prio-1"})
+        self.assertEqual(status, 201, data)
+        self.assertEqual(self.store.get_job(data["job"]["id"])["priority"], 7)
+
+        # 有未完成作业时不能删除设备；取消后可归档，并支持恢复。
+        status, data, _ = self.client.request(
+            "POST", "/api/devices/serial:DEV1/delete", {})
+        self.assertEqual(status, 400)
+        job_id = data["error"] and None
+        jobs = self.store.list_jobs(device_id="serial:DEV1")
+        for job in jobs:
+            if job["status"] == "queued":
+                self.store.cancel_job(job["id"])
+        status, data, _ = self.client.request(
+            "POST", "/api/devices/serial:DEV1/delete", {})
+        self.assertEqual(status, 200, data)
+        self.assertIsNotNone(data["device"]["archived_at"])
+        status, data, _ = self.client.request("GET", "/api/devices")
+        self.assertEqual(data["devices"], [])
+        status, data, _ = self.client.request(
+            "GET", "/api/devices?include_archived=1")
+        self.assertEqual(len(data["devices"]), 1)
+        status, data, _ = self.client.request(
+            "POST", "/api/devices/serial:DEV1/restore", {})
+        self.assertEqual(status, 200, data)
+        self.assertIsNone(data["device"]["archived_at"])
+
+        # 用户管理：列表、新建、重置密码、踢下线。
+        status, data, _ = self.client.request("GET", "/api/users")
+        self.assertEqual(status, 200, data)
+        self.assertEqual([u["username"] for u in data["users"]], ["admin"])
+        status, data, _ = self.client.request(
+            "POST", "/api/users", {"username": "bob", "password": "pw123456"})
+        self.assertEqual(status, 201, data)
+        bob = HttpClient(self.port)
+        status, data, _ = bob.request(
+            "POST", "/api/login",
+            {"username": "bob", "password": "pw123456"})
+        self.assertEqual(status, 200, data)
+        status, data, _ = self.client.request(
+            "POST", "/api/users/bob/kick", {})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["result"]["revoked"], 1)
+        status, _, _ = bob.request("GET", "/api/session")
+        self.assertEqual(status, 200)
+        status, data, _ = self.client.request(
+            "POST", "/api/users/bob/password", {"password": "newpass789"})
+        self.assertEqual(status, 200, data)
+
+        # 系统页立即备份。
+        status, data, _ = self.client.request(
+            "POST", "/api/system/backup", {})
+        self.assertEqual(status, 201, data)
+        backup_name = data["backup"]["name"]
+        backup_path = Path(self.app.store.path).parent / "backups" / backup_name
+        self.assertTrue(backup_path.exists())
+
     def test_screenshot_endpoint_auth_cache_and_failure_isolation(self):
         self.add_device()
         self.store.add_device("serial:DEV2", "a1", name="phone-2",

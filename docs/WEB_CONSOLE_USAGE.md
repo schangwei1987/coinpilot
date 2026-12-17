@@ -102,15 +102,22 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `GET /api/session` | 查询当前登录状态和 CSRF 令牌 |
 | `POST /api/logout` | 注销当前会话 |
 | `GET /api/catalog` | 任务目录（来自任务声明） |
-| `GET /api/devices` | 设备、连接状态、当前作业、排队数、代理升级标记和待确认设备 |
+| `GET /api/devices` | 设备、连接状态、当前作业、排队数、代理升级标记和待确认设备；`?include_archived=1` 包含已删除设备 |
 | `POST /api/devices/register` | 向指定代理登记设备地址和名称 |
 | `POST /api/devices/pair` | 发起 Android 11+ 无线调试配对 |
 | `POST /api/devices/{id}/name` | 修改设备显示名（≤100 字，空串回落代理上报名） |
 | `POST /api/devices/{id}/address` | 修改连接地址，不改变设备身份 |
 | `POST /api/devices/{id}/reconnect` | 重新连接当前地址 |
 | `POST /api/devices/{id}/pause` | 暂停或恢复派发，不影响当前作业 |
+| `POST /api/devices/{id}/delete` | 软删除设备（有未完成作业时拒绝；从列表隐藏、停止派发、移出设备组，历史作业保留） |
+| `POST /api/devices/{id}/restore` | 恢复已删除设备 |
+| `GET /api/users` | 登录用户列表与活动会话数 |
+| `POST /api/users` | 新建登录用户 |
+| `POST /api/users/{username}/password` | 重置密码（旧会话全部失效） |
+| `POST /api/users/{username}/kick` | 踢下线（使该用户全部会话失效） |
 | `GET /api/agents` | 代理版本、能力、连接状态和版本兼容性 |
 | `GET /api/system` | 版本与构建号、代理兼容、迁移记录、备份和保留设置 |
+| `POST /api/system/backup` | 立即生成数据库在线备份 |
 | `GET /api/devices/{id}/screenshot` | 按需获取设备截图，失败返回上次缓存 |
 | `GET /api/devices/{id}/screen/stream` | 实时屏幕 NDJSON 视频流（H.264 base64） |
 | `GET /api/jobs` | 作业列表，按创建时间倒序；支持 status（逗号分隔）、device_id、limit 与 `before_created_at`+`before_id` 游标；返回 `next_cursor`，每项带 `title`、`device_name`、`task_count` |
@@ -125,8 +132,12 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `GET /api/events?after_id=N` | 按编号增量读取事件 |
 | `GET /api/stream?after_event=N&job_id=...` | 事件 SSE，断线后携带编号续传 |
 | `/api/templates`、`/api/templates/{id}` | 模板列表、创建、查看和更新 |
+| `POST /api/templates/{id}/copy` | 复制模板（默认名「原名 副本」，重名自动加序号） |
+| `POST /api/templates/{id}/delete` | 删除模板（被定时规则引用时拒绝；历史作业保留计划快照） |
 | `/api/groups`、`/api/groups/{id}` | 设备组和成员管理 |
+| `POST /api/groups/{id}/delete` | 删除设备组（被定时规则引用时拒绝，成员设备保留） |
 | `/api/schedules`、`/api/schedules/{id}` | 定时规则管理、启停 |
+| `POST /api/schedules/{id}/delete` | 删除定时规则（软删除，保留历史触发记录） |
 | `/api/schedules/preview` 等 | Cron 后续触发时间预览 |
 | `/api/schedules/{id}/occurrences` | 定时触发记录，包括跳过原因 |
 

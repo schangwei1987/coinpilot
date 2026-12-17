@@ -289,6 +289,12 @@ _JOB_TITLE = (
     "CREATE INDEX idx_jobs_created ON jobs(created_at DESC, id DESC)",
 )
 
+# 8：软删除（设备归档、定时规则删除保留历史触发记录）。
+_ARCHIVE_SOFT_DELETE = (
+    "ALTER TABLE devices ADD COLUMN archived_at TEXT",
+    "ALTER TABLE schedules ADD COLUMN deleted_at TEXT",
+)
+
 # (版本, 名称, 语句序列)。新增结构只能追加条目。
 MIGRATIONS = (
     (1, "initial", _INITIAL),
@@ -298,6 +304,7 @@ MIGRATIONS = (
     (5, "schedule_cursor", _SCHEDULE_CURSOR),
     (6, "attachments", _ATTACHMENTS),
     (7, "job_title", _JOB_TITLE),
+    (8, "archive_soft_delete", _ARCHIVE_SOFT_DELETE),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 

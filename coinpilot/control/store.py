@@ -233,6 +233,36 @@ class ControlStore:
                 "SELECT COUNT(*) AS n FROM users").fetchone()
             return int(row["n"])
 
+    def list_users(self, *, now=None) -> list[dict[str, Any]]:
+        ts = _stamp(now)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT u.id, u.username, u.created_at, u.updated_at, "
+                "(SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id "
+                " AND s.expires_at > ?) AS active_sessions "
+                "FROM users u ORDER BY u.username, u.id", (ts,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def kick_user_sessions(self, username: str, *, actor: str = "",
+                           now=None) -> dict[str, Any]:
+        """让指定用户的全部登录会话失效。"""
+        name = str(username or "").strip()
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT id, username FROM users WHERE username = ?",
+                (name,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"用户不存在: {name}")
+            cursor = conn.execute(
+                "DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+            revoked = cursor.rowcount if cursor.rowcount is not None else 0
+            self._event(conn, "web_user_sessions_revoked", ts, actor=actor,
+                        detail={"username": row["username"],
+                                "revoked": revoked})
+            return {"id": row["id"], "username": row["username"],
+                    "revoked": revoked}
+
     def set_user_password(self, username: str, password: str, *,
                           now=None) -> dict[str, Any]:
         """重置登录密码并让该用户的旧会话全部失效。"""
@@ -509,11 +539,59 @@ class ControlStore:
         with self._lock:
             return dict(self._device_row(self._conn, device_id))
 
-    def list_devices(self) -> list[dict[str, Any]]:
+    def list_devices(self, *, include_archived: bool = False
+                     ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM devices"
+        if not include_archived:
+            sql += " WHERE archived_at IS NULL"
+        sql += " ORDER BY name, id"
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM devices ORDER BY name, id").fetchall()
+            rows = self._conn.execute(sql).fetchall()
             return [dict(row) for row in rows]
+
+    def archive_device(self, device_id: str, *, actor: str = "",
+                       now=None) -> dict[str, Any]:
+        """软删除设备：保留历史作业引用，停止派发并从设备列表隐藏。"""
+        ts = _stamp(now)
+        with self._write() as conn:
+            device = self._device_row(conn, device_id)
+            if device["archived_at"]:
+                return dict(device)
+            busy = conn.execute(
+                "SELECT 1 FROM jobs WHERE device_id = ? AND status IN "
+                "(?, ?, ?, ?) LIMIT 1",
+                (device_id, JOB_QUEUED, JOB_LEASED, JOB_RUNNING,
+                 JOB_UNKNOWN)).fetchone()
+            if busy is not None:
+                raise ControlError("设备还有未完成的作业，不能删除")
+            conn.execute(
+                "UPDATE devices SET archived_at = ?, updated_at = ? "
+                "WHERE id = ?", (ts, ts, device_id))
+            conn.execute(
+                "DELETE FROM device_group_members WHERE device_id = ?",
+                (device_id,))
+            conn.execute(
+                "DELETE FROM pending_devices WHERE agent_id = ? AND address = ?",
+                (device["agent_id"], device["address"]))
+            self._event(conn, "device_archived", ts, device_id=device_id,
+                        agent_id=device["agent_id"], actor=actor,
+                        detail={"name": device["name"]})
+            return dict(self._device_row(conn, device_id))
+
+    def restore_device(self, device_id: str, *, actor: str = "",
+                       now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            device = self._device_row(conn, device_id)
+            if not device["archived_at"]:
+                return dict(device)
+            conn.execute(
+                "UPDATE devices SET archived_at = NULL, updated_at = ? "
+                "WHERE id = ?", (ts, device_id))
+            self._event(conn, "device_restored", ts, device_id=device_id,
+                        agent_id=device["agent_id"], actor=actor,
+                        detail={"name": device["name"]})
+            return dict(self._device_row(conn, device_id))
 
     def set_device_name(self, device_id: str, name: str, *,
                         actor: str = "", now=None) -> dict[str, Any]:
@@ -826,8 +904,10 @@ class ControlStore:
     def list_group_devices(self, group_id: str) -> list[str]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT device_id FROM device_group_members WHERE group_id = ? "
-                "ORDER BY device_id", (group_id,)).fetchall()
+                "SELECT m.device_id FROM device_group_members m "
+                "JOIN devices d ON d.id = m.device_id "
+                "WHERE m.group_id = ? AND d.archived_at IS NULL "
+                "ORDER BY m.device_id", (group_id,)).fetchall()
             return [row["device_id"] for row in rows]
 
     def get_device_group(self, group_id: str) -> dict[str, Any]:
@@ -883,6 +963,27 @@ class ControlStore:
                 (ts, group_id))
         return self.get_device_group(group_id)
 
+    def delete_device_group(self, group_id: str, *, actor: str = "",
+                            now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            group = conn.execute(
+                "SELECT * FROM device_groups WHERE id = ?",
+                (group_id,)).fetchone()
+            if group is None:
+                raise NotFoundError(f"设备组不存在: {group_id}")
+            refs = conn.execute(
+                "SELECT COUNT(*) AS n FROM schedules WHERE target_type = 'group' "
+                "AND target_id = ? AND deleted_at IS NULL",
+                (group_id,)).fetchone()["n"]
+            if refs:
+                raise ControlError(
+                    f"设备组被 {refs} 条定时规则使用，请先删除或修改这些规则")
+            conn.execute("DELETE FROM device_groups WHERE id = ?", (group_id,))
+            self._event(conn, "group_deleted", ts, actor=actor,
+                        detail={"group_id": group_id, "name": group["name"]})
+        return {"id": group_id, "name": group["name"]}
+
     # ------------------------------------------------------------ 作业模板
     def create_template(self, name: str, definition: Mapping[str, Any], *,
                         template_id: str | None = None,
@@ -924,14 +1025,65 @@ class ControlStore:
         ts = _stamp(now)
         with self._write() as conn:
             row = self._template_row(conn, template_id)
+            new_definition = (row["definition"] if definition is None
+                              else _json(definition))
+            revision = row["revision"]
+            if new_definition != row["definition"]:
+                revision += 1
             conn.execute(
                 "UPDATE job_templates SET name = ?, definition = ?, "
-                "revision = revision + 1, updated_at = ? WHERE id = ?",
-                (row["name"] if name is None else name,
-                 row["definition"] if definition is None
-                 else _json(definition),
-                 ts, template_id))
+                "revision = ?, updated_at = ? WHERE id = ?",
+                (row["name"] if name is None else name, new_definition,
+                 revision, ts, template_id))
             return _decode_template(self._template_row(conn, template_id))
+
+    def delete_template(self, template_id: str, *, actor: str = "",
+                        now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = self._template_row(conn, template_id)
+            refs = conn.execute(
+                "SELECT COUNT(*) AS n FROM schedules WHERE template_id = ? "
+                "AND deleted_at IS NULL", (template_id,)).fetchone()["n"]
+            if refs:
+                raise ControlError(
+                    f"模板被 {refs} 条定时规则使用，请先删除或修改这些规则")
+            # 历史作业保留 plan_snapshot/title，只解除模板外键引用。
+            conn.execute(
+                "UPDATE jobs SET template_id = NULL WHERE template_id = ?",
+                (template_id,))
+            conn.execute(
+                "DELETE FROM job_templates WHERE id = ?", (template_id,))
+            self._event(conn, "template_deleted", ts, actor=actor,
+                        detail={"template_id": template_id,
+                                "name": row["name"]})
+        return {"id": template_id, "name": row["name"]}
+
+    def copy_template(self, template_id: str, *, name: str | None = None,
+                      actor: str = "", now=None) -> dict[str, Any]:
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = self._template_row(conn, template_id)
+            base = (str(name).strip() if name and str(name).strip()
+                    else f"{row['name']} 副本")
+            candidate = base[:100]
+            suffix = 2
+            while conn.execute(
+                    "SELECT 1 FROM job_templates WHERE name = ?",
+                    (candidate,)).fetchone() is not None:
+                tail = f" {suffix}"
+                candidate = base[:100 - len(tail)] + tail
+                suffix += 1
+            identifier = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO job_templates(id, name, definition, revision, "
+                "created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
+                (identifier, candidate, row["definition"], ts, ts))
+            self._event(conn, "template_copied", ts, actor=actor,
+                        detail={"source_template_id": template_id,
+                                "template_id": identifier,
+                                "name": candidate})
+            return _decode_template(self._template_row(conn, identifier))
 
     # ------------------------------------------------------------ 作业
     def _insert_job(self, conn, *, device_id: str, snapshot_json: str,
@@ -1200,6 +1352,7 @@ class ControlStore:
                 "SELECT j.* FROM jobs j "
                 "JOIN devices d ON d.id = j.device_id "
                 "WHERE j.status = ? AND d.agent_id = ? "
+                "AND d.archived_at IS NULL "
                 "AND d.dispatch_paused = 0 AND d.blocked_by_job_id IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM jobs a "
                 "WHERE a.device_id = j.device_id AND a.status IN (?, ?, ?)) "
@@ -1522,24 +1675,49 @@ class ControlStore:
                 (identifier,)).fetchone()
             return _decode_schedule(row)
 
-    def get_schedule(self, schedule_id: str) -> dict[str, Any]:
+    def get_schedule(self, schedule_id: str, *,
+                     include_deleted: bool = False) -> dict[str, Any]:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM schedules WHERE id = ?",
                 (schedule_id,)).fetchone()
-            if row is None:
+            if row is None or (row["deleted_at"] and not include_deleted):
                 raise NotFoundError(f"定时规则不存在: {schedule_id}")
             return _decode_schedule(row)
 
-    def list_schedules(self, *, enabled_only: bool = False
+    def list_schedules(self, *, enabled_only: bool = False,
+                       include_deleted: bool = False
                        ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM schedules"
+        clauses = []
         if enabled_only:
-            sql += " WHERE enabled = 1"
+            clauses.append("enabled = 1")
+        if not include_deleted:
+            clauses.append("deleted_at IS NULL")
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at, id"
         with self._lock:
             rows = self._conn.execute(sql).fetchall()
             return [_decode_schedule(row) for row in rows]
+
+    def delete_schedule(self, schedule_id: str, *, actor: str = "",
+                        now=None) -> dict[str, Any]:
+        """软删除定时规则：停用并保留历史触发记录。"""
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT * FROM schedules WHERE id = ?",
+                (schedule_id,)).fetchone()
+            if row is None or row["deleted_at"]:
+                raise NotFoundError(f"定时规则不存在: {schedule_id}")
+            conn.execute(
+                "UPDATE schedules SET deleted_at = ?, enabled = 0, "
+                "updated_at = ? WHERE id = ?", (ts, ts, schedule_id))
+            self._event(conn, "schedule_deleted", ts, actor=actor,
+                        detail={"schedule_id": schedule_id,
+                                "name": row["name"]})
+        return {"id": schedule_id, "name": row["name"]}
 
     def update_schedule(self, schedule_id: str, *, name: str | None = None,
                         cron: str | None = None,
@@ -1562,7 +1740,7 @@ class ControlStore:
             row = conn.execute(
                 "SELECT * FROM schedules WHERE id = ?",
                 (schedule_id,)).fetchone()
-            if row is None:
+            if row is None or row["deleted_at"]:
                 raise NotFoundError(f"定时规则不存在: {schedule_id}")
             current = _decode_schedule(row)
             merged = {
@@ -1722,7 +1900,7 @@ class ControlStore:
             row = conn.execute(
                 "SELECT * FROM schedules WHERE id = ?",
                 (schedule_id,)).fetchone()
-            if row is None:
+            if row is None or row["deleted_at"]:
                 raise NotFoundError(f"定时规则不存在: {schedule_id}")
             schedule = _decode_schedule(row)
             for device_id in dict.fromkeys(device_ids):
@@ -1742,7 +1920,7 @@ class ControlStore:
             row = conn.execute(
                 "SELECT * FROM schedules WHERE id = ?",
                 (schedule_id,)).fetchone()
-            if row is None:
+            if row is None or row["deleted_at"]:
                 raise NotFoundError(f"定时规则不存在: {schedule_id}")
             schedule = _decode_schedule(row)
             self._device_row(conn, device_id)
