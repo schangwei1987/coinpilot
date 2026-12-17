@@ -25,8 +25,8 @@
     python main.py --app kuaishou --tasks watch-ad  # 指定应用跑临时任务
     python main.py --app hema --tasks watch-drama       # 河马剧场看剧（v1）
     python main.py --app hema --tasks daily-signin      # 河马剧场今日签到
-    python main.py --config configs/hema.toml           # 河马剧场签到 + 看剧配置
-    python main.py --config configs/daily.toml          # 按配置逐项执行并循环
+    python main.py --config configs/daily.toml          # 按配置逐项执行并循环（快手 + 河马）
+    python main.py --config configs/daily.toml --only-apps hema  # 只执行河马剧场签到 + 看剧
     python main.py --config configs/daily.toml --fleet configs/devices.toml  # 多设备
     python main.py --config configs/daily.toml --devices 192.168.1.5:5555,192.168.1.6:5555
     python main.py --config configs/daily.toml --status # 查看当天任务级断点

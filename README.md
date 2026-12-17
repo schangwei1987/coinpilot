@@ -209,7 +209,7 @@ python main.py --tasks watch-video
 # 看剧：每集随机看 30~45 秒后上滑下一集；不点击金币控件、不领奖、不点广告。
 python main.py -s 192.168.0.27:5555 --app hema --tasks daily-signin
 python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama
-python main.py -s 192.168.0.27:5555 --config configs/hema.toml
+python main.py -s 192.168.0.27:5555 --config configs/daily.toml --only-apps hema
 python main.py -s 192.168.0.27:5555 --app hema --inspect   # 识别调试
 
 # 列出可用任务：任务参数对应的命令行选项，以及仅能在配置文件中设置的参数
@@ -699,7 +699,7 @@ python main.py -s 192.168.43.1:5555
 
 ```bash
 python main.py -s 192.168.43.250:5555 --app hema --tasks daily-signin
-python main.py -s 192.168.43.250:5555 --config configs/hema.toml
+python main.py -s 192.168.43.250:5555 --config configs/daily.toml --only-apps hema
 ```
 
 ## 河马剧场看剧任务（watch-drama）
@@ -720,7 +720,7 @@ python main.py -s 192.168.43.250:5555 --config configs/hema.toml
 ```bash
 python main.py -s 192.168.0.27:5555 --app hema --inspect
 python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama
-python main.py -s 192.168.0.27:5555 --config configs/hema.toml
+python main.py -s 192.168.0.27:5555 --config configs/daily.toml --only-apps hema
 
 # 调试：短窗口 + 只看 2 集
 python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
@@ -1267,7 +1267,7 @@ coinpilot/
   worker.py             单设备 worker（由 fleet 启动）
   cli.py                命令行解析与装配
 configs/
-  daily.toml            任务编排示例（随机数量 + 多轮循环 + 断点）
+  daily.toml            任务编排示例（快手 + 河马；随机数量 + 多轮循环 + 断点）
   smoke.toml            真机冒烟测试（每类任务最多 1 次）
   devices.toml          多设备清单示例
 tests/                  纯函数 / 识别快照 / 入口条件 / 编排配置测试

@@ -97,7 +97,7 @@
 | 任务 | `coinpilot/apps/hema/tasks/daily_signin.py`（`DailySignInTask`） |
 | 任务注册 | `coinpilot/apps/hema/tasks/registry.py`（键 `daily-signin`） |
 | 常量 | `coinpilot/apps/hema/spec.py`（`SIGNIN_*`） |
-| 配置 | `configs/hema.toml`（今日签到排在 watch-drama 之前） |
+| 配置 | `configs/daily.toml`（今日签到排在 watch-drama 之前，可用 `--only-apps hema` 只跑河马） |
 
 看剧任务里原先私有的 `_enter_welfare` / `_in_welfare` /
 `_scroll_welfare` / `_leave_welfare` 已改为复用 `welfare.py` 的公共函数，
@@ -112,7 +112,7 @@
 python main.py -s 192.168.43.250:5555 --app hema --tasks daily-signin
 
 # 今日签到 + 看剧
-python main.py -s 192.168.43.250:5555 --config configs/hema.toml
+python main.py -s 192.168.43.250:5555 --config configs/daily.toml --only-apps hema
 ```
 
 可调参数（命令行或 `[tasks.params]`）：

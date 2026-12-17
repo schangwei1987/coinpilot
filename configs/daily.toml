@@ -1,9 +1,10 @@
-# 快手极速版「去赚钱」每日流程
+# 快手极速版「去赚钱」+ 河马剧场「福利中心」每日流程
 #
 # 用法：
 #   python main.py --config configs/daily.toml            # 按配置执行 1 轮
 #   python main.py --config configs/daily.toml --rounds 2 # 临时跑 2 轮
 #   python main.py --config configs/daily.toml --dry-run  # 只看抽样后的参数
+#   python main.py --config configs/daily.toml --only-apps hema  # 只跑河马剧场
 #
 # 参数值支持随机表达式（每轮重新抽样，见 coinpilot/plan.py）：
 #   "random(10, 20)"   10~20 的随机整数（含端点）；含小数则为浮点
@@ -153,3 +154,46 @@ task = "walk-coin"
 id = "ks-continuous-signin"
 app = "kuaishou"
 task = "continuous-signin"
+
+# 11. 河马剧场今日签到：福利中心（起点页）→ 日常任务「去签到」→「立即签到」。
+[[tasks]]
+id = "hema-signin"
+app = "hema"
+task = "daily-signin"
+[tasks.params]
+# 点击「去签到」后等待签到浮层；点击「立即签到」后等待「明日签到可领」
+# modal_timeout = 6
+# confirm_timeout = 10
+# 页面没渲染出签到行时回顶查找的次数
+# max_scrolls = 30
+
+# 12. 河马剧场看剧：从福利中心按返回进入看剧页，每集随机看 30~45 秒后
+#     上滑下一集；观看窗口内多次采样金币环角度，连续 5 集不变 → 结束。
+[[tasks]]
+id = "hema-drama"
+app = "hema"
+task = "watch-drama"
+[tasks.params]
+# 默认 30~45 秒；如需调试可改小
+# min_watch_seconds = 30
+# max_watch_seconds = 45
+# sample_interval_min = 3.5
+# sample_interval_max = 5.0
+# max_samples = 20
+max_dead_videos = 5
+max_missing_videos = 5
+# 金币控件消失后先等它回来（广告/转场），超时才计一次丢失；不会上滑
+missing_grace = 6.0
+# 广告/看视频页处理时限（插屏广告按返回关闭，上滑会被广告当成打开详情）
+ad_wait = 45
+# 连续被广告带到其它应用 N 次后结束并保存现场（成功看完一集后清零）
+max_app_jumps = 5
+# 连续恢复失败时关闭并重启河马重新进入；成功看完一集后清零
+max_app_restarts = 5
+# 连续 N 集金币环满（360° 不动）→ 自动去福利中心领「看剧领金币」
+full_ring_episodes = 2
+# 满环时最多连续领取几步（防止死循环；通常几步就领完）
+max_claim_steps = 30
+epsilon = 3.0
+max_episodes = 0
+max_minutes = 0

@@ -227,7 +227,7 @@ python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
   --hema-max-episodes 0 --hema-max-minutes 0
 ```
 
-配置文件：`configs/hema.toml`。
+配置文件：`configs/daily.toml`（`--only-apps hema` 可只跑河马剧场任务）。
 
 ---
 
