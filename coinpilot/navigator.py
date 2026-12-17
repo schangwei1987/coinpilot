@@ -216,7 +216,8 @@ class Navigator:
                 if target == self.home_module:
                     ok, cleared = self._clear_home_popups(screen)
                     if not ok:
-                        log.warning("任务中心入口弹窗未能清除")
+                        log.warning("%s起点页入口弹窗未能清除",
+                                    self.app.label)
                         return False
                     if cleared:
                         # 关闭弹窗后确认没有连带离开目标页
@@ -230,7 +231,7 @@ class Navigator:
             if target == self.home_module and self.at(target, screen, match):
                 ok, cleared = self._clear_home_popups(screen)
                 if not ok:
-                    log.warning("任务中心入口弹窗未能清除")
+                    log.warning("%s起点页入口弹窗未能清除", self.app.label)
                     return False
                 if cleared:
                     screen = self.snapshot()
@@ -239,13 +240,19 @@ class Navigator:
                             and not self.at(target, screen, match)):
                         time.sleep(0.5)
                         continue
-                log.info("已回到起点页（去赚钱）")
+                log.info("已回到%s起点页", self.app.label)
                 return True
 
             if (match.module == self.home_module
                     and target != self.home_module):
-                # 已在任务中心：再按返回会退出应用，交给上层重新进入任务
-                return False
+                # 离开起点页交给 home 模块自己的退出策略：快手任务中心
+                # leave_step 返回 False（再按返回会退出应用），河马福利中心
+                # 按一次返回回到看剧页。
+                home = self._by_id.get(self.home_module)
+                if home is None or not home.leave_step(self):
+                    return False
+                time.sleep(0.5)
+                continue
 
             # 首页转场期间识别不到视频流时先等稳定，避免返回键退出应用
             if (self._is_home(screen)
@@ -326,11 +333,20 @@ class Navigator:
         home_hint = getattr(self.app, "home_activity_hint", "HomeActivity")
         return screen.pkg == self.app.package and home_hint in screen.activity
 
-    # ---------- 任务中心入口弹窗 ----------
+    # ---------- 起点页入口弹窗 ----------
+    def _home_popup_hooks(self):
+        """取起点页入口弹窗钩子：优先通用命名，兼容快手旧命名。"""
+        clear = getattr(self.overlays, "clear_home_popups", None)
+        if clear is None:
+            clear = getattr(self.overlays, "clear_task_center_popups", None)
+        guard = getattr(self.overlays, "home_popups", None)
+        if guard is None:
+            guard = getattr(self.overlays, "task_center_popups", None)
+        return clear, guard
+
     def _home_popup_xml_present(self, screen: Screen) -> bool:
-        """只读判断任务中心上是否有 XML 可读的入口弹窗。"""
-        clear = getattr(self.overlays, "clear_task_center_popups", None)
-        guard = getattr(self.overlays, "task_center_popups", None)
+        """只读判断起点页上是否有 XML 可读的入口弹窗。"""
+        clear, guard = self._home_popup_hooks()
         if clear is None or guard is None:
             return False
         try:
@@ -339,15 +355,14 @@ class Navigator:
             return False
 
     def _clear_home_popups(self, screen: Screen):
-        """清空任务中心入口弹窗，返回 ``(是否已无阻塞弹窗, 关闭个数)``。"""
-        clear = getattr(self.overlays, "clear_task_center_popups", None)
+        """清空起点页入口弹窗，返回 ``(是否已无阻塞弹窗, 关闭个数)``。"""
+        clear, guard = self._home_popup_hooks()
         if clear is None:
             return True, 0
-        guard = getattr(self.overlays, "task_center_popups", None)
         try:
             ok = bool(clear(screen=screen, incident=self.incident))
         except Exception as e:
-            log.warning("清理任务中心入口弹窗异常: %s", e)
+            log.warning("清理%s入口弹窗异常: %s", self.app.label, e)
             return False, 0
         cleared = (getattr(guard, "last_cleared_count", 0)
                    if guard is not None else 0)

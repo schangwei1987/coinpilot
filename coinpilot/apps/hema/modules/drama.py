@@ -8,12 +8,14 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from .. import spec as config
 from ..rids import find_rid, has_rid
 from .... import timing
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
+from . import welfare
 from .ids import ModuleId
 
 log = logging.getLogger(__name__)
@@ -43,6 +45,11 @@ def _bottom_tabs(screen: Screen) -> set[str]:
 class DramaModule(BaseModule):
     id = ModuleId.DRAMA
     priority = 60
+
+    def __init__(self):
+        # 点击金币控件未成功进入福利中心时记录时间，冷却期内不再连点。
+        self._last_enter_click = 0.0
+        self._enter_clicks = 0
 
     def detect(self, screen: Screen) -> ModuleMatch | None:
         if screen is None or screen.pkg != config.APP_PACKAGE:
@@ -100,8 +107,70 @@ class DramaModule(BaseModule):
         return ModuleMatch(self.id, score, signals)
 
     def leave_step(self, nav) -> bool:
-        """看剧页是起点：不主动按返回，避免退出 App。"""
+        """离开看剧页：点击右上角金币控件进入福利中心。
+
+        仅在仍识别为看剧页且金币控件可见时点击；点击后等待进入福利中心，
+        失败时短暂冷却，避免连续误点。失败返回 False，不按返回键（避免
+        退出 App），交给 Navigator 超时后走重启兜底。
+        """
+        device = getattr(nav, "device", None)
+        if device is None:
+            return False
+        try:
+            screen = nav.snapshot()
+        except Exception:
+            return False
+        if screen.pkg != config.APP_PACKAGE:
+            return False
+
+        identify = getattr(nav, "identify_screen", None)
+        try:
+            match = (identify(screen) if identify is not None
+                     else self.detect(screen))
+        except Exception:
+            match = None
+        if match is None or match.module is not ModuleId.DRAMA:
+            log.debug("当前页面已不是看剧页，不点击金币控件")
+            return False
+
+        ring = _welfare_ring(nav)
+        if welfare.entry_bounds(screen, ring) is None:
+            log.warning("未找到金币控件，无法从看剧页进入福利中心")
+            return False
+
+        now = time.monotonic()
+        if (self._last_enter_click
+                and now - self._last_enter_click
+                < config.WELFARE_ENTER_CLICK_COOLDOWN):
+            log.debug("金币控件点击冷却中，跳过本次点击")
+            return False
+
+        self._last_enter_click = now
+        self._enter_clicks += 1
+        if welfare.enter_welfare_device(
+                device, nav, ring, config.WELFARE_ENTER_WAIT,
+                screen=screen):
+            log.info("已从看剧页进入福利中心")
+            self._last_enter_click = 0.0
+            return True
+        log.warning("点击金币控件后未进入福利中心（第 %d 次），"
+                    "冷却 %.1fs", self._enter_clicks,
+                    config.WELFARE_ENTER_CLICK_COOLDOWN)
         return False
+
+
+def _welfare_ring(nav):
+    overlays = getattr(nav, "overlays", None)
+    ring = getattr(overlays, "welfare_ring", None)
+    if ring is not None:
+        return ring
+    overlay = getattr(nav, "overlay", None)
+    if overlay is not None:
+        try:
+            return overlay("welfare_ring")
+        except Exception:
+            return None
+    return None
 
 
 class DramaView:

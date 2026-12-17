@@ -48,6 +48,14 @@ def ad_text_signal(screen: Screen) -> str | None:
     return None
 
 
+def _is_welfare_activity(screen: Screen) -> bool:
+    """福利中心及其 H5 页面：任务列表里嵌有带「广告」标签的任务行，
+    不能按全屏广告页识别（否则会把福利中心当广告页按返回退出）。"""
+    activity = screen.activity or ""
+    return (config.WELFARE_ACTIVITY in activity
+            or config.WEB_ACTIVITY in activity)
+
+
 def looks_like_ad_screen(screen: Screen) -> bool:
     """疑似广告页：金币控件不存在，且出现广告容器或文案。
 
@@ -57,6 +65,8 @@ def looks_like_ad_screen(screen: Screen) -> bool:
     if screen is None or screen.pkg != config.APP_PACKAGE:
         return False
     if not hasattr(screen, "nodes"):
+        return False
+    if _is_welfare_activity(screen):
         return False
     if _has_ring(screen):
         return False
@@ -73,6 +83,10 @@ class AdModule(BaseModule):
 
         # 启动页交给 OtherModule 等待，避免返回键退出 App。
         if config.SPLASH_ACTIVITY_HINT in (screen.activity or ""):
+            return None
+        # 福利中心 / H5 页面由 WelfareModule / OtherModule 处理；页面里的
+        # 任务行自带「广告」标签与 tv_sky_text，不能误判成全屏广告。
+        if _is_welfare_activity(screen):
             return None
 
         activity = (screen.activity or "").lower()

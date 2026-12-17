@@ -2,8 +2,8 @@
 """河马剧场「今日签到」：福利中心 → 日常任务 → 去签到 → 立即签到。
 
 入口
-    看剧页点击右上角金币控件进入福利中心（``WelfareActivity``），
-    「日常任务」第一行是「今日签到 N」+「去签到」。
+    福利中心（``WelfareActivity``，本应用的起点页）「日常任务」第一行是
+    「今日签到 N」+「去签到」；若当前在看剧页，导航器会点击金币控件进入。
 
 流程
     1. 找到「今日签到」行右侧的「去签到」并点击；
@@ -94,10 +94,10 @@ class DailySignInTask(BaseTask):
         view = self._view(ctx)
         if view.is_visible():
             return True
-        if not ctx.nav.ensure(ModuleId.DRAMA, timeout=self.enter_timeout,
-                              restarts=0):
-            log.warning("未能回到看剧页，无法进入福利中心签到")
-            return False
+        if ctx.nav.ensure(ModuleId.WELFARE, timeout=self.enter_timeout,
+                          restarts=0):
+            log.info("已进入福利中心")
+            return True
         if not view.enter(timeout=self.enter_timeout):
             log.warning("进入福利中心失败，无法执行今日签到")
             return False

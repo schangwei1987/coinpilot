@@ -50,9 +50,13 @@ def in_welfare_activity(activity: str) -> bool:
             or config.WEB_ACTIVITY in activity)
 
 
-def in_welfare(ctx) -> bool:
-    _, activity = ctx.device.app_current()
+def in_welfare_device(device) -> bool:
+    _, activity = device.app_current()
     return in_welfare_activity(activity)
+
+
+def in_welfare(ctx) -> bool:
+    return in_welfare_device(ctx.device)
 
 
 def in_welfare_screen(screen: Screen) -> bool:
@@ -85,21 +89,37 @@ def entry_bounds(screen: Screen, ring=None):
     return None
 
 
-def enter_welfare(ctx, ring=None, timeout: float = None) -> bool:
-    """从看剧页点击金币控件进入福利中心；已在福利中心直接返回 True。"""
-    if in_welfare(ctx):
+def wait_welfare(device, timeout: float = None) -> bool:
+    """等待当前 Activity 切到福利中心/其 H5 页面。"""
+    return bool(timing.wait_until(
+        lambda: in_welfare_device(device),
+        config.WELFARE_ENTER_WAIT if timeout is None else timeout,
+        interval=0.5, desc="等待福利中心"))
+
+
+def enter_welfare_device(device, nav=None, ring=None, timeout: float = None,
+                         screen: Screen = None) -> bool:
+    """基于 device/nav 的进入福利中心辅助（供模块与页面门面共用）。"""
+    if in_welfare_device(device):
         return True
-    screen = ctx.nav.snapshot()
+    if screen is None:
+        screen = nav.snapshot() if nav is not None else Screen.capture(device)
     bounds = entry_bounds(screen, ring)
     if bounds is None:
         log.warning("未找到金币控件，无法进入福利中心")
         return False
     log.info("点击金币控件进入福利中心 @ %s", bounds)
-    ctx.device.click_bounds(bounds)
-    return bool(timing.wait_until(
-        lambda: in_welfare(ctx),
-        config.WELFARE_ENTER_WAIT if timeout is None else timeout,
-        interval=0.5, desc="等待福利中心"))
+    device.click_bounds(bounds)
+    return wait_welfare(device, timeout)
+
+
+def enter_welfare(ctx, ring=None, timeout: float = None) -> bool:
+    """从看剧页点击金币控件进入福利中心；已在福利中心直接返回 True。"""
+    if in_welfare(ctx):
+        return True
+    screen = ctx.nav.snapshot()
+    return enter_welfare_device(ctx.device, ctx.nav, ring, timeout,
+                                screen=screen)
 
 
 def h5_ready(screen: Screen) -> bool:
@@ -370,8 +390,19 @@ class WelfareView:
                                     verify=verify)
 
     # ---------- 页面 ----------
+    def ensure(self, timeout: float = None, restarts: int = None) -> bool:
+        return self.nav.ensure(ModuleId.WELFARE, timeout=timeout,
+                               restarts=restarts)
+
+    def restart(self, timeout: float = None) -> bool:
+        return self.nav.restart(ModuleId.WELFARE, timeout=timeout)
+
     def is_visible(self, screen: Screen = None) -> bool:
         return in_welfare_center_screen(screen or self.snapshot())
+
+    def is_start_page(self) -> bool:
+        """福利中心是本应用的起点页；无需视觉识别。"""
+        return self.is_visible()
 
     def enter(self, timeout: float = None) -> bool:
         return enter_welfare(self, self.ring, timeout)

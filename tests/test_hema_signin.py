@@ -208,6 +208,7 @@ class FakeNav:
         self._view = view
         self.device = None
         self.ensure_calls = 0
+        self.ensure_targets = []
         self.ensure_ok = True
 
     def snapshot(self):
@@ -223,6 +224,7 @@ class FakeNav:
 
     def ensure(self, target=None, timeout=None, restarts=None):
         self.ensure_calls += 1
+        self.ensure_targets.append(target)
         return self.ensure_ok
 
 
@@ -344,19 +346,30 @@ class DailySignInTaskTest(unittest.TestCase):
             (807, 672, 1017, 774), (156, 1581, 924, 1713)] * 2)
         self.assertEqual(view.closed, 2)
 
-    def test_start_enters_welfare_from_drama(self):
+    def test_start_ensures_welfare_from_drama(self):
         view = FakeWelfareView(make_screen(welfare_xml()), visible=False)
         ctx = make_ctx(view, activity=config.PLAYER_ACTIVITY)
         task = DailySignInTask()
 
         self.assertTrue(task.start(ctx))
         self.assertEqual(ctx.nav.ensure_calls, 1)
+        self.assertEqual(ctx.nav.ensure_targets, [ModuleId.WELFARE])
+
+    def test_start_falls_back_to_view_enter(self):
+        view = FakeWelfareView(make_screen(welfare_xml()), visible=False)
+        ctx = make_ctx(view, activity=config.PLAYER_ACTIVITY)
+        ctx.nav.ensure_ok = False
+        task = DailySignInTask()
+
+        self.assertTrue(task.start(ctx))
+        self.assertEqual(ctx.nav.ensure_calls, 1)
         self.assertTrue(view.visible)
 
-    def test_start_fails_when_enter_fails(self):
+    def test_start_fails_when_ensure_and_enter_fail(self):
         view = FakeWelfareView(make_screen(welfare_xml()), visible=False)
         view.enter_ok = False
         ctx = make_ctx(view, activity=config.PLAYER_ACTIVITY)
+        ctx.nav.ensure_ok = False
         task = DailySignInTask()
 
         self.assertFalse(task.start(ctx))

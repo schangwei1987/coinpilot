@@ -7,6 +7,7 @@ from coinpilot.apps.kuaishou import spec as config
 from coinpilot.apps.kuaishou.modules import build_modules, build_views
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.overlays import OverlayRegistry
+from coinpilot.modules.base import BaseModule, ModuleMatch
 from coinpilot.navigator import Navigator
 
 PKG = "com.kuaishou.nebula"
@@ -73,6 +74,58 @@ class FakeDevice:
 
     def press_back(self):
         self.backs += 1
+
+
+class _ActivityModule(BaseModule):
+    def __init__(self, module_id, activity_hint, leave_result=False,
+                 on_leave=None):
+        self.id = module_id
+        self.activity_hint = activity_hint
+        self.leave_result = leave_result
+        self.on_leave = on_leave
+        self.leaves = 0
+
+    def detect(self, screen):
+        if self.activity_hint in (screen.activity or ""):
+            return ModuleMatch(self.id, 80)
+        return None
+
+    def leave_step(self, nav):
+        self.leaves += 1
+        if self.on_leave is not None:
+            self.on_leave(nav)
+        return self.leave_result
+
+
+class _FakeApp:
+    key = "fake"
+    label = "假应用"
+    package = "com.fake"
+    home_module = "home"
+    unknown_module = "other"
+    transitional_modules = ()
+    home_activity_hint = "FakeHome"
+    visual_skip_activity_hints = ()
+
+    def __init__(self, home_mod, target_mod):
+        self.home_mod = home_mod
+        self.target_mod = target_mod
+
+    def build_modules(self):
+        return [self.home_mod, self.target_mod]
+
+    def build_overlays(self, device):
+        class Overlays:
+            def dismiss_blocking(self, screen=None):
+                return False
+
+        return Overlays()
+
+    def build_views(self, device, nav, overlays):
+        return {"home": object()}
+
+    def detect_overlays(self, screen):
+        return set()
 
 
 class NavigatorTest(unittest.TestCase):
@@ -182,6 +235,63 @@ class NavigatorTest(unittest.TestCase):
         self.assertEqual(nav.recognizer.overlay_detector(None), set())
         self.assertEqual(device.launched, 0)
         self.assertEqual(device.restarted, 0)
+
+    def test_home_leave_step_false_blocks_leaving_home(self):
+        home_mod = _ActivityModule("home", "FakeHome", leave_result=False)
+        target_mod = _ActivityModule("target", "FakeTarget")
+        app = _FakeApp(home_mod, target_mod)
+        device = FakeDevice("<hierarchy/>", activity="com.fake.FakeHome",
+                            pkg="com.fake")
+        nav = Navigator(device, app=app)
+        with mock.patch("coinpilot.navigator.time.sleep"):
+            self.assertFalse(nav.leave("target", timeout=2.0))
+        self.assertEqual(home_mod.leaves, 1)
+        self.assertEqual(target_mod.leaves, 0)
+        self.assertEqual(device.backs, 0)
+
+    def test_home_leave_step_true_allows_reaching_target(self):
+        def leave_home(nav):
+            nav.device.activity = "com.fake.FakeTarget"
+
+        home_mod = _ActivityModule("home", "FakeHome", leave_result=True,
+                                   on_leave=leave_home)
+        target_mod = _ActivityModule("target", "FakeTarget")
+        app = _FakeApp(home_mod, target_mod)
+        device = FakeDevice("<hierarchy/>", activity="com.fake.FakeHome",
+                            pkg="com.fake")
+        nav = Navigator(device, app=app)
+        with mock.patch("coinpilot.navigator.time.sleep"):
+            self.assertTrue(nav.ensure("target", timeout=2.0, restarts=0))
+        self.assertEqual(home_mod.leaves, 1)
+        self.assertEqual(device.backs, 0)
+
+    def test_home_popup_hooks_prefer_generic_names(self):
+        class Guard:
+            last_cleared_count = 2
+
+            def detect(self, screen, visual=True):
+                return None
+
+        class Overlays(OverlayRegistry):
+            def __init__(self, device):
+                super().__init__(device)
+                self.home_popups = Guard()
+                self.calls = 0
+
+            def clear_home_popups(self, screen=None, incident=None):
+                self.calls += 1
+                return True
+
+            def clear_task_center_popups(self, **kwargs):
+                raise AssertionError("应优先使用通用钩子")
+
+        device = FakeDevice(TASK_CENTER_XML)
+        overlays = Overlays(device)
+        nav = Navigator(device, overlays=overlays)
+        with mock.patch("coinpilot.navigator.time.sleep"):
+            self.assertTrue(nav.ensure(ModuleId.TASK_CENTER, timeout=1.0,
+                                       restarts=0))
+        self.assertEqual(overlays.calls, 1)
 
     def test_unknown_page_uses_back(self):
         device = FakeDevice(

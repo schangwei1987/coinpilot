@@ -9,9 +9,12 @@ from coinpilot.apps.hema import HEMA
 from coinpilot.apps.hema import spec as config
 from coinpilot.apps.hema import vision
 from coinpilot.apps.hema.modules import AdModule, DramaModule
+from coinpilot.apps.hema.modules.ad import looks_like_ad_screen
+from coinpilot.apps.hema.modules.welfare import WelfareModule
 from coinpilot.apps.hema.modules.drama import DramaView
 from coinpilot.apps.hema.modules.ids import ModuleId
 from coinpilot.apps.hema.modules.other import OtherModule
+from coinpilot.apps.hema.modules.welfare import WelfareView
 from coinpilot.apps.hema.overlays.ring import WelfareRingOverlay
 from coinpilot.apps.hema.tasks.watch_drama import WatchDramaTask
 from coinpilot.apps.registry import get_app
@@ -41,7 +44,7 @@ class HemaProfileTest(unittest.TestCase):
         self.assertIs(get_app("河马剧场"), HEMA)
         self.assertIs(get_app("hmjc"), HEMA)
         self.assertEqual(HEMA.package, "com.dz.hmjc")
-        self.assertIs(HEMA.home_module, ModuleId.DRAMA)
+        self.assertIs(HEMA.home_module, ModuleId.WELFARE)
 
     def test_task_registry(self):
         spec = HEMA.tasks["watch-drama"]
@@ -49,12 +52,13 @@ class HemaProfileTest(unittest.TestCase):
         self.assertEqual(spec.resume_policy, "always")
         self.assertIn("max_episodes", spec.param_names())
 
-    def test_session_wires_drama_view(self):
+    def test_session_wires_welfare_view(self):
         session = AppSession(object(), HEMA)
         self.assertIs(session.nav.app, HEMA)
-        self.assertEqual(session.nav.home_module, ModuleId.DRAMA)
-        self.assertIsInstance(session.center, DramaView)
+        self.assertEqual(session.nav.home_module, ModuleId.WELFARE)
+        self.assertIsInstance(session.center, WelfareView)
         self.assertEqual(session.center.ring.key, "welfare_ring")
+        self.assertIsInstance(session.nav.view(ModuleId.DRAMA), DramaView)
 
     def test_cli_params(self):
         parser = build_parser(HEMA)
@@ -137,6 +141,198 @@ class DramaModuleTest(unittest.TestCase):
 
     def test_empty_screen(self):
         self.assertIsNone(self.module.detect(None))
+
+
+class _ModuleDevice:
+    def __init__(self, activity=config.PLAYER_ACTIVITY, xml="",
+                 pkg=config.APP_PACKAGE):
+        self.pkg = pkg
+        self.activity = activity
+        self.xml = xml
+        self.clicks = []
+        self.backs = 0
+        self.on_click = None
+
+    def app_current(self):
+        return self.pkg, self.activity
+
+    def click_bounds(self, bounds):
+        self.clicks.append(bounds)
+        if self.on_click is not None:
+            self.on_click(bounds)
+
+    def press_back(self):
+        self.backs += 1
+
+
+class _ModuleNav:
+    def __init__(self, device, module=ModuleId.DRAMA):
+        self.device = device
+        self.module = module
+        self.overlays = type(
+            "O", (), {"welfare_ring": WelfareRingOverlay(device)})()
+
+    def snapshot(self):
+        return make_screen(self.device.xml, self.device.activity,
+                           self.device.pkg)
+
+    def identify_screen(self, screen):
+        return ModuleMatch(self.module, 80)
+
+
+class DramaLeaveStepTest(unittest.TestCase):
+    COIN = node("领1267金币", config.WELFARE_TEXT_RID,
+                "[861,850][1044,910]", clickable=True)
+
+    def test_clicks_coin_and_enters_welfare(self):
+        device = _ModuleDevice(config.PLAYER_ACTIVITY, self.COIN)
+
+        def clicked(_bounds):
+            device.activity = config.WELFARE_ACTIVITY
+            device.xml = node("福利中心") + node("日常任务")
+
+        device.on_click = clicked
+        module = DramaModule()
+        nav = _ModuleNav(device, ModuleId.DRAMA)
+
+        self.assertTrue(module.leave_step(nav))
+        self.assertEqual(device.clicks, [(861, 850, 1044, 910)])
+        self.assertEqual(device.backs, 0)
+
+    def test_missing_coin_returns_false_without_click(self):
+        device = _ModuleDevice(config.PLAYER_ACTIVITY, "<hierarchy/>")
+        module = DramaModule()
+        nav = _ModuleNav(device, ModuleId.DRAMA)
+
+        self.assertFalse(module.leave_step(nav))
+        self.assertEqual(device.clicks, [])
+        self.assertEqual(device.backs, 0)
+
+    def test_click_without_reaction_cools_down(self):
+        device = _ModuleDevice(config.PLAYER_ACTIVITY, self.COIN)
+        module = DramaModule()
+        nav = _ModuleNav(device, ModuleId.DRAMA)
+
+        with mock.patch.object(config, "WELFARE_ENTER_WAIT", 0.01), \
+                mock.patch("coinpilot.timing.time.sleep"):
+            self.assertFalse(module.leave_step(nav))
+            self.assertFalse(module.leave_step(nav))
+
+        self.assertEqual(len(device.clicks), 1)
+        self.assertEqual(device.backs, 0)
+
+    def test_does_not_click_when_not_drama_or_foreign_app(self):
+        module = DramaModule()
+        device = _ModuleDevice(config.PLAYER_ACTIVITY, self.COIN)
+        nav = _ModuleNav(device, ModuleId.OTHER)
+        self.assertFalse(module.leave_step(nav))
+        self.assertEqual(device.clicks, [])
+
+        foreign = _ModuleDevice(config.PLAYER_ACTIVITY, self.COIN,
+                                pkg="com.example.other")
+        nav = _ModuleNav(foreign, ModuleId.DRAMA)
+        self.assertFalse(module.leave_step(nav))
+        self.assertEqual(foreign.clicks, [])
+
+
+class _NavDevice:
+    def __init__(self, activity, xml):
+        self.pkg = config.APP_PACKAGE
+        self.activity = activity
+        self.xml = xml
+        self.clicks = []
+        self.backs = 0
+        self.launched = 0
+        self.restarted = 0
+        self.on_click = None
+        self.on_back = None
+
+    def app_current(self):
+        return self.pkg, self.activity
+
+    def dump(self):
+        return self.xml
+
+    def window_size(self):
+        return 1080, 2310
+
+    def screenshot(self):
+        raise AssertionError("导航默认不应截图")
+
+    def is_foreground(self, package=None):
+        return self.pkg == (package or self.pkg)
+
+    def launch(self, package=None, name=None):
+        self.launched += 1
+        return True
+
+    def restart_app(self, package=None, name=None):
+        self.restarted += 1
+        return True
+
+    def click_bounds(self, bounds):
+        self.clicks.append(bounds)
+        if self.on_click is not None:
+            self.on_click(bounds)
+
+    def tap(self, x, y):
+        self.clicks.append((x, y))
+
+    def press_back(self):
+        self.backs += 1
+        if self.on_back is not None:
+            self.on_back()
+
+
+class HemaBidirectionalNavigationTest(unittest.TestCase):
+    COIN = (node("领1267金币", config.WELFARE_TEXT_RID,
+                 "[861,850][1044,910]", clickable=True)
+            + node("", config.WELFARE_RING_RID, "[884,738][1022,876]"))
+    WELFARE_XML = node("福利中心") + node("日常任务")
+
+    def test_navigates_from_drama_to_welfare_by_coin(self):
+        device = _NavDevice(config.PLAYER_ACTIVITY, self.COIN)
+
+        def clicked(_bounds):
+            device.activity = config.WELFARE_ACTIVITY
+            device.xml = self.WELFARE_XML
+
+        device.on_click = clicked
+        nav = Navigator(device, app=HEMA)
+        with mock.patch("coinpilot.navigator.time.sleep"):
+            self.assertTrue(nav.ensure(ModuleId.WELFARE, timeout=2.0,
+                                       restarts=0))
+        self.assertEqual(device.clicks, [(861, 850, 1044, 910)])
+        self.assertEqual(device.backs, 0)
+
+    def test_navigates_from_welfare_to_drama_by_back(self):
+        device = _NavDevice(config.WELFARE_ACTIVITY, self.WELFARE_XML)
+
+        def backed():
+            device.activity = config.PLAYER_ACTIVITY
+            device.xml = self.COIN
+
+        device.on_back = backed
+        nav = Navigator(device, app=HEMA)
+        with mock.patch("coinpilot.navigator.time.sleep"), \
+                mock.patch("coinpilot.apps.hema.modules.welfare.time.sleep"):
+            self.assertTrue(nav.ensure(ModuleId.DRAMA, timeout=2.0,
+                                       restarts=0))
+        self.assertEqual(device.backs, 1)
+        self.assertEqual(device.clicks, [])
+
+    def test_open_only_lands_on_welfare_from_drama(self):
+        device = _NavDevice(config.PLAYER_ACTIVITY, self.COIN)
+
+        def clicked(_bounds):
+            device.activity = config.WELFARE_ACTIVITY
+            device.xml = self.WELFARE_XML
+
+        device.on_click = clicked
+        nav = Navigator(device, app=HEMA)
+        with mock.patch("coinpilot.navigator.time.sleep"):
+            self.assertTrue(nav.ensure(timeout=2.0, restarts=0))
+        self.assertIs(nav.home_module, ModuleId.WELFARE)
 
 
 class OtherModuleTest(unittest.TestCase):
@@ -329,6 +525,24 @@ class AdModuleTest(unittest.TestCase):
         screen = make_screen(node("跳过"), config.HOME_ACTIVITY,
                              pkg="com.ss.android.ugc.aweme.lite")
         self.assertIsNone(self.module.detect(screen))
+
+    def test_welfare_page_with_ad_task_card_is_not_ad(self):
+        # 真机现场：福利中心列表里嵌着「下载并浏览…」广告任务行，带
+        # tv_sky_text/「广告」文案；不能把福利中心识别成广告页按返回退出。
+        xml = (node("福利中心") + node("日常任务")
+               + node("广告", "com.dz.hmjc:id/tv_sky_text")
+               + node("下载并浏览火龙免费漫剧",
+                      "com.dz.hmjc:id/tv_title")
+               + node("去完成", "com.dz.hmjc:id/tv_task_action"))
+        welfare_screen = make_screen(xml, config.WELFARE_ACTIVITY)
+        self.assertIsNone(self.module.detect(welfare_screen))
+        self.assertFalse(looks_like_ad_screen(welfare_screen))
+        self.assertIs(WelfareModule().detect(welfare_screen).module,
+                      ModuleId.WELFARE)
+
+        web_screen = make_screen(xml, config.WEB_ACTIVITY)
+        self.assertIsNone(self.module.detect(web_screen))
+        self.assertFalse(looks_like_ad_screen(web_screen))
 
     def test_leave_step_presses_back(self):
         nav = type("N", (), {})()
@@ -614,6 +828,7 @@ class FakeNav:
         self.swipe_module = swipe_module
         self.restart_ok = restart_ok
         self.ensure_calls = 0
+        self.ensure_targets = []
         self.restart_calls = 0
         self.device = None
         self.overlays = type("O", (), {"welfare_ring": ring})()
@@ -640,6 +855,7 @@ class FakeNav:
 
     def ensure(self, target=None, timeout=None, restarts=None):
         self.ensure_calls += 1
+        self.ensure_targets.append(target)
         if self.ensure_ok:
             self.module = target if target is not None else self.module
             self.pkg = config.APP_PACKAGE
@@ -1058,12 +1274,37 @@ class WatchDramaTaskTest(unittest.TestCase):
         task = make_task()
         self.assertFalse(task.start(ctx))
 
-    def test_finish_skips_when_already_drama(self):
+    def test_finish_returns_to_welfare(self):
         ring = FakeRing([], [])
-        nav = FakeNav(ring)
+        nav = FakeNav(ring, module=ModuleId.DRAMA)
         ctx = FakeCtx(nav)
+        ctx.app = HEMA
         make_task().finish(ctx)
-        self.assertEqual(nav.ensure_calls, 0)
+        self.assertEqual(nav.ensure_calls, 1)
+        self.assertEqual(nav.ensure_targets, [ModuleId.WELFARE])
+
+    def test_can_start_from_welfare_home(self):
+        ring = FakeRing([], [])
+        nav = FakeNav(ring, module=ModuleId.WELFARE)
+        ctx = FakeCtx(nav)
+        self.assertTrue(make_task().can_start(ctx))
+
+    def test_can_start_rejects_foreign_app(self):
+        ring = FakeRing([], [])
+        nav = FakeNav(ring, module=ModuleId.WELFARE,
+                      pkg="com.example.other")
+        ctx = FakeCtx(nav)
+        self.assertFalse(make_task().can_start(ctx))
+
+    def test_start_from_welfare_navigates_to_drama(self):
+        ring = FakeRing([True], [10])
+        nav = FakeNav(ring, module=ModuleId.WELFARE)
+        ctx = FakeCtx(nav)
+        task = make_task()
+        self.assertTrue(task.start(ctx))
+        self.assertEqual(nav.ensure_calls, 1)
+        self.assertEqual(nav.ensure_targets, [ModuleId.DRAMA])
+        self.assertIs(nav.module, ModuleId.DRAMA)
 
     def test_invalid_params(self):
         with self.assertRaises(ValueError):

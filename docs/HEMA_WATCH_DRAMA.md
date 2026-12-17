@@ -11,7 +11,7 @@
 
 `watch-drama` 只做：
 
-- 打开 App，停在默认剧集（实测启动后 `HotSplashActivity` → `NewPlayDetailActivity`）；
+- 起点页是福利中心（`WelfareActivity`）；`start()` 从福利中心按一次返回进入看剧页（实测启动后 `HotSplashActivity` → `NewPlayDetailActivity`）；
 - 每集随机看 30~45 秒后上滑下一集（只有确认在 DRAMA 且金币环存在时才上滑）；
 - 观看窗口内多次采样右上角金币控件的外圈黄色圆弧；
 - 金币控件短暂消失 → 先等它回来；宽限期后仍缺失 → 计一次丢失，带保护地上滑一次；
@@ -92,17 +92,19 @@
 
 ```text
 coinpilot/apps/hema/
-  profile.py                 # AppProfile: hema / com.dz.hmjc / home_module=DRAMA
+  profile.py                 # AppProfile: hema / com.dz.hmjc / home_module=WELFARE
   spec.py                    # Activity、RID、颜色阈值、任务默认参数
   vision.py                  # 黄色圆弧采样与角度合并
   cli.py                     # --hema-* 调试参数
   modules/
     ids.py                   # ModuleId.DRAMA / AD / OTHER
-    drama.py                 # DramaModule + DramaView
+    drama.py                 # DramaModule（leave_step 点金币控件进福利中心）+ DramaView
+    welfare.py               # WelfareModule（home：按返回离开）+ WelfareView
     ad.py                    # AdModule：广告/看视频页按返回关闭
     other.py                 # 转场等待 / 退出福利中心 / 退广告
   overlays/
     ring.py                  # WelfareRingOverlay
+    welfare_popups.py        # WelfarePopupGuard：福利中心入口弹窗守卫（首版空操作）
   tasks/
     registry.py              # watch-drama
     watch_drama.py           # WatchDramaTask
@@ -130,11 +132,13 @@ coinpilot/apps/hema/
 
 ```text
 can_start:
-    nav.identify().module == DRAMA
+    当前在 DRAMA 或起点页 WELFARE（福利中心）→ 允许
+    （真正进入看剧页放在 start()，避免 runner 停在福利中心时任务被跳过）
 
 start:
     已在 DRAMA → 等待金币控件渲染（最多 8s）
     否则 nav.ensure(DRAMA, timeout=25, restarts=0)
+        （从福利中心按一次返回离开起点页进入看剧页）
     仍不在 → 跳过
 
 run:
@@ -175,8 +179,8 @@ run:
         等 1.5~3.0s
 
 finish:
-    已在 DRAMA → 直接结束，不重启
-    否则 ensure(DRAMA, timeout=10, restarts=0)，失败只记 warning
+    继承 BaseTask.finish：ensure(home_module=WELFARE) 回到起点页（福利中心）
+        （从看剧页点击金币控件进入福利中心）
 ```
 
 异常现场复用 `ctx.incident.capture()`，输出到

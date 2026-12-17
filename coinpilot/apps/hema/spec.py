@@ -135,8 +135,7 @@ POST_SWIPE_MAX = 3.0
 OUTSIDE_WAIT = 10.0           # 离开看剧页后等待恢复的时间
 WIDGET_WAIT = 8.0             # 启动/切集后等待金币控件渲染
 P0_SETTLE_SECONDS = 1.5       # 找到控件后、取基线前等待画面稳定
-ENTRY_TIMEOUT = 25.0          # start() 回到看剧页的超时
-FINISH_TIMEOUT = 10.0         # finish() 回到看剧页的超时（不重启）
+ENTRY_TIMEOUT = 25.0          # start() 进入看剧页的超时
 PROGRESS_RETRY_WAIT = 1.0     # 环读取失败后的重试等待
 
 # ---- 异常恢复（广告/跳走）----
@@ -154,6 +153,7 @@ FULL_RING_MIN_DEG = 355       # 环角度 >= 该值视为满环（测量噪声�
 FULL_RING_EPISODES = 2        # 连续 N 集满环 → 视为奖励可领取
 MAX_CLAIM_STEPS = 30          # 单次满环最多连续领取步数（防止死循环）
 WELFARE_ENTER_WAIT = 5.0      # 点击金币控件后等待福利中心
+WELFARE_ENTER_CLICK_COOLDOWN = 3.0  # 金币控件点击未进入福利中心后的冷却
 WELFARE_RENDER_WAIT = 1.5     # 福利中心 H5 渲染等待
 WELFARE_CONTENT_WAIT = 6.0    # 等待 H5 日常任务文本进入无障碍树的超时
 WELFARE_CONTENT_POLL = 0.5    # 等待 H5 文本时的轮询间隔
@@ -181,3 +181,27 @@ WELFARE_BOX_TEXT_PREFIX = "点击领"   # 右下宝箱浮窗文案前缀
 WELFARE_CLAIM_SCAN_SCROLLS = 3       # 看剧领金币未命中时最多向下扫描屏数
 WELFARE_BOTTOM_DIFF_THRESHOLD = 0.003  # 连续截图平均像素差低于该值视为到底
 WELFARE_BOTTOM_STABLE_SWIPES = 2       # 连续 N 次滑动截图不变才确认到底
+
+
+# ---- 福利中心入口弹窗守卫（参考快手 TaskCenterPopupGuard）----
+# 首版只落地真机已确认的规则（见 overlays/welfare_popups.py）；未确认前
+# DEFAULT_WELFARE_POPUP_RULES 为空，守卫等价于空操作，不盲点未知遮挡层。
+# 明确排除签到业务浮层（「连续签到得金币」/「立即签到」等），避免误关。
+WELFARE_POPUP_CLOSE_LABELS = ("关闭", "关闭弹窗", "跳过", "×", "x")
+WELFARE_POPUP_CLOSE_STRATEGIES = ("label", "anonymous", "visual_x",
+                                  "relative_tap")
+WELFARE_POPUP_TEMPLATE_DIR = "assets/popups"
+WELFARE_POPUP_TEMPLATE_THRESHOLD = 20.0  # 缩略灰度图平均绝对差（0~255）
+WELFARE_POPUP_SETTLE = 0.0              # 到达福利中心后的稳定等待
+WELFARE_POPUP_CLICK_WAIT = 0.8          # 点击关闭控件后等待界面反应
+WELFARE_POPUP_VERIFY_TIMEOUT = 2.0      # 单次关闭策略后等待弹窗消失
+WELFARE_POPUP_POLL_INTERVAL = 0.4
+WELFARE_POPUP_CLEAR_TIMEOUT = 12.0      # 一轮弹窗清理的总上限
+WELFARE_POPUP_MAX_ROUNDS = 5            # 连续关闭弹窗的个数上限（安全阀）
+WELFARE_POPUP_CLOSE_X_RATIO_MIN = 0.75  # 匿名关闭 X 在屏幕右侧的比例下限
+WELFARE_POPUP_CLOSE_Y_RATIO_MAX = 0.40  # 匿名关闭 X 在屏幕上半部分的比例上限
+WELFARE_POPUP_EXCLUDED_HINTS = (
+    SIGNIN_MODAL_HINT,
+    SIGNIN_DONE_TEXT,
+    SIGNIN_CONFIRM_TEXT,
+)

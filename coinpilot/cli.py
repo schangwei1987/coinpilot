@@ -160,7 +160,8 @@ def build_parser(app=None) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="main.py", description=description)
     p.add_argument("-s", "--serial", help="设备 serial，如 46HDU19105006732 或 192.168.110.97:5555")
     p.add_argument("--open-only", action="store_true",
-                   help="只打开应用并停在起点页，不执行任务")
+                   help="只打开应用并停在起点页（快手：去赚钱；河马：福利中心），"
+                        "不执行任务")
     p.add_argument("-c", "--config", metavar="FILE",
                    help="任务编排配置文件（.toml / .json），按配置逐项执行并循环；"
                         "示例见 configs/daily.toml")

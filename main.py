@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""入口：打开快手极速版，在「去赚钱」页执行任务。
+"""入口：打开应用，在起点页（快手「去赚钱」/ 河马「福利中心」）执行任务。
 
 实际逻辑在 coinpilot 包：
     coinpilot/device.py   设备层（uiautomator2 / adb）
@@ -18,7 +18,7 @@
     python main.py --tasks watch-novel          # 只跑「看小说领金币」
     python main.py --tasks claim-chest # 只跑「领取宝箱」
     python main.py --tasks watch-video # 只跑「看视频任务」
-    python main.py --open-only         # 只打开并停在去赚钱页
+    python main.py --open-only         # 只打开并停在应用起点页（快手去赚钱 / 河马福利中心）
     python main.py --list-tasks        # 列出所有应用的可用任务
     python main.py --list-tasks --app hema  # 只列出河马剧场的可用任务
     python main.py --list-apps         # 列出可用应用

@@ -131,7 +131,17 @@ class WatchDramaTask(BaseTask):
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
-        return self._at_drama(ctx)
+        """在起点页（福利中心）或看剧页都允许启动；真正进入在 start()。"""
+        if self._at_drama(ctx):
+            return True
+        try:
+            screen = ctx.nav.snapshot()
+            if getattr(screen, "pkg", None) != config.APP_PACKAGE:
+                return False
+            return (ctx.nav.identify_screen(screen).module
+                    is ModuleId.WELFARE)
+        except Exception:
+            return False
 
     def start(self, ctx) -> bool:
         if self._ring_or_none(ctx) is None:
@@ -228,14 +238,6 @@ class WatchDramaTask(BaseTask):
                 continue
             if not self._swipe_next(ctx):
                 return
-
-    def finish(self, ctx) -> None:
-        if self._at_drama(ctx):
-            return
-        if not ctx.nav.ensure(ModuleId.DRAMA,
-                              timeout=config.FINISH_TIMEOUT,
-                              restarts=0):
-            log.warning("看剧任务结束后未回到看剧页")
 
     # ---------- 判定 ----------
     def _sample_window(self, ctx, ring, screen):

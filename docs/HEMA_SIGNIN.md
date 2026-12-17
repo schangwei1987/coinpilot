@@ -11,7 +11,7 @@
 
 `daily-signin` 只做：
 
-- 从看剧页点击右上角金币控件进入福利中心（`WelfareActivity`）；
+- 福利中心（`WelfareActivity`）是河马剧场的起点页；若当前在看剧页，导航器会点击右上角金币控件进入福利中心；
 - 在「日常任务」里找到「今日签到」行右侧的「去签到」；
 - 点击后等待原生浮层「连续签到得金币」，点击「立即签到 +N金币」；
 - 浮层变成「明日签到可领」即视为成功，点右上角 X 关闭；
@@ -91,7 +91,9 @@
 
 | 层 | 文件 |
 |---|---|
-| 页面模块 + 门面 | `coinpilot/apps/hema/modules/welfare.py`（`WelfareModule` / `WelfareView`） |
+| 页面模块 + 门面 | `coinpilot/apps/hema/modules/welfare.py`（`WelfareModule` / `WelfareView`，起点页） |
+| 起点页导航 | `coinpilot/apps/hema/modules/drama.py`（`DramaModule.leave_step` 点金币控件进福利中心） |
+| 入口弹窗守卫 | `coinpilot/apps/hema/overlays/welfare_popups.py`（`WelfarePopupGuard`，首版无确认规则=空操作） |
 | 任务 | `coinpilot/apps/hema/tasks/daily_signin.py`（`DailySignInTask`） |
 | 任务注册 | `coinpilot/apps/hema/tasks/registry.py`（键 `daily-signin`） |
 | 常量 | `coinpilot/apps/hema/spec.py`（`SIGNIN_*`） |
@@ -135,7 +137,7 @@ python main.py -s 192.168.43.250:5555 --config configs/hema.toml
 | 手动点「立即签到」 | 余额 40553 → 44441（+3888）；浮层变「明日签到可领」 |
 | 已签到状态跑任务 | 进入福利中心 → 无「去签到」→ 正常结束（done） |
 | 福利中心先滚到列表下方再跑任务 | 3 次回顶后识别到「日常任务」→ 正常结束（done） |
-| 任务结束导航 | 从福利中心返回到播放页（DRAMA） |
+| 任务结束导航 | 回到起点页（福利中心）；看剧任务从福利中心按一次返回进入看剧页 |
 | 待签到全流程 | 单测覆盖；真机当日已签到，未能重复验证 |
 
 > 注意：真机测试前要先确认设备已解锁。锁屏时 `uiautomator dump`
