@@ -11,7 +11,6 @@ import json
 import logging
 import queue
 import threading
-from collections import Counter
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +38,6 @@ from .store import (ControlError, ControlStore, IdempotencyConflict,
 log = logging.getLogger(__name__)
 
 _SESSION_COOKIE = "coinpilot_session"
-_ACTIVE_STATUSES = ("leased", "running", "unknown")
 _STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -106,16 +104,95 @@ def create_http_server(app: WebApp, host: str = "127.0.0.1",
     return CoinpilotHTTPServer((host, int(port)), app)
 
 
-def _job_summary(job: dict) -> dict:
-    keys = ("id", "device_id", "template_id", "resume", "source",
+_JOB_TITLE_MAX = 40
+
+
+def _job_title_from_snapshot(plan_snapshot, *, fallback: str = "") -> str:
+    """由作业计划快照生成列表标题（模板/定时优先用其名称，见调用方）。"""
+    if not isinstance(plan_snapshot, dict):
+        return fallback
+    plan = plan_snapshot.get("plan")
+    items = None
+    if isinstance(plan, dict):
+        items = plan.get("tasks")
+    if not isinstance(items, list):
+        items = plan_snapshot.get("tasks")
+    if not isinstance(items, list) or not items:
+        return fallback
+    labels = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        app_name = item.get("app")
+        task_name = item.get("task")
+        try:
+            profile = get_app(app_name) if app_name else None
+        except UnknownAppError:
+            profile = None
+        if profile is None or not isinstance(task_name, str):
+            continue
+        key_name = resolve_task_key(task_name, profile.tasks)
+        spec = profile.tasks.get(key_name) if key_name else None
+        if spec is not None:
+            labels.append(f"{profile.label} · {spec.label}")
+        else:
+            labels.append(f"{profile.label} · {task_name}")
+    if not labels:
+        return fallback
+    if len(labels) == 1:
+        return labels[0][:_JOB_TITLE_MAX]
+    text = " → ".join(labels)
+    if len(text) > _JOB_TITLE_MAX:
+        text = text[: _JOB_TITLE_MAX - 1] + "…"
+    return text
+
+
+_SOURCE_LABELS = {"manual": "手动", "schedule": "定时", "retry": "重试"}
+
+
+def _job_summary(job: dict, device_name: str | None = None,
+                 schedule_names: dict | None = None) -> dict:
+    keys = ("id", "device_id", "title", "template_id", "resume", "source",
             "schedule_id", "scheduled_for", "priority", "status",
             "cancel_requested_at", "error", "created_by", "created_at",
             "updated_at", "started_at", "finished_at", "result")
-    return {key: job.get(key) for key in keys}
+    data = {key: job.get(key) for key in keys}
+    source = job.get("source") or "manual"
+    label = _SOURCE_LABELS.get(source, source)
+    if source == "schedule":
+        schedule_name = (schedule_names or {}).get(job.get("schedule_id"))
+        if schedule_name:
+            label = f"定时·{schedule_name}"
+    data["source_label"] = label
+    data["title"] = job.get("title") or _job_title_from_snapshot(
+        job.get("plan_snapshot"))
+    data["device_name"] = device_name or ""
+    snapshot = job.get("plan_snapshot")
+    tasks = None
+    if isinstance(snapshot, dict):
+        plan = snapshot.get("plan")
+        if isinstance(plan, dict):
+            tasks = plan.get("tasks")
+        if not isinstance(tasks, list):
+            tasks = snapshot.get("tasks")
+    data["task_count"] = len(tasks) if isinstance(tasks, list) else 0
+    return data
+
+
+def _device_name_map(store: ControlStore) -> dict[str, str]:
+    return {device["id"]: device.get("name") or ""
+            for device in store.list_devices()}
+
+
+def _schedule_name_map(store: ControlStore) -> dict[str, str]:
+    return {schedule["id"]: schedule.get("name") or ""
+            for schedule in store.list_schedules()}
 
 
 def _job_detail(store: ControlStore, job: dict) -> dict:
-    detail = _job_summary(job)
+    device = store.get_device(job["device_id"])
+    detail = _job_summary(job, device.get("name") or "",
+                          _schedule_name_map(store))
     detail["plan_snapshot"] = job.get("plan_snapshot")
     attempts = store.list_attempts(job["id"])
     for attempt in attempts:
@@ -200,14 +277,16 @@ def _build_template_snapshot(body: dict, name: str) -> dict:
     return {"plan": plan}
 
 
-def _device_dto(device: dict, active_job: dict | None,
-                queued: int) -> dict:
+def _device_dto(device: dict, active_job: dict | None, queued: int,
+                *, device_name: str | None = None) -> dict:
     keys = ("id", "agent_id", "name", "transport", "address", "port",
             "model", "android_version", "connection_status",
             "dispatch_paused", "paused_reason", "blocked_by_job_id",
             "blocked_reason", "last_seen_at")
     data = {key: device.get(key) for key in keys}
-    data["active_job"] = _job_summary(active_job) if active_job else None
+    name = device.get("name") or (device_name or "")
+    data["active_job"] = (_job_summary(active_job, name)
+                          if active_job else None)
     data["queued_jobs"] = queued
     return data
 
@@ -530,9 +609,12 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 limit = max(1, min(1000, int(limit_text)))
             except ValueError:
                 raise ApiError(400, "bad_request", "limit 必须是整数")
-            self._send_json(200, {"occurrences":
-                                  self.app.store.list_schedule_occurrences(
-                                      schedule_id, limit=limit)})
+            names = _device_name_map(self.app.store)
+            occurrences = self.app.store.list_schedule_occurrences(
+                schedule_id, limit=limit)
+            for item in occurrences:
+                item["device_name"] = names.get(item.get("device_id"), "")
+            self._send_json(200, {"occurrences": occurrences})
             return
         if path.startswith("/api/schedules/"):
             schedule_id = path[len("/api/schedules/"):]
@@ -714,6 +796,18 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             "result": result,
         })
 
+    def _api_device_name(self, device_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        name = body.get("name")
+        if not isinstance(name, str):
+            raise ApiError(400, "bad_request", "设备名称必须是字符串")
+        if len(name.strip()) > 100:
+            raise ApiError(400, "bad_request", "设备名称不能超过 100 字")
+        device = self.app.store.set_device_name(
+            device_id, name, actor=session["username"])
+        self._send_json(200, {"device": _device_dto(device, None, 0)})
+
     def _api_device_pause(self, device_id: str):
         session, _ = self._require_writer()
         body = self._json_body()
@@ -803,20 +897,18 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         })
 
     def _api_devices(self):
-        jobs = self.app.store.list_jobs(limit=5000)
-        active: dict[str, dict] = {}
-        queued: Counter = Counter()
-        for job in jobs:
-            if job["status"] in _ACTIVE_STATUSES:
-                active.setdefault(job["device_id"], job)
-            elif job["status"] == "queued":
-                queued[job["device_id"]] += 1
+        active = self.app.store.active_jobs_by_device()
+        counts = self.app.store.job_status_counts()
         agents = {agent["id"]: agent
                   for agent in self.app.store.list_agents()}
         devices = []
         for device in self.app.store.list_devices():
-            dto = _device_dto(device, active.get(device["id"]),
-                              queued.get(device["id"], 0))
+            device_counts = counts.get(device["id"], {})
+            active_job = active.get(device["id"])
+            active_name = device.get("name") or ""
+            dto = _device_dto(device, active_job,
+                              device_counts.get("queued", 0),
+                              device_name=active_name)
             agent = agents.get(device["agent_id"])
             dto["agent_version"] = agent["version"] if agent else ""
             dto["agent_upgrade_required"] = bool(
@@ -827,6 +919,7 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             pending.append({
                 "agent_id": item["agent_id"],
                 "address": item["address"],
+                "name": item.get("name", ""),
                 "transport": item.get("transport", ""),
                 "connection_status": item.get("connection_status", ""),
                 "error": item.get("error", ""),
@@ -932,15 +1025,29 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                                                           "200"))))
         except ValueError:
             raise ApiError(400, "bad_request", "limit 必须是整数")
-        statuses = {item for item in
-                    self._query_one(query, "status").split(",") if item}
+        statuses = self._query_one(query, "status")
         device_id = self._query_one(query, "device_id") or None
-        jobs = self.app.store.list_jobs(device_id=device_id, limit=limit)
-        if statuses:
-            jobs = [job for job in jobs if job["status"] in statuses]
-        jobs.sort(key=lambda item: (item["created_at"], item["id"]),
-                  reverse=True)
-        self._send_json(200, {"jobs": [_job_summary(job) for job in jobs]})
+        before_created_at = self._query_one(query, "before_created_at") or None
+        before_id = self._query_one(query, "before_id") or None
+        if (before_created_at is None) != (before_id is None):
+            raise ApiError(400, "bad_request",
+                           "before_created_at 与 before_id 必须成对出现")
+        jobs = self.app.store.list_jobs(
+            device_id=device_id, status=statuses, limit=limit, order="desc",
+            before_created_at=before_created_at, before_id=before_id)
+        names = _device_name_map(self.app.store)
+        schedules = _schedule_name_map(self.app.store)
+        next_cursor = None
+        if len(jobs) >= limit:
+            last = jobs[-1]
+            next_cursor = {"created_at": last["created_at"],
+                           "id": last["id"]}
+        self._send_json(200, {
+            "jobs": [_job_summary(job, names.get(job["device_id"], ""),
+                                  schedules)
+                     for job in jobs],
+            "next_cursor": next_cursor,
+        })
 
     def _api_attachment_content(self, attachment_id: str):
         attachment = self.app.store.get_attachment(attachment_id)
@@ -1057,6 +1164,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                     return
                 if action == "pause":
                     self._api_device_pause(device_id)
+                    return
+                if action == "name":
+                    self._api_device_name(device_id)
                     return
         if path == "/api/templates":
             self._api_template_create()
@@ -1430,17 +1540,26 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             snapshot = {"tasks": tasks}
             source = "manual"
 
+        title = ""
+        if template_id is not None:
+            title = self.app.store.get_template(template_id)["name"]
+        else:
+            title = _job_title_from_snapshot(snapshot)
         jobs = []
+        names = _device_name_map(self.app.store)
+        schedules = _schedule_name_map(self.app.store)
         for device_id in targets:
             job_key = key if len(targets) == 1 else f"{key}:{device_id}"
             jobs.append(self.app.store.create_job(
                 device_id, snapshot, template_id=template_id, resume=resume,
                 idempotency_key=job_key, priority=priority, source=source,
-                created_by=session["username"]))
+                created_by=session["username"], title=title))
         self._send_json(201, {
             "job": (_job_detail(self.app.store, jobs[0])
                     if len(jobs) == 1 else None),
-            "jobs": [_job_summary(job) for job in jobs],
+            "jobs": [_job_summary(job, names.get(job["device_id"], ""),
+                                  schedules)
+                     for job in jobs],
         })
 
     def _cancel_store_call(self, job_id: str, actor: str) -> dict:

@@ -55,7 +55,7 @@ class ControlStoreTest(unittest.TestCase):
     def test_schema_migrations_and_backup_restore(self):
         check = connect(self.db)
         try:
-            self.assertEqual(current_schema_version(check), 6)
+            self.assertEqual(current_schema_version(check), 7)
         finally:
             check.close()
         self.store.create_job("d2", PLAN, job_id="job-b")
@@ -76,6 +76,68 @@ class ControlStoreTest(unittest.TestCase):
             self.assertEqual(apply_migrations(conn), [])
         finally:
             conn.close()
+
+    def test_device_rename_keeps_manual_name(self):
+        renamed = self.store.set_device_name("d1", "  客厅手机  ",
+                                             actor="admin", now=BASE)
+        self.assertEqual(renamed["name"], "客厅手机")
+        # 代理重新上报清单不会覆盖人工名。
+        self.store.apply_inventory("a1", [{
+            "kind": "device", "identity": "d1", "address": "192.0.2.1:5555",
+            "connection_status": "online", "name": "reported-name",
+        }], now=BASE)
+        self.assertEqual(self.store.get_device("d1")["name"], "客厅手机")
+        # 清空名称后回落到代理上报名。
+        self.store.set_device_name("d1", "", actor="admin", now=BASE)
+        self.assertEqual(self.store.get_device("d1")["name"], "")
+        with self.assertRaises(ControlError):
+            self.store.set_device_name("d1", "x" * 101)
+
+    def test_list_jobs_order_status_filter_and_cursor(self):
+        for index in range(4):
+            self.store.create_job(
+                "d1", PLAN, job_id=f"j{index}",
+                now=f"2026-12-17T10:0{index}:00+00:00")
+        self.assertEqual(
+            [job["id"] for job in self.store.list_jobs(limit=2)],
+            ["j0", "j1"])
+        self.assertEqual(
+            [job["id"] for job in
+             self.store.list_jobs(limit=2, order="desc")],
+            ["j3", "j2"])
+        page = self.store.list_jobs(limit=2, order="desc")
+        rest = self.store.list_jobs(
+            limit=10, order="desc",
+            before_created_at=page[-1]["created_at"],
+            before_id=page[-1]["id"])
+        self.assertEqual([job["id"] for job in rest], ["j1", "j0"])
+
+        self.store.cancel_job("j0")
+        self.store.cancel_job("j1")
+        self.assertEqual(
+            [job["id"] for job in self.store.list_jobs(
+                status="cancelled", limit=1, order="desc")],
+            ["j1"])
+        self.assertEqual(
+            [job["id"] for job in self.store.list_jobs(
+                status=("queued", "cancelled"), limit=10, order="desc")],
+            ["j3", "j2", "j1", "j0"])
+        with self.assertRaises(ControlError):
+            self.store.list_jobs(order="random")
+
+    def test_job_status_counts_and_active_by_device(self):
+        self.store.create_job("d1", PLAN, job_id="j1")
+        self.store.create_job("d1", PLAN, job_id="j2")
+        self.store.create_job("d2", PLAN, job_id="j3")
+        counts = self.store.job_status_counts()
+        self.assertEqual(counts["d1"]["queued"], 2)
+        self.assertEqual(counts["d2"]["queued"], 1)
+        self.assertEqual(self.store.active_jobs_by_device(), {})
+        self._dispatch("d1")
+        counts = self.store.job_status_counts()
+        self.assertEqual(counts["d1"], {"leased": 1, "queued": 1})
+        self.assertEqual(
+            self.store.active_jobs_by_device()["d1"]["id"], "j1")
 
     def test_idempotent_create_and_conflict(self):
         first = self.store.create_job(

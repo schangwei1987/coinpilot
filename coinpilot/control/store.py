@@ -9,7 +9,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .auth import generate_token, hash_token
 from .db import apply_migrations, connect
@@ -515,6 +515,56 @@ class ControlStore:
                 "SELECT * FROM devices ORDER BY name, id").fetchall()
             return [dict(row) for row in rows]
 
+    def set_device_name(self, device_id: str, name: str, *,
+                        actor: str = "", now=None) -> dict[str, Any]:
+        """人工修改设备显示名；空字符串表示清除，回落到代理上报的名字。"""
+        if not isinstance(name, str):
+            raise ControlError("设备名称必须是字符串")
+        clean = name.strip()
+        if len(clean) > 100:
+            raise ControlError("设备名称不能超过 100 字")
+        ts = _stamp(now)
+        with self._write() as conn:
+            row = self._device_row(conn, device_id)
+            conn.execute(
+                "UPDATE devices SET name = ?, updated_at = ? WHERE id = ?",
+                (clean, ts, device_id))
+            self._event(conn, "device_renamed", ts, device_id=device_id,
+                        actor=actor,
+                        detail={"old_name": row["name"], "new_name": clean})
+            return dict(self._device_row(conn, device_id))
+
+    def job_status_counts(self) -> dict[str, dict[str, int]]:
+        """按设备聚合作业状态数量（供 /api/devices 计算活动/排队作业）。
+
+        只统计活动、排队和结果未知三种状态，避免全表扫描。
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id, status, COUNT(*) AS count FROM jobs "
+                "WHERE status IN (?, ?, ?, ?) "
+                "GROUP BY device_id, status",
+                (JOB_QUEUED, JOB_LEASED, JOB_RUNNING, JOB_UNKNOWN)
+            ).fetchall()
+        counts: dict[str, dict[str, int]] = {}
+        for row in rows:
+            counts.setdefault(row["device_id"], {})[row["status"]] = int(
+                row["count"])
+        return counts
+
+    def active_jobs_by_device(self) -> dict[str, dict[str, Any]]:
+        """每台设备最近的一个活动作业（leased/running/unknown）。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs WHERE status IN (?, ?, ?) "
+                "ORDER BY created_at DESC, id DESC",
+                (JOB_LEASED, JOB_RUNNING, JOB_UNKNOWN)).fetchall()
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            job = _decode_job(row)
+            result.setdefault(job["device_id"], job)
+        return result
+
     def set_device_connection(self, device_id: str, status: str, *,
                               now=None) -> dict[str, Any]:
         ts = _stamp(now)
@@ -601,21 +651,24 @@ class ControlStore:
                     (new_status, ts, ts, existing["id"]))
                 return {"outcome": "pending", "pending": False,
                         "device_id": existing["id"], "status": new_status}
+            name = self._entry_text(entry, "name")
             pending = conn.execute(
                 "SELECT * FROM pending_devices WHERE agent_id = ? AND address = ?",
                 (agent_id, address)).fetchone()
             if pending is None:
                 conn.execute(
-                    "INSERT INTO pending_devices(agent_id, address, transport, "
-                    "connection_status, error, first_seen_at, last_seen_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (agent_id, address, transport, status, error, ts, ts))
+                    "INSERT INTO pending_devices(agent_id, address, name, "
+                    "transport, connection_status, error, first_seen_at, "
+                    "last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (agent_id, address, name, transport, status, error,
+                     ts, ts))
             else:
                 conn.execute(
-                    "UPDATE pending_devices SET transport = ?, "
+                    "UPDATE pending_devices SET name = ?, transport = ?, "
                     "connection_status = ?, error = ?, last_seen_at = ? "
                     "WHERE agent_id = ? AND address = ?",
-                    (transport, status, error, ts, agent_id, address))
+                    (pending["name"] or name, transport, status, error, ts,
+                     agent_id, address))
             return {"outcome": "pending", "pending": True,
                     "address": address, "status": status}
         if kind != "device":
@@ -886,19 +939,19 @@ class ControlStore:
                     schedule_id: str | None, scheduled_for: str | None,
                     parent_job_id: str | None, idempotency_key: str | None,
                     priority: int, created_by: str, template_id: str | None,
-                    ts: str, job_id: str | None = None,
+                    ts: str, title: str = "", job_id: str | None = None,
                     event_kind: str = "job_created") -> str:
         identifier = job_id or uuid.uuid4().hex
         conn.execute(
             "INSERT INTO jobs(id, device_id, template_id, plan_snapshot, "
             "resume, catalog_version, source, schedule_id, scheduled_for, "
             "parent_job_id, idempotency_key, priority, status, created_by, "
-            "created_at, updated_at) VALUES "
-            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "created_at, updated_at, title) VALUES "
+            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (identifier, device_id, template_id, snapshot_json, resume,
              catalog_version, source, schedule_id, scheduled_for,
              parent_job_id, idempotency_key, int(priority), JOB_QUEUED,
-             created_by, ts, ts))
+             created_by, ts, ts, title))
         self._event(conn, event_kind, ts, job_id=identifier,
                     device_id=device_id, actor=created_by,
                     detail={"source": source, "schedule_id": schedule_id})
@@ -911,7 +964,8 @@ class ControlStore:
                    scheduled_for: str | None = None,
                    parent_job_id: str | None = None,
                    idempotency_key: str | None = None, priority: int = 0,
-                   created_by: str = "", now=None) -> dict[str, Any]:
+                   created_by: str = "", title: str = "",
+                   now=None) -> dict[str, Any]:
         if resume not in ("continue", "fresh"):
             raise ControlError("resume 只能是 continue 或 fresh")
         if source not in ("manual", "schedule", "retry"):
@@ -941,7 +995,7 @@ class ControlStore:
                 parent_job_id=parent_job_id,
                 idempotency_key=idempotency_key, priority=priority,
                 created_by=created_by, template_id=template_id, ts=ts,
-                job_id=job_id)
+                title=title, job_id=job_id)
             return self._job_row(conn, identifier)
 
     def _job_row(self, conn, job_id: str) -> dict[str, Any]:
@@ -956,20 +1010,45 @@ class ControlStore:
             return self._job_row(self._conn, job_id)
 
     def list_jobs(self, *, device_id: str | None = None,
-                  status: str | None = None, limit: int = 100
+                  status: str | Sequence[str] | None = None,
+                  limit: int = 100, order: str = "asc",
+                  before_created_at: str | None = None,
+                  before_id: str | None = None
                   ) -> list[dict[str, Any]]:
+        """列出作业。
+
+        ``order`` 默认保持旧行为（按创建时间升序，测试与内部调用依赖）；
+        运行列表使用 ``order="desc"`` 取最新作业。``status`` 支持逗号分隔
+        字符串或状态序列，过滤下推到 SQL，避免先 LIMIT 再过滤。
+        ``before_created_at`` + ``before_id`` 是降序 keyset 游标，用于
+        「加载更多」。
+        """
+        if order not in ("asc", "desc"):
+            raise ControlError("order 只能是 asc 或 desc")
         sql = "SELECT * FROM jobs"
         clauses = []
         params: list[Any] = []
         if device_id is not None:
             clauses.append("device_id = ?")
             params.append(device_id)
-        if status is not None:
-            clauses.append("status = ?")
-            params.append(status)
+        statuses: list[str] = []
+        if isinstance(status, str):
+            statuses = [item.strip() for item in status.split(",")
+                        if item.strip()]
+        elif status is not None:
+            statuses = [str(item) for item in status]
+        if statuses:
+            clauses.append(
+                "status IN (" + ",".join("?" for _ in statuses) + ")")
+            params.extend(statuses)
+        if before_created_at is not None and before_id is not None:
+            comparator = "<" if order == "desc" else ">"
+            clauses.append(f"(created_at, id) {comparator} (?, ?)")
+            params.extend([before_created_at, before_id])
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at ASC, id ASC LIMIT ?"
+        direction = "DESC" if order == "desc" else "ASC"
+        sql += f" ORDER BY created_at {direction}, id {direction} LIMIT ?"
         params.append(int(limit))
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
@@ -1619,7 +1698,8 @@ class ControlStore:
             source="schedule", schedule_id=schedule_id,
             scheduled_for=scheduled, parent_job_id=None,
             idempotency_key=None, priority=schedule["priority"],
-            created_by=schedule["created_by"], template_id=None, ts=ts)
+            created_by=schedule["created_by"], template_id=None, ts=ts,
+            title=schedule["name"])
         cursor = conn.execute(
             "INSERT INTO schedule_occurrences(schedule_id, scheduled_for, "
             "device_id, outcome, job_id, created_at) "

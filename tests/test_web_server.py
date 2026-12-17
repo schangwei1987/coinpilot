@@ -216,6 +216,122 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["job"]["status"], "cancelled")
 
+    def test_device_rename_and_job_list_shows_title_and_device_name(self):
+        self.add_device()
+        self.login()
+
+        status, data, _ = self.client.request(
+            "POST", "/api/devices/serial:DEV1/name", {"name": "客厅手机"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["device"]["name"], "客厅手机")
+        self.assertEqual(
+            self.store.get_device("serial:DEV1")["name"], "客厅手机")
+
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs",
+            {"device_id": "serial:DEV1",
+             "tasks": [{"app": "kuaishou", "task": "walk-coin"}]},
+            headers={"Idempotency-Key": "title-1"})
+        self.assertEqual(status, 201, data)
+        self.assertEqual(data["job"]["title"], "快手极速版 · 走路赚金币")
+        self.assertEqual(data["job"]["device_name"], "客厅手机")
+        self.assertEqual(data["job"]["task_count"], 1)
+        self.assertEqual(data["job"]["source_label"], "手动")
+
+        status, data, _ = self.client.request("GET", "/api/jobs")
+        self.assertEqual(status, 200, data)
+        job = data["jobs"][0]
+        self.assertEqual(job["title"], "快手极速版 · 走路赚金币")
+        self.assertEqual(job["device_name"], "客厅手机")
+        self.assertIsNone(data["next_cursor"])
+
+        # 清空名称后回落为空，由前端显示设备编号。
+        status, data, _ = self.client.request(
+            "POST", "/api/devices/serial:DEV1/name", {"name": ""})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["device"]["name"], "")
+
+        status, data, _ = self.client.request(
+            "POST", "/api/devices/serial:DEV1/name", {"name": "x" * 101})
+        self.assertEqual(status, 400)
+
+    def test_jobs_list_is_newest_first_and_supports_cursor_and_status(self):
+        self.add_device()
+        self.login()
+        for index in range(5):
+            self.store.create_job(
+                "serial:DEV1",
+                {"tasks": [{"app": "kuaishou", "task": "walk-coin"}]},
+                job_id=f"job-{index}",
+                title=f"任务 {index}",
+                now=f"2026-12-17T10:0{index}:00+00:00")
+
+        status, data, _ = self.client.request("GET", "/api/jobs?limit=3")
+        self.assertEqual(status, 200, data)
+        self.assertEqual([job["id"] for job in data["jobs"]],
+                         ["job-4", "job-3", "job-2"])
+        cursor = data["next_cursor"]
+        self.assertIsNotNone(cursor)
+
+        status, data, _ = self.client.request(
+            "GET", "/api/jobs?limit=3&before_created_at="
+                  + cursor["created_at"] + "&before_id=" + cursor["id"])
+        self.assertEqual(status, 200, data)
+        self.assertEqual([job["id"] for job in data["jobs"]],
+                         ["job-1", "job-0"])
+        self.assertIsNone(data["next_cursor"])
+
+        # 状态过滤下推到 SQL：即使 limit 很小也能取到匹配作业。
+        self.store.cancel_job("job-0")
+        status, data, _ = self.client.request(
+            "GET", "/api/jobs?limit=1&status=cancelled")
+        self.assertEqual(status, 200, data)
+        self.assertEqual([job["id"] for job in data["jobs"]], ["job-0"])
+
+        status, data, _ = self.client.request(
+            "GET", "/api/jobs?before_created_at=2026-12-17T10:00:00+00:00")
+        self.assertEqual(status, 400)
+
+    def test_devices_aggregate_counts_do_not_scan_all_jobs(self):
+        self.add_device()
+        self.login()
+        for index in range(3):
+            self.store.create_job(
+                "serial:DEV1",
+                {"tasks": [{"app": "kuaishou", "task": "walk-coin"}]},
+                job_id=f"job-{index}")
+        status, data, _ = self.client.request("GET", "/api/devices")
+        self.assertEqual(status, 200, data)
+        device = data["devices"][0]
+        self.assertEqual(device["queued_jobs"], 3)
+        self.assertIsNone(device["active_job"])
+
+        self.store.dispatch_next("a1", device_id="serial:DEV1")
+        status, data, _ = self.client.request("GET", "/api/devices")
+        device = data["devices"][0]
+        self.assertEqual(device["queued_jobs"], 2)
+        self.assertEqual(device["active_job"]["id"], "job-0")
+
+    def test_schedule_occurrences_include_device_name(self):
+        self.add_device()
+        self.login()
+        schedule = self.store.create_schedule(
+            "早八", "0 8 * * *", "Asia/Shanghai", "device", "serial:DEV1",
+            {"tasks": [{"app": "kuaishou", "task": "walk-coin"}]},
+            schedule_id="s1")
+        self.store.trigger_schedule_occurrence(
+            schedule["id"], "2026-12-17T00:00:00+00:00", "serial:DEV1")
+        status, data, _ = self.client.request(
+            "GET", f"/api/schedules/{schedule['id']}/occurrences")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["occurrences"][0]["device_name"], "phone-1")
+
+        status, data, _ = self.client.request("GET", "/api/jobs")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["jobs"][0]["title"], "早八")
+        self.assertEqual(data["jobs"][0]["device_name"], "phone-1")
+        self.assertEqual(data["jobs"][0]["source_label"], "定时·早八")
+
     def test_unknown_result_requires_explicit_resolution(self):
         self.add_device()
         self.login()

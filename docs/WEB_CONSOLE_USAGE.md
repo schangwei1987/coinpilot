@@ -105,6 +105,7 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `GET /api/devices` | 设备、连接状态、当前作业、排队数、代理升级标记和待确认设备 |
 | `POST /api/devices/register` | 向指定代理登记设备地址和名称 |
 | `POST /api/devices/pair` | 发起 Android 11+ 无线调试配对 |
+| `POST /api/devices/{id}/name` | 修改设备显示名（≤100 字，空串回落代理上报名） |
 | `POST /api/devices/{id}/address` | 修改连接地址，不改变设备身份 |
 | `POST /api/devices/{id}/reconnect` | 重新连接当前地址 |
 | `POST /api/devices/{id}/pause` | 暂停或恢复派发，不影响当前作业 |
@@ -112,7 +113,7 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `GET /api/system` | 版本与构建号、代理兼容、迁移记录、备份和保留设置 |
 | `GET /api/devices/{id}/screenshot` | 按需获取设备截图，失败返回上次缓存 |
 | `GET /api/devices/{id}/screen/stream` | 实时屏幕 NDJSON 视频流（H.264 base64） |
-| `GET /api/jobs` | 作业列表，支持 status、device_id、limit |
+| `GET /api/jobs` | 作业列表，按创建时间倒序；支持 status（逗号分隔）、device_id、limit 与 `before_created_at`+`before_id` 游标；返回 `next_cursor`，每项带 `title`、`device_name`、`task_count` |
 | `POST /api/jobs` | 提交作业，必须带 `Idempotency-Key` |
 | `GET /api/jobs/{id}` | 作业、执行尝试、事件和结果 |
 | `POST /api/jobs/{id}/cancel` | 取消排队或运行中作业 |
@@ -147,12 +148,13 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 
 - **设备**：连接状态、当前作业、排队数、暂停或未知结果封锁、提交任务、
   添加设备向导（选择代理、登记地址、无线配对和待确认设备状态）、修改地址、
-  重新连接、暂停/恢复派发，以及按需打开的屏幕区域（截图每 2 秒最多刷新一次，
+  重新连接、暂停/恢复派发、点击铅笔图标重命名，以及按需打开的屏幕区域（截图每 2 秒最多刷新一次，
   支持全屏和保存，切换到其他页面或后台时停止，规则见
   [DEVICE_SCREEN.md](DEVICE_SCREEN.md)）；身份冲突单独提示并阻止执行；
 - **任务**：应用和任务下拉框来自任务目录，参数表单按声明生成，高级参数
   折叠显示，提交时生成并复用同一个幂等键；
-- **运行**：按状态筛选作业，打开详情后可取消、重试和查看日志；
+- **运行**：列表两行显示「状态 + 任务标题」和「设备名 + 作业号 + 时间 + 耗时」，
+  支持状态筛选、滚动加载更多；打开详情后可取消、重试和查看日志；
 - **待处理**：集中展示结果未知作业，进入详情后必须明确选择处理方式；
 - **计划**：模板、设备组和定时三个子页，可创建多步骤计划模板、按设备组
   批量提交、编辑 Cron/时区/忙时与错过策略并预览后续触发时间；

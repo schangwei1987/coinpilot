@@ -282,6 +282,13 @@ _ATTACHMENTS = (
     "CREATE INDEX idx_attachments_job ON attachments(job_id)",
 )
 
+# 7：作业标题（运行列表显示任务名）+ 待确认设备名称。
+_JOB_TITLE = (
+    "ALTER TABLE jobs ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE pending_devices ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX idx_jobs_created ON jobs(created_at DESC, id DESC)",
+)
+
 # (版本, 名称, 语句序列)。新增结构只能追加条目。
 MIGRATIONS = (
     (1, "initial", _INITIAL),
@@ -290,6 +297,7 @@ MIGRATIONS = (
     (4, "web_auth", _WEB_AUTH),
     (5, "schedule_cursor", _SCHEDULE_CURSOR),
     (6, "attachments", _ATTACHMENTS),
+    (7, "job_title", _JOB_TITLE),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 

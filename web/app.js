@@ -12,6 +12,9 @@
     deviceWizard: null,
     pairResult: null,
     deviceAddressEdit: null,
+    deviceNameEdit: null,
+    runsCursor: null,
+    runsLoadingMore: false,
     systemInfo: null,
     systemError: "",
     jobAttachments: [],
@@ -270,7 +273,13 @@
   // ------------------------------------------------------------ 数据刷新
   async function refreshJobs() {
     const data = await api("/api/jobs?limit=300");
-    state.jobs = data.jobs || [];
+    const fresh = data.jobs || [];
+    const freshIds = new Set(fresh.map((job) => job.id));
+    // 「加载更多」翻出的旧页保留在列表里，轮询只刷新第一页，
+    // 避免每秒轮询把已展开的历史作业冲掉。
+    const extra = state.jobs.filter((job) => !freshIds.has(job.id));
+    state.jobs = fresh.concat(extra);
+    state.runsCursor = data.next_cursor || null;
     updatePendingBadge();
     if (isEditingMain()) return;
     if (state.view === "runs" && !state.selectedJobId) {
@@ -281,6 +290,28 @@
       const pending = state.jobs.filter((job) => job.status === "unknown");
       const key = JSON.stringify(pending);
       if (key !== pendingRenderKey) renderPending();
+    }
+  }
+
+  async function loadMoreJobs() {
+    if (!state.runsCursor || state.runsLoadingMore) return;
+    state.runsLoadingMore = true;
+    try {
+      const params = new URLSearchParams({ limit: "300" });
+      params.set("before_created_at", state.runsCursor.created_at);
+      params.set("before_id", state.runsCursor.id);
+      const data = await api("/api/jobs?" + params.toString());
+      const seen = new Set(state.jobs.map((job) => job.id));
+      (data.jobs || []).forEach((job) => {
+        if (!seen.has(job.id)) {
+          seen.add(job.id);
+          state.jobs.push(job);
+        }
+      });
+      state.runsCursor = data.next_cursor || null;
+      if (state.view === "runs" && !state.selectedJobId) renderRunsList();
+    } finally {
+      state.runsLoadingMore = false;
     }
   }
 
@@ -419,10 +450,20 @@
           <button type="submit" class="primary small">保存地址</button>
           <button type="button" class="small" data-action="cancel-device-address">取消</button>
         </form>` : `<span>${esc(device.address || "-")}</span>`;
+      const renaming = state.deviceNameEdit &&
+        state.deviceNameEdit.deviceId === device.id;
+      const nameBlock = renaming ? `
+        <form id="device-name-form" class="inline-form" data-device-id="${esc(device.id)}">
+          <input name="name" type="text" maxlength="100" value="${esc(state.deviceNameEdit.name || "")}" placeholder="设备显示名（留空恢复上报名）">
+          <button type="submit" class="primary small">保存名称</button>
+          <button type="button" class="small" data-action="cancel-device-name">取消</button>
+        </form>` : `
+        <span class="device-name">${esc(device.name || device.id)}</span>
+        <button type="button" class="small icon-button" data-action="edit-device-name" data-device-id="${esc(device.id)}" aria-label="重命名设备" title="重命名设备">✎</button>`;
       return `
         <article class="card device-card">
           <div class="device-head">
-            <span class="device-name">${esc(device.name || device.id)}</span>
+            ${nameBlock}
             ${badge(connection)}
             ${flags.join(" ")}
           </div>
@@ -446,7 +487,7 @@
         </article>`;
     }).join("");
     const pendingBanner = state.pendingDevices.length && !state.deviceWizard
-      ? `<div class="card"><div class="device-head"><h3>待确认设备</h3><span class="muted">${state.pendingDevices.length} 台等待授权、配对或连接</span></div>${state.pendingDevices.map((item) => `<div class="pending-device"><span class="device-name">${esc(item.address)}</span> ${badge(item.connection_status || "unknown")} <span class="muted">${esc(item.agent_id)} · ${esc(item.error || "")}</span></div>`).join("")}</div>`
+      ? `<div class="card"><div class="device-head"><h3>待确认设备</h3><span class="muted">${state.pendingDevices.length} 台等待授权、配对或连接</span></div>${state.pendingDevices.map((item) => `<div class="pending-device"><span class="device-name">${esc(item.name ? item.name + " · " + item.address : item.address)}</span> ${badge(item.connection_status || "unknown")} <span class="muted">${esc(item.agent_id)} · ${esc(item.error || "")}</span></div>`).join("")}</div>`
       : "";
     main.innerHTML = `
       ${renderScreenPanel()}
@@ -1078,15 +1119,42 @@
   }
 
   // ------------------------------------------------------------ 运行与详情
+  function jobTitle(job) {
+    return job.title || "未命名作业";
+  }
+
+  function deviceLabel(deviceId, deviceName) {
+    if (!deviceName) return deviceId || "-";
+    const id = String(deviceId || "");
+    const tail = id.includes(":") ? id.split(":").pop() : id;
+    return `${deviceName}（${tail.slice(-6)}）`;
+  }
+
+  function jobDuration(job) {
+    if (!job.started_at) return "-";
+    const start = new Date(job.started_at).getTime();
+    const end = job.finished_at ? new Date(job.finished_at).getTime()
+      : Date.now();
+    if (Number.isNaN(start) || Number.isNaN(end) || end < start) return "-";
+    const seconds = Math.round((end - start) / 1000);
+    if (seconds < 60) return `${seconds} 秒`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+    return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`;
+  }
+
   function jobRow(job) {
     return `
       <button type="button" class="card job-row" data-action="open-job" data-job-id="${esc(job.id)}">
-        ${badge(job.status)}
-        <span>${esc(job.device_id)}</span>
-        <span class="job-id">${esc(job.id.slice(0, 12))}</span>
-        <span class="muted">${esc(fmtTime(job.created_at))}</span>
+        <span class="job-main">${badge(job.status)} <strong>${esc(jobTitle(job))}</strong></span>
+        <span class="job-device">${esc(deviceLabel(job.device_id, job.device_name))}</span>
+        <span class="job-meta muted">
+          <span class="job-id">${esc(job.id.slice(0, 12))}</span>
+          <span>${esc(job.source_label || job.source || "手动")}</span>
+          <span>${esc(fmtTime(job.created_at))}</span>
+          <span>耗时 ${esc(jobDuration(job))}</span>
+        </span>
         ${job.error ? `<span class="muted">${esc(String(job.error).slice(0, 60))}</span>` : ""}
-        <span class="job-side muted">${esc(STATUS_LABELS[job.status] || "")}</span>
       </button>`;
   }
 
@@ -1123,16 +1191,21 @@
     const filterOptions = FILTERS.map(([value, label]) =>
       `<option value="${value}" ${value === state.runFilter ? "selected" : ""}>${label}</option>`).join("");
     const rows = filteredJobs().map(jobRow).join("");
+    const more = state.runsCursor
+      ? `<div class="actions-row"><button type="button" class="small" data-action="load-more-jobs" ${state.runsLoadingMore ? "disabled" : ""}>${state.runsLoadingMore ? "加载中…" : "加载更多"}</button></div>`
+      : "";
     main.innerHTML = `
       <div class="page-head">
         <h2>运行</h2>
+        <span class="muted">共显示 ${filteredJobs().length} 个作业</span>
         <span class="spacer"></span>
         <label class="muted">筛选
           <select id="run-filter">${filterOptions}</select>
         </label>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
-      <div class="job-list">${rows || `<div class="card empty">暂无作业</div>`}</div>`;
+      <div class="job-list">${rows || `<div class="card empty">暂无作业</div>`}</div>
+      ${more}`;
     runsRenderKey = JSON.stringify([state.jobs, state.runFilter]);
   }
 
@@ -1309,8 +1382,9 @@
         <h3>基本信息</h3>
         <dl class="kv">
           <dt>作业编号</dt><dd>${esc(job.id)}</dd>
-          <dt>设备</dt><dd>${esc(job.device_id)}</dd>
-          <dt>来源</dt><dd>${esc(job.source || "manual")}</dd>
+          <dt>任务</dt><dd>${esc(jobTitle(job))}${job.task_count > 1 ? `（${esc(job.task_count)} 步）` : ""}</dd>
+          <dt>设备</dt><dd>${esc(deviceLabel(job.device_id, job.device_name))}</dd>
+          <dt>来源</dt><dd>${esc(job.source_label || job.source || "手动")}</dd>
           <dt>提交人</dt><dd>${esc(job.created_by || "-")}</dd>
           <dt>创建时间</dt><dd>${esc(fmtTime(job.created_at))}</dd>
           <dt>开始时间</dt><dd>${esc(fmtTime(job.started_at))}</dd>
@@ -1845,7 +1919,7 @@
         `<option value="${esc(group.id)}" ${group.id === selected ? "selected" : ""}>${esc(group.name)} (${group.device_ids.length} 台)</option>`).join("");
     }
     return state.devices.map((device) =>
-      `<option value="${esc(device.id)}" ${device.id === selected ? "selected" : ""}>${esc(device.name || device.id)} · ${esc(STATUS_LABELS[device.connection_status] || device.connection_status || "")}</option>`).join("");
+      `<option value="${esc(device.id)}" ${device.id === selected ? "selected" : ""}>${esc(deviceLabel(device.id, device.name))} · ${esc(STATUS_LABELS[device.connection_status] || device.connection_status || "")}</option>`).join("");
   }
 
   function renderScheduleList() {
@@ -1858,7 +1932,7 @@
       const rows = state.scheduleOccurrences.map((item) => `
         <div class="event-item">
           <span class="muted">${esc(fmtTime(item.scheduled_for))}</span>
-          <strong>${esc(item.device_id)}</strong>
+          <strong>${esc(item.device_name ? item.device_name + " · " + item.device_id : item.device_id)}</strong>
           ${badge(item.outcome === "queued" ? "queued" : "skipped")}
           <span class="muted">${esc(item.outcome === "queued" ? "已生成作业" : (item.reason || "跳过"))}</span>
         </div>`).join("");
@@ -2180,6 +2254,28 @@
     if (action === "cancel-device-address") {
       state.deviceAddressEdit = null;
       renderDevices();
+      return;
+    }
+    if (action === "edit-device-name") {
+      const device = state.devices.find(
+        (item) => item.id === target.dataset.deviceId);
+      if (device) {
+        state.deviceNameEdit = {
+          deviceId: device.id, name: device.name || "",
+        };
+        renderDevices();
+      }
+      return;
+    }
+    if (action === "cancel-device-name") {
+      state.deviceNameEdit = null;
+      renderDevices();
+      return;
+    }
+    if (action === "load-more-jobs") {
+      try {
+        await loadMoreJobs();
+      } catch (e) { toast(e.message); }
       return;
     }
     if (action === "reconnect-device") {
@@ -2530,6 +2626,9 @@
     } else if (event.target.id === "device-address-form") {
       event.preventDefault();
       await submitDeviceAddress(event.target);
+    } else if (event.target.id === "device-name-form") {
+      event.preventDefault();
+      await submitDeviceName(event.target);
     }
   }
 
@@ -2630,6 +2729,25 @@
     }
   }
 
+  async function submitDeviceName(form) {
+    const deviceId = form.dataset.deviceId || "";
+    const name = ((form.querySelector("[name=name]") || {}).value || "").trim();
+    const button = form.querySelector("button[type=submit]");
+    if (button) button.disabled = true;
+    try {
+      await api("/api/devices/" + encodeURIComponent(deviceId) + "/name", {
+        method: "POST", body: { name },
+      });
+      state.deviceNameEdit = null;
+      toast(name ? "设备名称已保存" : "已恢复代理上报的设备名");
+      renderDevices();
+      await refreshDevices();
+    } catch (e) {
+      toast(e.message);
+      if (button) button.disabled = false;
+    }
+  }
+
   function updateNav() {
     document.querySelectorAll(".nav-button").forEach((button) => {
       button.classList.toggle("active", button.dataset.view === state.view);
@@ -2703,6 +2821,8 @@
       else if (name === "pairing_code") state.deviceWizard.pairCode = target.value;
     } else if (form.id === "device-address-form" && state.deviceAddressEdit) {
       if (name === "address") state.deviceAddressEdit.address = target.value;
+    } else if (form.id === "device-name-form" && state.deviceNameEdit) {
+      if (name === "name") state.deviceNameEdit.name = target.value;
     }
   }
 
