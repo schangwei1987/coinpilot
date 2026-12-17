@@ -69,6 +69,9 @@
     日常任务「去签到」→「立即签到」；今日已签到则直接跳过，详见
     [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
 
+> 河马剧场起点页重构方案（福利中心作为任务起点，已评审、待实施）：
+> [docs/HEMA_WELFARE_HOME_PLAN.md](docs/HEMA_WELFARE_HOME_PLAN.md)。
+
 > 第 3、4 项是两个**独立任务**，入口文案不同；哪个入口不存在就跳过哪个。
 
 功能要点：

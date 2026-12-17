@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import Path
 
 from .apps.registry import (DEFAULT_APP_KEY, UnknownAppError, format_app_list,
-                            get_app)
+                            get_app, list_apps)
 from .execution import (DeviceTarget, ExecutionRequest, LogOptions,
                         ResumeMode, RunPaths, TaskRequest, run_execution)
 from .plan import PlanError, format_plan, load_plan
@@ -62,13 +62,10 @@ def _wrap_items(prefix: str, items: list[str], indent: str,
     return lines
 
 
-def format_task_list(parser: argparse.ArgumentParser, app=None) -> str:
-    """渲染 ``--list-tasks``：命令行选项 + 仅配置文件参数。"""
+def _format_app_task_list(parser: argparse.ArgumentParser, task_app) -> list[str]:
     options = _option_map(parser)
-    task_app = get_app() if app is None else app
     specs = task_app.tasks
-    lines = ["可用任务："] if app is None else [
-        f"应用：{app.label}（{app.key}）", "", "可用任务："]
+    lines = [f"应用：{task_app.label}（{task_app.key}）", "", "可用任务："]
     for key, spec in specs.items():
         lines.append(f"  {key:<20} {spec.label}")
         if spec.resume_policy != "auto":
@@ -96,11 +93,29 @@ def format_task_list(parser: argparse.ArgumentParser, app=None) -> str:
             lines.extend(_wrap_items("仅配置: ", config_only, indent))
 
     lines.append(f"  {'all':<20} 全部任务")
+    return lines
+
+
+def format_task_list(parser: argparse.ArgumentParser, app=None) -> str:
+    """渲染 ``--list-tasks``：命令行选项 + 仅配置文件参数。
+
+    ``app`` 为 None 时列出所有已注册应用。
+    """
+    apps = list_apps() if app is None else [app]
+    lines: list[str] = []
+    for index, task_app in enumerate(apps):
+        if index:
+            lines.append("")
+        lines.extend(_format_app_task_list(parser, task_app))
+
     lines.append("")
     lines.append("命令行 = --tasks 模式可传的选项（括号内为配置文件参数名）；"
                  "仅配置 = 只能在 --config 的 [tasks.params] 里设置。")
     if app is not None:
         lines.append(f"当前应用：{app.label}（{app.key}）")
+    else:
+        keys = "、".join(f"{profile.key}（{profile.label}）" for profile in apps)
+        lines.append(f"应用：{keys}；用 --app <key> 切换")
     lines.append("批量/循环执行：python main.py --config configs/daily.toml")
     return "\n".join(lines)
 
@@ -123,12 +138,26 @@ def build_task_params(args: argparse.Namespace, app=None) -> dict[str, dict]:
 
 
 def build_parser(app=None) -> argparse.ArgumentParser:
-    app = get_app() if app is None else app
-    p = argparse.ArgumentParser(
-        prog="main.py",
-        description=f"连接 Android 手机，打开{app.label}并进入应用起点页执行任务"
-                    "（--tasks 临时选择，或用 --config 按编排配置循环执行）",
-    )
+    """构建命令行解析器。
+
+    ``app`` 为 None 时包含所有已注册应用的命令行参数（默认执行应用仍为
+    ``DEFAULT_APP_KEY``）；传入具体应用时只包含该应用的参数。
+    """
+    if app is None:
+        apps = list_apps()
+        default_app = get_app(DEFAULT_APP_KEY)
+        app_list = "、".join(f"{p.key}（{p.label}）" for p in apps)
+        description = (
+            f"连接 Android 手机，打开{default_app.label}（默认应用）并进入应用"
+            "起点页执行任务（--tasks 临时选择，或用 --config 按编排配置循环"
+            f"执行）；--app 可切换应用：{app_list}")
+    else:
+        apps = [app]
+        default_app = app
+        description = (
+            f"连接 Android 手机，打开{app.label}并进入应用起点页执行任务"
+            "（--tasks 临时选择，或用 --config 按编排配置循环执行）")
+    p = argparse.ArgumentParser(prog="main.py", description=description)
     p.add_argument("-s", "--serial", help="设备 serial，如 46HDU19105006732 或 192.168.110.97:5555")
     p.add_argument("--open-only", action="store_true",
                    help="只打开应用并停在起点页，不执行任务")
@@ -166,24 +195,29 @@ def build_parser(app=None) -> argparse.ArgumentParser:
     p.add_argument("--tasks", default=None, metavar="LIST",
                    help="任务键、别名或中文名，逗号分隔（默认 all；与 --config 二选一）")
     p.add_argument("--list-tasks", action="store_true", help="列出可用任务后退出")
+    all_app_keys = ", ".join(a.key for a in list_apps())
     p.add_argument("--app", default=None, metavar="APP",
-                   help=f"应用键或别名（默认 {DEFAULT_APP_KEY}）；只能与 --tasks 一起使用")
+                   help=f"应用键或别名（默认 {DEFAULT_APP_KEY}；"
+                        f"可用：{all_app_keys}）；"
+                        "只能与 --tasks 一起使用")
     p.add_argument("--list-apps", action="store_true",
                    help="列出可用应用后退出")
-    if app.cli_arguments is not None:
-        app.cli_arguments(p)
+    for profile in apps:
+        if profile.cli_arguments is not None:
+            profile.cli_arguments(p)
     cli_dests = {action.dest for action in p._actions}
-    mapped_dests = {
-        dest for mapping in app.cli_task_params.values()
-        for dest in mapping.values()
-    }
-    if app.cli_interaction_disable_dest is not None:
-        mapped_dests.add(app.cli_interaction_disable_dest)
-    missing_dests = sorted(mapped_dests - cli_dests)
-    if missing_dests:
-        raise ValueError(
-            f"应用 {app.key!r} 的 CLI 参数映射缺少选项: "
-            f"{', '.join(missing_dests)}")
+    for profile in apps:
+        mapped_dests = {
+            dest for mapping in profile.cli_task_params.values()
+            for dest in mapping.values()
+        }
+        if profile.cli_interaction_disable_dest is not None:
+            mapped_dests.add(profile.cli_interaction_disable_dest)
+        missing_dests = sorted(mapped_dests - cli_dests)
+        if missing_dests:
+            raise ValueError(
+                f"应用 {profile.key!r} 的 CLI 参数映射缺少选项: "
+                f"{', '.join(missing_dests)}")
 
     p.add_argument("--log-dir", default=None, metavar="DIR",
                    help="日志根目录；默认取配置 [logging].dir，未配置时为 logs")
@@ -290,7 +324,7 @@ def main(argv=None) -> int:
     selector.add_argument("--app")
     selected, _ = selector.parse_known_args(arguments)
     try:
-        parser_app = get_app(selected.app)
+        parser_app = get_app(selected.app) if selected.app is not None else None
     except UnknownAppError as e:
         print(e, file=sys.stderr)
         return 2
@@ -318,11 +352,13 @@ def main(argv=None) -> int:
         return 0
 
     if args.list_tasks:
-        try:
-            list_app = get_app(args.app)
-        except UnknownAppError as e:
-            print(e, file=sys.stderr)
-            return 2
+        list_app = None
+        if args.app is not None:
+            try:
+                list_app = get_app(args.app)
+            except UnknownAppError as e:
+                print(e, file=sys.stderr)
+                return 2
         print(format_task_list(parser, list_app))
         return 0
 

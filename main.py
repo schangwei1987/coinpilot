@@ -19,7 +19,8 @@
     python main.py --tasks claim-chest # 只跑「领取宝箱」
     python main.py --tasks watch-video # 只跑「看视频任务」
     python main.py --open-only         # 只打开并停在去赚钱页
-    python main.py --list-tasks        # 列出可用任务
+    python main.py --list-tasks        # 列出所有应用的可用任务
+    python main.py --list-tasks --app hema  # 只列出河马剧场的可用任务
     python main.py --list-apps         # 列出可用应用
     python main.py --app kuaishou --tasks watch-ad  # 指定应用跑临时任务
     python main.py --app hema --tasks watch-drama       # 河马剧场看剧（v1）

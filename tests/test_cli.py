@@ -197,6 +197,48 @@ class AppCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("应用：快手极速版", out.getvalue())
 
+    def test_list_tasks_cli_lists_all_apps_by_default(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["--list-tasks"])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("应用：快手极速版（kuaishou）", text)
+        self.assertIn("应用：河马剧场（hema）", text)
+        self.assertIn("daily-signin", text)
+        self.assertIn("watch-drama", text)
+
+    def test_list_tasks_cli_for_hema(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["--list-tasks", "--app", "hema"])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("应用：河马剧场（hema）", text)
+        self.assertIn("--hema-watch-min (min_watch_seconds)", text)
+        self.assertNotIn("watch-video", text)
+
+    def test_default_parser_includes_hema_options(self):
+        parser = build_parser()
+        options = _option_map(parser)
+        self.assertIn("hema_watch_min", options)
+        self.assertIn("novel_minutes", options)
+
+        args = parser.parse_args(["--hema-watch-min", "12"])
+        params = build_task_params(args, get_app("hema"))["watch-drama"]
+        self.assertEqual(params["min_watch_seconds"], 12)
+
+    def test_help_includes_hema_options_by_default(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn("--hema-watch-min", text)
+        self.assertIn("--novel-minutes", text)
+        self.assertIn("河马剧场", text)
+
     def test_unknown_app_cli(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
