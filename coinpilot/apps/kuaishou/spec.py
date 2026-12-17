@@ -353,7 +353,9 @@ HOT_DRAMA_MINUTES_PER_POINT = 20.0
 HOT_DRAMA_AD_SKIP_WAIT = 10.0                # 倒计时消失且命中广告时等待秒数
 
 # ---- 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）----
-# 入口：任务中心列表「连续打卡白拿新款手机」+ 右侧「去领取」。
+# 入口：任务中心列表任务行 + 右侧按钮。2026-12 起快手把这一行改名为
+# 「连续打卡 白拿好礼」（注意中间是半角空格），按钮从「去领取」变成
+# 「去打卡」；老版本仍是「连续打卡白拿新款手机」+「去领取」，两者都认。
 # 点击进入 H5 打卡活动页（KwaiYodaWebViewActivity，标题
 # 「完成365天打卡任务 白拿好礼」）。与任务中心顶部自绘区块不同，这个
 # 页面的 H5 文案会进入无障碍树，可以直接按文本定位：
@@ -362,8 +364,13 @@ HOT_DRAMA_AD_SKIP_WAIT = 10.0                # 倒计时消失且命中广告时
 #     （实测「去签到」），完成后变成「已完成」。
 # 组合任务：每日签到 / 看广告 / 看视频等子任务按需逐步补齐；
 # 当 X==Y（今日子任务全部完成）时结束任务。
-CHECKIN_TASK_TITLE = "连续打卡白拿新款手机"
-CHECKIN_CLAIM_TEXT = "去领取"
+CHECKIN_TASK_TITLE = "连续打卡 白拿好礼"        # 任务中心行标题（2026-12 起）
+CHECKIN_TASK_TITLE_ALIASES = ("连续打卡白拿新款手机",)  # 旧版行标题
+CHECKIN_CLAIM_TEXT = "去打卡"                   # 行右侧按钮文案（2026-12 起）
+CHECKIN_CLAIM_TEXT_ALIASES = ("去领取",)         # 旧版按钮文案
+# 入口查找用：新旧两套文案都要试，新版本优先
+CHECKIN_TASK_TITLES = (CHECKIN_TASK_TITLE, *CHECKIN_TASK_TITLE_ALIASES)
+CHECKIN_CLAIM_TEXTS = (CHECKIN_CLAIM_TEXT, *CHECKIN_CLAIM_TEXT_ALIASES)
 CHECKIN_PAGE_HINT = "今日打卡任务"             # 活动页锚点（主）
 CHECKIN_PAGE_TITLE_HINT = "完成365天打卡任务"   # 顶部标题（兜底锚点）
 CHECKIN_PROGRESS_RE = r"(\d+)\s*/\s*(\d+)"

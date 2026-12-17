@@ -2,9 +2,11 @@
 """组合任务：连续打卡白拿新款手机。
 
 入口
-    任务中心列表「连续打卡白拿新款手机」→ 右侧「去领取」，点击后进入
-    H5 打卡活动页（``KwaiYodaWebViewActivity``，标题「完成365天打卡任务
-    白拿好礼」）。
+    任务中心列表任务行 → 右侧按钮，点击后进入 H5 打卡活动页
+    （``KwaiYodaWebViewActivity``，标题「完成365天打卡任务 白拿好礼」）。
+    任务行会改名：2026-12 起是「连续打卡 白拿好礼」+「去打卡」，旧版是
+    「连续打卡白拿新款手机」+「去领取」；入口查找同时认两套文案
+    （``config.CHECKIN_TASK_TITLES`` × ``config.CHECKIN_CLAIM_TEXTS``）。
 
 组合结构
     这个任务由多个「今日打卡子任务」组成：观看精彩视频、每日签到、
@@ -132,7 +134,8 @@ class CheckinPhoneTask(BaseTask):
             return page.is_finished()
         if not ctx.center.is_task_center():
             return None
-        progress = ctx.center.daily_task_progress(config.CHECKIN_TASK_TITLE)
+        progress = ctx.center.find_task_progress_any(
+            config.CHECKIN_TASK_TITLES)
         if progress is None:
             return None
         return progress[0] >= progress[1]
@@ -145,18 +148,21 @@ class CheckinPhoneTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        bounds = ctx.center.find_task_entry(config.CHECKIN_TASK_TITLE,
-                                            config.CHECKIN_CLAIM_TEXT,
-                                            scrolls=config.CHECKIN_ENTRY_SCROLLS)
-        if bounds is None:
+        # 任务行会改名：旧版「连续打卡白拿新款手机」+「去领取」，
+        # 2026-12 起是「连续打卡 白拿好礼」+「去打卡」，两套都认。
+        entry = ctx.center.find_task_entry_any_title(
+            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS,
+            scrolls=config.CHECKIN_ENTRY_SCROLLS)
+        if entry is None:
             log.info("未找到「%s」的「%s」按钮",
-                     config.CHECKIN_TASK_TITLE, config.CHECKIN_CLAIM_TEXT)
+                     "」/「".join(config.CHECKIN_TASK_TITLES),
+                     "」/「".join(config.CHECKIN_CLAIM_TEXTS))
             # 上面的逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
             ctx.center.scroll_to_top(times=3)
             return False
 
-        log.info("点击「%s」的「%s」@ %s", config.CHECKIN_TASK_TITLE,
-                 config.CHECKIN_CLAIM_TEXT, bounds)
+        title, claim_text, bounds = entry
+        log.info("点击「%s」的「%s」@ %s", title, claim_text, bounds)
         ctx.device.click_bounds(bounds)
 
         if page.wait_visible(config.CHECKIN_ENTER_TIMEOUT):

@@ -150,15 +150,34 @@ class FakeDevice:
 
 
 class FakeCenter:
-    def __init__(self, in_center=True, entry=None):
+    def __init__(self, in_center=True, entry=None, progress=None):
         self.in_center = in_center
+        # entry: (title, button_text, bounds)
         self.entry = entry
+        self.progress = progress
 
     def is_task_center(self):
         return self.in_center
 
+    def ensure(self):
+        return True
+
+    def scroll_to_top(self, times=1):
+        return None
+
     def find_task_entry(self, title, button_text, scrolls=0):
-        return self.entry
+        return self.entry[2] if self.entry else None
+
+    def find_task_entry_any_title(self, titles, button_texts, scrolls=0):
+        if self.entry is None:
+            return None
+        title, button_text, bounds = self.entry
+        if title in titles and button_text in button_texts:
+            return self.entry
+        return None
+
+    def find_task_progress_any(self, titles, scrolls=0):
+        return self.progress
 
 
 class FakeNav:
@@ -173,7 +192,7 @@ class FakeCtx:
     def __init__(self, center, view):
         self.center = center
         self.nav = FakeNav(view)
-        self.device = None
+        self.device = getattr(view, "device", None)
 
 
 class CheckinParsingTest(unittest.TestCase):
@@ -218,6 +237,16 @@ class CheckinParsingTest(unittest.TestCase):
         self.assertFalse(is_checkin_page(make_screen(
             "<hierarchy>" + node("日常任务") + "</hierarchy>")))
 
+    def test_task_center_row_is_not_checkin_page(self):
+        # 任务中心里同名的任务行不是活动页（活动页锚点只认「今日打卡任务」/
+        # 「完成365天打卡任务」，不按任务行标题猜）
+        xml = ("<hierarchy>"
+               + node("连续打卡 白拿好礼", bounds="[165,1963][529,2022]")
+               + "</hierarchy>")
+        screen = Screen(PKG, ACT, xml, parse_nodes(xml))
+        self.assertFalse(is_checkin_page(screen))
+        self.assertIsNone(CheckinModule().detect(screen))
+
     def test_view_finished_only_when_done_equals_total(self):
         view = CheckinView(device=None, nav=None)
         self.assertFalse(view.is_finished(make_screen(page_xml(0, 1))))
@@ -239,9 +268,43 @@ class CheckinTaskTest(unittest.TestCase):
 
     def test_can_start_when_entry_found(self):
         task = CheckinPhoneTask()
-        ctx = FakeCtx(FakeCenter(in_center=True, entry=(852, 676, 1039, 769)),
+        ctx = FakeCtx(FakeCenter(in_center=True,
+                                 entry=(config.CHECKIN_TASK_TITLE,
+                                        config.CHECKIN_CLAIM_TEXT,
+                                        (852, 676, 1039, 769))),
                       CheckinView(FakeDevice([TASK_CENTER_XML]), None))
         self.assertTrue(task.can_start(ctx))
+
+    def test_start_clicks_new_entry_title_and_button(self):
+        # 2026-12 起任务行改名：「连续打卡 白拿好礼」+「去打卡」
+        device = FakeDevice([TASK_CENTER_XML, page_xml(0, 1)])
+        task = CheckinPhoneTask()
+        ctx = FakeCtx(FakeCenter(in_center=True,
+                                 entry=(config.CHECKIN_TASK_TITLE,
+                                        config.CHECKIN_CLAIM_TEXT,
+                                        (852, 676, 1039, 769))),
+                      CheckinView(device, None))
+        self.assertTrue(task.start(ctx))
+        self.assertEqual(device.clicks, [(852, 676, 1039, 769)])
+
+    def test_start_accepts_legacy_entry_title_and_button(self):
+        # 老版本客户端仍是「连续打卡白拿新款手机」+「去领取」
+        device = FakeDevice([TASK_CENTER_XML, page_xml(0, 1)])
+        task = CheckinPhoneTask()
+        ctx = FakeCtx(FakeCenter(in_center=True,
+                                 entry=("连续打卡白拿新款手机", "去领取",
+                                        (852, 676, 1039, 769))),
+                      CheckinView(device, None))
+        self.assertTrue(task.start(ctx))
+        self.assertEqual(device.clicks, [(852, 676, 1039, 769)])
+
+    def test_start_fails_when_entry_missing(self):
+        device = FakeDevice([TASK_CENTER_XML])
+        task = CheckinPhoneTask()
+        center = FakeCenter(in_center=True)
+        ctx = FakeCtx(center, CheckinView(device, None))
+        self.assertFalse(task.start(ctx))
+        self.assertEqual(device.clicks, [])
 
     def test_skip_when_not_task_center(self):
         task = CheckinPhoneTask()

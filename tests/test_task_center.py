@@ -120,6 +120,43 @@ class TitleClickTest(unittest.TestCase):
         self.assertEqual(progress, (0, 5))
         self.assertEqual(device.swipes, [])
 
+    def test_entry_any_title_matches_renamed_row(self):
+        # 2026-12 起「连续打卡白拿新款手机」改名为「连续打卡 白拿好礼」，
+        # 按钮从「去领取」变成「去打卡」；新旧两套都要能进入
+        device = FakeDevice(title_y=1100, title=config.CHECKIN_TASK_TITLE,
+                            button=config.CHECKIN_CLAIM_TEXT)
+        entry = center(device).find_task_entry_any_title(
+            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS)
+        self.assertEqual(entry, (config.CHECKIN_TASK_TITLE,
+                                 config.CHECKIN_CLAIM_TEXT,
+                                 (165, 1100, 165 + int(264 * 0.4), 1159)))
+
+    def test_entry_any_title_matches_legacy_row(self):
+        device = FakeDevice(title_y=1100, title="连续打卡白拿新款手机",
+                            button="去领取")
+        entry = center(device).find_task_entry_any_title(
+            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS)
+        self.assertIsNotNone(entry)
+        title, button, _ = entry
+        self.assertEqual((title, button), ("连续打卡白拿新款手机", "去领取"))
+
+    def test_entry_any_title_returns_none_when_button_mismatches(self):
+        # 标题对但按钮文案对不上（已完成/不可用）不能当成入口
+        device = FakeDevice(title_y=1100, title=config.CHECKIN_TASK_TITLE,
+                            button="已完成")
+        entry = center(device).find_task_entry_any_title(
+            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS)
+        self.assertIsNone(entry)
+
+    def test_progress_any_title_is_readonly(self):
+        device = FakeDevice(title_y=2022, title=config.CHECKIN_TASK_TITLE,
+                            button=config.CHECKIN_CLAIM_TEXT,
+                            progress="已完成 4/4")
+        progress = center(device).find_task_progress_any(
+            config.CHECKIN_TASK_TITLES)
+        self.assertEqual(progress, (4, 4))
+        self.assertEqual(device.swipes, [])
+
     def test_search_stops_scrolling_once_bottom_marker_is_visible(self):
         device = FakeDevice(title_y=5000,
                             extra_text=config.TASK_CENTER_BOTTOM_HINT)

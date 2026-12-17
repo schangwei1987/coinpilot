@@ -41,7 +41,8 @@
 >
 > 新增组合任务「连续打卡白拿新款手机」（任务键 `checkin-phone`）：
 > 任务中心 →「去领取」→ 打卡 H5 活动页，当前实现「每日签到」子任务，
-> 见本文 §16。
+> 见本文 §16。**2026-12 起任务行改名为「连续打卡 白拿好礼」，按钮变为
+> 「去打卡」**；任务键别名新增「连续打卡 白拿好礼」，入口查找兼容新旧两套文案。
 >
 > 新增基础模块「小说」与任务「看小说领金币」（任务键 `watch-novel`）：
 > 任务中心 →「领福利」→ 小说频道 → 最近阅读/推荐小说 → 阅读页，
@@ -587,8 +588,10 @@ python -m weditor --quit   # 停止
 | `CHEST_CLOSE_TIMEOUT` | apps/kuaishou/spec.py | 6s | 等 X / 弹窗消失 |
 | `CHEST_CLOSE_*_RATIO` | apps/kuaishou/spec.py | 0.8 / 0.3 | X 位于屏幕右上角 |
 | `CHEST_CLOSE_MIN/MAX_PX` | apps/kuaishou/spec.py | 40~120px | X 按钮尺寸范围 |
-| `CHECKIN_TASK_TITLE` | apps/kuaishou/spec.py | 连续打卡白拿新款手机 | 任务中心行标题 |
-| `CHECKIN_CLAIM_TEXT` | apps/kuaishou/spec.py | 去领取 | 行右侧按钮文案（content-desc） |
+| `CHECKIN_TASK_TITLE` | apps/kuaishou/spec.py | 连续打卡 白拿好礼 | 任务中心行标题（2026-12 起） |
+| `CHECKIN_TASK_TITLE_ALIASES` | apps/kuaishou/spec.py | 连续打卡白拿新款手机 | 旧版行标题，入口查找兼容 |
+| `CHECKIN_CLAIM_TEXT` | apps/kuaishou/spec.py | 去打卡 | 行右侧按钮文案（2026-12 起） |
+| `CHECKIN_CLAIM_TEXT_ALIASES` | apps/kuaishou/spec.py | 去领取 | 旧版按钮文案，入口查找兼容 |
 | `CHECKIN_PAGE_HINT` | apps/kuaishou/spec.py | 今日打卡任务 | 打卡活动页锚点 |
 | `CHECKIN_PENDING_PREFIX` | apps/kuaishou/spec.py | 去 | 子任务待完成按钮前缀 |
 | `CHECKIN_DONE_TEXT` | apps/kuaishou/spec.py | 已完成 | 子任务完成后的按钮文案 |
@@ -1060,7 +1063,7 @@ finish:
 
 | 项 | 实测值 |
 |---|---|
-| 任务中心入口 | 行标题 `text="连续打卡白拿新款手机"` + 右侧 `content-desc="去领取"`（`text` 为空） |
+| 任务中心入口 | 2026-12 起行标题 `text="连续打卡 白拿好礼"` + 右侧 `content-desc="去打卡"`；旧版为 `text="连续打卡白拿新款手机"` + `content-desc="去领取"`（`text` 为空）。两套文案都由 `CHECKIN_TASK_TITLES` / `CHECKIN_CLAIM_TEXTS` 兼容 |
 | 入口位置 | 任务中心列表很长且懒加载，实测同一版本有时在第 1 屏、有时在列表底部 |
 | 进入后 Activity | `com.yxcorp.gifshow.webview.KwaiYodaWebViewActivity` |
 | 页面标题 | `完成365天打卡任务 白拿好礼`（H5 TextView） |
@@ -1124,8 +1127,12 @@ finish:
 
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
-| `CHECKIN_TASK_TITLE` | apps/kuaishou/spec.py | 连续打卡白拿新款手机 | 任务中心行标题 |
-| `CHECKIN_CLAIM_TEXT` | apps/kuaishou/spec.py | 去领取 | 行右侧按钮文案（在 content-desc） |
+| `CHECKIN_TASK_TITLE` | apps/kuaishou/spec.py | 连续打卡 白拿好礼 | 任务中心行标题（2026-12 起） |
+| `CHECKIN_TASK_TITLE_ALIASES` | apps/kuaishou/spec.py | 连续打卡白拿新款手机 | 旧版行标题 |
+| `CHECKIN_TASK_TITLES` | apps/kuaishou/spec.py | 上面两者 | 入口查找时依次尝试 |
+| `CHECKIN_CLAIM_TEXT` | apps/kuaishou/spec.py | 去打卡 | 行右侧按钮文案（在 content-desc，2026-12 起） |
+| `CHECKIN_CLAIM_TEXT_ALIASES` | apps/kuaishou/spec.py | 去领取 | 旧版按钮文案 |
+| `CHECKIN_CLAIM_TEXTS` | apps/kuaishou/spec.py | 上面两者 | 入口查找时依次尝试 |
 | `CHECKIN_PAGE_HINT` | apps/kuaishou/spec.py | 今日打卡任务 | 活动页锚点（主） |
 | `CHECKIN_PAGE_TITLE_HINT` | apps/kuaishou/spec.py | 完成365天打卡任务 | H5 渲染中兜底锚点 |
 | `CHECKIN_PROGRESS_RE` | apps/kuaishou/spec.py | `(\d+)\s*/\s*(\d+)` | 今日进度 X/Y |

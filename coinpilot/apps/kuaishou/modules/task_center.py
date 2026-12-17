@@ -157,29 +157,36 @@ class TaskCenter:
                 return None
         return result
 
-    def _search_entry(self, title, finder, scrolls: int = 0,
-                      center: bool = True):
-        """当前屏查找；找不到时回顶后逐屏下滑，命中后把标题滚到中间。"""
+    def _centered(self, title, finder):
+        """把 finder 包一层：命中后把标题滚到屏幕中间区域再返回结果。"""
 
         def check(screen):
             result = finder(screen)
-            if result is None or not center:
-                return result
+            if result is None:
+                return None
             return self._settle_title(title, finder, screen, result)
 
-        result = check(Screen.capture(self.device))
+        return check
+
+    def _search_entry(self, finder, scrolls: int = 0):
+        """当前屏查找；找不到时回顶后逐屏下滑。
+
+        ``finder(screen)`` 返回结果或 ``None``；需要居中的调用方自己用
+        ``_centered`` 包装。
+        """
+        result = finder(Screen.capture(self.device))
         if result is not None or scrolls <= 0:
             return result
         # 先快速回到顶部（列表可能很长），回顶途中也可能顺手找到
         for _ in range(3):
             self.scroll_to_top()
-            result = check(Screen.capture(self.device))
+            result = finder(Screen.capture(self.device))
             if result is not None:
                 return result
         for _ in range(scrolls):
             self.scroll_up_once()
             screen = Screen.capture(self.device)
-            result = check(screen)
+            result = finder(screen)
             if result is not None:
                 return result
             if is_task_center_bottom(screen):
@@ -196,9 +203,9 @@ class TaskCenter:
         """
         self.clear_popups(visual=False)
         return self._search_entry(
-            title,
-            lambda screen: self.find_daily_task_action(
-                title, button_text, screen=screen),
+            self._centered(title,
+                           lambda screen: self.find_daily_task_action(
+                               title, button_text, screen=screen)),
             scrolls=scrolls)
 
     def find_task_entry_any(self, title: str, button_texts, scrolls: int = 0):
@@ -220,7 +227,36 @@ class TaskCenter:
                     return text, bounds
             return None
 
-        return self._search_entry(title, find, scrolls=scrolls)
+        return self._search_entry(self._centered(title, find), scrolls=scrolls)
+
+    def find_task_entry_any_title(self, titles, button_texts, scrolls: int = 0):
+        """按多个候选标题 × 多个候选按钮文案找任务行入口。
+
+        返回 ``(title, button_text, click_bounds)``；找不到返回 ``None``。
+        任务行会改名（如「连续打卡白拿新款手机」→「连续打卡 白拿好礼」，
+        按钮同步从「去领取」变成「去打卡」），一次快照内把新旧文案都试一遍，
+        新老版本客户端都能进入。
+        """
+        titles = tuple(titles)
+        button_texts = tuple(button_texts)
+        self.clear_popups(visual=False)
+
+        def find(screen):
+            for title in titles:
+                for text in button_texts:
+                    bounds = self.find_daily_task_action(
+                        title, text, screen=screen)
+                    if bounds is not None:
+                        return title, text, bounds
+            return None
+
+        def check(screen):
+            result = find(screen)
+            if result is None:
+                return None
+            return self._settle_title(result[0], find, screen, result)
+
+        return self._search_entry(check, scrolls=scrolls)
 
     def find_task_progress(self, title: str, scrolls: int = 0):
         """读任务行 ``X/Y`` 进度；当前屏没有时回顶后逐屏下滑查找。
@@ -230,10 +266,26 @@ class TaskCenter:
         的只读探测；任务主体可以传入较大的 ``scrolls`` 以便在列表任意位置
         取进度。
         """
-        return self._search_entry(
-            title,
-            lambda screen: self.daily_task_progress(title, screen=screen),
-            scrolls=scrolls, center=scrolls > 0)
+        finder = lambda screen: self.daily_task_progress(title, screen=screen)
+        if scrolls > 0:
+            finder = self._centered(title, finder)
+        return self._search_entry(finder, scrolls=scrolls)
+
+    def find_task_progress_any(self, titles, scrolls: int = 0):
+        """按多个候选标题读任务行 ``X/Y`` 进度（兼容任务行改名）。
+
+        只读语义与 ``find_task_progress`` 一致：``scrolls=0`` 不滚动。
+        """
+        titles = tuple(titles)
+
+        def find(screen):
+            for title in titles:
+                progress = self.daily_task_progress(title, screen=screen)
+                if progress is not None:
+                    return progress
+            return None
+
+        return self._search_entry(find, scrolls=scrolls)
 
     def find_ad_entry(self, scrolls: int = 3):
         """找「看广告得金币」行的入口点击目标；找不到时上滑页面继续找。"""

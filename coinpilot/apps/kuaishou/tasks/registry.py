@@ -44,7 +44,11 @@ TASK_SPECS: dict[str, TaskSpec] = {
         TaskSpec("checkin-phone", "连续打卡白拿新款手机", CheckinPhoneTask,
                  aliases=("checkin_phone", "checkin", "打卡",
                           "连续打卡", "打卡白拿新款手机",
-                          "连续打卡白拿新款手机")),
+                          "连续打卡白拿新款手机",
+                          # 2026-12 起快手把任务行改名为「连续打卡 白拿好礼」，
+                          # 只加这一个全名；「白拿好礼」等片段别名会和其它
+                          # 任务行撞车，不加
+                          "连续打卡 白拿好礼")),
         TaskSpec("gold-challenge", "金币大挑战", GoldChallengeTask,
                  aliases=("gold_challenge", "金币大挑战报名",
                           "金币大挑战每日打开", "gold-challenge-signup",
