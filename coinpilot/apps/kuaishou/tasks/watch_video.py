@@ -20,7 +20,7 @@ from .. import spec as config
 from .... import timing
 from ..modules.ids import ModuleId
 from ....sampler import FeedSampler, Probe
-from ....tasks.base import task_progress
+from ....tasks.base import TaskResult, task_progress
 from .base import VideoTaskBase
 
 log = logging.getLogger(__name__)
@@ -78,40 +78,17 @@ class WatchVideoTask(VideoTaskBase):
             return False
         if feed.has_widget():
             return True
-        # 已经进入视频流，但红包挂件没渲染出来
-        return self._recover_widget(ctx)
-
-    def _recover_widget(self, ctx) -> bool:
-        """刚进入看视频页、挂件没渲染时：重启应用 → 点「首页」重新进入。
-
-        只在任务开始阶段使用。运行中某个视频没有进度条时不重启，
-        按无产出处理直接切下一个（见 run()）。
-        """
-        feed = ctx.nav.view(ModuleId.VIDEO_FEED)
-        for attempt in range(1, config.RECOVER_ATTEMPTS + 1):
-            log.warning("红包进度挂件不可见，重启应用后重新进入（第 %d/%d 次）",
-                        attempt, config.RECOVER_ATTEMPTS)
-            restarted = (ctx.nav.restart(ModuleId.VIDEO_FEED)
-                         if ctx.nav is not None else ctx.center.restart())
-            if not restarted:
-                # 应用可能恢复到任务中心等有底栏的页面，仍可点「首页」进入
-                log.warning("重启后未直接识别到视频流，尝试点底部「首页」")
-            if not feed.enter_from_home_tab():
-                log.warning("重启后未能进入视频流")
-                continue
-            if feed.wait_widget():
-                log.info("红包挂件已恢复")
-                return True
-            log.warning("重启后仍未看到红包挂件")
-
-        log.error("多次重启后红包挂件仍不可见")
+        # 已经进入视频流但红包挂件没渲染：返回 False，由框架按 BLOCKED
+        # 策略重启应用并重新进入，不再在任务内自建重启循环。
+        log.warning("红包进度挂件不可见，交由框架重启重进")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         feed = ctx.nav.view(ModuleId.VIDEO_FEED)
         bounds = feed.ring_bounds()
         videos = 0
         dead_streak = 0
+        no_widget_streak = 0
 
         while True:
             videos += 1
@@ -124,8 +101,11 @@ class WatchVideoTask(VideoTaskBase):
             productive = False
             if not feed.has_widget():
                 # 当前视频没有红包进度条：记一次无产出，直接切下一个
-                log.warning("  当前页面无进度条，按无产出处理")
+                no_widget_streak += 1
+                log.warning("  当前页面无进度条，按无产出处理（连续 %d/%d）",
+                            no_widget_streak, self.max_dead)
             else:
+                no_widget_streak = 0
                 # 随机互动（点赞/收藏/评论），评论会短暂打开面板
                 self.interact(ctx)
 
@@ -152,17 +132,29 @@ class WatchVideoTask(VideoTaskBase):
             # ---- 结束条件：连续 N 个视频无产出 ----
             if productive:
                 dead_streak = 0
+                no_widget_streak = 0
             else:
                 dead_streak += 1
                 log.info("  该视频无产出，连续无产出 %d/%d", dead_streak, self.max_dead)
 
             if dead_streak >= self.max_dead:
+                if no_widget_streak >= self.max_dead:
+                    # 连续多个视频都看不到红包挂件，更像页面异常而不是正常的
+                    # “视频无产出”，不能按任务自然完成处理。
+                    log.warning("连续 %d 个视频都没有红包进度挂件，按页面异常结束",
+                                no_widget_streak)
+                    return TaskResult.blocked(
+                        "连续无产出视频且红包进度挂件缺失",
+                        dead_streak=dead_streak, videos=videos,
+                        no_widget_streak=no_widget_streak)
                 log.info("连续 %d 个视频无法产生金币，结束「%s」", self.max_dead, self.name)
-                return
+                return TaskResult.done("连续无产出视频达到上限",
+                                       dead_streak=dead_streak, videos=videos)
 
             if self.max_videos and videos >= self.max_videos:
                 log.info("达到调试上限 %d 个视频，结束", self.max_videos)
-                return
+                return TaskResult.limited("达到调试上限",
+                                          videos=videos)
 
             timing.pause(self.swipe_delay_min, self.swipe_delay_max,
                          "  %.1fs 后切换到下一个视频")
@@ -171,7 +163,9 @@ class WatchVideoTask(VideoTaskBase):
                 log.warning("滑动后未回到看视频页，尝试点击底部「首页」重新进入")
                 if not feed.enter_from_home_tab():
                     log.warning("重新进入失败，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "滑动后未能回到看视频页",
+                        videos=videos, dead_streak=dead_streak)
 
     # ---------- 工具 ----------
     @staticmethod

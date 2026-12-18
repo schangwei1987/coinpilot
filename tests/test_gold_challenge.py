@@ -14,6 +14,7 @@ from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
 from coinpilot.apps.kuaishou.task_matching import task_title_rule
 from coinpilot.plan import load_plan
 from coinpilot.screen import Node, Screen
+from coinpilot.tasks.base import TaskStatus, TaskUnavailableError
 
 
 class FakeCenter:
@@ -240,9 +241,11 @@ class GoldChallengeTaskTest(unittest.TestCase):
             screens=[task_center_screen(spec.GOLD_CHALLENGE_COMPLETE_TEXT)])
 
         self.assertTrue(task.start(ctx))
-        task.run(ctx)
+        result = task.run(ctx)
         task.finish(ctx)
 
+        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.reason, "今日已完成")
         self.assertEqual(ctx.device.clicks, [])
         self.assertEqual(len(ctx.nav.ensures), 1)
 
@@ -294,8 +297,11 @@ class GoldChallengeTaskTest(unittest.TestCase):
             screens=[empty_screen, empty_screen, empty_screen, empty_screen,
                      bottom_screen])
 
-        self.assertFalse(task.start(ctx))
+        with self.assertRaises(TaskUnavailableError) as raised:
+            task.start(ctx)
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
         self.assertEqual(ctx.center.scrolls, 4)
+        self.assertEqual(ctx.device.clicks, [])
 
     def test_start_dismisses_chest_popup_and_rechecks_entry(self):
         task = GoldChallengeTask()
@@ -461,7 +467,8 @@ class GoldChallengeTaskTest(unittest.TestCase):
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
             screens=[foreign] * 40)
 
-        self.assertFalse(task.start(ctx))
+        with self.assertRaises(TaskUnavailableError):
+            task.start(ctx)
         self.assertEqual(ctx.device.clicks, [])
 
     def test_foreign_title_with_claim_button_is_not_used_as_entry(self):
@@ -470,7 +477,8 @@ class GoldChallengeTaskTest(unittest.TestCase):
             "去瓜分", title=spec.GOLD_CHALLENGE_FOREIGN_TITLE)
         ctx = make_context(task, action="去瓜分", screens=[foreign] * 40)
 
-        self.assertFalse(task.start(ctx))
+        with self.assertRaises(TaskUnavailableError):
+            task.start(ctx)
         self.assertEqual(ctx.device.clicks, [])
 
     def test_task_title_must_match_exactly(self):
@@ -482,7 +490,18 @@ class GoldChallengeTaskTest(unittest.TestCase):
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
             screens=[similar] * 40)
 
-        self.assertFalse(task.start(ctx))
+        with self.assertRaises(TaskUnavailableError):
+            task.start(ctx)
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_unknown_entry_button_fails_closed(self):
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action="去分享",
+            screens=[task_center_screen("去分享")] * 40)
+
+        with self.assertRaisesRegex(GoldChallengeStageError, "按钮未定义"):
+            task.start(ctx)
         self.assertEqual(ctx.device.clicks, [])
 
     def test_completed_entry_with_done_button_is_not_clicked(self):
@@ -492,7 +511,8 @@ class GoldChallengeTaskTest(unittest.TestCase):
             task, action="明天再来", screens=[completed])
 
         self.assertTrue(task.start(ctx))
-        task.run(ctx)
+        result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
         self.assertEqual(ctx.device.clicks, [])
 
     def test_foreign_activity_page_is_rejected_without_waiting(self):

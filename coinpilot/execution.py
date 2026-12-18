@@ -325,11 +325,13 @@ def _execute_locked(request: ExecutionRequest, app, plan, run_log, device,
                 else ExecutionOutcome(1, "计划执行失败"))
 
     tasks = []
+    specs = []
     step_refs = []
     for call in request.tasks:
         profile = get_app(call.app)
         task = build_task(call.key, dict(call.params), specs=profile.tasks)
         tasks.append(task)
+        specs.append(profile.tasks.get(call.key))
         step_refs.append(StepRef(
             app=profile.key, task=call.key,
             name=getattr(task, "name", "")))
@@ -340,7 +342,8 @@ def _execute_locked(request: ExecutionRequest, app, plan, run_log, device,
     try:
         ok = TaskRunner(
             ctx, tasks, recovery=recovery, incident=incident,
-            observer=request.observer, step_refs=step_refs).run()
+            observer=request.observer, step_refs=step_refs,
+            specs=specs).run()
     except KeyboardInterrupt:
         log.info("已停止。")
         return ExecutionOutcome(130, "用户中断", cancelled=True)

@@ -38,7 +38,10 @@ class IncidentRecorder:
 
     def capture(self, reason: str, task: str = "", item_id: str = "",
                 extra: dict | None = None, suffix: str = "before",
-                log_lines: int = 200) -> Path:
+                log_lines: int = 200, *, status: str | None = None,
+                attempt: int | None = None, recoveries: int | None = None,
+                evidence: dict | None = None,
+                task_key: str | None = None) -> Path:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         base = (f"{stamp}_{_safe(self.device_label)}_"
                 f"{_safe(self.app)}_{_safe(task or 'unknown')}_"
@@ -59,7 +62,18 @@ class IncidentRecorder:
             "item_id": item_id,
             "reason": reason,
             "suffix": suffix,
+            "phase": suffix,
         }
+        if task_key:
+            data["task_key"] = task_key
+        if status is not None:
+            data["status"] = status
+        if attempt is not None:
+            data["attempt"] = attempt
+        if recoveries is not None:
+            data["recoveries"] = recoveries
+        if evidence:
+            data["evidence"] = dict(evidence)
         if extra:
             data.update(extra)
 

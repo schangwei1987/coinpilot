@@ -26,7 +26,8 @@ import time
 from .. import spec as config
 from ..modules.ids import ModuleId
 from .... import timing
-from ....tasks.base import BaseTask, task_progress
+from ....tasks.base import (BaseTask, TaskBlockedError, TaskResult,
+                           task_progress)
 
 log = logging.getLogger(__name__)
 
@@ -54,18 +55,23 @@ class ClaimChestTask(BaseTask):
                 or chest.find_claim() is not None
                 or bool(chest.find_countdown()))
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         chest = ctx.nav.overlay("chest")
+        rounds = 0
         while True:
             task_progress(ctx, "检查宝箱状态")
             if not ctx.center.is_task_center() and not ctx.center.ensure():
                 log.error("无法回到任务中心，停止领取宝箱")
-                return
+                return TaskResult.blocked("无法回到任务中心",
+                                          rounds=rounds)
 
             if chest.find_video_choice() is not None:
                 status = self._claim_one(ctx, chest)
+                rounds += 1
                 if status == "failed":
-                    raise RuntimeError("未能完成待处理的宝箱视频奖励")
+                    raise TaskBlockedError(
+                        "未能完成待处理的宝箱视频奖励",
+                        evidence={"stage": "video_reward", "rounds": rounds})
                 if status == "cooling":
                     time.sleep(config.CHEST_POLL_INTERVAL)
                 continue
@@ -73,8 +79,13 @@ class ClaimChestTask(BaseTask):
             bounds = chest.find_claim()
             if bounds is not None:
                 status = self._claim_one(ctx, chest, bounds)
+                rounds += 1
                 if status == "failed":
-                    raise RuntimeError("宝箱领取未能确认奖励到账")
+                    raise TaskBlockedError(
+                        "宝箱领取未能确认奖励到账",
+                        evidence={"stage": "claim",
+                                  "bounds": list(bounds),
+                                  "rounds": rounds})
                 if status == "cooling":
                     time.sleep(config.CHEST_POLL_INTERVAL)
                 continue
@@ -82,7 +93,8 @@ class ClaimChestTask(BaseTask):
             countdown = chest.find_countdown()
             if not countdown:
                 log.info("没有可领取宝箱或冷却倒计时，宝箱已全部领取")
-                return
+                return TaskResult.done(
+                    "没有可领取宝箱或冷却倒计时", rounds=rounds)
 
             log.info("宝箱冷却中（%s），60 秒后重新检查", countdown)
             time.sleep(config.CHEST_POLL_INTERVAL)

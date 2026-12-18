@@ -56,6 +56,24 @@ class IncidentRecorderTest(unittest.TestCase):
         self.assertEqual(data["module"]["module"], "ad_video")
         self.assertNotIn("screenshot_error", data)
 
+    def test_capture_writes_structured_result_fields(self):
+        recorder = IncidentRecorder(
+            FakeDevice(), root=self.root, device_label="dev:1",
+            app="kuaishou")
+        out = recorder.capture(
+            "弹窗挡路", task="watch-ad", item_id="ks-ad", suffix="before",
+            status="blocked", attempt=2, recoveries=1,
+            evidence={"popup": "new-popup", "rounds": 3},
+            task_key="watch-ad")
+        data = json.loads((out / "incident.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["phase"], "before")
+        self.assertEqual(data["status"], "blocked")
+        self.assertEqual(data["attempt"], 2)
+        self.assertEqual(data["recoveries"], 1)
+        self.assertEqual(data["task_key"], "watch-ad")
+        self.assertEqual(data["evidence"],
+                         {"popup": "new-popup", "rounds": 3})
+
     def test_capture_without_app_uses_unknown_label(self):
         recorder = IncidentRecorder(FakeDevice(), root=self.root)
         out = recorder.capture("stuck")

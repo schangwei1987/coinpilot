@@ -26,7 +26,9 @@ import logging
 from .. import spec as config
 from .... import timing
 from ..modules.ids import ModuleId
-from ....tasks.base import BaseTask, task_progress
+from .base import require_task_entry
+from ....tasks.base import (BaseTask, TaskResult, TaskUnavailableError,
+                           task_progress)
 
 log = logging.getLogger(__name__)
 
@@ -97,22 +99,18 @@ class SearchCoinTask(BaseTask):
         page = ctx.nav.view(ModuleId.SEARCH)
         if page.is_visible():
             return True
-        if not ctx.center.ensure():
-            return False
-
-        entry = ctx.center.find_task_row(
-            "search-coin", scrolls=self.entry_scrolls)
+        entry = require_task_entry(
+            ctx, "search-coin", config.SEARCH_TASK_TITLE,
+            scrolls=self.entry_scrolls)
         if entry is None:
-            log.info("未找到搜索任务入口「%s」", config.SEARCH_TASK_TITLE)
-            # 逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
-            ctx.center.scroll_to_top(times=3)
             return False
-
-        ctx.task_entry = entry
         if entry.button_text == config.SEARCH_DONE_TEXT:
             log.info("今日搜索任务已完成（按钮「%s」），跳过",
                      entry.button_text)
-            return False
+            ctx.center.scroll_to_top(times=3)
+            raise TaskUnavailableError(
+                "今日搜索任务已完成",
+                {"title": entry.title, "button": entry.button_text})
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
                  entry.button_text, entry.title_click_bounds)
         ctx.device.click_bounds(entry.title_click_bounds)
@@ -134,26 +132,30 @@ class SearchCoinTask(BaseTask):
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次搜索，结束「%s」",
                          self.max_rounds, self.name)
-                return
+                return TaskResult.limited("达到调试上限", rounds=rounds)
 
             # ---- 不在搜索页：回任务中心取进度，未完成则重新进入 ----
             if not page.is_visible():
                 idle = 0
                 if not ctx.center.ensure():
                     log.warning("无法回到任务中心，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked("无法回到任务中心",
+                                              rounds=rounds)
                 progress = ctx.center.find_task_progress(
                     config.SEARCH_TASK_TITLE, scrolls=self.entry_scrolls)
                 if self._finished(progress):
                     log.info("今日搜索任务已完成 %d/%d，结束「%s」",
                              progress[0], progress[1], self.name)
-                    return
+                    return TaskResult.done("今日搜索任务已完成",
+                                           progress=list(progress))
                 if progress is not None:
                     last_progress = progress
                 if not self.start(ctx):
                     log.warning("未能进入搜索页（入口不可用），结束「%s」",
                                 self.name)
-                    return
+                    return TaskResult.blocked(
+                        "未能进入搜索页", rounds=rounds,
+                        failures=failures)
 
             # ---- 入口页：点右上角「搜索」----
             if page.is_home():
@@ -163,28 +165,36 @@ class SearchCoinTask(BaseTask):
                     log.warning("点击「搜索」失败（连续 %d/%d）",
                                 failures, self.max_failures)
                     if not self._leave_and_check(ctx, page, last_progress):
-                        return
+                        return TaskResult.blocked(
+                            "未能返回任务中心", rounds=rounds,
+                            failures=failures)
                     last_progress = self._last_checked
                     if self._last_advanced:
                         failures = 0
                     if self._last_finished:
-                        return
+                        return TaskResult.done("今日搜索任务已完成")
                     if failures >= self.max_failures:
-                        return
+                        return TaskResult.blocked(
+                            "连续点击搜索失败", failures=failures,
+                            rounds=rounds)
                     continue
                 if not page.wait_result(config.SEARCH_RESULT_TIMEOUT):
                     failures += 1
                     log.warning("点击「搜索」后未进入结果页（连续 %d/%d）",
                                 failures, self.max_failures)
                     if not self._leave_and_check(ctx, page, last_progress):
-                        return
+                        return TaskResult.blocked(
+                            "未能返回任务中心", rounds=rounds,
+                            failures=failures)
                     last_progress = self._last_checked
                     if self._last_advanced:
                         failures = 0
                     if self._last_finished:
-                        return
+                        return TaskResult.done("今日搜索任务已完成")
                     if failures >= self.max_failures:
-                        return
+                        return TaskResult.blocked(
+                            "点击搜索后未进入结果页", failures=failures,
+                            rounds=rounds)
                     continue
                 # 进入结果页后继续下一段：等待倒计时结束
                 continue
@@ -208,16 +218,20 @@ class SearchCoinTask(BaseTask):
                                 failures, self.max_failures)
 
                 if not self._leave_and_check(ctx, page, last_progress):
-                    return
+                    return TaskResult.blocked(
+                        "未能返回任务中心", rounds=rounds,
+                        failures=failures)
                 last_progress = self._last_checked
                 if self._last_advanced:
                     failures = 0
                 if self._last_finished:
-                    return
+                    return TaskResult.done("今日搜索任务已完成")
                 if failures >= self.max_failures:
                     log.warning("连续 %d 次搜索未完成，结束「%s」",
                                 failures, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续搜索未确认完成", failures=failures,
+                        rounds=rounds)
                 timing.pause(self.round_delay_min, self.round_delay_max)
                 continue
 
@@ -230,7 +244,9 @@ class SearchCoinTask(BaseTask):
                             failures, self.max_failures)
                 if failures >= self.max_failures:
                     log.warning("多次无法识别搜索页，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "多次无法识别搜索页", failures=failures,
+                        rounds=rounds)
             log.info("当前不是搜索入口/结果页，按返回恢复")
             ctx.device.press_back()
             timing.pause(0.8, 1.5)
@@ -248,7 +264,7 @@ class SearchCoinTask(BaseTask):
                     and progress[0] >= progress[1])
 
     def _leave_and_check(self, ctx, page, last_progress) -> bool:
-        """返回任务中心并核对任务行进度；无法返回时重启兜底。
+        """返回任务中心并核对任务行进度；无法返回时交给框架恢复。
 
         结果写入 ``_last_checked`` / ``_last_finished``，供调用方更新
         失败计数与判断结束。
@@ -257,10 +273,8 @@ class SearchCoinTask(BaseTask):
         self._last_advanced = False
         self._last_finished = False
         if not page.leave_to_task_center():
-            log.warning("未能返回任务中心，重启应用兜底")
-            if not ctx.nav.restart(ModuleId.TASK_CENTER):
-                log.warning("重启后仍未回到任务中心，结束「%s」", self.name)
-                return False
+            log.warning("未能返回任务中心，交由框架恢复")
+            return False
         progress = ctx.center.find_task_progress(
             config.SEARCH_TASK_TITLE, scrolls=self.entry_scrolls)
         if progress is None:

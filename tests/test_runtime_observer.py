@@ -14,8 +14,9 @@ from coinpilot.runner import TaskRunner
 from coinpilot.runtime.checkpoint import (RunState, StatefulTaskRunner,
                                           TaskExecution)
 from coinpilot.runtime.observer import (STEP_DONE, STEP_FAILED, STEP_SKIPPED,
-                                       StepRef)
+                                       STEP_UNAVAILABLE, StepRef)
 from coinpilot.runtime.state import StateStore
+from coinpilot.tasks.base import TaskFailedError, TaskUnavailableError
 from coinpilot.tasks.spec import TaskSpec
 
 
@@ -95,6 +96,27 @@ class TaskRunnerObserverTest(unittest.TestCase):
                          [True, False, True])
         self.assertEqual(tasks[0].runs, 1)
         self.assertEqual(tasks[1].runs, 0)
+
+    def test_start_task_error_maps_to_step_outcome(self):
+        class StartErrorTask(_FakeTask):
+            def __init__(self, error):
+                super().__init__()
+                self.error = error
+
+            def start(self, ctx):
+                raise self.error
+
+        ctx = _Ctx()
+        tasks = [
+            StartErrorTask(TaskFailedError("bad action")),
+            StartErrorTask(TaskUnavailableError("entry missing")),
+        ]
+        observer = Collector()
+        runner = TaskRunner(ctx, tasks, observer=observer)
+        self.assertTrue(runner.run())
+        self.assertEqual([item[1] for item in observer.ends],
+                         [STEP_FAILED, STEP_UNAVAILABLE])
+        self.assertTrue(all(item[2]["attempted"] for item in observer.ends))
 
     def test_observer_error_does_not_interrupt_task(self):
         class Broken(Collector):

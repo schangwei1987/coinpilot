@@ -77,7 +77,7 @@ class JobEventWriter:
 
     def on_step_end(self, step: StepRef, outcome: str, *,
                     attempted: bool = False, reason: str = "",
-                    error: str = "") -> None:
+                    error: str = "", incidents=None) -> None:
         record = {
             **self._step_fields(step),
             "outcome": outcome,
@@ -86,6 +86,7 @@ class JobEventWriter:
             "resumable": self.resumable,
             "reason": reason or "",
             "error": error or "",
+            "incidents": list(incidents or []),
         }
         self._steps.append(record)
         self._write("step_finished", **record)

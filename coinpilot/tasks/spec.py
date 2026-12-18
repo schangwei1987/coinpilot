@@ -12,6 +12,10 @@ class TaskRegistryError(ValueError):
     """任务键未知、参数名未知等配置错误。"""
 
 
+_CAPTURE_POLICIES = ("on_blocked", "always", "never")
+_START_FAILURE_POLICIES = ("blocked", "unavailable")
+
+
 @dataclass(frozen=True)
 class TaskSpec:
     key: str
@@ -19,12 +23,31 @@ class TaskSpec:
     factory: Callable[..., BaseTask]
     aliases: tuple[str, ...] = ()
     resume_policy: str = "auto"
+    # ---- 框架恢复策略（None / 默认值表示沿用 [recovery] 全局配置）----
+    max_recoveries: int | None = None
+    restart_first: bool = True
+    recover_on_failure: bool = False
+    capture_policy: str = "on_blocked"
+    start_failure_policy: str = "blocked"
 
     def __post_init__(self):
         if self.resume_policy not in ("auto", "checkpoint", "always"):
             raise TaskRegistryError(
                 f"任务 {self.key} 的 resume_policy 非法: {self.resume_policy!r}；"
                 "可用值: auto / checkpoint / always")
+        if self.max_recoveries is not None and self.max_recoveries < 0:
+            raise TaskRegistryError(
+                f"任务 {self.key} 的 max_recoveries 不能为负数")
+        if self.capture_policy not in _CAPTURE_POLICIES:
+            raise TaskRegistryError(
+                f"任务 {self.key} 的 capture_policy 非法: "
+                f"{self.capture_policy!r}；可用值: "
+                f"{' / '.join(_CAPTURE_POLICIES)}")
+        if self.start_failure_policy not in _START_FAILURE_POLICIES:
+            raise TaskRegistryError(
+                f"任务 {self.key} 的 start_failure_policy 非法: "
+                f"{self.start_failure_policy!r}；可用值: "
+                f"{' / '.join(_START_FAILURE_POLICIES)}")
 
     def param_names(self) -> tuple[str, ...]:
         """任务构造参数就是配置文件可接受的参数。"""

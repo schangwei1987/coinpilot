@@ -28,7 +28,7 @@ from ..modules import welfare as welfare_module
 from ..modules.welfare import (enter_welfare, h5_ready, in_welfare,
                                leave_welfare, scroll_welfare_down)
 from .... import timing
-from ....tasks.base import BaseTask, task_progress
+from ....tasks.base import BaseTask, TaskBlockedError, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -803,11 +803,6 @@ class WatchDramaTask(BaseTask):
             **extra,
         }
         log.error("看剧任务异常结束：%s | %s", reason, data)
-        incident = getattr(ctx, "incident", None)
-        if incident is None:
-            return
-        try:
-            path = incident.capture(reason, task=self.name, extra=data)
-            log.error("已保存看剧异常现场：%s", path)
-        except Exception:
-            log.exception("保存看剧异常现场失败")
+        # 采证与恢复由框架统一处理：抛 BLOCKED 结果，TaskExecutor 采集
+        # 现场（含 evidence）并决定是否重启重试。
+        raise TaskBlockedError(reason, evidence=data)

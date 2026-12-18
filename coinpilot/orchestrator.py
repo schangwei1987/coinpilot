@@ -178,6 +178,7 @@ class PlanRunner:
                                     round_no=round_no)
                             for entry in executions
                         ],
+                        specs=[entry.spec for entry in executions],
                     )
                     if self.recovery is not None:
                         kwargs.update(recovery=self.recovery,

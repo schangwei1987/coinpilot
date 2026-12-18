@@ -31,7 +31,8 @@ from .. import spec as config
 from .... import timing
 from ..modules.ad_video import AdSession
 from ..modules.ids import ModuleId
-from ....tasks.base import BaseTask, task_progress
+from .base import require_task_entry
+from ....tasks.base import BaseTask, TaskResult, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -118,15 +119,10 @@ class WatchAdTask(BaseTask):
         while invalid < self.max_failures:
             if ad.is_visible():
                 return True
-            if not ctx.center.ensure():
-                return False
-
-            entry = ctx.center.find_task_row("watch-ad", scrolls=3)
+            entry = require_task_entry(
+                ctx, "watch-ad", config.AD_TASK_TITLE, scrolls=3)
             if entry is None:
-                log.info("未找到任务入口「%s」", config.AD_TASK_TITLE)
                 return False
-
-            ctx.task_entry = entry
             log.info("点击「%s」标题（按钮=%r）@ %s",
                      entry.display_name, entry.button_text,
                      entry.title_click_bounds)
@@ -165,7 +161,7 @@ class WatchAdTask(BaseTask):
         while True:
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 个广告，结束「%s」", self.max_rounds, self.name)
-                return
+                return TaskResult.limited("达到调试上限", rounds=rounds)
 
             rounds += 1
             task_progress(ctx, f"第 {rounds} 个广告")
@@ -184,7 +180,8 @@ class WatchAdTask(BaseTask):
                 self._leave_ad(ctx, session)
                 if invalid >= self.max_failures:
                     log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续未抓到有效广告", invalid=invalid, rounds=rounds)
                 self._recover_task_center(ctx)
                 continue
 
@@ -198,7 +195,8 @@ class WatchAdTask(BaseTask):
                 if reward is not None and reward < self.min_reward_coins:
                     log.info("本条广告奖励 %d 金币，低于阈值 %d，结束广告组",
                              reward, self.min_reward_coins)
-                    return
+                    return TaskResult.done("奖励低于阈值",
+                                           reward=reward, rounds=rounds)
 
             # 读广告形态、等待领取的公共流程在 AdSession 里，打卡子任务共用。
             result = session.watch_one(countdown_text=countdown_text)
@@ -209,18 +207,20 @@ class WatchAdTask(BaseTask):
                 if reward is not None and reward < self.min_reward_coins:
                     log.info("本条广告奖励 %d 金币，低于阈值 %d，结束广告组",
                              reward, self.min_reward_coins)
-                    return
+                    return TaskResult.done("奖励低于阈值",
+                                           reward=reward, rounds=rounds)
 
                 if self.max_rounds and rounds >= self.max_rounds:
                     log.info("达到调试上限 %d 个广告，结束「%s」",
                              self.max_rounds, self.name)
-                    return
+                    return TaskResult.limited("达到调试上限",
+                                              rounds=rounds)
 
                 next_state = self._continue_after_claim(ctx, ad)
                 if next_state is None or next_state[0] != "next":
                     log.info("广告组已全部看完或没有后续广告，结束「%s」",
                              self.name)
-                    return
+                    return TaskResult.done("广告组已结束", rounds=rounds)
 
                 next_countdown_text = next_state[1]
                 continue
@@ -236,21 +236,14 @@ class WatchAdTask(BaseTask):
                          "（连续未抓到有效广告 %d/%d）", invalid, self.max_failures)
                 if invalid >= self.max_failures:
                     log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续未抓到有效广告", invalid=invalid, rounds=rounds)
             elif result.kind == "live_failed":
                 invalid += 1
-                # 直播广告按返回键通常退不出去，直接退出应用重进兜底
                 log.warning("直播形式广告未能关闭（连续未抓到有效广告 %d/%d），"
-                            "重启应用兜底", invalid, self.max_failures)
-                ok = self._restart_recover(ctx)
-                if not ok:
-                    log.warning("未能回到任务中心，结束「%s」", self.name)
-                    return
-                if invalid >= self.max_failures:
-                    log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
-                    return
-                self._recover_task_center(ctx)
-                continue
+                            "交由框架重启恢复", invalid, self.max_failures)
+                return TaskResult.blocked(
+                    "直播形式广告未能关闭", invalid=invalid, rounds=rounds)
             else:  # no_ad
                 invalid += 1
                 log.warning("未抓到有效广告倒计时（连续未抓到有效广告 %d/%d），退出",
@@ -258,29 +251,32 @@ class WatchAdTask(BaseTask):
                 ok = self._leave_ad(ctx, session)
                 if not ok:
                     log.warning("未能回到任务中心，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "未能回到任务中心", invalid=invalid, rounds=rounds)
                 if invalid >= self.max_failures:
                     log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续未抓到有效广告", invalid=invalid, rounds=rounds)
                 self._recover_task_center(ctx)
                 continue
 
             # 无论是否确认成功，都按识别到的模块退出，避免卡在广告页。
-            # 直播 / 惊喜活动页的退出策略由各自模块定义（不按返回），
-            # 退不出去再重启应用兜底。
+            # 直播 / 惊喜活动页的退出策略由各自模块定义（不按返回）；
+            # 退不出去时返回 BLOCKED，由框架统一重启重进。
             back_ok = self._leave_ad(ctx, session)
             if not back_ok:
                 log.warning("未能回到任务中心，结束「%s」", self.name)
-                return
+                return TaskResult.blocked(
+                    "未能回到任务中心", rounds=rounds, invalid=invalid)
 
             if ctx.center.find_task_row("watch-ad", scrolls=3) is None:
                 log.info("「%s」入口已消失（可能已达当日上限），结束",
                          config.AD_TASK_TITLE)
-                return
+                return TaskResult.done("任务入口已消失", rounds=rounds)
 
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 个广告，结束「%s」", self.max_rounds, self.name)
-                return
+                return TaskResult.limited("达到调试上限", rounds=rounds)
 
             timing.pause(self.round_delay_min, self.round_delay_max,
                          "  %.1fs 后开始下一个广告")
@@ -332,7 +328,8 @@ class WatchAdTask(BaseTask):
         """按当前识别到的模块退出广告页，直到回到任务中心。
 
         退出动作由模块的 ``leave_step()`` 定义：普通广告点 close_view/返回、
-        直播只点右上角 X、惊喜活动点「广告 | ✕」。退不出去时重启应用兜底。
+        直播只点右上角 X、惊喜活动点「广告 | ✕」。退不出去时返回 False，
+        由任务结果 BLOCKED 交给框架重启恢复。
         """
         if ctx.nav is not None:
             ad = ctx.nav.view(ModuleId.AD_VIDEO)
@@ -343,7 +340,7 @@ class WatchAdTask(BaseTask):
                     return True
             elif ctx.nav.leave(ModuleId.TASK_CENTER):
                 return True
-            return self._restart_recover(ctx)
+            return False
 
         # 没有 Navigator 的退化路径：交给起点页导航（无弹窗处理）
         log.info("  回到任务中心 ...")
@@ -357,16 +354,3 @@ class WatchAdTask(BaseTask):
         if ctx.nav is not None:
             return ctx.nav.ensure(ModuleId.TASK_CENTER)
         return ctx.center.ensure()
-
-    def _restart_recover(self, ctx) -> bool:
-        """兜底：重启应用并回到任务中心。
-
-        直播形式广告无法用返回键退出时使用；重启+恢复统一走
-        Navigator.restart()，不在这里重复写 restart_app + ensure。
-        """
-        log.warning("  无法退出广告页，重启应用兜底")
-        ok = (ctx.nav.restart(ModuleId.TASK_CENTER)
-              if ctx.nav is not None else ctx.center.restart())
-        if not ok:
-            log.warning("  重启后未能回到任务中心")
-        return ok

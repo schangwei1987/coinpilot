@@ -12,6 +12,7 @@ from coinpilot.runtime.checkpoint import (STATUS_DONE, STATUS_FAILED,
                                           STATUS_UNAVAILABLE, RunState,
                                           StatefulTaskRunner, TaskExecution)
 from coinpilot.runtime.state import StateStore
+from coinpilot.tasks.base import TaskUnavailableError
 from coinpilot.tasks.spec import TaskSpec
 
 
@@ -144,6 +145,19 @@ class CheckpointTest(unittest.TestCase):
         retry = FakeTask(can_start=True)
         self.assertTrue(self.run_one(self.execution(retry)))
         self.assertEqual(retry.runs, 1)
+
+    def test_start_unavailable_error_records_reason(self):
+        class StartUnavailableTask(FakeTask):
+            def start(self, ctx):
+                self.starts += 1
+                raise TaskUnavailableError("未找到任务入口")
+
+        task = StartUnavailableTask()
+        self.assertTrue(self.run_one(self.execution(task)))
+        record = self.state.item(1, "item-1")
+        self.assertEqual(record["status"], STATUS_UNAVAILABLE)
+        self.assertEqual(record["error"], "未找到任务入口")
+        self.assertEqual(task.runs, 0)
 
     def test_failure_retries_until_max_attempts(self):
         first = FakeTask(run_error=True)

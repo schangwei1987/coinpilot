@@ -8,6 +8,7 @@ from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.modules.video_feed import VideoFeedView
 from coinpilot.apps.kuaishou.tasks.claim_chest import ClaimChestTask
 from coinpilot.screen import Screen
+from coinpilot.tasks.base import TaskStatus
 
 PKG = "com.kuaishou.nebula"
 HOME_ACTIVITY = "com.yxcorp.gifshow.HomeActivity"
@@ -304,6 +305,23 @@ class ClaimChestTaskTest(unittest.TestCase):
         with mock.patch.object(task, "_claim_one", return_value="failed"):
             with self.assertRaisesRegex(RuntimeError, "宝箱领取未能确认"):
                 task.run(ctx)
+
+    def test_run_returns_done_when_no_more_chests(self):
+        chest = FakeChest(state="done")
+        task = ClaimChestTask()
+        ctx = FakeContext(chest)
+        result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "没有可领取宝箱或冷却倒计时")
+
+    def test_run_returns_blocked_when_task_center_unreachable(self):
+        chest = FakeChest(state="claim")
+        task = ClaimChestTask()
+        ctx = FakeContext(chest, in_center=False)
+        ctx.center.ensure = lambda: False
+        result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.reason, "无法回到任务中心")
 
 
 if __name__ == "__main__":

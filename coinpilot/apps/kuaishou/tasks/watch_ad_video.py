@@ -29,8 +29,8 @@ from .. import spec as config
 from .... import timing
 from ..modules.ids import ModuleId
 from ....sampler import FeedSampler, Probe
-from ....tasks.base import task_progress
-from .base import VideoTaskBase
+from ....tasks.base import TaskResult, task_progress
+from .base import VideoTaskBase, require_task_entry
 
 log = logging.getLogger(__name__)
 
@@ -101,15 +101,10 @@ class WatchAdVideoTask(VideoTaskBase):
         page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
         if page.form() == "legacy":
             return True
-        if not ctx.center.ensure():
-            return False
-
-        entry = ctx.center.find_task_row("watch-ad-video")
+        entry = require_task_entry(
+            ctx, "watch-ad-video", config.AD_VIDEO_TASK_TITLE)
         if entry is None:
-            log.info("未找到任务入口「%s」", config.AD_VIDEO_TASK_TITLE)
             return False
-
-        ctx.task_entry = entry
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
                  entry.button_text, entry.title_click_bounds)
         ctx.device.click_bounds(entry.title_click_bounds)
@@ -121,13 +116,13 @@ class WatchAdVideoTask(VideoTaskBase):
         log.warning("点击后未进入旧版广告视频页")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx):
         if ctx.nav.view(ModuleId.AD_VIDEO_FEED).form() != "legacy":
             log.warning("当前不是旧版广告视频页，结束「%s」", self.name)
-            return
-        self._run_legacy(ctx)
+            return TaskResult.blocked("当前不是旧版广告视频页")
+        return self._run_legacy(ctx)
 
-    def _run_legacy(self, ctx) -> None:
+    def _run_legacy(self, ctx):
         page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
 
         videos = 0
@@ -137,7 +132,7 @@ class WatchAdVideoTask(VideoTaskBase):
         log.info("广告视频进度: %s", f"{done}/{total}" if done is not None else "未知")
         if self._finished(done, total):
             log.info("已达到总数 %d/%d，任务已完成", done, total)
-            return
+            return TaskResult.done("已达到总数", done=done, total=total)
 
         while True:
             videos += 1
@@ -152,11 +147,13 @@ class WatchAdVideoTask(VideoTaskBase):
             bounds, done, total = page.state()
             if self._finished(done, total):
                 log.info("已达到总数 %d/%d，任务已完成", done, total)
-                return
+                return TaskResult.done("已达到总数", done=done, total=total)
             if bounds is None:
                 if not page.in_activity():
                     log.warning("已离开广告视频页，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "已离开广告视频页", videos=videos,
+                        dead_streak=dead_streak)
                 # 当前视频没有进度条：记一次无进度，直接刷下一个
                 log.warning("  当前页面无进度条，按无进度处理")
             else:
@@ -191,15 +188,18 @@ class WatchAdVideoTask(VideoTaskBase):
 
                 if result.reason == "finished":
                     log.info("已达到总数 %d/%d，任务已完成", done, total)
-                    return
+                    return TaskResult.done("已达到总数", done=done,
+                                           total=total)
                 if result.reason == "left_page":
                     log.warning("  已离开广告视频页，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "已离开广告视频页", videos=videos,
+                        dead_streak=dead_streak)
                 self._log_result(result)
 
             if self.max_videos and videos >= self.max_videos:
                 log.info("达到调试上限 %d 个广告视频，结束", self.max_videos)
-                return
+                return TaskResult.limited("达到调试上限", videos=videos)
 
             if productive:
                 dead_streak = 0
@@ -209,14 +209,18 @@ class WatchAdVideoTask(VideoTaskBase):
                 if dead_streak >= self.max_dead:
                     log.info("连续 %d 个广告视频无进度，结束「%s」",
                              self.max_dead, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续广告视频无进度", videos=videos,
+                        dead_streak=dead_streak)
 
             timing.pause(self.swipe_delay_min, self.swipe_delay_max,
                          "  %.1fs 后刷下一个")
 
             if not self._swipe_next(ctx):
                 log.info("滑动后不在广告视频页，任务结束「%s」", self.name)
-                return
+                return TaskResult.blocked(
+                    "滑动后不在广告视频页", videos=videos,
+                    dead_streak=dead_streak)
 
     # ---------- 工具 ----------
     @staticmethod

@@ -20,7 +20,8 @@ import time
 from .. import spec as config
 from .... import timing
 from ..modules.ids import ModuleId
-from ....tasks.base import BaseTask, task_progress
+from .base import require_task_entry
+from ....tasks.base import BaseTask, TaskResult, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -71,16 +72,10 @@ class WatchContinuousAdTask(BaseTask):
         page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
         if page.form() == "feed":
             return True
-        if not ctx.center.ensure():
-            return False
-
-        entry = ctx.center.find_task_row("watch-continuous-ad")
+        entry = require_task_entry(
+            ctx, "watch-continuous-ad", config.CONTINUOUS_AD_TASK_TITLE)
         if entry is None:
-            log.info("未找到任务入口「%s」",
-                     config.CONTINUOUS_AD_TASK_TITLE)
             return False
-
-        ctx.task_entry = entry
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
                  entry.button_text, entry.title_click_bounds)
         ctx.device.click_bounds(entry.title_click_bounds)
@@ -101,7 +96,7 @@ class WatchContinuousAdTask(BaseTask):
         while True:
             if not page.feed_state().in_activity:
                 log.info("已不在广告视频页，结束「%s」", self.name)
-                return
+                return TaskResult.blocked("已不在广告视频页", videos=videos)
 
             videos += 1
             task_progress(ctx, f"第 {videos} 条广告")
@@ -111,10 +106,11 @@ class WatchContinuousAdTask(BaseTask):
             status = self._watch_one(page)
             if status == "left":
                 log.info("已离开广告视频页，结束「%s」", self.name)
-                return
+                return TaskResult.blocked("已离开广告视频页", videos=videos)
             if status == "finished":
                 log.info("页面提示今日任务已结束")
-                return
+                return TaskResult.done("页面提示今日任务已结束",
+                                       videos=videos)
             if status == "claimed":
                 failures = 0
             else:
@@ -123,19 +119,22 @@ class WatchContinuousAdTask(BaseTask):
                             failures, config.AD_VIDEO_FEED_MAX_FAILURES)
                 if failures >= config.AD_VIDEO_FEED_MAX_FAILURES:
                     log.info("连续 %d 条广告未完成，结束「%s」", failures, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续广告未确认领取", failures=failures,
+                        videos=videos)
 
             if self.max_videos and videos >= self.max_videos:
                 log.info("达到调试上限 %d 条广告，结束", self.max_videos)
-                return
+                return TaskResult.limited("达到调试上限", videos=videos)
             if videos >= config.AD_VIDEO_FEED_SAFETY_MAX:
                 log.info("达到单次运行上限 %d 条，结束",
                          config.AD_VIDEO_FEED_SAFETY_MAX)
-                return
+                return TaskResult.limited("达到单次运行上限",
+                                          videos=videos)
 
             if not self._next_ad(ctx, page):
                 log.info("没有下一条广告，结束「%s」", self.name)
-                return
+                return TaskResult.done("没有下一条广告", videos=videos)
 
     def finish(self, ctx) -> None:
         try:

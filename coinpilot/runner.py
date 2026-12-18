@@ -7,17 +7,18 @@
 import logging
 
 from .runtime.observer import (STEP_DONE, STEP_FAILED, STEP_INTERRUPTED,
-                               STEP_SKIPPED, STEP_UNAVAILABLE, StepRef,
-                               notify)
+                               STEP_LIMIT, STEP_SKIPPED, STEP_UNAVAILABLE,
+                               StepRef, notify)
 from .runtime.recovery import TaskExecutor, TaskOutcome
-from .tasks.base import resolve_home_module
+from .tasks.base import (TaskError, TaskStatus, normalize_task_result,
+                         resolve_home_module)
 
 log = logging.getLogger(__name__)
 
 
 class TaskRunner:
     def __init__(self, ctx, tasks, between_tasks=None, recovery=None,
-                 incident=None, observer=None, step_refs=None):
+                 incident=None, observer=None, step_refs=None, specs=None):
         """
         between_tasks: 可选回调，在相邻两项任务之间调用（用于编排配置里的
         随机任务间隔）。第一项任务前不调用；被跳过的任务同样计入间隔。
@@ -25,6 +26,7 @@ class TaskRunner:
         incident: 可选 IncidentRecorder；卡死/异常时采集现场。
         observer: 可选只读观察者，接收步骤开始/结束通知。
         step_refs: 与 tasks 对齐的 StepRef；缺省时只带任务名称。
+        specs: 与 tasks 对齐的 TaskSpec（恢复/采证策略）；可为 None。
         """
         self.ctx = ctx
         self.tasks = list(tasks)
@@ -33,6 +35,12 @@ class TaskRunner:
         self.incident = incident
         self.observer = observer
         self.step_refs = list(step_refs) if step_refs is not None else None
+        self.specs = list(specs) if specs is not None else None
+
+    def _spec_for(self, index: int):
+        if self.specs is None or index >= len(self.specs):
+            return None
+        return self.specs[index]
 
     def _step_ref(self, index: int, task) -> StepRef:
         app = getattr(getattr(self.ctx, "app", None), "key", "")
@@ -73,6 +81,7 @@ class TaskRunner:
             attempted = False
             reason = ""
             error = ""
+            incidents: list[str] = []
             try:
                 self.ctx.task_entry = None
                 log.info("=" * 56)
@@ -87,35 +96,55 @@ class TaskRunner:
                 if executor is not None:
                     attempted = True
                     try:
-                        result = executor.execute(task)
+                        result = executor.execute(task,
+                                                  spec=self._spec_for(index))
                     except KeyboardInterrupt:
                         outcome = STEP_INTERRUPTED
                         reason = "用户中断"
                         log.info("用户中断")
                         raise
+                    incidents = list(result.incidents)
                     if result.outcome is TaskOutcome.DONE:
                         outcome = STEP_DONE
                     elif result.outcome is TaskOutcome.UNAVAILABLE:
                         outcome = STEP_UNAVAILABLE
                     elif result.outcome is TaskOutcome.INTERRUPTED:
                         outcome = STEP_INTERRUPTED
+                    elif result.outcome is TaskOutcome.LIMIT:
+                        outcome = STEP_LIMIT
                     else:
                         outcome = STEP_FAILED
                     reason = result.error or ""
                     error = result.error or ""
                     log.info("任务结果：%s -> %s", task.name,
                              result.outcome.value)
+                    if result.error:
+                        log.info("  原因：%s", result.error)
                     if result.recoveries:
                         log.info("  恢复次数：%d", result.recoveries)
-                    if result.incident:
-                        log.info("  事故现场：%s", result.incident)
+                    if result.incidents:
+                        log.info("  事故现场：%s", "、".join(result.incidents))
                     if result.outcome is TaskOutcome.FAILED:
                         log.warning("任务失败，继续后续任务：%s", task.name)
                     continue
 
                 # 未启用恢复时的原路径
                 attempted = True
-                if not task.start(self.ctx):
+                try:
+                    started = task.start(self.ctx)
+                except TaskError as e:
+                    reason = e.reason or str(e)
+                    error = reason
+                    if e.status is TaskStatus.UNAVAILABLE:
+                        outcome = STEP_UNAVAILABLE
+                    elif e.status is TaskStatus.LIMIT:
+                        outcome = STEP_LIMIT
+                    else:
+                        outcome = STEP_FAILED
+                    log.warning("任务启动失败：%s | %s", task.name, reason)
+                    self._ensure_start()
+                    continue
+                if not started:
                     outcome = STEP_FAILED
                     reason = "任务启动失败"
                     error = reason
@@ -124,7 +153,8 @@ class TaskRunner:
                     continue
 
                 try:
-                    task.run(self.ctx)
+                    value = task.run(self.ctx)
+                    result = normalize_task_result(value)
                 except KeyboardInterrupt:
                     outcome = STEP_INTERRUPTED
                     reason = "用户中断"
@@ -136,14 +166,24 @@ class TaskRunner:
                     error = reason
                     log.exception("任务执行异常：%s", task.name)
                 else:
-                    outcome = STEP_DONE
+                    if result.status is TaskStatus.DONE:
+                        outcome = STEP_DONE
+                    elif result.status is TaskStatus.UNAVAILABLE:
+                        outcome = STEP_UNAVAILABLE
+                    elif result.status is TaskStatus.LIMIT:
+                        outcome = STEP_LIMIT
+                    else:
+                        outcome = STEP_FAILED
+                        reason = result.reason or result.status.value
+                        error = reason
                 finally:
                     log.info("收尾：回到起点页")
                     task.finish(self.ctx)
                     log.info("任务结束：%s", task.name)
             finally:
                 notify(self.observer, "on_step_end", ref, outcome,
-                       attempted=attempted, reason=reason, error=error)
+                       attempted=attempted, reason=reason, error=error,
+                       incidents=incidents)
                 self.ctx.task_entry = None
 
         log.info("=" * 56)

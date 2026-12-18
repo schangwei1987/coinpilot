@@ -18,6 +18,7 @@ from coinpilot.apps.kuaishou.modules.novel import (
 from coinpilot.apps.kuaishou.overlays import OverlayRegistry
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
+from coinpilot.tasks.base import TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
@@ -597,6 +598,17 @@ class NovelTaskTest(unittest.TestCase):
                               device=device)
         self.assertTrue(task.start(ctx))
         device.click_bounds.assert_called_once_with((10, 20, 30, 40))
+
+    def test_start_raises_unavailable_when_entry_missing(self):
+        task = WatchNovelTask(max_minutes=0)
+        view = FakeNovelView([state()], novel_page=False)
+        ctx = SimpleNamespace(nav=FakeNav(view),
+                              center=FakeCenter(entry=None),
+                              device=mock.Mock())
+        with self.assertRaises(TaskUnavailableError) as raised:
+            task.start(ctx)
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
+        ctx.device.click_bounds.assert_not_called()
 
     def test_run_turns_pages_until_debug_limit(self):
         task = WatchNovelTask(max_minutes=0, max_pages=2,

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """任务入口条件测试：找不到对应入口时必须返回 False（跳过，不执行）。"""
 import unittest
+from unittest import mock
 
 from coinpilot.apps.kuaishou import spec as config
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
@@ -10,6 +11,7 @@ from coinpilot.apps.kuaishou.tasks.watch_ad_video import WatchAdVideoTask
 from coinpilot.apps.kuaishou.tasks.watch_continuous_ad import WatchContinuousAdTask
 from coinpilot.apps.kuaishou.tasks.watch_short_drama import WatchShortDramaTask
 from coinpilot.apps.kuaishou.tasks.watch_video import WatchVideoTask
+from coinpilot.tasks.base import TaskStatus, TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 
 
@@ -67,6 +69,12 @@ class FakeFeed(FakePage):
     def wait_widget(self, timeout=None):
         return self.widget
 
+    def ring_bounds(self):
+        return (0, 0, 100, 100)
+
+    def swipe_next(self):
+        return True
+
 
 class FakeChest(FakePage):
     def __init__(self, claim=None, countdown=""):
@@ -123,6 +131,13 @@ class FakeCenter:
 
     def daily_task_progress(self, title):
         return self.progress.get(title)
+
+    def ensure(self, timeout=None, restarts=None):
+        self.in_center = True
+        return True
+
+    def scroll_to_top(self, times=1):
+        pass
 
 
 class FakeNav:
@@ -205,6 +220,22 @@ class TaskEntryTest(unittest.TestCase):
         ctx = FakeCtx(FakeCenter(in_center=True, ad_entry=None))
         self.assertFalse(task.can_start(ctx))
 
+    def test_missing_entry_start_raises_unavailable_for_remaining_tasks(self):
+        cases = [
+            (WatchAdTask(max_rounds=1), "watch-ad"),
+            (WatchAdVideoTask(max_videos=1), "watch-ad-video"),
+            (WatchContinuousAdTask(max_videos=1), "watch-continuous-ad"),
+            (WatchShortDramaTask(max_minutes=1), "watch-short-drama"),
+        ]
+        for task, task_key in cases:
+            with self.subTest(task=task_key):
+                ctx = FakeCtx(FakeCenter(in_center=True))
+                with self.assertRaises(TaskUnavailableError) as raised:
+                    task.start(ctx)
+                self.assertEqual(raised.exception.reason, "未找到任务入口")
+                self.assertEqual(raised.exception.evidence.get("task_key"),
+                                 task_key)
+
     def test_watch_ad_accepts_entry(self):
         task = WatchAdTask(max_rounds=1)
         ctx = FakeCtx(FakeCenter(in_center=True, ad_entry=(1, 2, 3, 4)))
@@ -249,6 +280,20 @@ class TaskEntryTest(unittest.TestCase):
         ctx = FakeCtx(FakeCenter(in_center=True),
                       feed=FakeFeed(home_tab=(0, 2200, 108, 2310), widget=True))
         self.assertTrue(task.start(ctx))
+
+    def test_watch_video_missing_widget_is_blocked_not_done(self):
+        task = WatchVideoTask(max_dead=2, swipe_delay_min=0,
+                              swipe_delay_max=0)
+        ctx = FakeCtx(FakeCenter(in_center=False),
+                      feed=FakeFeed(visible=True, widget=False))
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.watch_video.time.sleep"), \
+                mock.patch(
+                    "coinpilot.apps.kuaishou.tasks.watch_video.timing.pause"):
+            result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertIn("挂件缺失", result.reason)
+        self.assertEqual(result.evidence.get("no_widget_streak"), 2)
 
     def test_watch_ad_is_done_from_progress(self):
         task = WatchAdTask(max_rounds=1)

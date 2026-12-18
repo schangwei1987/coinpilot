@@ -632,6 +632,7 @@ CONTINUOUS_SIGNIN_TASK_TITLE_RULE = {
     "fallback_requires_button": True,
 }
 CONTINUOUS_SIGNIN_PENDING_BUTTONS = ("立即签到", "去签到")
+CONTINUOUS_SIGNIN_VIDEO_BUTTONS = ("去看视频",)
 CONTINUOUS_SIGNIN_DONE_BUTTONS = ("查看日历",)
 CONTINUOUS_SIGNIN_SIGNED_RE = r"已签到\s*\d+\s*/\s*\d+\s*天"
 # 兼容旧提示文案（不再作为待签到/已完成的核心判定依据）
@@ -646,6 +647,22 @@ CONTINUOUS_SIGNIN_ACTION_TIMEOUT = 10.0        # 点击标题后等待行状态�
 CONTINUOUS_SIGNIN_MAX_ATTEMPTS = 2             # 同一行最多点击尝试次数
 CONTINUOUS_SIGNIN_POLL_INTERVAL = 0.5          # 等待状态更新的轮询间隔
 CONTINUOUS_SIGNIN_STATE_RETRIES = 2            # 行状态未知时重抓快照的次数
+
+# 「去看视频」待领取：点击同一行右侧按钮进入视频流，任务挂件
+# pendant_task_status 显示倒计时（mm:ss / 倒计时 mm:ss），耗尽后变「已完成」；
+# 回任务中心校验行变为已签到。倒计时停滞或出现「点击重播」时上滑换视频。
+CONTINUOUS_SIGNIN_VIDEO_DURATION_RE = r"看视频\s*(\d+)\s*(分钟|秒)"
+CONTINUOUS_SIGNIN_VIDEO_COUNTDOWN_RE = r"(?:倒计时\s*)?(\d{1,2})\s*:\s*(\d{2})"
+CONTINUOUS_SIGNIN_VIDEO_DONE_TEXTS = ("已完成", "已领取")
+CONTINUOUS_SIGNIN_VIDEO_REPLAY_HINT = "点击重播"
+CONTINUOUS_SIGNIN_VIDEO_ENTER_TIMEOUT = 15.0   # 点击按钮后等待视频挂件出现
+CONTINUOUS_SIGNIN_VIDEO_SAMPLE_INTERVAL = 2.0  # 倒计时采样间隔
+CONTINUOUS_SIGNIN_VIDEO_STALL_POLLS = 3        # 连续 N 次倒计时不变就上滑
+CONTINUOUS_SIGNIN_VIDEO_MISSING_POLLS = 3      # 连续 N 次读不到挂件就结束等待
+CONTINUOUS_SIGNIN_VIDEO_MAX_WAIT = 300.0       # 单次观看的安全上限（秒）
+CONTINUOUS_SIGNIN_VIDEO_EXTRA_BUFFER = 60.0    # 倒计时之外额外等待的缓冲（秒）
+CONTINUOUS_SIGNIN_VIDEO_ZERO_GRACE = 15.0      # 倒计时归零后等「已完成」的宽限（秒）
+CONTINUOUS_SIGNIN_VIDEO_SWIPE_WAIT = 1.5       # 上滑换视频后的稳定等待（秒）
 
 # ---- 任务中心入口匹配规则（按任务键汇总）----
 # 每个任务的标题规则定义在各自任务节；由 task_matching.py 编译为 TaskTitleRule

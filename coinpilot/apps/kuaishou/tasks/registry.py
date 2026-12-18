@@ -54,7 +54,9 @@ TASK_SPECS: dict[str, TaskSpec] = {
                           "gold_challenge_signup", "challenge-signup",
                           "gold-challenge-daily-open",
                           "gold_challenge_daily_open", "challenge-daily-open"),
-                 resume_policy="checkpoint"),
+                 resume_policy="checkpoint",
+                 # 报名/打卡/领奖不可重复执行：抛错只采证，不自动重启重试
+                 max_recoveries=0),
         TaskSpec("watch-novel", "看小说领金币", WatchNovelTask,
                  aliases=("watch_novel", "novel", "小说", "看小说",
                           "看小说领金币")),

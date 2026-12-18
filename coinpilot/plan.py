@@ -58,6 +58,7 @@ _LOGGING_KEYS = {
 _RECOVERY_KEYS = {
     "io_timeout", "progress_timeout", "max_recoveries", "incident_dir",
     "capture_on_start_end", "screenshot_on_error", "keep_days",
+    "restart_first",
 }
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
@@ -464,6 +465,8 @@ def _parse_recovery(raw: Any) -> RecoverySettings:
             "recovery.screenshot_on_error"),
         keep_days=_as_int(raw.get("keep_days", 14),
                           "recovery.keep_days", minimum=0),
+        restart_first=_as_bool(raw.get("restart_first", True),
+                               "recovery.restart_first"),
     )
 
 

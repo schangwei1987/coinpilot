@@ -17,6 +17,7 @@ from coinpilot.apps.hema.modules.other import OtherModule
 from coinpilot.apps.hema.modules.welfare import WelfareView
 from coinpilot.apps.hema.overlays.ring import WelfareRingOverlay
 from coinpilot.apps.hema.tasks.watch_drama import WatchDramaTask
+from coinpilot.tasks.base import TaskBlockedError
 from coinpilot.apps.registry import get_app
 from coinpilot.apps.session import AppSession
 from coinpilot.cli import build_parser, build_task_params
@@ -911,11 +912,12 @@ class WatchDramaTaskTest(unittest.TestCase):
         incident = FakeIncident()
         ctx = FakeCtx(FakeNav(ring), incident)
         task = make_task()
-        task.run(ctx)
+        with self.assertRaises(TaskBlockedError) as raised:
+            task.run(ctx)
 
-        self.assertEqual(len(incident.calls), 1)
-        self.assertIn("角度不变", incident.calls[0]["reason"])
-        self.assertEqual(incident.calls[0]["extra"]["dead"], 5)
+        self.assertIn("角度不变", raised.exception.reason)
+        self.assertEqual(raised.exception.evidence["dead"], 5)
+        self.assertEqual(incident.calls, [])
         self.assertEqual(ctx.device.swipes, 4)
 
     def test_missing_triggers_restart(self):
@@ -936,11 +938,12 @@ class WatchDramaTaskTest(unittest.TestCase):
         incident = FakeIncident()
         nav = FakeNav(ring, restart_ok=False)
         ctx = FakeCtx(nav, incident)
-        make_task(max_missing_videos=1, max_app_restarts=1).run(ctx)
+        with self.assertRaises(TaskBlockedError) as raised:
+            make_task(max_missing_videos=1, max_app_restarts=1).run(ctx)
 
         self.assertEqual(nav.restart_calls, 1)
-        self.assertEqual(len(incident.calls), 1)
-        self.assertIn("重启", incident.calls[0]["reason"])
+        self.assertIn("重启", raised.exception.reason)
+        self.assertEqual(incident.calls, [])
 
     def test_foreign_app_recovers_then_continues(self):
         ring = FakeRing([True] * 4, [10, 20, 10, 20])
@@ -963,11 +966,12 @@ class WatchDramaTaskTest(unittest.TestCase):
         # 每次 launch 后前台仍不是河马，模拟连续被切走
         ctx.device.launch = lambda package, name=None: True
         task = make_task(max_app_jumps=2)
-        task.run(ctx)
+        with self.assertRaises(TaskBlockedError) as raised:
+            task.run(ctx)
 
         self.assertEqual(task._jumps, 2)
-        self.assertEqual(len(incident.calls), 1)
-        self.assertIn("连续 2 次", incident.calls[0]["reason"])
+        self.assertIn("连续 2 次", raised.exception.reason)
+        self.assertEqual(incident.calls, [])
 
     def test_note_jump_same_package_not_counted(self):
         nav = FakeNav(FakeRing([], []))
@@ -1120,11 +1124,12 @@ class WatchDramaTaskTest(unittest.TestCase):
         incident = FakeIncident()
         nav = FakeNav(ring, module=ModuleId.AD, restart_ok=False)
         ctx = FakeCtx(nav, incident)
-        make_task(max_ad_backs=1, max_app_restarts=1).run(ctx)
+        with self.assertRaises(TaskBlockedError) as raised:
+            make_task(max_ad_backs=1, max_app_restarts=1).run(ctx)
 
         self.assertEqual(nav.restart_calls, 1)
-        self.assertEqual(len(incident.calls), 1)
-        self.assertIn("重启", incident.calls[0]["reason"])
+        self.assertIn("重启", raised.exception.reason)
+        self.assertEqual(incident.calls, [])
 
     def test_too_many_jumps_ends_with_incident(self):
         ring = FakeRing([], [])
@@ -1132,11 +1137,12 @@ class WatchDramaTaskTest(unittest.TestCase):
         nav = FakeNav(ring, pkg="com.ss.android.ugc.aweme.lite",
                       ensure_ok=False)
         ctx = FakeCtx(nav, incident)
-        make_task(max_app_jumps=1).run(ctx)
+        with self.assertRaises(TaskBlockedError) as raised:
+            make_task(max_app_jumps=1).run(ctx)
 
         self.assertEqual(ctx.device.swipes, 0)
-        self.assertEqual(len(incident.calls), 1)
-        self.assertIn("切换到其它应用", incident.calls[0]["reason"])
+        self.assertIn("切换到其它应用", raised.exception.reason)
+        self.assertEqual(incident.calls, [])
 
     def test_full_ring_claims_and_continues(self):
         ring = FakeRing([True, True, True, True], [360, 360, 10, 20])

@@ -4,9 +4,12 @@
 ``TaskExecutor`` 负责一个任务从 ``start`` 到 ``finish`` 的执行：
 
 - 每次执行挂一个 Watchdog；Device 操作/任务推进点刷新时钟；
-- Watchdog 超时或任务异常 → 采集现场 → 恢复 → 从头重试该任务；
-- 恢复阶梯：任务自愈 → 回起点 → 重启应用 → 停用并重新进入；
-- 超过 ``max_recoveries`` 后返回 failed，由上层决定是否继续后续任务。
+- 任务返回 ``BLOCKED`` / 抛可恢复异常 / Watchdog 超时 → 采集现场 →
+  恢复 → 从头重试该任务；
+- 恢复阶梯（默认 ``restart_first=True``）：任务自愈 → 重启应用 →
+  停用并重新进入 → 回起点页；
+- 超过最大恢复次数后返回 ``FAILED``，由上层决定是否继续后续任务；
+- ``BLOCKED`` / 失败 / 恢复前后统一采证，证据路径随结果返回。
 
 任务级断点（跳过已完成任务）由 ``runtime.checkpoint.StatefulTaskRunner``
 负责，本模块只处理「当前这次任务执行不下去」的情况。
@@ -14,14 +17,17 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 from .incident import IncidentRecorder
 from .watchdog import RecoveryRequested, Watchdog
-from ..tasks.base import resolve_home_module
+from ..tasks.base import (TaskError, TaskResult, TaskStatus,
+                           normalize_task_result, resolve_home_module)
 
 log = logging.getLogger(__name__)
+
+MAX_CAPTURES_PER_EXECUTION = 6
 
 
 class TaskOutcome(str, Enum):
@@ -29,6 +35,7 @@ class TaskOutcome(str, Enum):
     FAILED = "failed"
     INTERRUPTED = "interrupted"
     UNAVAILABLE = "unavailable"
+    LIMIT = "limit"
 
 
 @dataclass(frozen=True)
@@ -40,6 +47,7 @@ class RecoverySettings:
     capture_on_start_end: bool = False
     screenshot_on_error: bool = True
     keep_days: int = 14
+    restart_first: bool = True
 
 
 @dataclass
@@ -48,6 +56,18 @@ class TaskRunResult:
     error: str = ""
     recoveries: int = 0
     incident: str | None = None
+    incidents: list[str] = field(default_factory=list)
+
+
+def _outcome_for(status: TaskStatus) -> TaskOutcome:
+    mapping = {
+        TaskStatus.DONE: TaskOutcome.DONE,
+        TaskStatus.UNAVAILABLE: TaskOutcome.UNAVAILABLE,
+        TaskStatus.LIMIT: TaskOutcome.LIMIT,
+        TaskStatus.BLOCKED: TaskOutcome.FAILED,
+        TaskStatus.FAILED: TaskOutcome.FAILED,
+    }
+    return mapping.get(status, TaskOutcome.FAILED)
 
 
 class TaskExecutor:
@@ -60,14 +80,35 @@ class TaskExecutor:
         self.incident = incident
         self._captures = 0
         self._extra: dict = {}
+        self._incidents: list[str] = []
+        self._last_incident: str | None = None
+        self._capture_policy = "on_blocked"
 
     # ---------- 对外 ----------
     def execute(self, task, item_id: str = "",
-                extra: dict | None = None) -> TaskRunResult:
+                extra: dict | None = None, spec=None) -> TaskRunResult:
         self._extra = dict(extra or {})
+        self._incidents = []
+        self._last_incident = None
+        self._captures = 0
+        self._capture_policy = getattr(spec, "capture_policy", "on_blocked")
+        if spec is not None and getattr(spec, "key", None):
+            self._extra.setdefault("task_key", spec.key)
+        max_recoveries = (
+            spec.max_recoveries
+            if spec is not None and spec.max_recoveries is not None
+            else self.settings.max_recoveries)
+        restart_first = (
+            spec.restart_first if spec is not None
+            else self.settings.restart_first)
+        recover_on_failure = bool(
+            getattr(spec, "recover_on_failure", False))
+        start_failure_policy = (
+            spec.start_failure_policy if spec is not None else "blocked")
+
         recoveries = 0
-        last_incident = None
-        self._capture("task_start", task, item_id, suffix="start")
+        self._capture("task_start", task, item_id, suffix="start",
+                      status=TaskStatus.DONE.value)
 
         while True:
             watchdog = Watchdog(self.settings.io_timeout,
@@ -76,54 +117,177 @@ class TaskExecutor:
             started = False
             try:
                 watchdog.touch_progress("任务开始")
-                started = bool(task.start(self.ctx))
-                if not started:
-                    last_incident = self._capture(
-                        "start returned False", task, item_id,
-                        suffix="before",
+                if not task.start(self.ctx):
+                    reason = "start returned False"
+                    if start_failure_policy == "unavailable":
+                        self._capture(
+                            reason, task, item_id, suffix="before",
+                            status=TaskStatus.UNAVAILABLE.value,
+                            attempt=recoveries + 1,
+                            recoveries=recoveries)
+                        log.warning("「%s」开始条件不满足（入口不存在/今日"
+                                    "已完成），记为 unavailable", task.name)
+                        return self._result(TaskOutcome.UNAVAILABLE,
+                                            reason, recoveries)
+                    self._capture(
+                        reason, task, item_id, suffix="before",
+                        status=TaskStatus.BLOCKED.value,
+                        attempt=recoveries + 1, recoveries=recoveries,
                         extra={"recoveries": recoveries})
-                    log.warning("「%s」开始动作失败（入口不存在/页面未就绪），"
-                                "记为 unavailable", task.name)
-                    return TaskRunResult(TaskOutcome.UNAVAILABLE,
-                                         "start returned False",
-                                         recoveries, last_incident)
-                task.run(self.ctx)
-                self._capture("task_end", task, item_id, suffix="end")
+                    if recoveries >= max_recoveries:
+                        log.error("「%s」开始失败且恢复 %d 次仍失败，放弃",
+                                  task.name, recoveries)
+                        return self._result(TaskOutcome.FAILED, reason,
+                                            recoveries)
+                    recoveries += 1
+                    log.warning("「%s」开始动作失败：%s；开始第 %d/%d 次恢复",
+                                task.name, reason, recoveries,
+                                max_recoveries)
+                    self._recover(task, recoveries, reason, item_id,
+                                  restart_first=restart_first)
+                    continue
+
+                started = True
+                value = task.run(self.ctx)
+                result = normalize_task_result(value)
+                if result.status is TaskStatus.DONE:
+                    self._capture(
+                        result.reason or "task_end", task, item_id,
+                        suffix="end", status=result.status.value,
+                        evidence=result.evidence)
+                    if result.reason:
+                        log.info("「%s」结束：%s", task.name, result.reason)
+                    self._finish(task)
+                    return self._result(TaskOutcome.DONE, "", recoveries)
+                if result.status is TaskStatus.LIMIT:
+                    self._finish(task)
+                    return self._result(TaskOutcome.LIMIT, result.reason,
+                                        recoveries)
+                if result.status is TaskStatus.UNAVAILABLE:
+                    if self._capture_policy == "always":
+                        self._capture(
+                            result.reason or "unavailable", task, item_id,
+                            suffix="before", status=result.status.value,
+                            evidence=result.evidence)
+                    self._finish(task)
+                    return self._result(TaskOutcome.UNAVAILABLE,
+                                        result.reason, recoveries)
+                if (result.status is TaskStatus.FAILED
+                        and not recover_on_failure):
+                    self._capture(
+                        result.reason or "task failed", task, item_id,
+                        suffix="before", status=result.status.value,
+                        evidence=result.evidence, attempt=recoveries + 1,
+                        recoveries=recoveries)
+                    self._finish(task)
+                    return self._result(TaskOutcome.FAILED,
+                                        result.reason or "task failed",
+                                        recoveries)
+
+                reason = result.reason or result.status.value
+                self._capture(
+                    reason, task, item_id, suffix="before",
+                    status=result.status.value, evidence=result.evidence,
+                    attempt=recoveries + 1, recoveries=recoveries,
+                    extra={"recoveries": recoveries, "started": started})
+                if recoveries >= max_recoveries:
+                    log.error("「%s」恢复 %d 次仍失败，放弃：%s",
+                              task.name, recoveries, reason)
+                    self._finish(task)
+                    return self._result(TaskOutcome.FAILED, reason,
+                                        recoveries)
+                recoveries += 1
+                log.warning("「%s」执行未完成：%s；开始第 %d/%d 次恢复",
+                            task.name, reason, recoveries,
+                            max_recoveries)
                 self._finish(task)
-                return TaskRunResult(TaskOutcome.DONE, "",
-                                     recoveries, last_incident)
+                self._recover(task, recoveries, reason, item_id,
+                              restart_first=restart_first)
             except KeyboardInterrupt:
                 watchdog.reset()
                 if started:
                     self._finish(task)
                 raise
-            except (RecoveryRequested, Exception) as e:
+            except TaskError as e:
                 watchdog.reset()
-                reason = (e.reason if isinstance(e, RecoveryRequested)
-                          else f"{type(e).__name__}: {e}")
-                last_incident = self._capture(
+                reason = e.reason or str(e)
+                if e.status is TaskStatus.UNAVAILABLE:
+                    if self._capture_policy == "always":
+                        self._capture(
+                            reason, task, item_id, suffix="before",
+                            status=e.status.value, evidence=e.evidence)
+                    if started:
+                        self._finish(task)
+                    return self._result(TaskOutcome.UNAVAILABLE, reason,
+                                        recoveries)
+                if (e.status is TaskStatus.FAILED
+                        and not recover_on_failure):
+                    self._capture(
+                        reason, task, item_id, suffix="before",
+                        status=e.status.value, evidence=e.evidence,
+                        attempt=recoveries + 1, recoveries=recoveries)
+                    if started:
+                        self._finish(task)
+                    return self._result(TaskOutcome.FAILED, reason,
+                                        recoveries)
+                self._capture(
                     reason, task, item_id, suffix="before",
+                    status=e.status.value, evidence=e.evidence,
+                    attempt=recoveries + 1, recoveries=recoveries,
                     extra={"recoveries": recoveries, "started": started})
-                if recoveries >= self.settings.max_recoveries:
+                if recoveries >= max_recoveries:
                     log.error("「%s」恢复 %d 次仍失败，放弃：%s",
                               task.name, recoveries, reason)
                     if started:
                         self._finish(task)
-                    return TaskRunResult(TaskOutcome.FAILED, reason,
-                                         recoveries, last_incident)
+                    return self._result(TaskOutcome.FAILED, reason,
+                                        recoveries)
+                recoveries += 1
+                log.warning("「%s」执行异常：%s；开始第 %d/%d 次恢复",
+                            task.name, reason, recoveries, max_recoveries)
+                if started:
+                    self._finish(task)
+                self._recover(task, recoveries, reason, item_id,
+                              restart_first=restart_first)
+            except (RecoveryRequested, Exception) as e:
+                watchdog.reset()
+                reason = (e.reason if isinstance(e, RecoveryRequested)
+                          else f"{type(e).__name__}: {e}")
+                self._capture(
+                    reason, task, item_id, suffix="before",
+                    status="exception",
+                    extra={"recoveries": recoveries, "started": started})
+                if recoveries >= max_recoveries:
+                    log.error("「%s」恢复 %d 次仍失败，放弃：%s",
+                              task.name, recoveries, reason)
+                    if started:
+                        self._finish(task)
+                    return self._result(TaskOutcome.FAILED, reason,
+                                        recoveries)
                 recoveries += 1
                 log.warning("「%s」执行异常：%s；开始第 %d/%d 次恢复",
                             task.name, reason, recoveries,
-                            self.settings.max_recoveries)
+                            max_recoveries)
                 if started:
                     self._finish(task)
-                self._recover(task, recoveries, reason, item_id)
+                self._recover(task, recoveries, reason, item_id,
+                              restart_first=restart_first)
             finally:
                 self._detach(watchdog)
 
+    def _result(self, outcome: TaskOutcome, reason: str,
+                recoveries: int) -> TaskRunResult:
+        return TaskRunResult(
+            outcome,
+            reason,
+            recoveries,
+            self._last_incident,
+            list(self._incidents),
+        )
+
     # ---------- 恢复 ----------
     def _recover(self, task, attempt: int, reason: str,
-                 item_id: str = "") -> None:
+                 item_id: str = "", *, restart_first: bool = True) -> None:
         wd = getattr(self.ctx, "watchdog", None)
         if wd is not None:
             wd.reset()
@@ -134,30 +298,25 @@ class TaskExecutor:
                 if hook(self.ctx, reason):
                     log.info("「%s」任务级自愈成功", task.name)
                     self._capture("recovered", task, item_id, suffix="after",
+                                  status="recovered",
                                   extra={"attempt": attempt, "step": "task"})
                     return
             except (RecoveryRequested, Exception) as e:
                 log.warning("「%s」任务级自愈失败（忽略）: %s", task.name, e)
 
-        nav = getattr(self.ctx, "nav", None)
-        session = getattr(self.ctx, "session", None)
-        step = ""
+        if restart_first:
+            steps = ("restart_app", "reenter_app", "ensure_home")
+        else:
+            steps = ("ensure_home", "restart_app", "reenter_app")
+        step = steps[min(max(attempt - 1, 0), len(steps) - 1)]
         ok = False
         try:
-            if attempt == 1:
-                step = "ensure_home"
-                ok = bool(nav is not None
-                          and nav.ensure(resolve_home_module(self.ctx)))
-            elif attempt == 2:
-                step = "restart_app"
-                ok = bool(session is not None and session.restart())
+            if step == "restart_app":
+                ok = self._restart_app()
+            elif step == "ensure_home":
+                ok = self._ensure_home()
             else:
-                step = "reenter_app"
-                if session is not None:
-                    session.deactivate()
-                    ok = bool(session.ensure_home())
-                if not ok and nav is not None:
-                    ok = bool(nav.ensure(resolve_home_module(self.ctx)))
+                ok = self._reenter_app()
         except (RecoveryRequested, Exception) as e:
             log.warning("恢复步骤 %s 异常: %s", step, e)
             ok = False
@@ -165,7 +324,34 @@ class TaskExecutor:
         log.info("恢复步骤 %s：%s", step, "成功" if ok else "失败")
         if ok:
             self._capture("recovered", task, item_id, suffix="after",
+                          status="recovered",
                           extra={"attempt": attempt, "step": step})
+
+    def _restart_app(self) -> bool:
+        nav = getattr(self.ctx, "nav", None)
+        session = getattr(self.ctx, "session", None)
+        home = resolve_home_module(self.ctx)
+        if nav is not None and hasattr(nav, "restart"):
+            return bool(nav.restart(home))
+        if session is not None:
+            return bool(session.restart())
+        return False
+
+    def _ensure_home(self) -> bool:
+        nav = getattr(self.ctx, "nav", None)
+        return bool(nav is not None
+                    and nav.ensure(resolve_home_module(self.ctx)))
+
+    def _reenter_app(self) -> bool:
+        nav = getattr(self.ctx, "nav", None)
+        session = getattr(self.ctx, "session", None)
+        ok = False
+        if session is not None:
+            session.deactivate()
+            ok = bool(session.ensure_home())
+        if not ok and nav is not None:
+            ok = bool(nav.ensure(resolve_home_module(self.ctx)))
+        return ok
 
     # ---------- Watchdog 挂载 ----------
     def _attach(self, watchdog: Watchdog) -> None:
@@ -193,15 +379,21 @@ class TaskExecutor:
             log.warning("任务收尾失败（忽略）: %s", e)
 
     def _capture(self, reason: str, task, item_id: str, suffix: str,
-                 extra: dict | None = None) -> str | None:
-        is_edge = suffix in ("start", "end")
-        if is_edge and not self.settings.capture_on_start_end:
+                 extra: dict | None = None, *, status: str | None = None,
+                 evidence: dict | None = None, attempt: int | None = None,
+                 recoveries: int | None = None) -> str | None:
+        policy = self._capture_policy or "on_blocked"
+        if policy == "never":
             return None
-        if not is_edge and not self.settings.screenshot_on_error:
+        if self._captures >= MAX_CAPTURES_PER_EXECUTION:
+            return None
+        is_edge = suffix in ("start", "end")
+        if is_edge:
+            if policy != "always" and not self.settings.capture_on_start_end:
+                return None
+        elif not self.settings.screenshot_on_error and policy != "always":
             return None
         if self.incident is None:
-            return None
-        if self._captures >= 6:
             return None
         app = getattr(self.ctx, "app", None)
         if app is not None:
@@ -225,8 +417,12 @@ class TaskExecutor:
         try:
             path = self.incident.capture(
                 reason, task=getattr(task, "name", ""), item_id=item_id,
-                suffix=suffix, extra=payload)
+                suffix=suffix, extra=payload, status=status,
+                attempt=attempt, recoveries=recoveries, evidence=evidence,
+                task_key=payload.get("task_key"))
             self._captures += 1
+            self._last_incident = str(path)
+            self._incidents.append(str(path))
             log.info("已保存事故现场: %s", path)
             return str(path)
         except (RecoveryRequested, Exception) as e:

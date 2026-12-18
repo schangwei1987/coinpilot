@@ -11,6 +11,7 @@ from coinpilot.apps.kuaishou.modules.walk import (
 from coinpilot.apps.kuaishou.tasks.walk_coin import WalkCoinTask
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.base import TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
@@ -314,7 +315,9 @@ class WalkTaskTest(unittest.TestCase):
         device = FakeDevice(page=page)
         nav = FakeNav(page)
         ctx = FakeCtx(page, center, device, nav)
-        self.assertFalse(self.task().start(ctx))
+        with self.assertRaises(TaskUnavailableError) as raised:
+            self.task().start(ctx)
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
         self.assertEqual(device.clicks, [])
         self.assertGreaterEqual(center.scroll_top_calls, 1)
 

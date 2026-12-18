@@ -30,7 +30,8 @@ import time
 from .. import spec as config
 from .... import timing
 from ..modules.ids import ModuleId
-from ....tasks.base import BaseTask, task_progress
+from .base import require_task_entry
+from ....tasks.base import BaseTask, TaskResult, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -109,17 +110,11 @@ class WatchNovelTask(BaseTask):
         if page.is_novel_page():
             return True
 
-        if not ctx.center.ensure():
-            return False
-
-        entry = ctx.center.find_task_row(
-            "watch-novel", scrolls=self.entry_scrolls)
+        entry = require_task_entry(
+            ctx, "watch-novel", config.NOVEL_TASK_TITLE,
+            scrolls=self.entry_scrolls)
         if entry is None:
-            log.info("未找到小说任务入口「%s」", config.NOVEL_TASK_TITLE)
-            ctx.center.scroll_to_top(times=3)
             return False
-
-        ctx.task_entry = entry
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
                  entry.button_text, entry.title_click_bounds)
         ctx.device.click_bounds(entry.title_click_bounds)
@@ -152,21 +147,23 @@ class WatchNovelTask(BaseTask):
             if limit and elapsed >= limit:
                 log.info("累计阅读 %.1f 分钟，达到 %.1f 分钟上限，结束「%s」",
                          elapsed / 60.0, self.max_minutes, self.name)
-                return
+                return TaskResult.limited("达到阅读时长上限",
+                                          minutes=round(elapsed / 60.0, 1))
             if self.max_pages and pages >= self.max_pages:
                 log.info("达到调试上限 %d 页，结束「%s」", self.max_pages, self.name)
-                return
+                return TaskResult.limited("达到调试上限", pages=pages)
             if self.max_books and books >= self.max_books:
                 log.info("达到调试上限 %d 本小说，结束「%s」",
                          self.max_books, self.name)
-                return
+                return TaskResult.limited("达到调试上限", books=books)
 
             screen = page.snapshot()
 
             if page.finished(screen):
                 log.info("页面出现「%s」，今日小说任务完成，结束「%s」",
                          page.end_hint(screen) or "任务完成", self.name)
-                return
+                return TaskResult.done("页面提示任务完成", pages=pages,
+                                       books=books)
 
             # ---- 阅读页广告覆盖层：中间大面积广告会吞掉左滑翻页 ----
             if not page.is_channel(screen) and page.ad_visible(screen):
@@ -183,7 +180,9 @@ class WatchNovelTask(BaseTask):
                 if ad_failures >= self.max_ad_failures:
                     log.warning("连续 %d 次关不掉广告，结束「%s」",
                                 ad_failures, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续无法关闭阅读页广告",
+                        ad_failures=ad_failures, pages=pages, books=books)
                 time.sleep(2.0)
                 continue
             ad_failures = 0
@@ -202,14 +201,17 @@ class WatchNovelTask(BaseTask):
                         idle = 0
                         continue
                     log.warning("重新进入小说页失败，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "重新进入小说页失败", idle=idle, pages=pages)
                 if idle >= config.NOVEL_LEFT_CONFIRM + self.max_idle:
                     log.warning("连续 %d 次不在小说页，尝试重新进入", idle)
                     if self.start(ctx):
                         idle = 0
                         continue
                     log.warning("重新进入小说页失败，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续不在小说页且重新进入失败",
+                        idle=idle, pages=pages)
                 log.info("当前不是小说页（%d），按返回恢复阅读",
                          idle)
                 ctx.device.press_back()
@@ -232,7 +234,9 @@ class WatchNovelTask(BaseTask):
                 log.warning("从书籍介绍页进入正文失败（连续 %d/%d）",
                             dead_books, self.max_dead_books)
                 if dead_books >= self.max_dead_books:
-                    return
+                    return TaskResult.blocked(
+                        "从书籍介绍页进入正文失败",
+                        dead_books=dead_books, pages=pages)
                 timing.pause(2.0, 4.0)
                 continue
 
@@ -243,7 +247,9 @@ class WatchNovelTask(BaseTask):
                     log.warning("未能打开小说（连续 %d/%d）",
                                 dead_books, self.max_dead_books)
                     if dead_books >= self.max_dead_books:
-                        return
+                        return TaskResult.blocked(
+                            "连续未能打开小说", dead_books=dead_books,
+                            pages=pages)
                     timing.pause(2.0, 4.0)
                     continue
                 dead_books = 0
@@ -323,7 +329,9 @@ class WatchNovelTask(BaseTask):
                     log.warning("换书失败（连续 %d/%d）",
                                 dead_books, self.max_dead_books)
                     if dead_books >= self.max_dead_books:
-                        return
+                        return TaskResult.blocked(
+                            "连续换书失败", dead_books=dead_books,
+                            pages=pages, books=books)
                 else:
                     dead_books = 0
                     books += 1

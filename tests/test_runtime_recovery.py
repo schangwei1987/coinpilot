@@ -7,6 +7,10 @@ from types import SimpleNamespace
 from coinpilot.runtime.recovery import (RecoverySettings, TaskExecutor,
                                         TaskOutcome)
 from coinpilot.runtime.watchdog import RecoveryRequested
+from coinpilot.tasks.base import (TaskBlockedError, TaskFailedError,
+                                  TaskResult, TaskStatus,
+                                  TaskUnavailableError)
+from coinpilot.tasks.spec import TaskSpec
 
 
 class FakeDevice:
@@ -54,11 +58,13 @@ class FakeCtx:
 class FakeIncident:
     def __init__(self):
         self.calls = []
+        self.kwargs = []
         self.app = "kuaishou"
 
     def capture(self, reason, task="", item_id="", suffix="before",
-                extra=None):
+                extra=None, **kwargs):
         self.calls.append((reason, task, item_id, suffix, extra))
+        self.kwargs.append(dict(kwargs))
         return Path(f"incident-{len(self.calls)}")
 
 
@@ -90,6 +96,16 @@ class FakeTask:
         self.finishes += 1
 
 
+class StartErrorTask(FakeTask):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def start(self, ctx):
+        self.starts += 1
+        raise self.error
+
+
 class RecoveryTest(unittest.TestCase):
     def settings(self, **overrides):
         data = dict(io_timeout=10, progress_timeout=20, max_recoveries=3,
@@ -107,7 +123,11 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(task.runs, 2)
         self.assertEqual(task.finishes, 2)
         self.assertEqual(result.recoveries, 1)
-        self.assertEqual(ctx.nav.ensures, 1)
+        # 默认 restart_first：第 1 次恢复先重启应用
+        self.assertEqual(ctx.session.restarts, 1)
+        self.assertEqual(ctx.nav.ensures, 0)
+        self.assertEqual(len(result.incidents), 2)
+        self.assertEqual(result.incident, result.incidents[-1])
         self.assertGreaterEqual(len(incident.calls), 1)
         self.assertEqual(incident.calls[0][0], "RuntimeError: boom")
         self.assertEqual(incident.calls[0][3], "before")
@@ -133,17 +153,30 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(result.recoveries, 2)
         self.assertEqual(task.runs, 3)
 
-    def test_start_failure_is_unavailable(self):
+    def test_start_failure_is_unavailable_when_declared(self):
         ctx = FakeCtx()
         task = FakeTask(start_failures=1)
+        spec = TaskSpec("fake", "假任务", lambda: FakeTask(),
+                        start_failure_policy="unavailable")
         result = TaskExecutor(ctx, self.settings(),
-                              FakeIncident()).execute(task, item_id="i")
+                              FakeIncident()).execute(
+            task, item_id="i", spec=spec)
         self.assertIs(result.outcome, TaskOutcome.UNAVAILABLE)
         self.assertEqual(result.recoveries, 0)
         self.assertEqual(task.starts, 1)
         self.assertEqual(task.runs, 0)
         self.assertEqual(task.finishes, 0)
         self.assertEqual(ctx.nav.ensures, 0)
+
+    def test_start_failure_recovers_by_default(self):
+        ctx = FakeCtx()
+        task = FakeTask(start_failures=1)
+        result = TaskExecutor(ctx, self.settings(),
+                              FakeIncident()).execute(task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.DONE)
+        self.assertEqual(result.recoveries, 1)
+        self.assertEqual(task.runs, 1)
+        self.assertEqual(ctx.session.restarts, 1)
 
     def test_task_recover_hook_short_circuits(self):
         class RecoveringTask(FakeTask):
@@ -200,6 +233,145 @@ class RecoveryTest(unittest.TestCase):
         self.assertIs(result.outcome, TaskOutcome.DONE)
         self.assertEqual(result.recoveries, 1)
         self.assertEqual(incident.calls[0][0], "io_timeout")
+
+
+class ResultTask(FakeTask):
+    name = "结果任务"
+
+    def __init__(self, values):
+        super().__init__()
+        self.values = list(values)
+
+    def run(self, ctx):
+        self.runs += 1
+        value = self.values.pop(0) if len(self.values) > 1 else self.values[0]
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+
+class TaskResultContractTest(unittest.TestCase):
+    def settings(self, **overrides):
+        data = dict(io_timeout=10, progress_timeout=20, max_recoveries=3,
+                    screenshot_on_error=True, capture_on_start_end=False)
+        data.update(overrides)
+        return RecoverySettings(**data)
+
+    def spec(self, **kwargs):
+        return TaskSpec("fake", "假任务", lambda: FakeTask(), **kwargs)
+
+    def test_blocked_result_recovers_with_evidence_capture(self):
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = ResultTask([TaskResult.blocked("弹窗挡路", popup="x"),
+                           TaskResult.done("ok")])
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.DONE)
+        self.assertEqual(result.recoveries, 1)
+        self.assertEqual(task.runs, 2)
+        self.assertEqual(incident.calls[0][0], "弹窗挡路")
+        self.assertEqual(incident.calls[0][3], "before")
+        self.assertEqual(incident.kwargs[0]["status"], "blocked")
+        self.assertEqual(incident.kwargs[0]["evidence"], {"popup": "x"})
+        self.assertEqual(len(result.incidents), 2)
+
+    def test_blocked_error_is_recoverable(self):
+        ctx = FakeCtx()
+        task = ResultTask([TaskBlockedError("stranded", {"idle": 3}),
+                           TaskResult.done()])
+        result = TaskExecutor(ctx, self.settings(),
+                              FakeIncident()).execute(task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.DONE)
+        self.assertEqual(result.recoveries, 1)
+
+    def test_blocked_exhausts_spec_max_recoveries(self):
+        ctx = FakeCtx()
+        task = ResultTask([TaskResult.blocked("still stuck")])
+        result = TaskExecutor(ctx, self.settings(),
+                              FakeIncident()).execute(
+            task, item_id="i", spec=self.spec(max_recoveries=1))
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.recoveries, 1)
+        self.assertEqual(task.runs, 2)
+        self.assertEqual(result.error, "still stuck")
+
+    def test_failed_result_is_terminal_and_captured(self):
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = ResultTask([TaskResult.failed("bad action", detail=1)])
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.recoveries, 0)
+        self.assertEqual(task.runs, 1)
+        self.assertEqual(incident.calls[0][0], "bad action")
+        self.assertEqual(incident.kwargs[0]["status"], "failed")
+        self.assertEqual(incident.kwargs[0]["evidence"], {"detail": 1})
+
+    def test_limit_result_maps_to_limit_outcome(self):
+        ctx = FakeCtx()
+        task = ResultTask([TaskResult.limited("debug cap", videos=2)])
+        result = TaskExecutor(ctx, self.settings(),
+                              FakeIncident()).execute(task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.LIMIT)
+        self.assertEqual(result.error, "debug cap")
+        self.assertEqual(task.finishes, 1)
+
+    def test_capture_policy_never_suppresses_capture(self):
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = ResultTask([TaskBlockedError("stuck"), TaskResult.done()])
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i", spec=self.spec(capture_policy="never"))
+        self.assertIs(result.outcome, TaskOutcome.DONE)
+        self.assertEqual(incident.calls, [])
+        self.assertEqual(result.incidents, [])
+
+    def test_failed_error_from_start_is_terminal_and_captured(self):
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = StartErrorTask(TaskFailedError(
+            "连续签到动作未定义：按钮='去看视频'", {"button": "去看视频"}))
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.recoveries, 0)
+        self.assertEqual(result.error, "连续签到动作未定义：按钮='去看视频'")
+        self.assertEqual(task.starts, 1)
+        self.assertEqual(task.runs, 0)
+        self.assertEqual(ctx.session.restarts, 0)
+        self.assertEqual(len(incident.calls), 1)
+        self.assertEqual(incident.calls[0][3], "before")
+        self.assertEqual(incident.kwargs[0]["status"], "failed")
+        self.assertEqual(incident.kwargs[0]["evidence"],
+                         {"button": "去看视频"})
+
+    def test_unavailable_error_from_start_is_terminal(self):
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = StartErrorTask(TaskUnavailableError(
+            "未找到任务入口", {"task": "连续签到X天得X元"}))
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.UNAVAILABLE)
+        self.assertEqual(result.error, "未找到任务入口")
+        self.assertEqual(result.recoveries, 0)
+        self.assertEqual(task.starts, 1)
+        self.assertEqual(task.runs, 0)
+        self.assertEqual(ctx.session.restarts, 0)
+        # 默认 on_blocked 策略下 unavailable 不采证
+        self.assertEqual(incident.calls, [])
+
+    def test_restart_first_false_keeps_old_ladder_order(self):
+        ctx = FakeCtx()
+        task = FakeTask(failures=1)
+        result = TaskExecutor(ctx, self.settings(),
+                              FakeIncident()).execute(
+            task, item_id="i", spec=self.spec(restart_first=False))
+        self.assertIs(result.outcome, TaskOutcome.DONE)
+        self.assertEqual(ctx.nav.ensures, 1)
+        self.assertEqual(ctx.session.restarts, 0)
 
 
 if __name__ == "__main__":

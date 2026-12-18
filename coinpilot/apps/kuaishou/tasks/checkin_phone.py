@@ -45,7 +45,8 @@ from .. import spec as config
 from .... import timing
 from ..modules.ad_video import AdSession
 from ..modules.ids import ModuleId
-from ....tasks.base import BaseTask, task_progress
+from .base import require_task_entry
+from ....tasks.base import BaseTask, TaskResult, TaskStatus, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -145,18 +146,11 @@ class CheckinPhoneTask(BaseTask):
         if page.is_checkin_page():
             return True
 
-        if not ctx.center.ensure():
-            return False
-
-        entry = ctx.center.find_task_row(
-            "checkin-phone", scrolls=config.CHECKIN_ENTRY_SCROLLS)
+        entry = require_task_entry(
+            ctx, "checkin-phone", self.name,
+            scrolls=config.CHECKIN_ENTRY_SCROLLS)
         if entry is None:
-            log.info("未找到任务入口「%s」", self.name)
-            # 上面的逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
-            ctx.center.scroll_to_top(times=3)
             return False
-
-        ctx.task_entry = entry
         log.info("点击「%s」标题（按钮=%r）@ %s",
                  entry.display_name, entry.button_text,
                  entry.title_click_bounds)
@@ -179,14 +173,15 @@ class CheckinPhoneTask(BaseTask):
             task_progress(ctx, "打卡任务")
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次，结束「%s」", self.max_rounds, self.name)
-                return
+                return TaskResult.limited("达到调试上限", rounds=rounds)
 
             screen = page.snapshot()
             if not page.is_checkin_page(screen):
                 idle += 1
                 if idle >= 3:
                     log.warning("已离开打卡活动页，结束「%s」", self.name)
-                    return
+                    return TaskResult.blocked(
+                        "已离开打卡活动页", idle=idle, rounds=rounds)
                 time.sleep(1.0)
                 continue
             idle = 0
@@ -196,7 +191,8 @@ class CheckinPhoneTask(BaseTask):
                 done, total = progress
                 log.info("今日打卡任务 %d/%d，所有任务已完成，结束「%s」",
                          done, total, self.name)
-                return
+                return TaskResult.done("今日打卡任务已完成",
+                                       progress=list(progress))
 
             pending = page.pending_subtasks(screen)
             if not pending:
@@ -207,7 +203,8 @@ class CheckinPhoneTask(BaseTask):
                 if idle >= 5:
                     log.info("没有待完成的打卡子任务（进度 %s），结束「%s」",
                              progress, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "没有待完成的打卡子任务", progress=list(progress))
                 time.sleep(1.0)
                 continue
 
@@ -217,10 +214,13 @@ class CheckinPhoneTask(BaseTask):
                 if not remaining:
                     log.info("剩余打卡子任务均为已跳过的下载体验任务，结束「%s」",
                              self.name)
-                else:
-                    log.warning("剩余打卡子任务多次尝试仍未完成：%s，结束「%s」",
-                                "、".join(s.title for s in remaining), self.name)
-                return
+                    return TaskResult.done("仅剩已跳过的下载体验任务")
+                log.warning("剩余打卡子任务多次尝试仍未完成：%s，结束「%s」",
+                            "、".join(s.title for s in remaining), self.name)
+                return TaskResult.blocked(
+                    "剩余打卡子任务多次尝试仍未完成",
+                    remaining=[s.title for s in remaining],
+                    attempts=dict(attempts), rounds=rounds)
 
             limit = self._attempt_limit(subtask)
             attempts[subtask.key] = attempts.get(subtask.key, 0) + 1
@@ -322,11 +322,13 @@ class CheckinPhoneTask(BaseTask):
         return bool(pkg) and pkg != config.APP_PACKAGE
 
     def _bring_back_app(self, ctx, page) -> bool:
-        """把快手拉回前台并确认回到打卡 H5。"""
-        for _ in range(2):
-            if ctx.device.launch(config.APP_PACKAGE, name=config.APP_NAME):
-                break
-        else:
+        """把快手拉回前台并确认回到打卡 H5（导航/启动交给框架）。"""
+        if ctx.nav is not None:
+            ok = ctx.nav.ensure(ModuleId.TASK_CENTER)
+            if not ok:
+                log.warning("拉回快手失败")
+                return False
+        elif not ctx.center.ensure():
             log.warning("拉回快手失败")
             return False
 
@@ -352,6 +354,7 @@ class CheckinPhoneTask(BaseTask):
         limit = self._ad_round_limit(subtask)
 
         while True:
+            task_progress(ctx, "打卡广告子任务")
             state = page.subtask(config.CHECKIN_AD_TITLE_HINT)
             if state is None:
                 log.warning("找不到「%s」子任务行", config.CHECKIN_AD_TITLE_HINT)
@@ -494,6 +497,7 @@ class CheckinPhoneTask(BaseTask):
         stall = 0
         missing = 0
         while time.time() < deadline:
+            task_progress(ctx, "打卡视频子任务")
             screen = page.snapshot()
             seconds = page.video_countdown_seconds(screen)
             if seconds is None:
@@ -591,6 +595,7 @@ class CheckinPhoneTask(BaseTask):
 
         视频流的 ``leave_step`` 是点底部「去赚钱」，不能直接交给
         ``nav.leave(CHECKIN)``；所以先回任务中心，再复用 ``start()``。
+        重启兜底已上移到框架：这里返回 False 后由任务结果触发 BLOCKED。
         """
         if page.is_checkin_page():
             return True
@@ -601,17 +606,10 @@ class CheckinPhoneTask(BaseTask):
             ctx.center.ensure()
 
         if not ctx.center.is_task_center():
-            log.info("未回到任务中心，重启应用兜底")
-            if ctx.nav is not None:
-                ctx.nav.restart(ModuleId.TASK_CENTER)
-            else:
-                ctx.center.restart()
+            log.warning("未回到任务中心，交由框架恢复")
+            return False
 
         if self.start(ctx):
             return True
-        log.warning("重新进入打卡活动页失败，再重启一次")
-        if ctx.nav is not None:
-            ctx.nav.restart(ModuleId.TASK_CENTER)
-        else:
-            ctx.center.restart()
-        return self.start(ctx)
+        log.warning("重新进入打卡活动页失败，交由框架恢复")
+        return False

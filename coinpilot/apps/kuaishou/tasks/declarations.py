@@ -422,7 +422,8 @@ TASK_DECLARATIONS = {
     "continuous-signin": TaskDeclaration(
         key="continuous-signin",
         label="连续签到X天得X元",
-        description="在任务中心按标题格式与右侧按钮识别连续签到任务行，点击标题完成当日签到。",
+        description="在任务中心按标题格式与右侧按钮识别连续签到任务行：待签到点击标题完成，"
+                    "「去看视频」则观看视频后回任务中心确认签到完成。",
         resume_policy="auto",
         estimate_minutes=(1, 3),
         params=(

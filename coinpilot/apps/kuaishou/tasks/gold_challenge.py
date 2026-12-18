@@ -7,7 +7,8 @@ from .. import spec as config
 from ..modules.ids import ModuleId
 from ..modules.task_center import is_task_center_bottom
 from ..overlays.daily_task_entry import DailyTaskEntryOverlay
-from ....tasks.base import BaseTask, task_progress
+from ....tasks.base import (BaseTask, TaskFailedError, TaskResult,
+                           TaskUnavailableError, task_progress)
 
 log = logging.getLogger(__name__)
 _PROGRESS_RE = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
@@ -27,8 +28,12 @@ _ENTRY_ACTIONS = (
 )
 
 
-class GoldChallengeStageError(RuntimeError):
-    """当前挑战阶段无法被安全识别或完成。"""
+class GoldChallengeStageError(TaskFailedError):
+    """当前挑战阶段无法被安全识别或完成（业务性终态失败）。
+
+    阶段动作不可重复执行，抛出后由框架统一采证并直接判定失败，不做
+    重启重试；任务规格同时保留 max_recoveries=0 作为双保险。
+    """
 
 
 class GoldChallengeTask(BaseTask):
@@ -62,7 +67,9 @@ class GoldChallengeTask(BaseTask):
 
         entry = self._find_entry(ctx)
         if entry is None:
-            return False
+            log.warning("未找到任务入口「%s」", self.title)
+            raise TaskUnavailableError(
+                "未找到任务入口", {"task": self.title})
         stage, button_text, bounds, screen, row = entry
         self._entry_attempted = True
         self._entry_stage = stage
@@ -80,16 +87,19 @@ class GoldChallengeTask(BaseTask):
         ctx.device.click_bounds(click_bounds)
         return True
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         if self._entry_stage == "complete":
             log.info("金币大挑战今日任务已完成，跳过")
-            return
+            return TaskResult.unavailable("今日已完成",
+                                          stage="complete")
         screen = self._event_screen(ctx)
         for _ in range(3):
             stage, bounds = self._event_action(ctx, screen)
             if stage == "complete":
                 log.info("金币大挑战当前可见环节已完成或暂无待领奖项")
-                return
+                return TaskResult.done(
+                    "当前可见环节已完成或暂无待领奖项",
+                    entry_stage=self._entry_stage)
             if stage is None:
                 raise GoldChallengeStageError(
                     "无法安全识别金币大挑战当前环节，停止操作")
@@ -102,10 +112,10 @@ class GoldChallengeTask(BaseTask):
                 self._submit_signup(ctx, bounds)
             elif stage == "daily":
                 self._submit_daily_checkin(ctx, screen, bounds)
-                return
+                return TaskResult.done("每日打卡完成", stage=stage)
             elif stage == "claim":
                 self._submit_claim(ctx, bounds)
-                return
+                return TaskResult.done("领奖完成", stage=stage)
 
             screen = self._event_screen(ctx)
         raise GoldChallengeStageError(
@@ -148,16 +158,24 @@ class GoldChallengeTask(BaseTask):
     def _entry_on_screen(self, ctx, screen):
         # 标题用于确认任务身份；按钮只用于确定当前挑战环节。
         rows = ctx.center.find_task_rows("gold-challenge", screen=screen)
-        if len(rows) != 1:
-            if len(rows) > 1:
-                log.warning("金币大挑战标题命中多行，拒绝选择入口")
+        if not rows:
             return None
+        if len(rows) > 1:
+            log.warning("金币大挑战标题命中多行，拒绝选择入口")
+            raise GoldChallengeStageError(
+                "金币大挑战标题命中多行，无法安全选择入口",
+                evidence={"rows": [row.title for row in rows]})
         row = rows[0]
         for stage, button_texts in _ENTRY_ACTIONS:
             if row.button_text in button_texts:
                 return (stage, row.button_text, row.title_click_bounds,
                         screen, row)
-        return None
+        log.error("金币大挑战入口按钮未定义：%r（标题=%r 描述=%r）",
+                  row.button_text, row.title, row.description)
+        raise GoldChallengeStageError(
+            f"金币大挑战入口按钮未定义：{row.button_text!r}",
+            evidence={"title": row.title, "description": row.description,
+                      "button": row.button_text})
 
     def _event_screen(self, ctx):
         deadline = time.monotonic() + config.GOLD_CHALLENGE_PAGE_WAIT

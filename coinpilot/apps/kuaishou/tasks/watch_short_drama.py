@@ -35,7 +35,8 @@ import time
 from .. import spec as config
 from .... import timing
 from ..modules.ids import ModuleId
-from ....tasks.base import BaseTask, task_progress
+from .base import require_task_entry
+from ....tasks.base import BaseTask, TaskResult, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -163,16 +164,10 @@ class WatchShortDramaTask(BaseTask):
             log.info("当前信息流有短剧入口，直接进入剧集")
             return page.enter_entry()
 
-        if not ctx.center.ensure():
-            return False
-
-        entry = ctx.center.find_task_row("watch-short-drama")
+        entry = require_task_entry(
+            ctx, "watch-short-drama", config.SHORT_DRAMA_TASK_TITLE)
         if entry is None:
-            log.info("未找到短剧任务入口「%s」",
-                     config.SHORT_DRAMA_TASK_TITLE)
             return False
-
-        ctx.task_entry = entry
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
                  entry.button_text, entry.title_click_bounds)
         ctx.device.click_bounds(entry.title_click_bounds)
@@ -207,22 +202,26 @@ class WatchShortDramaTask(BaseTask):
             if limit and watched >= limit:
                 log.info("累计观看 %.1f 分钟，达到调试上限 %.1f 分钟，结束「%s」",
                          watched / 60.0, self.max_minutes, self.name)
-                return
+                return TaskResult.limited(
+                    "达到调试上限", watched_seconds=round(watched, 1))
             if self.max_dramas and dramas >= self.max_dramas:
                 log.info("达到调试上限 %d 部短剧，结束「%s」",
                          self.max_dramas, self.name)
-                return
+                return TaskResult.limited("达到调试上限",
+                                          dramas=dramas, episodes=episodes)
             if self.max_episodes and episodes >= self.max_episodes:
                 log.info("达到调试上限 %d 集，结束「%s」",
                          self.max_episodes, self.name)
-                return
+                return TaskResult.limited("达到调试上限",
+                                          dramas=dramas, episodes=episodes)
 
             screen = page.snapshot()
             # 红包控件变成「查看收益/查收益」= 任务完成，立即结束
             if page.reward_finished(screen):
                 log.info("红包已变成「%s」，今日短剧任务完成，结束「%s」",
                          page.earnings_label(screen), self.name)
-                return
+                return TaskResult.done("红包已变成查看收益",
+                                       watched_seconds=round(watched, 1))
 
             # ---- 不在详情页：广告 / 入口 / 上滑 —---
             if not page.in_detail(screen):
@@ -236,7 +235,9 @@ class WatchShortDramaTask(BaseTask):
                         if dead >= self.max_dead:
                             log.info("连续 %d 次无法跳过广告，结束「%s」",
                                      self.max_dead, self.name)
-                            return
+                            return TaskResult.blocked(
+                                "连续无法跳过广告", dead=dead,
+                                episodes=episodes, dramas=dramas)
                     continue
 
                 entry = page.entry(screen)
@@ -252,7 +253,10 @@ class WatchShortDramaTask(BaseTask):
                         if dead >= self.max_dead:
                             log.info("连续 %d 次无法进入短剧详情页，结束「%s」",
                                      self.max_dead, self.name)
-                            return
+                            return TaskResult.blocked(
+                                "连续无法进入短剧详情页", last_entry=label,
+                                dead=dead, episodes=episodes,
+                                dramas=dramas)
                         self._next_video(ctx, page)
                     continue
 
@@ -264,7 +268,9 @@ class WatchShortDramaTask(BaseTask):
                              self.max_dead,
                              config.SHORT_DRAMA_FULL_SERIES_TEXT,
                              config.SHORT_DRAMA_CTA_HINT, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续信息流没有短剧入口", dead=dead,
+                        episodes=episodes, dramas=dramas)
                 self._next_video(ctx, page)
                 continue
 
@@ -308,7 +314,8 @@ class WatchShortDramaTask(BaseTask):
             if outcome == "reward_done":
                 log.info("红包已变成「%s」，今日短剧任务完成，结束「%s」",
                          page.earnings_label(), self.name)
-                return
+                return TaskResult.done("红包已变成查看收益",
+                                       watched_seconds=round(watched, 1))
             if outcome == "ad":
                 # 广告不计入「看了一集」
                 if not self._skip_ad(ctx, page):
@@ -316,7 +323,9 @@ class WatchShortDramaTask(BaseTask):
                     if dead >= self.max_dead:
                         log.info("连续 %d 次无法跳过广告，结束「%s」",
                                  self.max_dead, self.name)
-                        return
+                        return TaskResult.blocked(
+                            "连续无法跳过广告", dead=dead,
+                            episodes=episodes, dramas=dramas)
                 continue
 
             episodes += 1

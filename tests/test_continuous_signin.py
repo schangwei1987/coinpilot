@@ -2,12 +2,17 @@
 """连续签到X天得X元：任务行解析、状态判断与点击标题完成签到测试。"""
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
     DailyTaskEntryOverlay, title_click_bounds)
+from coinpilot.apps.kuaishou.tasks import continuous_signin
 from coinpilot.apps.kuaishou.tasks.continuous_signin import ContinuousSigninTask
 from coinpilot.apps.kuaishou.task_matching import task_title_rule
 from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.base import (TaskFailedError, TaskStatus,
+                                  TaskUnavailableError)
 
 PKG = "com.kuaishou.nebula"
 HOME_ACT = "com.yxcorp.gifshow.HomeActivity"
@@ -125,6 +130,64 @@ def signin_rows(screen):
         "连续签到X天得X元", screen=screen)
 
 
+def video_pending_screen():
+    return signin_screen(
+        title="连续签到14天得5.4元",
+        desc="12.5-12.18 | 看视频2分钟领取今天奖励",
+        button="去看视频")
+
+
+class FakeFeed:
+    """按调用顺序返回挂件文案；用尽后保持最后一条。"""
+
+    def __init__(self, texts, done_after_swipe=False):
+        self.texts = list(texts)
+        self.index = 0
+        self.swipes = 0
+        self.done_after_swipe = done_after_swipe
+
+    def task_pendant_text(self, screen=None):
+        if not self.texts:
+            return ""
+        text = self.texts[min(self.index, len(self.texts) - 1)]
+        self.index += 1
+        return text
+
+    def swipe_next(self):
+        self.swipes += 1
+        if self.done_after_swipe:
+            self.texts = ["已完成"]
+            self.index = 0
+        return True
+
+    def is_visible(self):
+        return True
+
+
+class VideoNav(FakeNav):
+    def __init__(self, screens, feed):
+        super().__init__(screens)
+        self.feed = feed
+
+    def view(self, module_id):
+        if module_id is ModuleId.VIDEO_FEED:
+            return self.feed
+        return None
+
+
+class VideoCenter(FakeCenter):
+    def __init__(self, nav, video_index, after_video_index):
+        super().__init__(True)
+        self.nav = nav
+        self.video_index = video_index
+        self.after_video_index = after_video_index
+
+    def ensure(self):
+        if self.nav.index == self.video_index:
+            self.nav.index = self.after_video_index
+        return True
+
+
 class ContinuousSigninParsingTest(unittest.TestCase):
     def test_find_pending_row_by_title_prefix(self):
         rows = signin_rows(signin_screen())
@@ -175,6 +238,26 @@ class ContinuousSigninParsingTest(unittest.TestCase):
         self.assertEqual(ContinuousSigninTask._row_state(rows[0]), "unknown")
         self.assertFalse(ContinuousSigninTask._is_pending(rows[0]))
 
+    def test_video_button_on_complete_row_is_pending_video(self):
+        # 2026-12-18 实测：待领取按钮变为「去看视频」，行是完整的
+        screen = signin_screen(
+            title="连续签到14天得5.4元",
+            desc="12.5-12.18 | 看视频2分钟领取今天奖励",
+            button="去看视频")
+        rows = signin_rows(screen)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].title, "连续签到14天得5.4元")
+        self.assertEqual(rows[0].button_text, "去看视频")
+        self.assertEqual(ContinuousSigninTask._row_state(rows[0]),
+                         "pending_video")
+
+    def test_undefined_button_on_complete_row_is_unsupported(self):
+        screen = signin_screen(button="去种树")
+        rows = signin_rows(screen)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(ContinuousSigninTask._row_state(rows[0]),
+                         "unsupported")
+
     def test_title_variant_falls_back_to_prefix_when_button_paired(self):
         # 标题不再是「连续签到X天得X元」时，有右侧按钮仍可作为兜底识别
         screen = signin_screen(title="连续签到7天领3元")
@@ -221,8 +304,9 @@ class ContinuousSigninTaskTest(unittest.TestCase):
         ctx = self.make_ctx([signin_screen(), signin_screen(signed=True)])
 
         self.assertTrue(task.start(ctx))
-        task.run(ctx)
+        result = task.run(ctx)
 
+        self.assertEqual(result.status, TaskStatus.DONE)
         self.assertEqual(ctx.device.clicks, [
             title_click_bounds((165, 1218, 589, 1277)),
         ])
@@ -233,7 +317,46 @@ class ContinuousSigninTaskTest(unittest.TestCase):
         ctx = self.make_ctx([signin_screen(signed=True)])
 
         self.assertTrue(task.start(ctx))
-        task.run(ctx)
+        result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.reason, "今日已签到")
+        self.assertEqual(result.evidence.get("title"), "连续签到14天得0.1元")
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_undefined_action_fails_terminally_without_clicking(self):
+        task = ContinuousSigninTask(poll_interval=0, state_retries=0)
+        ctx = self.make_ctx([signin_screen(button="去种树")])
+
+        self.assertTrue(task.can_start(ctx))
+        self.assertIsNone(task.is_done(ctx))
+        with self.assertRaises(TaskFailedError) as raised:
+            task.start(ctx)
+        self.assertIn("去种树", raised.exception.reason)
+        self.assertEqual(raised.exception.evidence.get("button"), "去种树")
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_run_returns_failed_when_action_becomes_undefined(self):
+        task = ContinuousSigninTask(
+            action_timeout=0.01, poll_interval=0.005, max_attempts=2)
+        ctx = self.make_ctx([
+            signin_screen(),
+            signin_screen(button="去种树"),
+        ])
+        self.assertTrue(task.start(ctx))
+        result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.FAILED)
+        self.assertIn("去种树", result.reason)
+        self.assertEqual(len(ctx.device.clicks), 1)
+
+    def test_missing_entry_raises_unavailable(self):
+        task = ContinuousSigninTask(entry_scrolls=0, poll_interval=0)
+        ctx = self.make_ctx([
+            make_screen(node("任务中心", bounds="[104,169][288,231]"),
+                        node("看广告得金币", bounds="[165,800][429,859]")),
+        ])
+        with self.assertRaises(TaskUnavailableError) as raised:
+            task.start(ctx)
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
         self.assertEqual(ctx.device.clicks, [])
 
     def test_is_done_reads_signed_state(self):
@@ -320,6 +443,115 @@ class ContinuousSigninTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         task.run(ctx)
         self.assertEqual(len(ctx.device.clicks), 1)
+
+    def make_video_ctx(self, screens, feed):
+        nav = VideoNav(screens, feed)
+        device = FakeDevice(nav)
+        center = VideoCenter(nav, video_index=1, after_video_index=2)
+        return SimpleNamespace(device=device, center=center, nav=nav)
+
+    def test_watch_video_clicks_button_and_verifies_signed(self):
+        feed = FakeFeed(["倒计时 00:05", "已完成"])
+        ctx = self.make_video_ctx([
+            video_pending_screen(),
+            make_screen(node("任务中心")),
+            signin_screen(
+                title="连续签到14天得5.4元",
+                signed=True,
+                desc="12.5-12.18 | 已签到1/14天",
+                button="查看日历"),
+        ], feed)
+        task = ContinuousSigninTask()
+
+        self.assertTrue(task.can_start(ctx))
+        self.assertTrue(task.start(ctx))
+        result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "看视频签到完成")
+        self.assertEqual(len(ctx.device.clicks), 1)
+        # 点的是右侧「去看视频」按钮，不是标题左侧
+        self.assertEqual(ctx.device.clicks[0], (852, 1231, 1039, 1324))
+
+    def test_watch_video_then_clicks_title_to_claim(self):
+        # 真机实测：看完视频后行先变成「立即签到」，还要再点标题领取
+        feed = FakeFeed(["已完成"])
+        ctx = self.make_video_ctx([
+            video_pending_screen(),
+            make_screen(node("任务中心")),
+            signin_screen(
+                title="连续签到14天得5.4元",
+                desc="12.5-12.18 | 点击领取今天奖励",
+                button="立即签到"),
+            signin_screen(title="连续签到14天得5.4元", signed=True),
+        ], feed)
+        task = ContinuousSigninTask()
+
+        self.assertTrue(task.start(ctx))
+        result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "看视频签到完成")
+        self.assertEqual(len(ctx.device.clicks), 2)
+        self.assertEqual(ctx.device.clicks[0], (852, 1231, 1039, 1324))
+        self.assertEqual(ctx.device.clicks[1],
+                         title_click_bounds((165, 1218, 589, 1277)))
+
+    def test_watch_video_stalls_then_swipes(self):
+        feed = FakeFeed(["00:05"], done_after_swipe=True)
+        ctx = self.make_video_ctx([
+            video_pending_screen(),
+            make_screen(node("任务中心")),
+            signin_screen(title="连续签到14天得5.4元", signed=True),
+        ], feed)
+        task = ContinuousSigninTask()
+        with mock.patch.object(
+                continuous_signin.config,
+                "CONTINUOUS_SIGNIN_VIDEO_SAMPLE_INTERVAL", 0), \
+                mock.patch.object(
+                    continuous_signin.config,
+                    "CONTINUOUS_SIGNIN_VIDEO_SWIPE_WAIT", 0), \
+                mock.patch.object(
+                    continuous_signin.config,
+                    "CONTINUOUS_SIGNIN_VIDEO_STALL_POLLS", 2):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(feed.swipes, 1)
+
+    def test_watch_video_missing_pendant_blocks(self):
+        feed = FakeFeed([""])
+        ctx = self.make_video_ctx([
+            video_pending_screen(),
+            make_screen(node("任务中心")),
+            signin_screen(signed=True),
+        ], feed)
+        task = ContinuousSigninTask()
+        with mock.patch.object(
+                continuous_signin.config,
+                "CONTINUOUS_SIGNIN_VIDEO_ENTER_TIMEOUT", 0):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertIn("未检测到视频任务挂件", result.reason)
+        self.assertEqual(len(ctx.device.clicks), 1)
+
+    def test_watch_video_then_undefined_action_fails(self):
+        feed = FakeFeed(["已完成"])
+        ctx = self.make_video_ctx([
+            video_pending_screen(),
+            make_screen(node("任务中心")),
+            signin_screen(title="连续签到14天得5.4元", button="去种树"),
+        ], feed)
+        task = ContinuousSigninTask()
+
+        self.assertTrue(task.start(ctx))
+        result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.FAILED)
+        self.assertIn("去种树", result.reason)
 
 
 if __name__ == "__main__":

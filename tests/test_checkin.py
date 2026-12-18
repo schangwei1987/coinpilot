@@ -15,6 +15,7 @@ from coinpilot.apps.kuaishou.modules.checkin import (
                                     parse_subtask_progress)
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
+from coinpilot.tasks.base import TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
@@ -301,12 +302,14 @@ class CheckinTaskTest(unittest.TestCase):
         self.assertTrue(task.start(ctx))
         self.assertEqual(device.clicks, [(852, 676, 1039, 769)])
 
-    def test_start_fails_when_entry_missing(self):
+    def test_start_raises_unavailable_when_entry_missing(self):
         device = FakeDevice([TASK_CENTER_XML])
         task = CheckinPhoneTask()
         center = FakeCenter(in_center=True)
         ctx = FakeCtx(center, CheckinView(device, None))
-        self.assertFalse(task.start(ctx))
+        with self.assertRaises(TaskUnavailableError) as raised:
+            task.start(ctx)
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
         self.assertEqual(device.clicks, [])
 
     def test_skip_when_not_task_center(self):
@@ -641,7 +644,8 @@ class CheckinSubtaskFlowTest(unittest.TestCase):
         self.assertEqual(page.subtask_taps, 1)
         self.assertEqual(page.action_taps, 1)
         self.assertEqual(page.closed, 1)
-        device.launch.assert_called_once_with(PKG, name=config.APP_NAME)
+        ctx.nav.ensure.assert_called_once_with(ModuleId.TASK_CENTER)
+        device.launch.assert_not_called()
         sleep.assert_called_once_with(30.0)
 
     def test_download_subtask_fails_when_still_in_app(self):

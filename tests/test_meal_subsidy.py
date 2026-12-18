@@ -11,6 +11,7 @@ from coinpilot.apps.kuaishou.modules.meal import (
 from coinpilot.apps.kuaishou.tasks.meal_subsidy import MealSubsidyTask
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.base import TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
@@ -423,9 +424,23 @@ class MealTaskTest(unittest.TestCase):
         device = FakeDevice(page=page, ad=ad)
         nav = FakeNav(page, ad, center, device)
         ctx = FakeCtx(page, ad, center, device, nav)
-        self.assertFalse(self.task().start(ctx))
+        with self.assertRaises(TaskUnavailableError) as raised:
+            self.task().start(ctx)
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
         self.assertEqual(device.clicks, [])
         self.assertGreaterEqual(center.scroll_top_calls, 1)
+
+    def test_start_returns_false_when_task_center_unreachable(self):
+        page = FakePage()
+        page.visible = False
+        ad = FakeAd()
+        center = FakeCenter(in_center=True, entry=("去补签", (0, 0, 10, 10)))
+        center.ensure = lambda *a, **k: False
+        device = FakeDevice(page=page, ad=ad)
+        nav = FakeNav(page, ad, center, device)
+        ctx = FakeCtx(page, ad, center, device, nav)
+        self.assertFalse(self.task().start(ctx))
+        self.assertEqual(device.clicks, [])
 
 
 if __name__ == "__main__":

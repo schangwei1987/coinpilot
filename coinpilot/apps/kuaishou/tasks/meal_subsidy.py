@@ -30,9 +30,10 @@ from .. import spec as config
 from ..modules.ad_video import AdSession
 from ..modules.ids import ModuleId
 from ..modules.meal import slot_key
+from .base import require_task_entry
 from .... import timing
 from ....screen import Screen
-from ....tasks.base import BaseTask, task_progress
+from ....tasks.base import BaseTask, TaskResult, task_progress
 
 log = logging.getLogger(__name__)
 
@@ -97,18 +98,11 @@ class MealSubsidyTask(BaseTask):
         page = ctx.nav.view(ModuleId.MEAL)
         if page is not None and page.is_visible():
             return True
-        if not ctx.center.ensure():
-            return False
-
-        entry = ctx.center.find_task_row(
-            "meal-subsidy", scrolls=self.entry_scrolls)
+        entry = require_task_entry(
+            ctx, "meal-subsidy", config.MEAL_TASK_TITLE,
+            scrolls=self.entry_scrolls)
         if entry is None:
-            log.info("未找到饭补任务入口「%s」", config.MEAL_TASK_TITLE)
-            # 逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
-            ctx.center.scroll_to_top(times=3)
             return False
-
-        ctx.task_entry = entry
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
                  entry.button_text, entry.title_click_bounds)
         ctx.device.click_bounds(entry.title_click_bounds)
@@ -131,17 +125,18 @@ class MealSubsidyTask(BaseTask):
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次点击，结束「%s」",
                          self.max_rounds, self.name)
-                return
+                return TaskResult.limited("达到调试上限", rounds=rounds)
 
             screen = page.snapshot()
             if not page.is_visible(screen):
                 log.warning("当前不在饭补活动页，结束「%s」", self.name)
-                return
+                return TaskResult.blocked("当前不在饭补活动页", rounds=rounds)
 
             actions = page.slot_actions(screen)
             if not actions:
                 log.info("没有可补签或可领取的饭补时段，结束「%s」", self.name)
-                return
+                return TaskResult.done("没有可操作的饭补时段",
+                                       rounds=rounds)
 
             target = actions[0]
             text = ((target.text or "") + " " + (target.desc or "")).strip()
@@ -161,7 +156,9 @@ class MealSubsidyTask(BaseTask):
                 if failures >= self.max_failures:
                     log.warning("连续 %d 次未确认完成，结束「%s」",
                                 failures, self.name)
-                    return
+                    return TaskResult.blocked(
+                        "连续未确认饭补时段完成", failures=failures,
+                        last_slot=key, rounds=rounds)
 
             timing.pause(self.round_delay_min, self.round_delay_max)
 

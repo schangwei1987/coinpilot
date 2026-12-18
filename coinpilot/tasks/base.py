@@ -11,9 +11,96 @@
 任务内部约定：结束条件满足时直接 return，由 runner 调用 finish() 回到起点。
 """
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
 
 from .entry import TaskEntry
+
+
+class TaskStatus(str, Enum):
+    """任务执行结果；由框架统一决定恢复与采证。"""
+
+    DONE = "done"                # 正常完成 / 达到业务结束条件
+    UNAVAILABLE = "unavailable"  # 今日已完成 / 入口本不存在
+    LIMIT = "limit"              # 调试上限
+    BLOCKED = "blocked"          # 卡住/页面异常/未识别 → 触发框架恢复
+    FAILED = "failed"            # 业务性终态失败（默认不重试）
+
+
+@dataclass
+class TaskResult:
+    """任务主体返回的结构化结果。"""
+
+    status: TaskStatus = TaskStatus.DONE
+    reason: str = ""
+    evidence: dict = field(default_factory=dict)
+
+    @classmethod
+    def done(cls, reason: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.DONE, reason, dict(evidence))
+
+    @classmethod
+    def blocked(cls, reason: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.BLOCKED, reason, dict(evidence))
+
+    @classmethod
+    def failed(cls, reason: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.FAILED, reason, dict(evidence))
+
+    @classmethod
+    def unavailable(cls, reason: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.UNAVAILABLE, reason, dict(evidence))
+
+    @classmethod
+    def limited(cls, reason: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.LIMIT, reason, dict(evidence))
+
+
+class TaskError(RuntimeError):
+    """任务主动报告的结构化失败；继承 RuntimeError 兼容旧调用方。"""
+
+    status = TaskStatus.FAILED
+
+    def __init__(self, reason: str = "", evidence: dict | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.evidence = dict(evidence or {})
+
+
+class TaskBlockedError(TaskError):
+    """任务卡住/页面异常，希望框架重启应用后重试。"""
+
+    status = TaskStatus.BLOCKED
+
+
+class TaskFailedError(TaskError):
+    """业务性终态失败。"""
+
+    status = TaskStatus.FAILED
+
+
+class TaskUnavailableError(TaskError):
+    """任务今日已完成或入口本就不存在。"""
+
+    status = TaskStatus.UNAVAILABLE
+
+
+def normalize_task_result(value) -> TaskResult:
+    """把任务 run() 返回值统一为 TaskResult；None 视为正常完成。"""
+    if value is None:
+        return TaskResult()
+    if isinstance(value, TaskResult):
+        return value
+    if isinstance(value, TaskStatus):
+        return TaskResult(value)
+    if isinstance(value, str):
+        try:
+            return TaskResult(TaskStatus(value))
+        except ValueError:
+            pass
+    raise TypeError(
+        f"任务 run() 返回类型非法: {type(value).__name__}；"
+        "应为 None / TaskStatus / TaskResult")
 
 
 def resolve_home_module(ctx):
@@ -73,8 +160,12 @@ class BaseTask(ABC):
         """执行开始动作并确认进入任务页面。"""
 
     @abstractmethod
-    def run(self, ctx: TaskContext) -> None:
-        """任务主体；满足结束条件后 return。"""
+    def run(self, ctx: TaskContext):
+        """任务主体；满足结束条件后 return。
+
+        可以返回 None（视为 DONE）、TaskStatus 或 TaskResult。异常路径应优先
+        返回 BLOCKED/FAILED 结果，而不是静默 return None。
+        """
 
     def is_done(self, ctx: TaskContext) -> bool | None:
         """只读探测服务端/界面是否已完成；None 表示无法判断。

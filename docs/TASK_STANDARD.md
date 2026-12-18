@@ -1,0 +1,152 @@
+# 任务开发标准
+
+参考实现：`coinpilot/apps/kuaishou/tasks/continuous_signin.py`。
+后续所有任务按本文件检查、补齐；迁移状态见文末清单。
+
+## 1. 职责边界
+
+一次任务只做三件事，其它交给框架/模块：
+
+1. **入口定位**：按 `spec.py` 的标题规则找任务行，拿结构化 `TaskEntry`；
+2. **状态与动作决策**：按同行右侧按钮/描述分类状态、选择动作，不把状态判断
+   揉进查找循环；
+3. **动作执行与结果声明**：点击/观看/确认，返回 `TaskResult` 或抛
+   `TaskError`。重启应用、打截图、写证据、打印结果都由框架统一处理。
+
+禁止在任务里自建重启/重试恢复循环（任务内只保留业务重试，如最多点击 N
+次、广告数上限）。
+
+## 2. 生命周期契约
+
+| 方法 | 约定 |
+| --- | --- |
+| `can_start(ctx)` | 只读检查。明确今日已完成/不可用时返回 `False` 并写清日志；当前屏找不到入口但可能在屏幕外时返回 `True`，交给 `start()` 查找。 |
+| `start(ctx)` | 进入任务页并确认可见后返回 `True`。<br>导航/页面瞬态失败 → 返回 `False`（框架按 BLOCKED 恢复）；<br>回顶+逐屏查找后入口不存在 → 抛 `TaskUnavailableError("未找到任务入口", {...})`；<br>入口行完整但动作未定义（如新按钮文案） → 抛 `TaskFailedError(...)`。 |
+| `run(ctx)` | 必须有明确返回值，不允许静默 `return`/隐式 `None`。返回 `TaskResult` 或抛 `TaskError`。 |
+| `finish(ctx)` | 默认回起点页；任务专属收尾（关弹窗等）用 try/finally 调 `super().finish(ctx)`。 |
+
+## 3. 结果语义
+
+| 场景 | 结果 | 框架行为 |
+| --- | --- | --- |
+| 实际完成动作 | `TaskResult.done(reason, evidence...)` | `DONE` |
+| 今日已完成、入口不存在 | `TaskResult.unavailable(reason, evidence...)` / `start` 抛 `TaskUnavailableError` | `UNAVAILABLE`，不恢复重试；日志与断点记录 `reason` |
+| 调试上限 | `TaskResult.limited(reason, ...)` | `LIMIT` |
+| 页面异常/长循环卡住/校验超时等瞬态问题 | `TaskResult.blocked(reason, ...)` / `TaskBlockedError` / `start` 返回 `False` | 采证 + 恢复阶梯重试 |
+| 完整界面出现未定义动作/确定性的规则失配 | `TaskResult.failed(reason, ...)` / `TaskFailedError` | `FAILED`，只采一份 before 证据，不恢复 |
+| 用户中断 | `KeyboardInterrupt` | 由框架处理 |
+
+要点：
+
+- **不要把确定性失败包装成 `start()` 返回 `False`**：`False` 代表瞬态
+  BLOCKED，会触发最多 3 次重启恢复；
+- **不要用 `return None` 表示失败**：`normalize_task_result(None)` 视为 DONE，
+  会静默成功；
+- `unavailable` 原因要可区分：例如「今日已签到」与「未找到任务入口」都走
+  `UNAVAILABLE`，通过 `reason` / `evidence` 区分；
+- `evidence` 至少带 `title`、`description`、`button`、`state` 等定位字段，
+  方便从事故现场补规则。
+
+## 4. 入口识别与状态分类
+
+### 4.1 入口身份
+
+- 任务行身份由 `spec.py` 的标题规则决定（主标题正则/精确标题，兜底标题需
+  配对同行按钮）；**按钮文案只用于状态/动作维度，不加入入口身份规则**，
+  否则按钮换文案会变成“找不到入口”而不是“动作未定义”。
+- 同样的标题在弹出层/过渡态出现时，行不完整（缺右侧按钮 bounds）。
+- 统一使用 `TaskEntry` 传递：`title`、`title_bounds`、`description`、
+  `button_text`、`button_bounds`、`button_clickable`。
+- 单行任务（任务中心只有一行入口）统一用
+  `coinpilot/apps/kuaishou/tasks/base.py` 的 `require_task_entry()`：
+  导航失败返回 `None`（瞬态），查找不到抛 `TaskUnavailableError`。
+
+### 4.2 行状态模型
+
+| 状态 | 条件 | 处理 |
+| --- | --- | --- |
+| `pending` | 明确待签到/待领取（既有按钮/文案白名单） | 执行对应动作 |
+| `pending_<variant>` | 明确的另一种待处理动作（如 `pending_video`：按钮「去看视频」） | 分派到该动作处理函数 |
+| `done` | 完成信号（如按钮「查看日历」/描述 `已签到X/Y天`） | 返回不可用/已完成，不点击 |
+| `unsupported` | 行完整（标题 + 配对按钮）但按钮不在任何白名单 | 终态 `FAILED` + 证据，不点击 |
+| `unknown` | 行不完整（按钮未配对）或过渡态 | 重抓快照有限次；仍不明确按瞬态处理，不能当已完成或终态失败 |
+| `empty` | 当前屏无候选行 | 继续滚动查找或跳转 |
+
+汇总优先级：明确待处理 → 执行型变体 → `unsupported` → 全部候选均为 `done`
+才算完成 → 存在 `unknown` 返回 `unknown` → `empty`。
+
+### 4.3 动作分派
+
+- 按钮 → 动作使用**显式白名单/映射表**，禁止 `startswith("去")` 这类宽泛匹配；
+- 描述文案不稳定，只做辅助解析（如 `看视频2分钟` 解析时长），不做身份判定；
+- 点击目标：直接完成类点标题左侧 `title_click_bounds`；按钮驱动类点右侧
+  `button_bounds`；完成所有按钮后再点标题的流程（如看视频后变 `立即签到`）
+  要显式处理并记录真机依据。
+
+## 5. 执行与日志
+
+- 长循环/等待/观看每轮调用 `task_progress(ctx, ...)`，避免 watchdog 误判；
+- 所有等待有超时与安全上限；倒计时类逻辑处理停滞、重播、挂件消失、回归
+  （详见 `continuous_signin._run_watch_video`）；
+- 进入、点击、状态变化、校验成功/失败都要有中文日志，包含标题和按钮文案；
+- 避免重复副作用：已确认完成/已领取的入口不重复点击，防止打开日历页或重复
+  领奖；不可逆动作（报名/领奖）在 `TaskSpec` 声明 `max_recoveries=0` 或拆成
+  幂等步骤；
+- 页面导航、弹窗关闭、重启都走 `Navigator` / overlay / `modules/*View`，
+  任务不直接调 `device.launch` / `nav.restart`。
+
+## 6. 测试清单
+
+新增/改造任务至少覆盖：
+
+1. 行解析：每个状态（含 `pending_<variant>`、`done`、`unsupported`、
+   不完整行 `unknown`、标题兜底）各一条；
+2. `start`：
+   - 入口缺失 → `TaskUnavailableError("未找到任务入口")`；
+   - 导航/页面未进入 → 返回 `False`（瞬态）；
+   - 完整行未定义按钮 → `TaskFailedError`，不点击；
+3. `run`：成功 → `DONE`；今日已完成 → `UNAVAILABLE`；瞬态未确认 →
+   `BLOCKED`；未定义动作 → `FAILED`；
+4. 按钮动作（如看视频）单独覆盖：点击目标、倒计时/停滞/重播、完成后二次
+   领取、超时；
+5. 框架集成（可复用 `tests/test_runtime_recovery.py` 的假对象）：
+   `TaskFailedError` 从 `start` 抛出时 `recoveries=0` 且只采一份证据；
+   `TaskUnavailableError` 记录原因不恢复。
+
+## 7. 逐任务完善清单
+
+状态说明：✅ 已按标准完成；🚧 已迁移入口/结果语义，仍需逐项复核动作分类；
+⬜ 待迁移。
+
+### 快手极速版
+
+| 任务 | 状态 | 说明 / 待办 |
+| --- | --- | --- |
+| `continuous-signin` | ✅ | 标准参考实现（状态分类、未定义按钮终态失败、看视频两步领取、真机验证） |
+| `checkin-phone` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核 H5 子任务未定义按钮状态 |
+| `meal-subsidy` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核时段按钮新文案 |
+| `walk-coin` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核领取按钮文案 |
+| `search-coin` | 🚧 | 第一批：入口缺失/已完成按钮改 `TaskUnavailableError`；后续复核搜索页异常状态 |
+| `watch-novel` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核频道入口按钮 |
+| `watch-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核入口消失/已完成区分与按钮状态 |
+| `watch-ad-video` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核入口按钮文案 |
+| `watch-continuous-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核页面形态切换 |
+| `watch-short-drama` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核“离开任务中心未识别控件”的瞬态处理 |
+| `watch-hot-drama` | 🚧 | 第二批：入口缺失/今日已完成改 `TaskUnavailableError`；后续复核入口奖励视频流程 |
+| `watch-video` | 🚧 | 第三批：连续无产出且挂件全程缺失返回 `BLOCKED`，不再误判 `DONE`；`run` 统一返回 `TaskResult` |
+| `claim-chest` | 🚧 | 第三批：`run` 清除裸 `return`，无宝箱返回 `DONE`、回不了任务中心返回 `BLOCKED`，带轮次证据 |
+| `gold-challenge` | 🚧 | 第三批：`GoldChallengeStageError` 改为 `TaskFailedError`；入口缺失 `TaskUnavailableError`；入口按钮未定义/多行歧义终态失败；`run` 返回 `UNAVAILABLE/DONE` |
+
+### 河马剧场
+
+| 任务 | 状态 | 说明 / 待办 |
+| --- | --- | --- |
+| `daily-signin` | ⬜ | `run` 多处静默 `return`，需全部改为 `TaskResult`（已完成/入口缺失/未确认区分） |
+| `watch-drama` | ⬜ | 复核 `run` 裸 `return` 路径与未定义页面状态，统一结构化结果 |
+
+### 推进方式
+
+1. 每个任务先补“状态分类 + 失败语义”测试，再改任务实现；
+2. 单任务改动完成后跑该任务全部测试 + 全量 `unittest discover`；
+3. 真机变更（新按钮/新页面文案）同步更新本文档清单和任务 docstring；
+4. 按上表顺序每次迁移 1~2 个任务，避免一次性改动过多导致回归难定位。
