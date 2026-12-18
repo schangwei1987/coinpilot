@@ -415,6 +415,39 @@ class Device:
         if self._u2 is not None:
             self._u2.swipe(x1, y1, x2, y2, duration=duration)
 
+    def scroll_drag(self, x1: int, y1: int, x2: int, y2: int,
+                    duration: float = 0.35, hold: float = 0.18,
+                    steps: int = 8) -> None:
+        """无惯性拖拽滚动（用于列表滚动，替代会触发 fling 的 input swipe）。
+
+        adb ``input swipe`` 松手时保留滑动速度，RecyclerView 会按惯性继续
+        滚动，距离不可控且常冲过目标。这里通过 uiautomator2 分段注入
+        DOWN → MOVE → UP，并在松手前停顿 ``hold`` 秒，让速度归零后再抬手，
+        滚动距离只由手势位移决定。u2 不可用时回退到 adb 滑动。
+        """
+        if self._u2 is not None:
+            touch = self._u2.touch
+            ok = False
+            try:
+                touch.down(x1, y1)
+                for i in range(1, steps + 1):
+                    x = int(round(x1 + (x2 - x1) * i / steps))
+                    y = int(round(y1 + (y2 - y1) * i / steps))
+                    touch.move(x, y)
+                    time.sleep(duration / steps)
+                time.sleep(hold)
+                ok = True
+            except Exception as e:
+                log.warning("u2 拖拽失败，改用 adb 滑动: %s", e)
+            finally:
+                try:
+                    touch.up(x2, y2)
+                except Exception:
+                    pass
+            if ok:
+                return
+        self.swipe(x1, y1, x2, y2, duration=duration + hold)
+
     def swipe_up(self, start_ratio=None, end_ratio=None,
                  x_range=None, duration_range=None) -> None:
         """基础函数：一次随机起点/时长的上滑（切换下一个视频）。

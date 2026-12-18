@@ -32,6 +32,7 @@ class FakeDevice:
         self.extra_text = extra_text
         self.size = (WIDTH, HEIGHT)
         self.swipes = []
+        self.drags = []
 
     def app_current(self):
         return PKG, HOME
@@ -58,6 +59,10 @@ class FakeDevice:
         # 上滑 y1>y2 时内容上移，下滑时内容下移
         self.title_y -= (y1 - y2)
 
+    def scroll_drag(self, x1, y1, x2, y2, duration=0.35, hold=0.18):
+        self.drags.append((x1, y1, x2, y2, duration, hold))
+        self.title_y -= (y1 - y2)
+
 
 class FakeOverlays:
     def __init__(self, device):
@@ -76,9 +81,11 @@ class TitleClickTest(unittest.TestCase):
         device = FakeDevice(title_y=2022)
         row = center(device).find_task_row("watch-ad")
 
-        self.assertEqual(len(device.swipes), 1)
-        _, y1, _, y2, _ = device.swipes[0]
+        self.assertEqual(len(device.drags), 1)
+        _, y1, _, y2, duration, hold = device.drags[0]
         self.assertGreater(y1, y2)  # 标题偏下 → 上滑
+        self.assertEqual(duration, config.TASK_SCROLL_DRAG_DURATION)
+        self.assertEqual(hold, config.TASK_SCROLL_DRAG_HOLD)
         self.assertIsNotNone(row)
         bounds = row.title_click_bounds
         self.assertEqual(bounds[0], 165)
@@ -92,15 +99,15 @@ class TitleClickTest(unittest.TestCase):
         device = FakeDevice(title_y=1100)
         row = center(device).find_task_row("watch-ad")
 
-        self.assertEqual(device.swipes, [])
+        self.assertEqual(device.drags, [])
         self.assertEqual(row.title_click_bounds, (165, 1100, 270, 1159))
 
     def test_centers_title_near_top_by_scrolling_down(self):
         device = FakeDevice(title_y=300)
         row = center(device).find_task_row("watch-ad")
 
-        self.assertEqual(len(device.swipes), 1)
-        _, y1, _, y2, _ = device.swipes[0]
+        self.assertEqual(len(device.drags), 1)
+        _, y1, _, y2, _, _ = device.drags[0]
         self.assertLess(y1, y2)  # 标题偏上 → 下滑
         self.assertIsNotNone(row)
         cy = (row.title_click_bounds[1] + row.title_click_bounds[3]) / 2
@@ -122,7 +129,7 @@ class TitleClickTest(unittest.TestCase):
         progress = center(device).find_task_progress(
             "看热门短剧得海量金币", scrolls=0)
         self.assertEqual(progress, (0, 5))
-        self.assertEqual(device.swipes, [])
+        self.assertEqual(device.drags, [])
 
     def test_task_row_matches_renamed_row(self):
         # 2026-12 起「连续打卡白拿新款手机」改名为「连续打卡 白拿好礼」，
@@ -191,6 +198,32 @@ class TitleClickTest(unittest.TestCase):
         self.assertEqual(row.title, "连续签到 14 天 得 0.1 元")
         self.assertEqual(row.display_name, "连续签到X天得X元")
 
+    def test_button_text_ignores_reward_badge_next_to_title(self):
+        xml = (
+            '<hierarchy>'
+            '<node text="搜索赚金币" content-desc="搜索赚金币" '
+            'class="android.widget.TextView" clickable="false" '
+            'bounds="[165,882][385,941]"/>'
+            '<node text="" content-desc="最高60" class="android.view.ViewGroup" '
+            'clickable="false" bounds="[395,887][584,937]"/>'
+            '<node text="框内搜多得奖励 已完成0/1" content-desc="" '
+            'class="android.widget.TextView" clickable="false" '
+            'bounds="[165,941][821,1000]"/>'
+            '<node text="" content-desc="去搜索" class="android.view.ViewGroup" '
+            'clickable="true" bounds="[852,895][1039,988]"/>'
+            '<node text="去搜索" content-desc="" class="android.widget.TextView" '
+            'clickable="false" bounds="[896,920][995,964]"/>'
+            '</hierarchy>')
+        screen = Screen(PKG, HOME, xml, parse_nodes(xml))
+        rows = DailyTaskEntryOverlay(None).find_rows_by_rule(
+            task_title_rule("search-coin"), "search-coin", "搜索赚金币",
+            screen=screen)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].button_text, "去搜索")
+        self.assertEqual(rows[0].button_bounds, (852, 895, 1039, 988))
+        self.assertTrue(rows[0].button_clickable)
+
     def test_button_clickability_is_taken_from_enclosing_container(self):
         xml = (
             '<hierarchy>'
@@ -233,7 +266,7 @@ class TitleClickTest(unittest.TestCase):
         row = center(device).find_task_row("watch-ad", scrolls=30)
 
         self.assertIsNone(row)
-        up_swipes = [s for s in device.swipes if s[1] > s[3]]
+        up_swipes = [s for s in device.drags if s[1] > s[3]]
         self.assertEqual(len(up_swipes), 1)
 
 

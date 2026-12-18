@@ -30,8 +30,13 @@ TASK_TITLE_CLICK_MIN_WIDTH = 24      # 标题很窄时保留的最小点击宽�
 TASK_TITLE_CENTER_MIN_RATIO = 0.30
 TASK_TITLE_CENTER_MAX_RATIO = 0.70
 TASK_TITLE_CENTER_TARGET_RATIO = 0.50
-TASK_TITLE_CENTER_MAX_ATTEMPTS = 2
+TASK_TITLE_CENTER_MAX_ATTEMPTS = 3
 TASK_TITLE_CENTER_WAIT = 1.0
+# 任务中心滚动统一用无惯性拖拽：分段注入触摸事件，松手前停顿让速度归零，
+# 避免 adb input swipe 的 fling 惯性把标题冲过目标或跳过入口行。
+TASK_SCROLL_DRAG_DURATION = 0.35
+TASK_SCROLL_DRAG_HOLD = 0.18
+TASK_ACTION_MIN_X_RATIO = 0.75         # 行右侧按钮区起点（屏宽比例），排除标题旁奖励角标
 
 # ---- 公共：任务中心入口弹窗 ----
 # 进入任务中心可能盖着活动弹窗（自绘卡片 + 右上角圆形 X）。规则表见

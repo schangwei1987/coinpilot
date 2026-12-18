@@ -91,14 +91,20 @@ class DailyTaskEntryOverlay:
 
         无障碍树常把按钮文字放在不可点击的 TextView 中，而 clickable 在
         包含该文字的 ViewGroup 上；因此先找文字节点，再按包含关系找可点击容器。
+        标题右侧常跟着奖励角标（如「最高60」），必须限定到屏幕右侧按钮列，
+        否则角标与标题的垂直重叠更大，会被误当成按钮文案。
         """
         tx1, ty1, tx2, ty2 = title_node.bounds
+        screen_width = max(
+            (node.bounds[2] for node in screen.nodes if node.bounds),
+            default=0)
+        min_x = max(tx2, int(screen_width * config.TASK_ACTION_MIN_X_RATIO))
         right_nodes = []
         for node in screen.nodes:
             if node is title_node or not node.bounds:
                 continue
             x1, y1, _, y2 = node.bounds
-            if x1 < tx2:
+            if x1 < min_x:
                 continue
             overlap = min(ty2, y2) - max(ty1, y1)
             if overlap <= 0:

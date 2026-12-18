@@ -171,7 +171,7 @@ class TaskCenter:
             start_y = int(h * 0.30)
             end_y = min(int(h * 0.82), start_y - delta)
         log.info("任务标题不在屏幕中间（y=%d），滚动到中部", cy)
-        self.device.swipe(x, start_y, x, end_y, duration=0.35)
+        self._drag(x, start_y, x, end_y)
         time.sleep(config.TASK_TITLE_CENTER_WAIT)
 
     def _settle_title(self, title, finder, screen, result):
@@ -185,7 +185,17 @@ class TaskCenter:
             screen = Screen.capture(self.device)
             result = finder(screen)
             if result is None:
-                return None
+                # 滚动动画/重绘期间行可能短暂消失，等稳定后再补抓一次
+                time.sleep(config.TASK_TITLE_CENTER_WAIT)
+                screen = Screen.capture(self.device)
+                result = finder(screen)
+                if result is None:
+                    return None
+            if (self.overlays.daily_task_entry.title_bounds(
+                    title, screen=screen) == node_bounds):
+                # 拖拽后位置没变：已到列表顶部/底部，继续滚动也无效
+                log.info("标题无法继续移动（已在列表边界），保持当前位置")
+                return result
         return result
 
     def _centered(self, title, finder):
@@ -253,20 +263,34 @@ class TaskCenter:
 
         return self._search_entry(find, scrolls=scrolls)
 
+    def _drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        """无惯性拖拽滚动；优先走 Device.scroll_drag，假设备回退 swipe。"""
+        drag = getattr(self.device, "scroll_drag", None)
+        if drag is not None:
+            drag(x1, y1, x2, y2,
+                 duration=config.TASK_SCROLL_DRAG_DURATION,
+                 hold=config.TASK_SCROLL_DRAG_HOLD)
+        else:
+            self.device.swipe(x1, y1, x2, y2,
+                              duration=config.TASK_SCROLL_DRAG_DURATION
+                              + config.TASK_SCROLL_DRAG_HOLD)
+
     def scroll_to_top(self, times: int = 1) -> None:
         """手指下拉 = 页面回到顶部。
 
-        任务中心可能很长（实测连续打卡入口在列表底部），用短时快速滑动
-        （fling）一次跨多屏；``times`` 控制最多滑几次。
+        任务中心可能很长（实测连续打卡入口在列表底部），``times`` 控制
+        最多下滑几次；每次用无惯性拖拽跨约半屏，保证能真正回到顶部。
         """
         w, h = self.device.window_size()
         for _ in range(max(1, times)):
-            self.device.swipe(w // 2, int(h * 0.30), w // 2, int(h * 0.82),
-                              duration=0.15)
+            self._drag(w // 2, int(h * 0.30), w // 2, int(h * 0.82))
             time.sleep(1.0)
 
     def scroll_up_once(self) -> None:
-        """手指上滑 = 内容向上，露出更下方的「日常任务」列表。"""
+        """手指上滑 = 内容向上，露出更下方的「日常任务」列表。
+
+        每次约移动 0.38 屏且无惯性，与上一屏有大量重叠，避免跳过入口行。
+        """
         w, h = self.device.window_size()
-        self.device.swipe(w // 2, int(h * 0.72), w // 2, int(h * 0.34), duration=0.35)
+        self._drag(w // 2, int(h * 0.72), w // 2, int(h * 0.34))
         time.sleep(1.0)
