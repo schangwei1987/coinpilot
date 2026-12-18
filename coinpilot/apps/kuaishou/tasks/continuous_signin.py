@@ -32,8 +32,8 @@ import re
 import time
 
 from .. import spec as config
-from ..overlays.daily_task_entry import (
-    DailyTaskEntryOverlay, title_click_bounds)
+from ..overlays.daily_task_entry import title_click_bounds
+from ..task_matching import task_title_rule
 from .... import timing
 from ....tasks.base import BaseTask, task_progress
 
@@ -118,11 +118,11 @@ class ContinuousSigninTask(BaseTask):
                 log.warning("连续签到行状态无法确认，不判定为已完成")
                 ctx.center.scroll_to_top(times=3)
                 return False
-            log.info("未找到以「%s」开头的任务入口",
-                     config.CONTINUOUS_SIGNIN_TITLE_PREFIX)
+            log.info("未找到任务入口「%s」", self.name)
             ctx.center.scroll_to_top(times=3)
             return False
         self._row = row
+        ctx.task_entry = row
         log.info("找到连续签到入口「%s」（%s）",
                  row.title, row.button_text or row.description)
         return True
@@ -154,28 +154,15 @@ class ContinuousSigninTask(BaseTask):
         log.warning("「%s」未能确认签到完成，结束「%s」", row.title, self.name)
 
     # ---------- 查找与状态 ----------
-    @staticmethod
-    def _overlay(ctx):
-        return DailyTaskEntryOverlay(ctx.device)
-
     def _rows_on_screen(self, ctx):
-        return self._overlay(ctx).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX,
-            screen=ctx.nav.snapshot())
+        return ctx.center.find_task_rows(
+            "continuous-signin", screen=ctx.nav.snapshot())
 
     @staticmethod
     def _is_candidate(row) -> bool:
-        """是否是连续签到任务行。
-
-        首选标题正则；标题格式变化时退回到「连续签到」前缀，但要求已经
-        配对到同一行右侧按钮，避免把只有标题的弹窗/过渡节点当成任务行。
-        """
-        title = (row.title or "").strip()
-        if not title.startswith(config.CONTINUOUS_SIGNIN_TITLE_PREFIX):
-            return False
-        if re.match(config.CONTINUOUS_SIGNIN_TITLE_RE, title):
-            return True
-        return bool((row.button_text or "").strip())
+        """是否是连续签到任务行（按任务入口标题规则判断）。"""
+        return task_title_rule("continuous-signin").matches(
+            row.title, row.button_text, row.description)
 
     @classmethod
     def _row_state(cls, row) -> str | None:
@@ -228,9 +215,7 @@ class ContinuousSigninTask(BaseTask):
                     where, row.title, row.description, row.button_text)
 
     def _evaluate(self, ctx):
-        rows = self._overlay(ctx).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX,
-            screen=ctx.nav.snapshot())
+        rows = self._rows_on_screen(ctx)
         return self._screen_state(rows)
 
     def _evaluate_settled(self, ctx):

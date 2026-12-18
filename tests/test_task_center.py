@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """任务中心入口查找测试：标题左侧点击范围 + 标题居中滚动。"""
 import unittest
+from types import SimpleNamespace
 
 from coinpilot.apps.kuaishou import spec as config
 from coinpilot.apps.kuaishou.modules.task_center import TaskCenter
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
     DailyTaskEntryOverlay)
+from coinpilot.apps.kuaishou.task_matching import task_title_rule
+from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"
@@ -71,12 +74,13 @@ def center(device):
 class TitleClickTest(unittest.TestCase):
     def test_centers_title_near_bottom_before_returning_click_bounds(self):
         device = FakeDevice(title_y=2022)
-        bounds = center(device).find_task_entry("看广告得金币", "领福利")
+        row = center(device).find_task_row("watch-ad")
 
         self.assertEqual(len(device.swipes), 1)
         _, y1, _, y2, _ = device.swipes[0]
         self.assertGreater(y1, y2)  # 标题偏下 → 上滑
-        self.assertIsNotNone(bounds)
+        self.assertIsNotNone(row)
+        bounds = row.title_click_bounds
         self.assertEqual(bounds[0], 165)
         self.assertEqual(bounds[2], 165 + int((429 - 165)
                                               * config.TASK_TITLE_CLICK_WIDTH_RATIO))
@@ -86,31 +90,31 @@ class TitleClickTest(unittest.TestCase):
 
     def test_already_centered_title_is_not_scrolled(self):
         device = FakeDevice(title_y=1100)
-        bounds = center(device).find_task_entry("看广告得金币", "领福利")
+        row = center(device).find_task_row("watch-ad")
 
         self.assertEqual(device.swipes, [])
-        self.assertEqual(bounds, (165, 1100, 270, 1159))
+        self.assertEqual(row.title_click_bounds, (165, 1100, 270, 1159))
 
     def test_centers_title_near_top_by_scrolling_down(self):
         device = FakeDevice(title_y=300)
-        bounds = center(device).find_task_entry("看广告得金币", "领福利")
+        row = center(device).find_task_row("watch-ad")
 
         self.assertEqual(len(device.swipes), 1)
         _, y1, _, y2, _ = device.swipes[0]
         self.assertLess(y1, y2)  # 标题偏上 → 下滑
-        self.assertIsNotNone(bounds)
-        cy = (bounds[1] + bounds[3]) / 2
+        self.assertIsNotNone(row)
+        cy = (row.title_click_bounds[1] + row.title_click_bounds[3]) / 2
         self.assertGreaterEqual(cy, HEIGHT * config.TASK_TITLE_CENTER_MIN_RATIO)
         self.assertLessEqual(cy, HEIGHT * config.TASK_TITLE_CENTER_MAX_RATIO)
 
-    def test_entry_any_returns_left_title_bounds(self):
+    def test_meal_task_row_keeps_button_text_and_left_title_bounds(self):
         device = FakeDevice(title_y=1100, title="到饭点领饭补", button="去补签")
-        entry = center(device).find_task_entry_any(
-            "到饭点领饭补", ("去补签", "去查看"))
-        self.assertIsNotNone(entry)
-        text, bounds = entry
-        self.assertEqual(text, "去补签")
-        self.assertEqual(bounds, (165, 1100, 165 + int(264 * 0.4), 1159))
+        row = center(device).find_task_row("meal-subsidy")
+
+        self.assertIsNotNone(row)
+        self.assertEqual(row.button_text, "去补签")
+        self.assertEqual(row.title_click_bounds,
+                         (165, 1100, 165 + int(264 * 0.4), 1159))
 
     def test_progress_with_zero_scrolls_is_readonly(self):
         device = FakeDevice(title_y=2022, title="看热门短剧得海量金币",
@@ -120,37 +124,103 @@ class TitleClickTest(unittest.TestCase):
         self.assertEqual(progress, (0, 5))
         self.assertEqual(device.swipes, [])
 
-    def test_entry_any_title_matches_renamed_row(self):
+    def test_task_row_matches_renamed_row(self):
         # 2026-12 起「连续打卡白拿新款手机」改名为「连续打卡 白拿好礼」，
-        # 按钮从「去领取」变成「去打卡」；新旧两套都要能进入
+        # 按钮从「去领取」变成「去打卡」；新旧两套标题都要能匹配
         device = FakeDevice(title_y=1100, title=config.CHECKIN_TASK_TITLE,
-                            button=config.CHECKIN_CLAIM_TEXT)
-        entry = center(device).find_task_entry_any_title(
-            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS)
-        self.assertEqual(entry, (config.CHECKIN_TASK_TITLE,
-                                 config.CHECKIN_CLAIM_TEXT,
-                                 (165, 1100, 165 + int(264 * 0.4), 1159)))
+                            button="去打卡")
+        row = center(device).find_task_row("checkin-phone")
+        self.assertIsNotNone(row)
+        self.assertEqual(row.title, config.CHECKIN_TASK_TITLE)
+        self.assertEqual(row.button_text, "去打卡")
 
-    def test_entry_any_title_matches_legacy_row(self):
+    def test_task_row_matches_legacy_row(self):
         device = FakeDevice(title_y=1100, title="连续打卡白拿新款手机",
                             button="去领取")
-        entry = center(device).find_task_entry_any_title(
-            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS)
-        self.assertIsNotNone(entry)
-        title, button, _ = entry
-        self.assertEqual((title, button), ("连续打卡白拿新款手机", "去领取"))
+        row = center(device).find_task_row("checkin-phone")
+        self.assertIsNotNone(row)
+        self.assertEqual((row.title, row.button_text),
+                         ("连续打卡白拿新款手机", "去领取"))
 
-    def test_entry_any_title_returns_none_when_button_mismatches(self):
-        # 标题对但按钮文案对不上（已完成/不可用）不能当成入口
+    def test_task_row_matches_wildcard_title(self):
+        device = FakeDevice(title_y=1100, title="连续打卡30天白拿大奖",
+                            button="去打卡")
+        row = center(device).find_task_row("checkin-phone")
+        self.assertIsNotNone(row)
+        self.assertEqual(row.title, "连续打卡30天白拿大奖")
+
+    def test_task_row_rejects_title_without_baina(self):
+        device = FakeDevice(title_y=1100, title="连续打卡30天得好礼",
+                            button="去打卡")
+        self.assertIsNone(center(device).find_task_row("checkin-phone"))
+
+    def test_task_row_keeps_completed_button_as_status_info(self):
+        # 按钮已完成/不可用时行仍可匹配，由任务按按钮文案决定是否点击
         device = FakeDevice(title_y=1100, title=config.CHECKIN_TASK_TITLE,
                             button="已完成")
-        entry = center(device).find_task_entry_any_title(
-            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS)
-        self.assertIsNone(entry)
+        row = center(device).find_task_row("checkin-phone")
+        self.assertIsNotNone(row)
+        self.assertEqual(row.button_text, "已完成")
+
+    def test_task_row_matches_title_without_button_and_keeps_display_name(self):
+        device = FakeDevice(title_y=1100, title=config.CHECKIN_TASK_TITLE,
+                            button="")
+        profile = SimpleNamespace(task_spec=lambda key: SimpleNamespace(
+            label="连续打卡白拿好礼"))
+        nav = SimpleNamespace(app=profile)
+        task_center = TaskCenter(device, nav=nav,
+                                 overlays=FakeOverlays(device))
+
+        row = task_center.find_task_row("checkin-phone")
+
+        self.assertEqual(row.task_key, "checkin-phone")
+        self.assertEqual(row.display_name, "连续打卡白拿好礼")
+        self.assertEqual(row.title, config.CHECKIN_TASK_TITLE)
+        self.assertEqual(row.button_text, "")
+        self.assertIsNone(row.button_clickable)
+        self.assertEqual(row.title_click_bounds,
+                         (165, 1100, 165 + int(264 * 0.4), 1159))
+
+    def test_dynamic_title_rule_normalizes_spacing_and_numbers(self):
+        device = FakeDevice(
+            title_y=1100, title="连续签到 14 天 得 0.1 元",
+            button="查看日历")
+        row = center(device).find_task_row("continuous-signin")
+
+        self.assertIsNotNone(row)
+        self.assertEqual(row.title, "连续签到 14 天 得 0.1 元")
+        self.assertEqual(row.display_name, "连续签到X天得X元")
+
+    def test_button_clickability_is_taken_from_enclosing_container(self):
+        xml = (
+            '<hierarchy>'
+            '<node text="看广告得金币" content-desc="" '
+            'class="android.widget.TextView" clickable="false" '
+            'bounds="[165,1100][429,1159]"/>'
+            '<node text="" content-desc="" class="android.view.ViewGroup" '
+            'clickable="true" bounds="[852,1080][1039,1180]">'
+            '<node text="领福利" content-desc="" '
+            'class="android.widget.TextView" clickable="false" '
+            'bounds="[880,1100][1012,1150]"/>'
+            '</node></hierarchy>')
+        screen = Screen(PKG, HOME, xml, parse_nodes(xml))
+        rows = DailyTaskEntryOverlay(None).find_rows_by_rule(
+            task_title_rule("watch-ad"), "watch-ad", "看广告得金币",
+            screen=screen)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].button_text, "领福利")
+        self.assertTrue(rows[0].button_clickable)
+        self.assertEqual(rows[0].button_bounds, (852, 1080, 1039, 1180))
+
+    def test_strict_title_rule_rejects_similar_foreign_activity(self):
+        device = FakeDevice(title_y=1100, title="投币瓜分百亿金币",
+                            button="去报名")
+        self.assertIsNone(center(device).find_task_row("gold-challenge"))
 
     def test_progress_any_title_is_readonly(self):
         device = FakeDevice(title_y=2022, title=config.CHECKIN_TASK_TITLE,
-                            button=config.CHECKIN_CLAIM_TEXT,
+                            button="去打卡",
                             progress="已完成 4/4")
         progress = center(device).find_task_progress_any(
             config.CHECKIN_TASK_TITLES)
@@ -160,10 +230,9 @@ class TitleClickTest(unittest.TestCase):
     def test_search_stops_scrolling_once_bottom_marker_is_visible(self):
         device = FakeDevice(title_y=5000,
                             extra_text=config.TASK_CENTER_BOTTOM_HINT)
-        bounds = center(device).find_task_entry(
-            "看广告得金币", "领福利", scrolls=30)
+        row = center(device).find_task_row("watch-ad", scrolls=30)
 
-        self.assertIsNone(bounds)
+        self.assertIsNone(row)
         up_swipes = [s for s in device.swipes if s[1] > s[3]]
         self.assertEqual(len(up_swipes), 1)
 

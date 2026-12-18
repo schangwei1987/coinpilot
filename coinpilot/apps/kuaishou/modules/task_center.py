@@ -12,6 +12,7 @@ import logging
 import time
 
 from .. import spec as config
+from ..task_matching import task_title_rule
 from .. import vision
 from ..overlays import OverlayRegistry
 from ....screen import Screen
@@ -93,15 +94,45 @@ class TaskCenter:
         return self.nav.identify().module is ModuleId.TASK_CENTER
 
     # ---------- 日常任务入口 ----------
-    def find_daily_task_action(self, title: str, button_text: str,
-                               screen: Screen = None):
-        """在任务中心找指定日常任务行的点击目标（不滚动）。
+    def find_task_rows(self, task_key: str, screen: Screen = None):
+        """Parse current-screen rows matching a registered task title rule."""
+        rule = task_title_rule(task_key)
+        screen = screen or Screen.capture(self.device)
+        app = getattr(self.nav, "app", None)
+        task_spec = (app.task_spec(task_key)
+                     if app is not None and hasattr(app, "task_spec")
+                     else None)
+        if task_spec is None:
+            from ..tasks.registry import TASK_SPECS
+            task_spec = TASK_SPECS.get(task_key)
+        display_name = task_spec.label if task_spec is not None else task_key
+        return self.overlays.daily_task_entry.find_rows_by_rule(
+            rule, task_key, display_name, screen=screen)
 
-        优先返回标题左侧区域的 bounds（整行可点，且能避开右侧宝箱/按钮
-        遮挡）；行不存在或按钮文案不匹配时返回 None。
+    def find_task_row(self, task_key: str, scrolls: int = 0,
+                      clear_popups: bool = True):
+        """Find one task row by title, independent of its action button state.
+
+        The returned row carries the raw title, action, description and bounds
+        for task-specific state handling and title-click navigation.
         """
-        return self.overlays.daily_task_entry.target_bounds(
-            title, button_text, screen=screen)
+        if clear_popups:
+            self.clear_popups(visual=False)
+
+        def find(screen):
+            rows = self.find_task_rows(task_key, screen=screen)
+            if len(rows) > 1:
+                log.warning("「%s」标题规则命中多行，拒绝选择入口", task_key)
+                return None
+            return rows[0] if rows else None
+
+        def centered(screen):
+            row = find(screen)
+            if row is None:
+                return None
+            return self._settle_title(row.title, find, screen, row)
+
+        return self._search_entry(centered, scrolls=scrolls)
 
     def daily_task_progress(self, title: str, screen: Screen = None):
         """读指定日常任务行描述里的 ``(X, Y)`` 进度（不滚动）。"""
@@ -193,75 +224,10 @@ class TaskCenter:
                 break
         return None
 
-    def find_task_entry(self, title: str, button_text: str, scrolls: int = 0):
-        """找任务行入口；就地找不到时回顶，再逐屏下滑查找。
-
-        返回点击目标 bounds（标题左侧区域）。任务中心列表很长且是懒加载，
-        入口位置会随版本/账号变化（实测「连续打卡白拿新款手机」有时在
-        1 屏、有时在列表底部）。``scrolls`` 控制最多向下翻几屏；命中后
-        会把标题滚到屏幕中间区域，避免停在底部显示不完整。
-        """
-        self.clear_popups(visual=False)
-        return self._search_entry(
-            self._centered(title,
-                           lambda screen: self.find_daily_task_action(
-                               title, button_text, screen=screen)),
-            scrolls=scrolls)
-
-    def find_task_entry_any(self, title: str, button_texts, scrolls: int = 0):
-        """按多个候选按钮文案找任务行入口。
-
-        返回 ``(button_text, click_bounds)``；找不到返回 ``None``。任务行
-        按钮文案会随状态变化（如「去补签」/「去查看」），一次快照内依次
-        尝试候选文案，避免为每个候选重复 dump。滚动/居中策略与
-        ``find_task_entry`` 一致。
-        """
-        button_texts = tuple(button_texts)
-        self.clear_popups(visual=False)
-
-        def find(screen):
-            for text in button_texts:
-                bounds = self.find_daily_task_action(
-                    title, text, screen=screen)
-                if bounds is not None:
-                    return text, bounds
-            return None
-
-        return self._search_entry(self._centered(title, find), scrolls=scrolls)
-
-    def find_task_entry_any_title(self, titles, button_texts, scrolls: int = 0):
-        """按多个候选标题 × 多个候选按钮文案找任务行入口。
-
-        返回 ``(title, button_text, click_bounds)``；找不到返回 ``None``。
-        任务行会改名（如「连续打卡白拿新款手机」→「连续打卡 白拿好礼」，
-        按钮同步从「去领取」变成「去打卡」），一次快照内把新旧文案都试一遍，
-        新老版本客户端都能进入。
-        """
-        titles = tuple(titles)
-        button_texts = tuple(button_texts)
-        self.clear_popups(visual=False)
-
-        def find(screen):
-            for title in titles:
-                for text in button_texts:
-                    bounds = self.find_daily_task_action(
-                        title, text, screen=screen)
-                    if bounds is not None:
-                        return title, text, bounds
-            return None
-
-        def check(screen):
-            result = find(screen)
-            if result is None:
-                return None
-            return self._settle_title(result[0], find, screen, result)
-
-        return self._search_entry(check, scrolls=scrolls)
-
     def find_task_progress(self, title: str, scrolls: int = 0):
         """读任务行 ``X/Y`` 进度；当前屏没有时回顶后逐屏下滑查找。
 
-        与 ``find_task_entry`` 同样处理懒加载长列表。``scrolls=0`` 时只读
+        与 ``find_task_row`` 同样处理懒加载长列表。``scrolls=0`` 时只读
         当前屏（不滚动、不改变界面状态），适合作 ``is_done``/``can_start``
         的只读探测；任务主体可以传入较大的 ``scrolls`` 以便在列表任意位置
         取进度。
@@ -286,11 +252,6 @@ class TaskCenter:
             return None
 
         return self._search_entry(find, scrolls=scrolls)
-
-    def find_ad_entry(self, scrolls: int = 3):
-        """找「看广告得金币」行的入口点击目标；找不到时上滑页面继续找。"""
-        return self.find_task_entry(config.AD_TASK_TITLE,
-                                    config.AD_CLAIM_TEXT, scrolls=scrolls)
 
     def scroll_to_top(self, times: int = 1) -> None:
         """手指下拉 = 页面回到顶部。

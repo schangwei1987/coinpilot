@@ -20,6 +20,7 @@ from coinpilot.apps.kuaishou.overlays import (DailyTaskEntryOverlay,
 from coinpilot.apps.kuaishou.overlays.detection import detect_overlays
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.entry import TaskEntry
 from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
 
 
@@ -237,12 +238,24 @@ class FakeCenter:
             return self.progress_seq.pop(0)
         return self._progress
 
-    def find_daily_task_action(self, title, button):
-        self.find_calls += 1
-        return self.entry
+    def _row(self, task_key):
+        if self.entry is None:
+            return None
+        bounds = self.entry
+        return TaskEntry(
+            task_key, config.HOT_DRAMA_TASK_TITLE,
+            config.HOT_DRAMA_TASK_TITLE, bounds, bounds,
+            button_text="去观看",
+            button_bounds=bounds, button_clickable=True)
 
-    def find_task_entry(self, title, button, scrolls=0):
-        return self.entry
+    def find_task_rows(self, task_key, screen=None):
+        self.find_calls += 1
+        row = self._row(task_key)
+        return [row] if row is not None else []
+
+    def find_task_row(self, task_key, scrolls=0):
+        self.find_calls += 1
+        return self._row(task_key)
 
     def ensure(self, timeout=None, restarts=None):
         self.in_center = True

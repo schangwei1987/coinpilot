@@ -74,6 +74,7 @@ class TaskRunner:
             reason = ""
             error = ""
             try:
+                self.ctx.task_entry = None
                 log.info("=" * 56)
                 log.info("检查任务：%s", task.name)
                 if not task.can_start(self.ctx):
@@ -143,6 +144,7 @@ class TaskRunner:
             finally:
                 notify(self.observer, "on_step_end", ref, outcome,
                        attempted=attempted, reason=reason, error=error)
+                self.ctx.task_entry = None
 
         log.info("=" * 56)
         log.info("全部任务执行完毕")

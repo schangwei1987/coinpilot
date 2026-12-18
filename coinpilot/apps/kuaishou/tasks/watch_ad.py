@@ -93,7 +93,8 @@ class WatchAdTask(BaseTask):
             return True
         if not ctx.center.is_task_center():
             return False
-        if ctx.center.find_ad_entry() is not None:
+        if ctx.center.find_task_row(
+                "watch-ad", scrolls=3, clear_popups=False) is not None:
             return True
         log.info("任务中心未找到「%s」入口，跳过", config.AD_TASK_TITLE)
         return False
@@ -120,15 +121,16 @@ class WatchAdTask(BaseTask):
             if not ctx.center.ensure():
                 return False
 
-            bounds = ctx.center.find_ad_entry()
-            if bounds is None:
-                log.info("未找到「%s」的「%s」按钮",
-                         config.AD_TASK_TITLE, config.AD_CLAIM_TEXT)
+            entry = ctx.center.find_task_row("watch-ad", scrolls=3)
+            if entry is None:
+                log.info("未找到任务入口「%s」", config.AD_TASK_TITLE)
                 return False
 
-            log.info("点击「%s」的「%s」@ %s",
-                     config.AD_TASK_TITLE, config.AD_CLAIM_TEXT, bounds)
-            ctx.device.click_bounds(bounds)
+            ctx.task_entry = entry
+            log.info("点击「%s」标题（按钮=%r）@ %s",
+                     entry.display_name, entry.button_text,
+                     entry.title_click_bounds)
+            ctx.device.click_bounds(entry.title_click_bounds)
             if ad.wait_visible():
                 log.info("已进入广告页")
                 return True
@@ -271,7 +273,7 @@ class WatchAdTask(BaseTask):
                 log.warning("未能回到任务中心，结束「%s」", self.name)
                 return
 
-            if ctx.center.find_ad_entry() is None:
+            if ctx.center.find_task_row("watch-ad", scrolls=3) is None:
                 log.info("「%s」入口已消失（可能已达当日上限），结束",
                          config.AD_TASK_TITLE)
                 return
@@ -308,13 +310,15 @@ class WatchAdTask(BaseTask):
     def _open_entry(self, ctx) -> bool:
         if not ctx.center.ensure():
             return False
-        bounds = ctx.center.find_ad_entry()
-        if bounds is None:
+        entry = ctx.center.find_task_row("watch-ad", scrolls=3)
+        if entry is None:
             return False
 
-        log.info("点击「%s」的「%s」@ %s",
-                 config.AD_TASK_TITLE, config.AD_CLAIM_TEXT, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        log.info("点击「%s」标题（按钮=%r）@ %s",
+                 entry.display_name, entry.button_text,
+                 entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
         ad = ctx.nav.view(ModuleId.AD_VIDEO)
         if ad.wait_visible():
             log.info("已进入广告页，开始等待领取")

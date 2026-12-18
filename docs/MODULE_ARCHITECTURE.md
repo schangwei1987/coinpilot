@@ -307,7 +307,7 @@ class BaseOverlay(ABC):
 | `close_button` | **候选链**：`close_view` → `live_close` → desc/text 含 close/关闭 → 右上角匿名图标 | `dismiss()` 点最可信候选 | `close_popup` / `find_live_close` / `find_surprise_close` / `_find_close_button`（4 套合并） |
 | `reward_modal` | `开宝箱奖励已到账`、`继续赚钱`、`再看1个` | `dismiss()` / `continue()` | `ChestPage.close_reward`、`vision.find_modal_continue`、`close_popup` |
 | `chest` | `text` 以 `点击领` 开头且可点击 | `find()` / `tap()` | `ChestPage.find_claim` |
-| `daily_task_entry` | 标题 text + 同垂直重叠的可点击 `领福利` | `find(title)` / `tap()` | `StartPage.find_daily_task_action` |
+| `daily_task_entry` | 任务标题规则（`spec.TASK_TITLE_RULES`）+ 同垂直重叠的行描述/按钮 | `find_rows_by_rule()` / `find(title)` | `TaskCenter.find_task_row`、`DailyTaskEntryOverlay` |
 | `comment_panel` | `editor` / `发条有爱评论~` / `发送` | `open/send/close` | `VideoInteractor` |
 | `surprise_close` | 文案「广告」的最小可点击容器 | `dismiss()` | `find_surprise_close/close_surprise_ad` |
 
@@ -871,7 +871,7 @@ python main.py --inspect
 | 关闭页面 | `close_popup`、`find_live_close`+`wait_live_ad`、`find_surprise_close`+`close_surprise_ad`、`_find_close_button`+`close_reward`、`_dismiss_blocking_popup` | `CloseButtonOverlay` 候选链 |
 | 退出编排 | `watch_ad._leave_ad` / `_back_on_task_center` / `_restart_recover`；任务层 6 处直接 `press_back` | `Module.leave_step` + `Navigator._navigate` |
 | 进度采样判定 | `watch_video.run` 与 `watch_ad_video.run` 的 Δ/重置/安全阀/连续无产出 | `FeedSampler` |
-| 日常任务入口 | `find_daily_task_action` 通用，但 `find_ad_entry` 只对看广告滚动 | `DailyTaskEntryOverlay`（滚动次数作为参数） |
+| 日常任务入口 | 各任务分别按标题/按钮文案查找 | `TaskCenter.find_task_row` + `spec.TASK_TITLE_RULES`（滚动次数作为参数） |
 | 随机节奏 | 7 处 `random.uniform + sleep` 写在任务里 | `timing.pause()` |
 | 弹窗前置层 | 各页面自己判断 `close_view` / 宝箱弹窗，`ensure()` 里特判 | `RewardModalOverlay` + `Navigator` 前置处理 |
 
@@ -885,7 +885,7 @@ python main.py --inspect
 | `FeedSampler` | `sampler.py` | 两份视频采样循环 | 两个视频任务共用同一个采样器 |
 | `Navigator.restart(target)` | `navigator.py` | `StartPage.restart`、`_restart_recover`、`_recover_widget` | 恢复目标由参数表达 |
 | `CloseButtonOverlay` | `overlays/close_button.py` | 5 套「找 X」 | 全项目只有一个关闭候选链 |
-| `DailyTaskEntryOverlay` | `overlays/daily_task_entry.py` | `find_daily_task_action` + `find_ad_entry` | 入口查找 + 滚动策略单一入口 |
+| `DailyTaskEntryOverlay` | `overlays/daily_task_entry.py` | 旧标题+按钮配对入口 | 入口查找 + 滚动策略单一入口（`TaskCenter.find_task_row`） |
 | `RewardModalOverlay` | `overlays/reward_modal.py` | `_dismiss_blocking_popup` + 弹窗判断 | `ensure()` 不再特判宝箱 |
 | `Swipeable.swipe_next()` | `modules/base.py` | 两份 `_swipe_next` | 视频类模块共用 |
 
@@ -960,7 +960,7 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 - `watch-ad-video` 只认「刷广告视频赚金币 + 领福利」，只接受 legacy 形态；
 - `watch-continuous-ad` 只认「连续刷广告得金币 + 领金币」，只接受 feed 形态；
 - 两者互不回退：哪个入口不存在就跳过哪个，不互相替代；
-- `watch-ad` 仍保留 `find_ad_entry()` 的滚动查找（日常任务可能在折叠区）。
+- `watch-ad` 仍保留 `find_task_row("watch-ad", scrolls=3)` 的滚动查找（日常任务可能在折叠区）。
 
 ### 14.2 新广告视频页（连续刷广告得金币）
 
@@ -1183,7 +1183,7 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
 | `NOVEL_TASK_TITLE` | apps/kuaishou/spec.py | 看小说领金币 | 任务中心行标题 |
-| `NOVEL_CLAIM_TEXT(S)` | apps/kuaishou/spec.py | 领福利 / 去领取 | 行右侧按钮文案（两种都尝试） |
+| `NOVEL_TASK_TITLE_RULE` | apps/kuaishou/spec.py | `{"titles": (NOVEL_TASK_TITLE,)}` | 入口标题匹配规则 |
 | `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou/spec.py | 最近阅读、推荐小说… | 频道页锚点 |
 | `NOVEL_READER_HINTS/RIDS` | apps/kuaishou/spec.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
 | `NOVEL_READER_COIN_RID` | apps/kuaishou/spec.py | `...:id/coin_text` | 金币进度控件 |

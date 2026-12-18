@@ -128,8 +128,8 @@ class WatchShortDramaTask(BaseTask):
             return True
         if not ctx.center.is_task_center():
             return False
-        if ctx.center.find_daily_task_action(config.SHORT_DRAMA_TASK_TITLE,
-                                             config.SHORT_DRAMA_CLAIM_TEXT):
+        if ctx.center.find_task_row(
+                "watch-short-drama", clear_popups=False) is not None:
             return True
         log.info("任务中心未找到「%s」入口，跳过", config.SHORT_DRAMA_TASK_TITLE)
         return False
@@ -166,17 +166,16 @@ class WatchShortDramaTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        bounds = ctx.center.find_daily_task_action(
-            config.SHORT_DRAMA_TASK_TITLE, config.SHORT_DRAMA_CLAIM_TEXT)
-        if bounds is None:
-            log.info("未找到「%s」的「%s」按钮",
-                     config.SHORT_DRAMA_TASK_TITLE,
-                     config.SHORT_DRAMA_CLAIM_TEXT)
+        entry = ctx.center.find_task_row("watch-short-drama")
+        if entry is None:
+            log.info("未找到短剧任务入口「%s」",
+                     config.SHORT_DRAMA_TASK_TITLE)
             return False
 
-        log.info("点击「%s」的「%s」@ %s", config.SHORT_DRAMA_TASK_TITLE,
-                 config.SHORT_DRAMA_CLAIM_TEXT, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
+                 entry.button_text, entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
 
         if self._wait_ready(page, config.SHORT_DRAMA_ENTER_TIMEOUT):
             log.info("已进入短剧频道")

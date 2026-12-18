@@ -95,16 +95,9 @@ class WatchHotDramaTask(BaseTask):
                      config.HOT_DRAMA_TASK_TITLE, *progress)
             return False
 
-        title = _find_title(ctx)
-        if title is not None:
-            # 行在屏幕内：按钮已经不是「去观看」→ 今日已完成/不可用
-            if ctx.center.find_daily_task_action(
-                    config.HOT_DRAMA_TASK_TITLE,
-                    config.HOT_DRAMA_CLAIM_TEXT) is None:
-                log.info("「%s」入口按钮不是「%s」，跳过",
-                         config.HOT_DRAMA_TASK_TITLE,
-                         config.HOT_DRAMA_CLAIM_TEXT)
-                return False
+        rows = ctx.center.find_task_rows(
+            "watch-hot-drama", screen=ctx.nav.snapshot())
+        if rows:
             return True
 
         # 列表懒加载，入口可能在屏幕外；交给 start() 回顶后查找
@@ -130,13 +123,11 @@ class WatchHotDramaTask(BaseTask):
             # 「关闭弹窗」），先关掉再找入口。
             self._dismiss_blockers(ctx)
 
-            bounds = ctx.center.find_task_entry(config.HOT_DRAMA_TASK_TITLE,
-                                                config.HOT_DRAMA_CLAIM_TEXT,
-                                                scrolls=self.entry_scrolls)
-            if bounds is None:
-                log.info("未找到「%s」的「%s」入口",
-                         config.HOT_DRAMA_TASK_TITLE,
-                         config.HOT_DRAMA_CLAIM_TEXT)
+            entry = ctx.center.find_task_row(
+                "watch-hot-drama", scrolls=self.entry_scrolls)
+            if entry is None:
+                log.info("未找到任务入口「%s」",
+                         config.HOT_DRAMA_TASK_TITLE)
                 ctx.center.scroll_to_top(times=3)
                 return False
 
@@ -149,13 +140,12 @@ class WatchHotDramaTask(BaseTask):
                          config.HOT_DRAMA_TASK_TITLE, *self._initial_progress)
                 return False
 
-            # find_task_entry 已优先返回同一行标题左侧区域的点击 bounds
-            # （整行容器可点击，且避开右侧宝箱），找不到标题才退回按钮。
-            click_bounds = bounds
-            log.info("点击「%s」行 @ %s（第 %d/%d 次）",
-                     config.HOT_DRAMA_TASK_TITLE, click_bounds,
+            ctx.task_entry = entry
+            log.info("点击「%s」标题（按钮=%r）@ %s（第 %d/%d 次）",
+                     entry.display_name, entry.button_text,
+                     entry.title_click_bounds,
                      attempt, self.entry_attempts)
-            ctx.device.click_bounds(click_bounds)
+            ctx.device.click_bounds(entry.title_click_bounds)
 
             outcome = self._wait_entry(ctx, page)
             if outcome == "page":
@@ -406,12 +396,3 @@ class WatchHotDramaTask(BaseTask):
         if not ctx.nav.ensure(ModuleId.TASK_CENTER):
             return False
         return self.start(ctx)
-
-
-def _find_title(ctx):
-    """任务中心当前屏幕是否能看到「看热门短剧得海量金币」行标题。"""
-    try:
-        screen = ctx.nav.snapshot()
-    except Exception:
-        return None
-    return screen.find_text(config.HOT_DRAMA_TASK_TITLE)

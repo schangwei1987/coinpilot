@@ -10,6 +10,7 @@ from coinpilot.apps.kuaishou.modules.search import (
     SearchModule, SearchView, find_pendant, find_search_button,
     is_search_home, is_search_result, is_search_screen, parse_countdown)
 from coinpilot.apps.kuaishou.tasks.search_coin import SearchCoinTask
+from coinpilot.tasks.entry import TaskEntry
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
 
@@ -222,10 +223,19 @@ class FakeCenter:
         self.in_center = True
         return True
 
-    def find_task_entry(self, title, button, scrolls=0):
-        if button == config.SEARCH_CLAIM_TEXT:
-            return self.entry
-        return self.done_entry
+    def find_task_row(self, task_key, scrolls=0):
+        if self.entry is not None:
+            bounds = self.entry
+            button_text = "去搜索"
+        elif self.done_entry is not None:
+            bounds = self.done_entry
+            button_text = config.SEARCH_DONE_TEXT
+        else:
+            return None
+        return TaskEntry(
+            task_key, config.SEARCH_TASK_TITLE, config.SEARCH_TASK_TITLE,
+            bounds, bounds, button_text=button_text,
+            button_bounds=bounds, button_clickable=True)
 
     def find_task_progress(self, title, scrolls=0):
         self.progress_calls += 1

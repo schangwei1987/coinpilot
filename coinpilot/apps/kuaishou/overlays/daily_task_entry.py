@@ -5,32 +5,19 @@
 返回按钮 bounds；不滚动（滚动策略由调用方决定）。
 
 点击目标优先取标题：整行容器可点击，标题位于左侧，不会和右侧宝箱挂件
-重叠；``target_bounds`` 还会把标题点击范围收窄到左侧一段，进一步避开
-右侧遮挡。
+重叠；``title_click_bounds`` 还会把标题点击范围收窄到左侧一段，进一步
+避开右侧遮挡。
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 
 from .. import spec as config
+from ....tasks.entry import TaskEntry
 from ....screen import Screen
 
 
-@dataclass(frozen=True)
-class DailyTaskRow:
-    """任务中心一行任务：标题、行描述与右侧按钮。"""
-
-    title: str
-    title_bounds: tuple
-    description: str = ""
-    button_text: str = ""
-    button_bounds: tuple | None = None
-
-    @property
-    def text(self) -> str:
-        return " ".join(part for part in (
-            self.title, self.description, self.button_text) if part)
+DailyTaskRow = TaskEntry
 
 
 def title_click_bounds(bounds):
@@ -61,9 +48,10 @@ class DailyTaskEntryOverlay:
         标题带动态后缀的任务）；``partial=False`` 只接受精确标题，用于
         「任务标题是唯一确认点」的任务，避免误命中其它任务行。
         """
-        node = screen.find_text(title)
+        node = screen.find_text(title) or screen.find_desc(title)
         if node is None and partial:
-            node = screen.find_text(title, exact=False)
+            node = (screen.find_text(title, exact=False)
+                    or screen.find_desc(title, exact=False))
         if node is None or not node.bounds:
             return None
         return node
@@ -75,36 +63,6 @@ class DailyTaskEntryOverlay:
         node = self._title_node(title, screen, partial=partial)
         return node.bounds if node is not None else None
 
-    def target_bounds(self, title: str, button_text: str,
-                      screen: Screen = None, partial: bool = True):
-        """返回任务行的点击 bounds：优先标题左侧区域，找不到标题才退回按钮。
-
-        仍要求同一行存在文案为 ``button_text`` 的按钮，避免把已完成/不可用
-        的任务行误判为可进入入口。``partial=False`` 时标题必须精确匹配。
-        """
-        screen = screen or Screen.capture(self.device)
-        button_bounds = self.find(title, button_text, screen=screen,
-                                  partial=partial)
-        if button_bounds is None:
-            return None
-        title_bounds = self.title_bounds(title, screen=screen, partial=partial)
-        if title_bounds is None:
-            return button_bounds
-        return title_click_bounds(title_bounds)
-
-    @staticmethod
-    def _prefix_title_nodes(prefix: str, screen: Screen):
-        prefix = (prefix or "").strip()
-        if not prefix:
-            return []
-        result = []
-        for node in screen.nodes:
-            text = (node.text or "").strip()
-            if text.startswith(prefix) and node.bounds:
-                result.append(node)
-        result.sort(key=lambda n: (n.bounds[1], n.bounds[0]))
-        return result
-
     @staticmethod
     def _description_node(screen: Screen, title_node):
         """标题正下方、水平有重叠的行描述节点。"""
@@ -113,7 +71,7 @@ class DailyTaskEntryOverlay:
         for node in screen.nodes:
             if node is title_node or not node.bounds:
                 continue
-            text = (node.text or "").strip()
+            text = (node.text or node.desc or "").strip()
             if not text:
                 continue
             x1, y1, _, _ = node.bounds
@@ -129,7 +87,11 @@ class DailyTaskEntryOverlay:
 
     @staticmethod
     def _button_info(screen: Screen, title_node):
-        """同一行右侧按钮的 (文案, bounds)；找不到返回 ("", None)。"""
+        """同一行右侧按钮的 (文案, bounds, clickable)。
+
+        无障碍树常把按钮文字放在不可点击的 TextView 中，而 clickable 在
+        包含该文字的 ViewGroup 上；因此先找文字节点，再按包含关系找可点击容器。
+        """
         tx1, ty1, tx2, ty2 = title_node.bounds
         right_nodes = []
         for node in screen.nodes:
@@ -144,45 +106,63 @@ class DailyTaskEntryOverlay:
             label = (node.desc or "").strip() or (node.text or "").strip()
             if not label:
                 continue
-            right_nodes.append(node)
+            right_nodes.append((overlap, node, label))
         if not right_nodes:
-            return "", None
-        clickables = [node for node in right_nodes if node.clickable]
-        button_node = max(clickables or right_nodes, key=lambda n: n.area)
-        label = ((button_node.desc or "").strip()
-                 or (button_node.text or "").strip())
-        if not label:
-            bx1, by1, bx2, by2 = button_node.bounds
-            for node in right_nodes:
-                x1, y1, x2, y2 = node.bounds
-                if bx1 <= x1 and by1 <= y1 and x2 <= bx2 and y2 <= by2:
-                    label = ((node.text or "").strip()
-                             or (node.desc or "").strip())
-                    if label:
-                        break
-        return label, button_node.bounds
+            return "", None, None
 
-    def find_rows_by_title_prefix(self, prefix: str, screen: Screen = None):
-        """返回标题以 ``prefix`` 开头的任务行（按从上到下排序）。
+        _, label_node, label = max(
+            right_nodes, key=lambda item: (item[0], -item[1].area))
+        lx1, ly1, lx2, ly2 = label_node.bounds
+        clickables = []
+        for node in screen.nodes:
+            if not node.clickable or not node.bounds:
+                continue
+            x1, y1, x2, y2 = node.bounds
+            if x1 < tx2 or x1 > lx1 or y1 > ly1 or x2 < lx2 or y2 < ly2:
+                continue
+            overlap = min(ty2, y2) - max(ty1, y1)
+            if overlap > 0:
+                clickables.append(node)
+        if clickables:
+            button_node = min(clickables, key=lambda node: node.area)
+            button_label = ((button_node.desc or "").strip()
+                            or (button_node.text or "").strip())
+            return button_label or label, button_node.bounds, True
+        return label, label_node.bounds, bool(label_node.clickable)
 
-        标题文案会随天数/金额变化（如「连续签到14天得0.1元」、
-        「连续签到14天得5.4元」），所以按前缀匹配；行描述和右侧按钮
-        通过同一行的位置关系配对。
-        """
+    def find_rows_by_rule(self, rule, task_key: str, display_name: str,
+                          screen: Screen = None):
+        """Return rows matching a task's title rule, without requiring a CTA."""
         screen = screen or Screen.capture(self.device)
-        rows = []
-        for title_node in self._prefix_title_nodes(prefix, screen):
-            desc_node = self._description_node(screen, title_node)
-            button_text, button_bounds = self._button_info(screen, title_node)
-            rows.append(DailyTaskRow(
-                title=(title_node.text or "").strip(),
-                title_bounds=title_node.bounds,
-                description=((desc_node.text or "").strip()
-                             if desc_node is not None else ""),
-                button_text=button_text,
-                button_bounds=button_bounds,
-            ))
-        return rows
+        rows = {}
+        for node in screen.nodes:
+            title = (node.text or node.desc or "").strip()
+            if not title or not node.bounds:
+                continue
+            row = self._make_row(screen, node, task_key, display_name)
+            if rule.matches(row.title, row.button_text, row.description):
+                rows.setdefault((row.title, row.title_bounds), row)
+        return sorted(rows.values(),
+                      key=lambda row: (row.title_bounds[1],
+                                       row.title_bounds[0]))
+
+    def _make_row(self, screen: Screen, title_node, task_key: str = "",
+                  display_name: str = "") -> DailyTaskRow:
+        desc_node = self._description_node(screen, title_node)
+        button_text, button_bounds, button_clickable = self._button_info(
+            screen, title_node)
+        return TaskEntry(
+            task_key=task_key,
+            display_name=display_name,
+            title=(title_node.text or title_node.desc or "").strip(),
+            title_bounds=title_node.bounds,
+            title_click_bounds=title_click_bounds(title_node.bounds),
+            description=((desc_node.text or desc_node.desc or "").strip()
+                         if desc_node is not None else ""),
+            button_text=button_text,
+            button_bounds=button_bounds,
+            button_clickable=button_clickable,
+        )
 
     def find(self, title: str, button_text: str,
              screen: Screen = None, partial: bool = True):

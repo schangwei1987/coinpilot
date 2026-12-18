@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""组合任务：连续打卡白拿新款手机。
+"""组合任务：连续打卡白拿好礼。
 
 入口
-    任务中心列表任务行 → 右侧按钮，点击后进入 H5 打卡活动页
+    任务中心列表任务行标题，点击标题区域后进入 H5 打卡活动页
     （``KwaiYodaWebViewActivity``，标题「完成365天打卡任务 白拿好礼」）。
     任务行会改名：2026-12 起是「连续打卡 白拿好礼」+「去打卡」，旧版是
-    「连续打卡白拿新款手机」+「去领取」；入口查找同时认两套文案
-    （``config.CHECKIN_TASK_TITLES`` × ``config.CHECKIN_CLAIM_TEXTS``）。
+    「连续打卡白拿新款手机」+「去领取」；入口按标题规则匹配，旧版标题也在
+    ``config.CHECKIN_TASK_TITLES`` 中兼容，按钮文案作为行状态信息传递。
 
 组合结构
     这个任务由多个「今日打卡子任务」组成：观看精彩视频、每日签到、
@@ -51,7 +51,7 @@ log = logging.getLogger(__name__)
 
 
 class CheckinPhoneTask(BaseTask):
-    name = "连续打卡白拿新款手机"
+    name = "连续打卡白拿好礼"
 
     def __init__(self, max_rounds: int = None, action_timeout: float = None,
                  max_attempts: int = None,
@@ -74,7 +74,7 @@ class CheckinPhoneTask(BaseTask):
         ad_progress_timeout: 看完广告回 H5 后等行内进度增加的秒数
         video_poll_interval: 读取视频倒计时的间隔（秒）
         video_stall_polls: 倒计时连续几次不变就上滑换视频
-        video_max_seconds: 单次视频子任务的安全上限（秒）
+        video_max_seconds: 单次视频子任务的固定安全上限（秒）；0 = 不启用
         download_wait: 跳到外部应用商店后等待多久再拉回快手（秒）
         round_delay_min / round_delay_max: 两个子任务之间的随机间隔
         """
@@ -148,22 +148,19 @@ class CheckinPhoneTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        # 任务行会改名：旧版「连续打卡白拿新款手机」+「去领取」，
-        # 2026-12 起是「连续打卡 白拿好礼」+「去打卡」，两套都认。
-        entry = ctx.center.find_task_entry_any_title(
-            config.CHECKIN_TASK_TITLES, config.CHECKIN_CLAIM_TEXTS,
-            scrolls=config.CHECKIN_ENTRY_SCROLLS)
+        entry = ctx.center.find_task_row(
+            "checkin-phone", scrolls=config.CHECKIN_ENTRY_SCROLLS)
         if entry is None:
-            log.info("未找到「%s」的「%s」按钮",
-                     "」/「".join(config.CHECKIN_TASK_TITLES),
-                     "」/「".join(config.CHECKIN_CLAIM_TEXTS))
+            log.info("未找到任务入口「%s」", self.name)
             # 上面的逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
             ctx.center.scroll_to_top(times=3)
             return False
 
-        title, claim_text, bounds = entry
-        log.info("点击「%s」的「%s」@ %s", title, claim_text, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        log.info("点击「%s」标题（按钮=%r）@ %s",
+                 entry.display_name, entry.button_text,
+                 entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
 
         if page.wait_visible(config.CHECKIN_ENTER_TIMEOUT):
             log.info("已进入打卡活动页")
@@ -483,9 +480,14 @@ class CheckinPhoneTask(BaseTask):
             return False
 
         first = page.video_countdown_seconds()
-        deadline = time.time() + min(
-            self.video_max_seconds,
-            (first or 0) + config.CHECKIN_VIDEO_EXTRA_BUFFER)
+        if first is None:
+            log.warning("未能读取打卡视频倒计时")
+            self._ensure_checkin(ctx, page)
+            return False
+        budget = first + config.CHECKIN_VIDEO_EXTRA_BUFFER
+        if self.video_max_seconds and self.video_max_seconds > 0:
+            budget = min(self.video_max_seconds, budget)
+        deadline = time.time() + budget
         log.info("开始观看打卡视频，剩余 %s", self._format_seconds(first))
 
         last = None
@@ -531,8 +533,7 @@ class CheckinPhoneTask(BaseTask):
             last = seconds
             time.sleep(self.video_poll_interval)
         else:
-            log.warning("达到视频观看安全上限 %.0fs，仍未完成",
-                        self.video_max_seconds)
+            log.warning("达到视频观看上限 %.0fs，仍未完成", budget)
 
         log.info("视频子任务结束，回打卡页校验")
         self._dismiss_completion_dialog(ctx)

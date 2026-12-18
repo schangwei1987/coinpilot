@@ -9,6 +9,9 @@ from coinpilot.apps.kuaishou import spec
 from coinpilot.apps.kuaishou.tasks.gold_challenge import (
     GoldChallengeStageError, GoldChallengeTask, _claim_button_bounds,
     _daily_completed, _signup_button_bounds, _today_progress)
+from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
+    DailyTaskEntryOverlay)
+from coinpilot.apps.kuaishou.task_matching import task_title_rule
 from coinpilot.plan import load_plan
 from coinpilot.screen import Node, Screen
 
@@ -26,6 +29,10 @@ class FakeCenter:
 
     def scroll_up_once(self):
         self.scrolls += 1
+
+    def find_task_rows(self, task_key, screen=None):
+        return DailyTaskEntryOverlay(None).find_rows_by_rule(
+            task_title_rule(task_key), task_key, task_key, screen=screen)
 
 
 class FakeDevice:

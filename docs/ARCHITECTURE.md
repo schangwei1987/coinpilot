@@ -40,7 +40,7 @@
 > [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md) §14。
 >
 > 新增组合任务「连续打卡白拿新款手机」（任务键 `checkin-phone`）：
-> 任务中心 →「去领取」→ 打卡 H5 活动页，当前实现「每日签到」子任务，
+> 匹配任务中心标题并点击任务行标题 → 打卡 H5 活动页，当前实现「每日签到」子任务，
 > 见本文 §16。**2026-12 起任务行改名为「连续打卡 白拿好礼」，按钮变为
 > 「去打卡」**；任务键别名新增「连续打卡 白拿好礼」，入口查找兼容新旧两套文案。
 >
@@ -82,7 +82,8 @@
 
 第二个小任务：看广告得金币（任务中心「日常任务」列表）。
 
-- **开始条件**：任务中心找到「看广告得金币」行，点击右侧「领福利」，
+- **开始条件**：任务中心按标题匹配「看广告得金币」行，点击标题区域进入；
+  右侧「领福利」文案作为任务行状态信息，
   进入奖励视频页（`AwardVideoPlayActivity`）。
 - **成功判定**：左上角 `video_countdown` 文案从「Xs后可领取XXX金币」
   变成「已成功领取XXX金币」；每 5 秒读取一次。
@@ -123,6 +124,15 @@
 `领福利` 等）实测会进入无障碍树，并且带可用的 `text` / `clickable` / `bounds`。
 因此看广告任务直接按文本定位，不需要视觉识别；只有顶部的「连续看视频」区块
 仍然是自绘的，需要颜色/几何识别。
+
+任务中心行统一解析为 `TaskEntry`：固定显示名、原始标题、按钮文案、描述、
+标题/按钮 bounds 和按钮可点击状态。每个任务的标题匹配规则以声明式配置放在
+`spec.py` 对应任务配置节的 `*_TASK_TITLE_RULE` / 汇总表 `TASK_TITLE_RULES`
+（标题原文、正则、兜底条件、可选按钮/描述约束），`task_matching.py` 只负责
+编译和执行匹配。默认只用任务标题规则匹配；按钮和描述仅在任务规则明确要求时
+参与匹配，通常作为状态信息交给任务自身处理。点击入口使用标题区域；匹配结果
+通过 `TaskContext.task_entry` 提供给任务生命周期。看视频任务和宝箱挂件不是
+任务中心任务行，仍由各自入口识别逻辑处理。
 
 因此**不能靠控件文字定位**。本框架的取舍是：
 
@@ -590,8 +600,6 @@ python -m weditor --quit   # 停止
 | `CHEST_CLOSE_MIN/MAX_PX` | apps/kuaishou/spec.py | 40~120px | X 按钮尺寸范围 |
 | `CHECKIN_TASK_TITLE` | apps/kuaishou/spec.py | 连续打卡 白拿好礼 | 任务中心行标题（2026-12 起） |
 | `CHECKIN_TASK_TITLE_ALIASES` | apps/kuaishou/spec.py | 连续打卡白拿新款手机 | 旧版行标题，入口查找兼容 |
-| `CHECKIN_CLAIM_TEXT` | apps/kuaishou/spec.py | 去打卡 | 行右侧按钮文案（2026-12 起） |
-| `CHECKIN_CLAIM_TEXT_ALIASES` | apps/kuaishou/spec.py | 去领取 | 旧版按钮文案，入口查找兼容 |
 | `CHECKIN_PAGE_HINT` | apps/kuaishou/spec.py | 今日打卡任务 | 打卡活动页锚点 |
 | `CHECKIN_PENDING_PREFIX` | apps/kuaishou/spec.py | 去 | 子任务待完成按钮前缀 |
 | `CHECKIN_DONE_TEXT` | apps/kuaishou/spec.py | 已完成 | 子任务完成后的按钮文案 |
@@ -686,13 +694,15 @@ class ExampleTask(BaseTask):
 | 惊喜活动确认框 X | `content-desc="close_view"` | `[828,873][924,969]`，点后整个活动页退出 |
 
 **行与按钮配对**：同一列表里有多个「领福利」（刷广告视频等行也有），
-按钮和标题不在同一个节点里。`find_daily_task_action()` 用**垂直重叠度**配对：
-按钮 bounds 与标题 bounds 在 y 轴重叠最大的那一对，避免误点相邻行。
+按钮和标题不在同一个节点里。`find_task_rows("watch-ad")` 按任务标题规则匹配行，
+再用**垂直重叠度**把标题、行描述和右侧按钮配成 `TaskEntry`：
+按钮 bounds 与标题 bounds 在 y 轴重叠最大的那一对，避免误点相邻行；
+按钮文案作为状态信息随行返回，不参与入口筛选。
 
 ### 10.2 单轮流程与失败处理
 
 ```
-start():    ensure() → find_ad_entry() → 点击领福利 → wait_visible()
+start():    ensure() → find_task_row("watch-ad", scrolls=3) → 点击标题 → wait_visible()
             └─ 等不到标准 Activity 但已离开任务中心 → 视为直播形式广告
 run():      for each round:
               if 不在广告页: _open_entry()（重新找入口并点击）
@@ -855,7 +865,7 @@ is_live_form()?   # 快手在前台 + 不在任务中心 + 读不到倒计时
 
 ### 12.1 页面与控件
 
-入口：日常任务第二行「刷广告视频赚金币」→「领福利」，点击后进入
+入口：日常任务第二行「刷广告视频赚金币」，按标题匹配并点击标题区域后进入
 `PhotoDetailActivity` 广告视频流。
 
 | 控件 | 定位 | 实测值（1080×2310） |
@@ -1029,7 +1039,7 @@ finish:
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
 | `SHORT_DRAMA_TASK_TITLE` | apps/kuaishou/spec.py | 看短剧领金币 | 日常任务行标题 |
-| `SHORT_DRAMA_CLAIM_TEXT` | apps/kuaishou/spec.py | 去领取 | 行右侧按钮 |
+| `SHORT_DRAMA_TASK_TITLE_RULE` | apps/kuaishou/spec.py | `{"titles": (SHORT_DRAMA_TASK_TITLE,)}` | 入口标题匹配规则 |
 | `SHORT_DRAMA_WIDGET_TEXT` | apps/kuaishou/spec.py | 看短剧 | 左上角领金币控件文案 |
 | `SHORT_DRAMA_EARNINGS_TEXT` | apps/kuaishou/spec.py | 查看收益 | 红包变成该文案 → 任务完成，结束 |
 | `SHORT_DRAMA_EARNINGS_TEXTS` | apps/kuaishou/spec.py | 查看收益/查收益 | 完成态兼容的两种文案 |
@@ -1057,13 +1067,13 @@ finish:
 `--drama-rotate-min` / `--drama-rotate-max` / `--drama-max-dead`。
 配置文件里直接写任务构造参数。
 
-## 16. 连续打卡白拿新款手机（2026-11 真机实测，1080×2340）
+## 16. 连续打卡白拿好礼（2026-11 真机实测，1080×2340）
 
 ### 16.1 入口与页面
 
 | 项 | 实测值 |
 |---|---|
-| 任务中心入口 | 2026-12 起行标题 `text="连续打卡 白拿好礼"` + 右侧 `content-desc="去打卡"`；旧版为 `text="连续打卡白拿新款手机"` + `content-desc="去领取"`（`text` 为空）。两套文案都由 `CHECKIN_TASK_TITLES` / `CHECKIN_CLAIM_TEXTS` 兼容 |
+| 任务中心入口 | 2026-12 起行标题 `text="连续打卡 白拿好礼"` + 右侧 `content-desc="去打卡"`；旧版为 `text="连续打卡白拿新款手机"` + `content-desc="去领取"`（`text` 为空）。入口由 `CHECKIN_TASK_TITLE_RULE` 通配匹配 `^连续打卡.*白拿.*$`（兼容新旧标题），按钮文案作为行状态信息传递 |
 | 入口位置 | 任务中心列表很长且懒加载，实测同一版本有时在第 1 屏、有时在列表底部 |
 | 进入后 Activity | `com.yxcorp.gifshow.webview.KwaiYodaWebViewActivity` |
 | 页面标题 | `完成365天打卡任务 白拿好礼`（H5 TextView） |
@@ -1104,13 +1114,15 @@ finish:
 - `modules/video_feed.py`：新增 `VideoFeedView.swipe_next()`，
   把「上滑 + 转场/误入其它页面后的视频流恢复」从 `WatchVideoTask` 抽出来；
   打卡视频子任务共用。
-- `overlays/daily_task_entry.py`：按钮匹配从「只读 `text`」扩展为
-  `text` 或 `content-desc`，覆盖新入口 `desc="去领取"`、`text` 为空的形态。
-- `modules/task_center.py`：新增 `find_task_entry(title, button, scrolls)`，
-  就地找不到时回顶再逐屏下滑；入口位置随版本/账号变化，不能只回顶查找。
+- `overlays/daily_task_entry.py`：`find_rows_by_rule()` 按任务标题规则匹配行，
+  标题/按钮文本同时兼容 `text` 与 `content-desc`，返回统一 `TaskEntry`；
+  标题点击范围收窄到左侧避开右侧遮挡。
+- `modules/task_center.py`：`find_task_row(task_key, scrolls)` /
+  `find_task_rows(task_key)` 按任务键查行，就地找不到时回顶再逐屏下滑；
+  入口位置随版本/账号变化，不能只回顶查找。
 - `tasks/checkin_phone.py`（任务键 `checkin-phone`）：
   `can_start` → 已在活动页则检查是否已完成；在任务中心则交给 `start()`
-  深滚动找入口 → 点击「去领取」→ `run()` 循环处理待完成子任务 →
+  深滚动找入口 → 点击标题 → `run()` 循环处理待完成子任务 →
   `_run_pending()` 按行标题分流：
   - 观看精彩视频：弹窗「去看视频」→ 等待挂件倒计时 → 停滞上滑 →
     归零/消失后回任务中心再重进 H5 校验；
@@ -1130,9 +1142,8 @@ finish:
 | `CHECKIN_TASK_TITLE` | apps/kuaishou/spec.py | 连续打卡 白拿好礼 | 任务中心行标题（2026-12 起） |
 | `CHECKIN_TASK_TITLE_ALIASES` | apps/kuaishou/spec.py | 连续打卡白拿新款手机 | 旧版行标题 |
 | `CHECKIN_TASK_TITLES` | apps/kuaishou/spec.py | 上面两者 | 入口查找时依次尝试 |
-| `CHECKIN_CLAIM_TEXT` | apps/kuaishou/spec.py | 去打卡 | 行右侧按钮文案（在 content-desc，2026-12 起） |
-| `CHECKIN_CLAIM_TEXT_ALIASES` | apps/kuaishou/spec.py | 去领取 | 旧版按钮文案 |
-| `CHECKIN_CLAIM_TEXTS` | apps/kuaishou/spec.py | 上面两者 | 入口查找时依次尝试 |
+| `CHECKIN_TASK_TITLE_RE` | apps/kuaishou/spec.py | `^连续打卡.*白拿.*$` | 入口标题通配匹配正则 |
+| `CHECKIN_TASK_TITLE_RULE` | apps/kuaishou/spec.py | `{"patterns": (CHECKIN_TASK_TITLE_RE,)}` | 入口标题匹配规则 |
 | `CHECKIN_PAGE_HINT` | apps/kuaishou/spec.py | 今日打卡任务 | 活动页锚点（主） |
 | `CHECKIN_PAGE_TITLE_HINT` | apps/kuaishou/spec.py | 完成365天打卡任务 | H5 渲染中兜底锚点 |
 | `CHECKIN_PROGRESS_RE` | apps/kuaishou/spec.py | `(\d+)\s*/\s*(\d+)` | 今日进度 X/Y |
@@ -1163,7 +1174,7 @@ finish:
 | `CHECKIN_VIDEO_COUNTDOWN_RE` | apps/kuaishou/spec.py | `倒计时\s*(\d+):(\d+)` | 倒计时解析 |
 | `CHECKIN_VIDEO_STALL_POLLS` | apps/kuaishou/spec.py | 2 | 倒计时连续不变 → 上滑 |
 | `CHECKIN_VIDEO_POLL_INTERVAL` | apps/kuaishou/spec.py | 3s | 倒计时采样间隔 |
-| `CHECKIN_VIDEO_MAX_SECONDS` | apps/kuaishou/spec.py | 420s | 单次视频子任务安全上限 |
+| `CHECKIN_VIDEO_MAX_SECONDS` | apps/kuaishou/spec.py | 0 | 固定安全上限；0 = 取消，只按倒计时 + 缓冲 |
 | `max_rounds` / `action_timeout` / `max_attempts` | 任务参数 | 同上 | 配置文件和 `--max-checkin` 可覆盖 |
 | `nav_max_attempts` / `ad_max_ads` / `ad_max_failures` / `video_*` / `download_wait` | 任务参数 | 同上 | 配置文件可直接覆盖 |
 
@@ -1240,7 +1251,7 @@ finish:
 | 参数 | 位置 | 默认值 | 说明 |
 |---|---|---|---|
 | `NOVEL_TASK_TITLE` | apps/kuaishou/spec.py | 看小说领金币 | 任务中心行标题 |
-| `NOVEL_CLAIM_TEXT(S)` | apps/kuaishou/spec.py | 领福利 / 去领取 | 行右侧按钮文案，两种都尝试 |
+| `NOVEL_TASK_TITLE_RULE` | apps/kuaishou/spec.py | `{"titles": (NOVEL_TASK_TITLE,)}` | 入口标题匹配规则 |
 | `NOVEL_ENTRY_SCROLLS` | apps/kuaishou/spec.py | 30 | 任务中心最多下滑查找屏数 |
 | `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou/spec.py | 最近阅读、推荐小说… | 频道页锚点 |
 | `NOVEL_READER_HINTS/RIDS` | apps/kuaishou/spec.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |

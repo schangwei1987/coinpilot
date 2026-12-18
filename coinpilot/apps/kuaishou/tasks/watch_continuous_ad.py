@@ -51,9 +51,8 @@ class WatchContinuousAdTask(BaseTask):
             return True
         if not ctx.center.is_task_center():
             return False
-        if ctx.center.find_daily_task_action(
-                config.CONTINUOUS_AD_TASK_TITLE,
-                config.CONTINUOUS_AD_CLAIM_TEXT) is not None:
+        if ctx.center.find_task_row(
+                "watch-continuous-ad", clear_popups=False) is not None:
             return True
         log.info("任务中心未找到「%s」入口，跳过", config.CONTINUOUS_AD_TASK_TITLE)
         return False
@@ -75,17 +74,16 @@ class WatchContinuousAdTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        bounds = ctx.center.find_daily_task_action(
-            config.CONTINUOUS_AD_TASK_TITLE, config.CONTINUOUS_AD_CLAIM_TEXT)
-        if bounds is None:
-            log.info("未找到「%s」的「%s」按钮",
-                     config.CONTINUOUS_AD_TASK_TITLE,
-                     config.CONTINUOUS_AD_CLAIM_TEXT)
+        entry = ctx.center.find_task_row("watch-continuous-ad")
+        if entry is None:
+            log.info("未找到任务入口「%s」",
+                     config.CONTINUOUS_AD_TASK_TITLE)
             return False
 
-        log.info("点击「%s」的「%s」@ %s", config.CONTINUOUS_AD_TASK_TITLE,
-                 config.CONTINUOUS_AD_CLAIM_TEXT, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
+                 entry.button_text, entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
 
         if timing.wait_until(lambda: page.form() == "feed",
                              config.AD_VIDEO_ENTER_TIMEOUT, interval=0.5,

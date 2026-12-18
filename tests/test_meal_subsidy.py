@@ -11,6 +11,7 @@ from coinpilot.apps.kuaishou.modules.meal import (
 from coinpilot.apps.kuaishou.tasks.meal_subsidy import MealSubsidyTask
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
 WEB_ACT = "com.yxcorp.gifshow.webview.KwaiYodaWebViewActivity"
@@ -251,8 +252,14 @@ class FakeCenter:
         self.ensure_calls += 1
         return True
 
-    def find_task_entry_any(self, title, button_texts, scrolls=0):
-        return self.entry
+    def find_task_row(self, task_key, scrolls=0):
+        if self.entry is None:
+            return None
+        button_text, bounds = self.entry
+        return TaskEntry(
+            task_key, config.MEAL_TASK_TITLE, config.MEAL_TASK_TITLE,
+            bounds, bounds, button_text=button_text,
+            button_bounds=bounds, button_clickable=True)
 
     def scroll_to_top(self, times=1):
         self.scroll_top_calls += 1

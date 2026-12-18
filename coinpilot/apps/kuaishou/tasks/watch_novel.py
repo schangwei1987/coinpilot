@@ -112,25 +112,17 @@ class WatchNovelTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        bounds = None
-        claim_text = config.NOVEL_CLAIM_TEXT
-        for button_text in config.NOVEL_CLAIM_TEXTS:
-            bounds = ctx.center.find_task_entry(config.NOVEL_TASK_TITLE,
-                                                button_text,
-                                                scrolls=self.entry_scrolls)
-            if bounds is not None:
-                claim_text = button_text
-                break
-        if bounds is None:
-            log.info("未找到「%s」的入口按钮（尝试过 %s）",
-                     config.NOVEL_TASK_TITLE,
-                     "、".join(config.NOVEL_CLAIM_TEXTS))
+        entry = ctx.center.find_task_row(
+            "watch-novel", scrolls=self.entry_scrolls)
+        if entry is None:
+            log.info("未找到小说任务入口「%s」", config.NOVEL_TASK_TITLE)
             ctx.center.scroll_to_top(times=3)
             return False
 
-        log.info("点击「%s」的「%s」@ %s", config.NOVEL_TASK_TITLE,
-                 claim_text, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
+                 entry.button_text, entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
 
         if page.wait_visible(config.NOVEL_ENTER_TIMEOUT):
             log.info("已进入小说页")

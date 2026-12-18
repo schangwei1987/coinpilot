@@ -100,26 +100,22 @@ class SearchCoinTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        bounds = ctx.center.find_task_entry(config.SEARCH_TASK_TITLE,
-                                            config.SEARCH_CLAIM_TEXT,
-                                            scrolls=self.entry_scrolls)
-        if bounds is None:
-            done = ctx.center.find_task_entry(config.SEARCH_TASK_TITLE,
-                                              config.SEARCH_DONE_TEXT,
-                                              scrolls=self.entry_scrolls)
-            if done is not None:
-                log.info("今日搜索任务已完成（按钮「%s」），跳过",
-                         config.SEARCH_DONE_TEXT)
-            else:
-                log.info("未找到「%s」的「%s」按钮",
-                         config.SEARCH_TASK_TITLE, config.SEARCH_CLAIM_TEXT)
-                # 逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
-                ctx.center.scroll_to_top(times=3)
+        entry = ctx.center.find_task_row(
+            "search-coin", scrolls=self.entry_scrolls)
+        if entry is None:
+            log.info("未找到搜索任务入口「%s」", config.SEARCH_TASK_TITLE)
+            # 逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
+            ctx.center.scroll_to_top(times=3)
             return False
 
-        log.info("点击「%s」的「%s」@ %s", config.SEARCH_TASK_TITLE,
-                 config.SEARCH_CLAIM_TEXT, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        if entry.button_text == config.SEARCH_DONE_TEXT:
+            log.info("今日搜索任务已完成（按钮「%s」），跳过",
+                     entry.button_text)
+            return False
+        log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
+                 entry.button_text, entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
         if page.wait_visible(config.SEARCH_ENTER_TIMEOUT):
             log.info("已进入搜索页")
             return True

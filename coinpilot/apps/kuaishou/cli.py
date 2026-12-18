@@ -203,7 +203,7 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    help=f"连续停帧/恢复失败多少次后结束，"
                         f"默认 {config.HOT_DRAMA_MAX_DEAD}")
 
-    c = p.add_argument_group("连续打卡白拿新款手机")
+    c = p.add_argument_group("连续打卡白拿好礼")
     c.add_argument("--max-checkin", type=int,
                    default=config.CHECKIN_MAX_ROUNDS,
                    help=f"调试用：最多点击多少次打卡子任务后结束，"

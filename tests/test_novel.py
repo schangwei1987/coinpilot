@@ -18,6 +18,7 @@ from coinpilot.apps.kuaishou.modules.novel import (
 from coinpilot.apps.kuaishou.overlays import OverlayRegistry
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
+from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"
@@ -439,8 +440,14 @@ class FakeCenter:
     def ensure(self):
         return self._ensure
 
-    def find_task_entry(self, title, button_text, scrolls=0):
-        return self.entry
+    def find_task_row(self, task_key, scrolls=0):
+        if self.entry is None:
+            return None
+        bounds = self.entry
+        return TaskEntry(
+            task_key, config.NOVEL_TASK_TITLE, config.NOVEL_TASK_TITLE,
+            bounds, bounds, button_text="领福利",
+            button_bounds=bounds, button_clickable=True)
 
     def scroll_to_top(self, times=1):
         self.scrolled += 1

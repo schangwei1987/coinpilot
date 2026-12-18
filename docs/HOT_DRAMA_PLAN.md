@@ -55,7 +55,7 @@
 - 同屏还有 `看生活服务广告`、`观看直播赚海量金币` 等行也使用 `去观看`，
   必须按**垂直重叠度**把按钮和标题配对（现有 `DailyTaskEntryOverlay` 已实现）；
 - 入口在列表首屏即可见；列表被滚动后需要先回顶或向下查找
-  （复用 `TaskCenter.find_task_entry(..., scrolls=3)`）。
+  （复用 `TaskCenter.find_task_row("watch-hot-drama", scrolls=3)`）。
 
 ### 2.2 点击后的页面
 
@@ -207,7 +207,7 @@ start（最多 entry_attempts=3 次）:
   已在页面 → True
   ensure(TASK_CENTER)
   先关任务中心挡路弹窗（「关闭弹窗」的宝箱选择框）
-  find_task_entry(title, 去观看, scrolls=3) 确认行存在
+  find_task_row("watch-hot-drama", scrolls=3) 确认行存在
   找到后重读进度：已 X>=5 → 记日志并返回 False
   点击同一行的**标题**（整行可点击；点右侧「去观看」不一定生效）
   等待 20 秒：

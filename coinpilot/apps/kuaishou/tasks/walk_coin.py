@@ -86,20 +86,17 @@ class WalkCoinTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        entry = ctx.center.find_task_entry_any(
-            config.WALK_TASK_TITLE, config.WALK_ENTRY_TEXTS,
-            scrolls=self.entry_scrolls)
+        entry = ctx.center.find_task_row(
+            "walk-coin", scrolls=self.entry_scrolls)
         if entry is None:
-            log.info("未找到「%s」入口（候选按钮：%s）",
-                     config.WALK_TASK_TITLE,
-                     "、".join(config.WALK_ENTRY_TEXTS))
+            log.info("未找到走路任务入口「%s」", config.WALK_TASK_TITLE)
             ctx.center.scroll_to_top(times=3)
             return False
 
-        button_text, bounds = entry
-        log.info("点击「%s」的「%s」@ %s", config.WALK_TASK_TITLE,
-                 button_text, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
+                 entry.button_text, entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
 
         if page.wait_visible(config.WALK_ENTER_TIMEOUT):
             log.info("已进入走路赚金币活动页")

@@ -10,6 +10,7 @@ from coinpilot.apps.kuaishou.tasks.watch_ad_video import WatchAdVideoTask
 from coinpilot.apps.kuaishou.tasks.watch_continuous_ad import WatchContinuousAdTask
 from coinpilot.apps.kuaishou.tasks.watch_short_drama import WatchShortDramaTask
 from coinpilot.apps.kuaishou.tasks.watch_video import WatchVideoTask
+from coinpilot.tasks.entry import TaskEntry
 
 
 class FakePage:
@@ -98,11 +99,27 @@ class FakeCenter:
     def action_point(self):
         return self.action
 
-    def find_daily_task_action(self, title, button):
-        return self.entries.get((title, button))
-
-    def find_ad_entry(self):
-        return self.ad_entry
+    def find_task_row(self, task_key, scrolls=0, clear_popups=True):
+        definitions = {
+            "watch-ad": (config.AD_TASK_TITLE, config.AD_CLAIM_TEXT),
+            "watch-ad-video": (
+                config.AD_VIDEO_TASK_TITLE, config.AD_CLAIM_TEXT),
+            "watch-continuous-ad": (
+                config.CONTINUOUS_AD_TASK_TITLE,
+                "领金币"),
+            "watch-short-drama": (
+                config.SHORT_DRAMA_TASK_TITLE,
+                "去领取"),
+        }
+        title, button = definitions[task_key]
+        bounds = (self.ad_entry if task_key == "watch-ad"
+                  else self.entries.get((title, button)))
+        if bounds is None:
+            return None
+        return TaskEntry(
+            task_key, title, title, bounds, bounds,
+            button_text=button, button_bounds=bounds,
+            button_clickable=True)
 
     def daily_task_progress(self, title):
         return self.progress.get(title)
@@ -152,14 +169,14 @@ class TaskEntryTest(unittest.TestCase):
     def test_watch_ad_video_rejects_continuous_entry(self):
         task = WatchAdVideoTask(max_videos=1)
         entries = {(config.CONTINUOUS_AD_TASK_TITLE,
-                    config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
+                    "领金币"): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
         self.assertFalse(task.can_start(ctx))
 
     def test_continuous_ad_accepts_new_entry(self):
         task = WatchContinuousAdTask(max_videos=1)
         entries = {(config.CONTINUOUS_AD_TASK_TITLE,
-                    config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
+                    "领金币"): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
         self.assertTrue(task.can_start(ctx))
 
@@ -173,7 +190,7 @@ class TaskEntryTest(unittest.TestCase):
     def test_continuous_ad_skips_when_not_task_center(self):
         task = WatchContinuousAdTask(max_videos=1)
         entries = {(config.CONTINUOUS_AD_TASK_TITLE,
-                    config.CONTINUOUS_AD_CLAIM_TEXT): (0, 0, 10, 10)}
+                    "领金币"): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=False, entries=entries))
         self.assertFalse(task.can_start(ctx))
 
@@ -271,7 +288,7 @@ class TaskEntryTest(unittest.TestCase):
     def test_short_drama_accepts_entry(self):
         task = WatchShortDramaTask(max_minutes=1)
         entries = {(config.SHORT_DRAMA_TASK_TITLE,
-                    config.SHORT_DRAMA_CLAIM_TEXT): (0, 0, 10, 10)}
+                    "去领取"): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=True, entries=entries))
         self.assertTrue(task.can_start(ctx))
 
@@ -284,7 +301,7 @@ class TaskEntryTest(unittest.TestCase):
     def test_short_drama_skips_when_not_task_center(self):
         task = WatchShortDramaTask(max_minutes=1)
         entries = {(config.SHORT_DRAMA_TASK_TITLE,
-                    config.SHORT_DRAMA_CLAIM_TEXT): (0, 0, 10, 10)}
+                    "去领取"): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=False, entries=entries))
         self.assertFalse(task.can_start(ctx))
 
@@ -315,7 +332,7 @@ class TaskEntryTest(unittest.TestCase):
         # 红包控件变成「查看收益」= 今日任务已完成，不再开始
         task = WatchShortDramaTask(max_minutes=1)
         entries = {(config.SHORT_DRAMA_TASK_TITLE,
-                    config.SHORT_DRAMA_CLAIM_TEXT): (0, 0, 10, 10)}
+                    "去领取"): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=True, entries=entries),
                       short_drama_page=FakePage(visible=True, earnings=True))
         self.assertFalse(task.can_start(ctx))

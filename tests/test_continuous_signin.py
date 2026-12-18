@@ -3,10 +3,10 @@
 import unittest
 from types import SimpleNamespace
 
-from coinpilot.apps.kuaishou import spec as config
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
     DailyTaskEntryOverlay, title_click_bounds)
 from coinpilot.apps.kuaishou.tasks.continuous_signin import ContinuousSigninTask
+from coinpilot.apps.kuaishou.task_matching import task_title_rule
 from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
@@ -73,6 +73,11 @@ class FakeCenter:
     def scroll_up_once(self):
         self.scrolls += 1
 
+    def find_task_rows(self, task_key, screen=None):
+        return DailyTaskEntryOverlay(None).find_rows_by_rule(
+            task_title_rule(task_key), task_key, "连续签到X天得X元",
+            screen=screen)
+
 
 class FakeNav:
     def __init__(self, screens):
@@ -114,11 +119,15 @@ class FakeDevice:
             self.nav.advance()
 
 
+def signin_rows(screen):
+    return DailyTaskEntryOverlay(None).find_rows_by_rule(
+        task_title_rule("continuous-signin"), "continuous-signin",
+        "连续签到X天得X元", screen=screen)
+
+
 class ContinuousSigninParsingTest(unittest.TestCase):
     def test_find_pending_row_by_title_prefix(self):
-        rows = DailyTaskEntryOverlay(None).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX,
-            screen=signin_screen())
+        rows = signin_rows(signin_screen())
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row.title, "连续签到14天得0.1元")
@@ -130,9 +139,7 @@ class ContinuousSigninParsingTest(unittest.TestCase):
         self.assertTrue(ContinuousSigninTask._is_pending(row))
 
     def test_find_signed_row_is_not_pending(self):
-        rows = DailyTaskEntryOverlay(None).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX,
-            screen=signin_screen(signed=True))
+        rows = signin_rows(signin_screen(signed=True))
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row.description, "12.4-12.17 | 已签到12/14天")
@@ -145,15 +152,13 @@ class ContinuousSigninParsingTest(unittest.TestCase):
             signin_row_xml(title="连续签到14天得5.4元"),
             node("连续打卡白拿新款手机", bounds="[165,1700][605,1759]"),
         )
-        rows = DailyTaskEntryOverlay(None).find_rows_by_title_prefix(
-            "连续签到", screen=screen)
+        rows = signin_rows(screen)
         self.assertEqual([r.title for r in rows], ["连续签到14天得5.4元"])
 
     def test_ad_reward_description_with_pending_button_is_pending(self):
         # 201 设备今天：描述变成「看广告领取今天奖励」，按钮仍是「立即签到」
         screen = signin_screen(desc="12.4-12.17 | 看广告领取今天奖励")
-        rows = DailyTaskEntryOverlay(None).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX, screen=screen)
+        rows = signin_rows(screen)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].description,
                          "12.4-12.17 | 看广告领取今天奖励")
@@ -165,8 +170,7 @@ class ContinuousSigninParsingTest(unittest.TestCase):
         # 半成品快照：标题/描述已渲染但右侧按钮没配对出来
         screen = signin_screen(desc="12.4-12.17 | 看广告领取今天奖励",
                                include_button=False)
-        rows = DailyTaskEntryOverlay(None).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX, screen=screen)
+        rows = signin_rows(screen)
         self.assertEqual(len(rows), 1)
         self.assertEqual(ContinuousSigninTask._row_state(rows[0]), "unknown")
         self.assertFalse(ContinuousSigninTask._is_pending(rows[0]))
@@ -174,8 +178,7 @@ class ContinuousSigninParsingTest(unittest.TestCase):
     def test_title_variant_falls_back_to_prefix_when_button_paired(self):
         # 标题不再是「连续签到X天得X元」时，有右侧按钮仍可作为兜底识别
         screen = signin_screen(title="连续签到7天领3元")
-        rows = DailyTaskEntryOverlay(None).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX, screen=screen)
+        rows = signin_rows(screen)
         self.assertEqual(len(rows), 1)
         self.assertEqual(ContinuousSigninTask._row_state(rows[0]), "pending")
 
@@ -183,11 +186,7 @@ class ContinuousSigninParsingTest(unittest.TestCase):
         # 标题既不符合主正则又没配对到右侧按钮时，不当作任务行
         screen = make_screen(
             node("连续签到7天领3元", bounds="[165,1218][589,1277]"))
-        rows = DailyTaskEntryOverlay(None).find_rows_by_title_prefix(
-            config.CONTINUOUS_SIGNIN_TITLE_PREFIX, screen=screen)
-        self.assertEqual(len(rows), 1)
-        self.assertIsNone(ContinuousSigninTask._row_state(rows[0]))
-        self.assertFalse(ContinuousSigninTask._is_pending(rows[0]))
+        self.assertEqual(signin_rows(screen), [])
 
 
 class ContinuousSigninTaskTest(unittest.TestCase):

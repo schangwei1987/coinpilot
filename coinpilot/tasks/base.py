@@ -13,6 +13,8 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from .entry import TaskEntry
+
 
 def resolve_home_module(ctx):
     """从应用档案或导航器解析起始模块；缺少应用装配时明确报错。"""
@@ -42,6 +44,7 @@ class TaskContext:
     watchdog: object = None     # Watchdog（任务执行器挂载）
     incident: object = None     # IncidentRecorder（任务执行器挂载）
     recovery: object = None     # RecoverySettings
+    task_entry: TaskEntry | None = None  # 当前任务匹配到的 UI 行
 
     def __post_init__(self):
         if self.center is None and self.nav is not None:

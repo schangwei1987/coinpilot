@@ -153,7 +153,7 @@ _META = {
         "int", "视频停滞轮询次数", "连续多少次轮询无变化视为停滞。",
         minimum=0, advanced=True, unit="次"),
     "video_max_seconds": _meta(
-        "float", "视频最长观看", "子任务中单个视频的最长观看时间。",
+        "float", "视频最长观看", "子任务中单个视频的固定最长观看时间；0 表示不限制。",
         minimum=0, advanced=True, unit="秒"),
     "download_wait": _meta(
         "float", "下载等待时间", "跳转到应用商店后等待多久再拉回快手。",
@@ -318,7 +318,7 @@ TASK_DECLARATIONS = {
     ),
     "checkin-phone": TaskDeclaration(
         key="checkin-phone",
-        label="连续打卡白拿新款手机",
+        label="连续打卡白拿好礼",
         description="进入连续打卡活动，完成今日打卡中的签到、观看视频和广告子任务。",
         resume_policy="auto",
         estimate_minutes=(10, 30),
@@ -332,7 +332,7 @@ TASK_DECLARATIONS = {
             P("ad_progress_timeout", 10.0),
             P("video_poll_interval", 3.0),
             P("video_stall_polls", 2),
-            P("video_max_seconds", 420.0),
+            P("video_max_seconds", 0.0),
             P("download_wait", 30.0),
             P("round_delay_min", 1.0),
             P("round_delay_max", 3.0),

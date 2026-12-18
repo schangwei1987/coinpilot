@@ -100,21 +100,18 @@ class MealSubsidyTask(BaseTask):
         if not ctx.center.ensure():
             return False
 
-        entry = ctx.center.find_task_entry_any(
-            config.MEAL_TASK_TITLE, config.MEAL_ENTRY_TEXTS,
-            scrolls=self.entry_scrolls)
+        entry = ctx.center.find_task_row(
+            "meal-subsidy", scrolls=self.entry_scrolls)
         if entry is None:
-            log.info("未找到「%s」入口（候选按钮：%s）",
-                     config.MEAL_TASK_TITLE,
-                     "、".join(config.MEAL_ENTRY_TEXTS))
+            log.info("未找到饭补任务入口「%s」", config.MEAL_TASK_TITLE)
             # 逐屏查找会把页面停在列表底部，恢复回顶部方便后续任务
             ctx.center.scroll_to_top(times=3)
             return False
 
-        button_text, bounds = entry
-        log.info("点击「%s」的「%s」@ %s", config.MEAL_TASK_TITLE,
-                 button_text, bounds)
-        ctx.device.click_bounds(bounds)
+        ctx.task_entry = entry
+        log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
+                 entry.button_text, entry.title_click_bounds)
+        ctx.device.click_bounds(entry.title_click_bounds)
 
         if page.wait_visible(config.MEAL_ENTER_TIMEOUT):
             log.info("已进入饭补活动页")

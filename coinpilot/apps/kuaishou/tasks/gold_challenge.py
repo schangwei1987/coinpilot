@@ -63,15 +63,16 @@ class GoldChallengeTask(BaseTask):
         entry = self._find_entry(ctx)
         if entry is None:
             return False
-        stage, button_text, bounds, screen = entry
+        stage, button_text, bounds, screen, row = entry
         self._entry_attempted = True
         self._entry_stage = stage
+        ctx.task_entry = row
         if stage == "complete":
             log.info("金币大挑战入口显示「%s」，今天已完成，不点击进入",
                      button_text)
             return True
 
-        # target_bounds 已优先返回同一行标题左侧区域的点击范围，避开右侧遮挡。
+        # 入口点击范围取同一行标题左侧区域，避开右侧遮挡。
         click_bounds = bounds
 
         log.info("识别到金币大挑战「%s」环节，点击「%s」入口 @ %s",
@@ -122,40 +123,40 @@ class GoldChallengeTask(BaseTask):
             log.warning("金币大挑战结束后未能返回任务中心")
 
     def _find_entry(self, ctx):
-        overlay = DailyTaskEntryOverlay(ctx.device)
         screen = ctx.nav.snapshot()
-        entry = self._entry_on_screen(ctx, overlay, screen)
+        entry = self._entry_on_screen(ctx, screen)
         if entry is not None:
             return entry
 
         for _ in range(3):
             ctx.center.scroll_to_top()
             screen = ctx.nav.snapshot()
-            entry = self._entry_on_screen(ctx, overlay, screen)
+            entry = self._entry_on_screen(ctx, screen)
             if entry is not None:
                 return entry
 
         for _ in range(config.GOLD_CHALLENGE_ENTRY_SCROLLS):
             ctx.center.scroll_up_once()
             screen = ctx.nav.snapshot()
-            entry = self._entry_on_screen(ctx, overlay, screen)
+            entry = self._entry_on_screen(ctx, screen)
             if entry is not None:
                 return entry
             if is_task_center_bottom(screen):
                 break
         return None
 
-    def _entry_on_screen(self, ctx, overlay, screen):
-        # 任务标题是唯一确认点：只认精确标题「金币大挑战」，
-        # 绝不接受任务中心里其它活动（如「投币瓜分百亿金币」）的行。
-        title = config.GOLD_CHALLENGE_TASK_TITLE
+    def _entry_on_screen(self, ctx, screen):
+        # 标题用于确认任务身份；按钮只用于确定当前挑战环节。
+        rows = ctx.center.find_task_rows("gold-challenge", screen=screen)
+        if len(rows) != 1:
+            if len(rows) > 1:
+                log.warning("金币大挑战标题命中多行，拒绝选择入口")
+            return None
+        row = rows[0]
         for stage, button_texts in _ENTRY_ACTIONS:
-            for button_text in button_texts:
-                bounds = overlay.target_bounds(
-                    title, button_text, screen=screen, partial=False)
-                if bounds is None:
-                    continue
-                return stage, button_text, bounds, screen
+            if row.button_text in button_texts:
+                return (stage, row.button_text, row.title_click_bounds,
+                        screen, row)
         return None
 
     def _event_screen(self, ctx):

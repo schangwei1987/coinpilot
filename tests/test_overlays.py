@@ -10,6 +10,7 @@ from coinpilot.apps.kuaishou import vision
 from coinpilot.apps.kuaishou.overlays import (
     ChestOverlay, CloseButtonOverlay, CountdownOverlay,
     DailyTaskEntryOverlay, RewardModalOverlay, ShortDramaRingOverlay)
+from coinpilot.apps.kuaishou.task_matching import task_title_rule
 from coinpilot.screen import Screen, parse_nodes
 
 PKG = "com.kuaishou.nebula"
@@ -196,7 +197,7 @@ class DailyTaskEntryTest(unittest.TestCase):
         overlay = DailyTaskEntryOverlay(FakeDevice(xml))
         self.assertIsNone(overlay.find("看广告得金币", "领福利"))
 
-    def test_target_bounds_prefers_left_part_of_title(self):
+    def test_rule_row_prefers_left_part_of_title(self):
         # 点击整行可点的标题左侧，避开右侧宝箱/按钮遮挡
         xml = ("<hierarchy>"
                + node(text="看广告得金币", bounds="[165,1323][429,1382]")
@@ -204,17 +205,23 @@ class DailyTaskEntryTest(unittest.TestCase):
                       bounds="[852,1336][1039,1429]")
                + "</hierarchy>")
         overlay = DailyTaskEntryOverlay(FakeDevice(xml))
-        bounds = overlay.target_bounds("看广告得金币", "领福利")
-        self.assertEqual(bounds, (165, 1323, 270, 1382))
+        rows = overlay.find_rows_by_rule(
+            task_title_rule("watch-ad"), "watch-ad", "看广告得金币")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].title_click_bounds, (165, 1323, 270, 1382))
 
-    def test_target_bounds_requires_matching_button(self):
+    def test_rule_row_keeps_button_text_as_status_info(self):
+        # 按钮文案不再限制入口匹配，作为任务行状态信息交给任务处理
         xml = ("<hierarchy>"
                + node(text="看广告得金币", bounds="[165,1323][429,1382]")
                + node(text="已完成", clickable=True,
                       bounds="[852,1336][1039,1429]")
                + "</hierarchy>")
         overlay = DailyTaskEntryOverlay(FakeDevice(xml))
-        self.assertIsNone(overlay.target_bounds("看广告得金币", "领福利"))
+        rows = overlay.find_rows_by_rule(
+            task_title_rule("watch-ad"), "watch-ad", "看广告得金币")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].button_text, "已完成")
 
 
 class CountdownTest(unittest.TestCase):

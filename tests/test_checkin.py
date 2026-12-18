@@ -15,6 +15,7 @@ from coinpilot.apps.kuaishou.modules.checkin import (
                                     parse_subtask_progress)
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
+from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
 ACT = "com.kuaishou.nebula.webview.KwaiYodaWebViewActivity"
@@ -165,16 +166,18 @@ class FakeCenter:
     def scroll_to_top(self, times=1):
         return None
 
-    def find_task_entry(self, title, button_text, scrolls=0):
-        return self.entry[2] if self.entry else None
-
-    def find_task_entry_any_title(self, titles, button_texts, scrolls=0):
+    def find_task_row(self, task_key, scrolls=0):
         if self.entry is None:
             return None
         title, button_text, bounds = self.entry
-        if title in titles and button_text in button_texts:
-            return self.entry
-        return None
+        if task_key != "checkin-phone":
+            return None
+        if title not in config.CHECKIN_TASK_TITLES:
+            return None
+        return TaskEntry(
+            task_key, "连续打卡白拿好礼", title, bounds, bounds,
+            button_text=button_text, button_bounds=bounds,
+            button_clickable=True)
 
     def find_task_progress_any(self, titles, scrolls=0):
         return self.progress
@@ -270,7 +273,7 @@ class CheckinTaskTest(unittest.TestCase):
         task = CheckinPhoneTask()
         ctx = FakeCtx(FakeCenter(in_center=True,
                                  entry=(config.CHECKIN_TASK_TITLE,
-                                        config.CHECKIN_CLAIM_TEXT,
+                                        "去打卡",
                                         (852, 676, 1039, 769))),
                       CheckinView(FakeDevice([TASK_CENTER_XML]), None))
         self.assertTrue(task.can_start(ctx))
@@ -281,7 +284,7 @@ class CheckinTaskTest(unittest.TestCase):
         task = CheckinPhoneTask()
         ctx = FakeCtx(FakeCenter(in_center=True,
                                  entry=(config.CHECKIN_TASK_TITLE,
-                                        config.CHECKIN_CLAIM_TEXT,
+                                        "去打卡",
                                         (852, 676, 1039, 769))),
                       CheckinView(device, None))
         self.assertTrue(task.start(ctx))
@@ -690,6 +693,29 @@ class CheckinSubtaskFlowTest(unittest.TestCase):
         self.assertEqual(feed.swipes, 1)
         self.assertEqual(page.taps, 1)
         self.assertEqual(page.closed, 1)
+
+    def test_video_subtask_allows_long_countdown_past_old_cap(self):
+        task = CheckinPhoneTask()
+        # 倒计时 120 分钟：跑到 500s 时仍应继续，直到倒计时归零
+        page = FakeVideoPage([7200, 7100, 0])
+        counter = mock.Mock(wraps=page.video_countdown_seconds)
+        page.video_countdown_seconds = counter
+        feed = FakeFeed()
+        ctx = SimpleNamespace(nav=FakeViewsNav(feed=feed),
+                              device=mock.Mock())
+        with         mock.patch("coinpilot.apps.kuaishou.tasks.checkin_phone.timing.wait_until",
+                        return_value=True), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.checkin_phone.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.checkin_phone.time.time",
+                           side_effect=[0.0, 0.0, 500.0]), \
+                mock.patch.object(task, "_dismiss_completion_dialog"), \
+                mock.patch.object(task, "_ensure_checkin", return_value=True):
+            ok = task._run_video_subtask(ctx, page,
+                                         page.subtask("观看精彩视频"))
+        self.assertTrue(ok)
+        # first + 7100 + 归零：500s 时仍继续循环（旧 420s 上限会在第 2 次后退出）
+        self.assertEqual(counter.call_count, 3)
+        self.assertEqual(page.taps, 1)
 
 
 if __name__ == "__main__":
