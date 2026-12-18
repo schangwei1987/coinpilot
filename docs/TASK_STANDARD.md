@@ -141,8 +141,24 @@
 
 | 任务 | 状态 | 说明 / 待办 |
 | --- | --- | --- |
-| `daily-signin` | ⬜ | `run` 多处静默 `return`，需全部改为 `TaskResult`（已完成/入口缺失/未确认区分） |
-| `watch-drama` | ⬜ | 复核 `run` 裸 `return` 路径与未定义页面状态，统一结构化结果 |
+| `daily-signin` | 🚧 | 已迁移：入口来自声明式 `TASK_TITLE_RULES`；`run` 全路径返回 `TaskResult`/抛 `TaskError`（成功 DONE、已签到 UNAVAILABLE、入口确认不存在 `TaskUnavailableError`、未确认/浮层缺失/尝试耗尽 BLOCKED、浮层按钮无法识别 FAILED），证据含 title/description/button/state 与扫描报告；`capture_policy="always"`。待真机验收（OCR 依赖、已签到/入口消失路径） |
+| `watch-drama` | 🚧 | 已迁移：调试上限 `TaskResult.limited`；满环无可领 `TaskResult.done("看剧任务已完成")`；`welfare_ring` 缺失抛 `TaskFailedError`；异常证据补齐 title/description/button/state；声明 `max_recoveries=0`（任务内恢复主导，避免框架叠加重启）。待真机验收（恢复预算、满环语义真机依据） |
+
+**河马 H5 特殊约定**（后续河马任务按此实现，不要把河马的 H5 页面按快手
+原生列表假设重写）：
+
+- 福利中心是 `WelfareActivity` 里的 H5/WebView：进入后 H5 文本约 1.5~2.5s
+  才进入无障碍树；滚动 2~3 屏后 H5 节点会整体消失，因此定位统一走
+  `WelfareTaskLocator`（`wait_ready` 等渲染、回顶锚点、小步扫描、OCR 兜底、
+  截图差确认到底、扫描报告）。
+- 同一任务必须区分「确认不存在」与「无法确认」：扫描到底且
+  `unreadable_pages == 0` 才能判 UNAVAILABLE；存在不可读屏（H5 节点缺失且
+  未安装 `rapidocr_onnxruntime`）必须按 BLOCKED（`unconfirmed`）处理。
+- 入口身份只从 `spec.TASK_TITLE_RULES` 声明（`task_matching.py` 编译，
+  NFKC + casefold + 去空白归一化）；按钮文案仅用于 pending/done 状态与动作
+  选择，不参与身份判定。
+- 点击必须经过安全区/宝箱遮挡判定与点击前微调（`safe_click_bounds` /
+  `adjust_to_safe`），不要直接点原始 bounds。
 
 ### 推进方式
 

@@ -26,12 +26,15 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 
 from .. import spec as config
 from ..rids import find_rid
+from ..task_matching import task_title_rule
 from .... import timing
 from ....screen import Node, Screen
 from ....modules.base import BaseModule, ModuleMatch
+from ....tasks.entry import TaskEntry
 from .ids import ModuleId
 from .welfare_locator import (
     OcrLine, TaskQuery, WelfareScanReport, WelfareTaskLocator,
@@ -132,22 +135,83 @@ def h5_ready(screen: Screen) -> bool:
 
 
 # ---------- 统一定位（方案 A） ----------
-SIGNIN_QUERY = TaskQuery(
-    key="daily-signin",
-    title_contains=(config.SIGNIN_ROW_TEXT,),
-    button_texts=(config.SIGNIN_ENTRY_TEXT,),
-)
+# 入口身份只从 spec.TASK_TITLE_RULES 取；按钮文案仅作动作/状态约束。
+SIGNIN_TASK_KEY = "daily-signin"
+DRAMA_REWARD_KEY = "watch-drama-reward"
+TASK_DISPLAY_NAMES = {
+    SIGNIN_TASK_KEY: config.SIGNIN_ROW_TEXT,
+    DRAMA_REWARD_KEY: config.WELFARE_DRAMA_ROW_TEXT,
+}
 
-SIGNIN_ROW_QUERY = TaskQuery(
-    key="daily-signin-row",
-    title_contains=(config.SIGNIN_ROW_TEXT,),
-)
 
-DRAMA_CLAIM_QUERY = TaskQuery(
-    key="watch-drama-reward",
-    title_contains=(config.WELFARE_DRAMA_ROW_TEXT,),
-    button_texts=(config.WELFARE_CLAIM_TEXT,),
-)
+def task_query(task_key: str, *, require_button: bool = True) -> TaskQuery:
+    """按声明式标题规则构造入口查询。"""
+    return TaskQuery.from_rule(task_title_rule(task_key), key=task_key,
+                               require_button=require_button)
+
+
+SIGNIN_QUERY = task_query(SIGNIN_TASK_KEY)
+SIGNIN_ROW_QUERY = TaskQuery.from_rule(
+    task_title_rule(SIGNIN_TASK_KEY), key="daily-signin-row",
+    require_button=False)
+DRAMA_CLAIM_QUERY = task_query(DRAMA_REWARD_KEY)
+
+
+@dataclass(frozen=True)
+class EntryLookup:
+    """按任务键查找入口的结构化结果。
+
+    state：
+    - ``found``       命中唯一入口（entry/row 带 source 与 row_bounds）；
+    - ``not_found``   扫描到底且所有屏可读，确认入口不存在；
+    - ``unconfirmed`` 扫描未到底 / 存在不可读屏 / 同屏多行歧义；
+    - ``left``        定位过程中离开福利中心。
+    """
+
+    state: str
+    entry: TaskEntry | None = None
+    row: WelfareTaskRow | None = None
+    report: WelfareScanReport | None = None
+
+    @property
+    def found(self) -> bool:
+        return self.state == "found" and self.entry is not None
+
+    def evidence(self) -> dict:
+        data = {"state": self.state}
+        if self.row is not None:
+            data.update({
+                "title": self.row.title,
+                "description": self.row.description,
+                "button": self.row.button_text,
+                "source": self.row.source,
+            })
+            if self.row.row_bounds is not None:
+                data["row_bounds"] = list(self.row.row_bounds)
+        report = self.report
+        if report is not None:
+            data.update({
+                "pages": report.pages,
+                "readable_pages": report.readable_pages,
+                "unreadable_pages": report.unreadable_pages,
+                "reached_bottom": report.reached_bottom,
+            })
+        return data
+
+
+def _row_to_entry(row: WelfareTaskRow, task_key: str,
+                  display_name: str = "") -> TaskEntry:
+    return row.to_task_entry(
+        task_key=task_key,
+        display_name=display_name or TASK_DISPLAY_NAMES.get(task_key, ""),
+    )
+
+
+def find_task_rows_matching(screen: Screen, query: TaskQuery,
+                            locator: WelfareTaskLocator = None,
+                            allow_ocr: bool = True) -> list[WelfareTaskRow]:
+    return [row for row in find_task_rows(
+        screen, locator=locator, allow_ocr=allow_ocr) if query.matches(row)]
 
 
 def find_task_rows(screen: Screen, locator: WelfareTaskLocator = None,
@@ -175,19 +239,107 @@ def find_task_rows(screen: Screen, locator: WelfareTaskLocator = None,
 def find_task_row(screen: Screen, query: TaskQuery,
                   locator: WelfareTaskLocator = None,
                   allow_ocr: bool = True) -> WelfareTaskRow | None:
-    for row in find_task_rows(screen, locator=locator, allow_ocr=allow_ocr):
-        if query.matches(row):
-            return row.with_key(query.key)
-    return None
+    rows = find_task_rows_matching(screen, query, locator=locator,
+                                   allow_ocr=allow_ocr)
+    if len(rows) > 1:
+        log.warning("「%s」命中 %d 行，拒绝选择入口: %s",
+                    query.key, len(rows), [row.title for row in rows])
+        return None
+    return rows[0].with_key(query.key) if rows else None
+
+
+def find_task_entry(screen: Screen, task_key: str, *,
+                    locator: WelfareTaskLocator = None,
+                    allow_ocr: bool = True) -> TaskEntry | None:
+    """只读：当前屏按任务键查找入口（不滚动、不清弹窗）。"""
+    query = task_query(task_key, require_button=False)
+    row = find_task_row(screen, query, locator=locator, allow_ocr=allow_ocr)
+    if row is None:
+        return None
+    return _row_to_entry(row, task_key)
+
+
+def locate_task_entry(view, task_key: str, *,
+                      max_scrolls: int | None = None,
+                      settle: float | None = None,
+                      allow_ocr: bool = True,
+                      ensure_top: bool = True,
+                      display_name: str = "") -> EntryLookup:
+    """严格查找任务入口：wait_ready → 当前屏 → 回顶 → 小步扫描 → OCR 兜底。
+
+    保留河马 H5 渲染等待、OCR 兜底与扫描报告；导航/页面离开返回 ``left``，
+    由调用方按瞬态处理，不伪装成已完成。
+    """
+    query = task_query(task_key, require_button=False)
+    locator = (view.locator() if hasattr(view, "locator")
+               else WelfareTaskLocator(getattr(view, "device", None), view=view))
+    screen = view.snapshot()
+    if in_welfare_center_screen(screen):
+        screen = locator.wait_ready(
+            timeout=config.WELFARE_CONTENT_WAIT,
+            poll=config.WELFARE_CONTENT_POLL, screen=screen)
+    if not in_welfare_center_screen(screen):
+        log.warning("已离开福利中心，停止定位任务入口（%s）", task_key)
+        return EntryLookup("left")
+
+    current = locator.find_all(query, screen=screen, allow_ocr=allow_ocr)
+    if len(current) > 1:
+        log.warning("「%s」当前屏命中 %d 行，拒绝选择入口: %s",
+                    task_key, len(current), [row.title for row in current])
+        return EntryLookup(
+            "unconfirmed",
+            report=WelfareScanReport(pages=1, readable_pages=1,
+                                     saw_task_list=True))
+    if current:
+        row = current[0]
+        report = WelfareScanReport(row=row, pages=1, readable_pages=1,
+                                   saw_task_list=True)
+        return EntryLookup("found", _row_to_entry(row, task_key, display_name),
+                           row, report)
+
+    report = locator.scan_query(
+        query, max_swipes=max_scrolls, settle=settle,
+        allow_ocr=allow_ocr, ensure_top=ensure_top)
+    if report.row is not None:
+        row = report.row
+        return EntryLookup("found", _row_to_entry(row, task_key, display_name),
+                           row, report)
+    if report.reached_bottom and report.unreadable_pages == 0:
+        return EntryLookup("not_found", report=report)
+    return EntryLookup("unconfirmed", report=report)
+
+
+def signin_row_state(row: WelfareTaskRow) -> str:
+    """行级签到状态：按钮命中声明式规则 → pending，否则视为 done。"""
+    rule = task_title_rule(SIGNIN_TASK_KEY)
+    return "pending" if rule.matches_button(row.button_text) else "done"
+
+
+def signin_target_entry(target, screen: Screen | None = None) -> TaskEntry:
+    """把签到 pending 目标（Node 或 WelfareTaskRow）统一成 TaskEntry。"""
+    if isinstance(target, WelfareTaskRow):
+        return _row_to_entry(target, SIGNIN_TASK_KEY, config.SIGNIN_ROW_TEXT)
+    anchor = _find_row_anchor(screen) if screen is not None else None
+    row = WelfareTaskRow(
+        title=((anchor.text or "").strip() if anchor is not None
+               else config.SIGNIN_ROW_TEXT),
+        title_bounds=anchor.bounds if anchor is not None else None,
+        button_text=((target.text or "").strip()
+                     if target is not None else config.SIGNIN_ENTRY_TEXT),
+        button_bounds=target.bounds if target is not None else None,
+        source="a11y",
+    )
+    return _row_to_entry(row, SIGNIN_TASK_KEY, config.SIGNIN_ROW_TEXT)
 
 
 def signin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
     """签到状态（严格版：只看当前屏实际找到的「今日签到」行）。
 
-    - 有「今日签到」行 + 「去签到」按钮 → ``pending``；
+    - 有「今日签到」行 + 按钮命中规则（去签到）→ ``pending``；
     - 有「今日签到」行但按钮不是「去签到」→ ``done``；
     - 没看到「今日签到」行 → ``unknown``（不能仅凭「日常任务」标题判 done，
-      需要继续扫描全列表，见 ``DailySignInTask._locate_entry``）。
+      需要继续扫描全列表，见 ``DailySignInTask._locate_entry``）；
+    - 同屏命中多行 → ``unknown`` 并告警（拒绝随意取第一行）。
 
     返回 ``(state, target)``；``target`` 对 ``pending`` 可能是 Node
     或 ``WelfareTaskRow``，两者都有可点击的 ``bounds``。
@@ -197,12 +349,18 @@ def signin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
         return "pending", button
     if _find_row_anchor(screen) is not None:
         return "done", None
-    rows = locator.visible_rows(screen, allow_ocr=True)
-    for row in rows:
-        if config.SIGNIN_ROW_TEXT in row.title:
-            if row.button_text.strip() == config.SIGNIN_ENTRY_TEXT:
-                return "pending", row.with_key(SIGNIN_QUERY.key)
-            return "done", None
+    query = task_query(SIGNIN_TASK_KEY, require_button=False)
+    rows = [row for row in locator.visible_rows(screen, allow_ocr=True)
+            if query.matches(row)]
+    if len(rows) > 1:
+        log.warning("「今日签到」当前屏命中 %d 行，拒绝判定状态: %s",
+                    len(rows), [row.title for row in rows])
+        return "unknown", None
+    if rows:
+        row = rows[0]
+        if signin_row_state(row) == "pending":
+            return "pending", row.with_key(SIGNIN_QUERY.key)
+        return "done", None
     return "unknown", None
 
 
@@ -278,15 +436,19 @@ def find_signin_entry(screen: Screen) -> Node | None:
 
 
 def signin_state(screen: Screen):
-    """返回 ``("pending", button)`` / ``("done", None)`` / ``("unknown", None)``。"""
+    """严格版签到状态（与 ``signin_state_with_locator`` 同口径）。
+
+    返回 ``("pending", button)`` / ``("done", None)`` / ``("unknown", None)``。
+    不再凭「日常任务」标题单独判 done：整行消失需要扫描到列表底部后由
+    ``DailySignInTask._locate_entry`` 判定。
+
+    旧调用方如需兼容宽松判定请显式迁移；此函数保留名称，语义已收敛。
+    """
     button = find_signin_entry(screen)
     if button is not None:
         return "pending", button
     if _find_row_anchor(screen) is not None:
         # 行还在、按钮已不是「去签到」（如明日再来/已签到）。
-        return "done", None
-    if _has_daily_tasks_header(screen):
-        # 签到成功后整行被移除；以「日常任务」标题确认页面已渲染完成。
         return "done", None
     return "unknown", None
 
@@ -382,6 +544,17 @@ class WelfareView:
                   allow_ocr: bool = True) -> WelfareTaskRow | None:
         return self.locator().find(query, screen=screen,
                                    allow_ocr=allow_ocr)
+
+    def find_task_entry(self, task_key: str, screen: Screen = None,
+                        allow_ocr: bool = True) -> TaskEntry | None:
+        """只读：当前屏按任务键查找入口（不滚动，供 is_done/can_start）。"""
+        screen = screen or self.snapshot()
+        return find_task_entry(screen, task_key, locator=self.locator(),
+                               allow_ocr=allow_ocr)
+
+    def locate_task_entry(self, task_key: str, **kwargs) -> EntryLookup:
+        """严格扫描查找入口（wait_ready → 回顶 → 小步扫描 → OCR 兜底）。"""
+        return locate_task_entry(self, task_key, **kwargs)
 
     def click_task(self, row: WelfareTaskRow, query: TaskQuery = None,
                    screen: Screen = None,

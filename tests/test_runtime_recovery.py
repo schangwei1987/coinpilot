@@ -373,6 +373,57 @@ class TaskResultContractTest(unittest.TestCase):
         self.assertEqual(ctx.nav.ensures, 1)
         self.assertEqual(ctx.session.restarts, 0)
 
+    def test_hema_watch_drama_spec_limits_framework_recovery(self):
+        # 河马看剧：任务内恢复主导，框架 BLOCKED 只采证一次后终态结束。
+        from coinpilot.apps.hema.tasks.registry import TASK_SPECS
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = ResultTask([TaskBlockedError("看剧卡住", {"state": "blocked"})])
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i", spec=TASK_SPECS["watch-drama"])
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.recoveries, 0)
+        self.assertEqual(task.runs, 1)
+        self.assertEqual(ctx.session.restarts, 0)
+        self.assertEqual(len(incident.calls), 1)
+        self.assertEqual(incident.calls[0][0], "看剧卡住")
+        self.assertEqual(incident.kwargs[0]["status"], "blocked")
+        self.assertEqual(incident.kwargs[0]["evidence"],
+                         {"state": "blocked"})
+
+    def test_hema_watch_drama_missing_widget_failed_without_restart(self):
+        from coinpilot.apps.hema.tasks.registry import TASK_SPECS
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = StartErrorTask(TaskFailedError(
+            "河马剧场未提供 welfare_ring 控件", {"state": "no_widget"}))
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i", spec=TASK_SPECS["watch-drama"])
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.recoveries, 0)
+        self.assertEqual(task.starts, 1)
+        self.assertEqual(task.runs, 0)
+        self.assertEqual(ctx.session.restarts, 0)
+        self.assertEqual(len(incident.calls), 1)
+        self.assertEqual(incident.calls[0][3], "before")
+
+    def test_hema_daily_signin_spec_captures_unavailable_evidence(self):
+        from coinpilot.apps.hema.tasks.registry import TASK_SPECS
+        ctx = FakeCtx()
+        incident = FakeIncident()
+        task = ResultTask([TaskResult.unavailable("今日已签到",
+                                                  state="done")])
+        result = TaskExecutor(ctx, self.settings(), incident).execute(
+            task, item_id="i", spec=TASK_SPECS["daily-signin"])
+        self.assertIs(result.outcome, TaskOutcome.UNAVAILABLE)
+        self.assertEqual(result.recoveries, 0)
+        self.assertEqual(task.finishes, 1)
+        self.assertTrue(incident.calls)
+        unavailable = [call for call in incident.kwargs
+                       if call.get("status") == "unavailable"]
+        self.assertEqual(len(unavailable), 1)
+        self.assertEqual(unavailable[0]["evidence"], {"state": "done"})
+
 
 if __name__ == "__main__":
     unittest.main()

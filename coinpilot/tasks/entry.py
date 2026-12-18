@@ -15,6 +15,8 @@ class TaskEntry:
     button_text: str = ""
     button_bounds: tuple | None = None
     button_clickable: bool | None = None
+    source: str = ""                 # 定位来源（a11y / ocr），用于证据记录
+    row_bounds: tuple | None = None  # 整行 bounds（标题+描述+按钮）
 
     @property
     def text(self) -> str:

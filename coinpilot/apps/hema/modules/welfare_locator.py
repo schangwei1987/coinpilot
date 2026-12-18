@@ -26,7 +26,10 @@ from dataclasses import dataclass, replace
 from typing import Callable, Iterable, Protocol, Sequence
 
 from .. import spec as config
+from ..task_matching import (TaskTitleRule, normalize_match_text,
+                             task_title_rule)
 from ....screen import Bounds, Node, Screen
+from ....tasks.entry import TaskEntry
 
 log = logging.getLogger(__name__)
 
@@ -34,8 +37,8 @@ _AUTO = object()
 
 
 def _compact(text: str) -> str:
-    """匹匹配用：去掉所有空白，兼容 OCR 插入空格。"""
-    return re.sub(r"\s+", "", text or "")
+    """匹配用：NFKC + casefold + 去空白，兼容 OCR 空格与全半角差异。"""
+    return normalize_match_text(text)
 
 
 def _label(node: Node) -> str:
@@ -103,6 +106,24 @@ class WelfareTaskRow:
     def with_key(self, key: str) -> "WelfareTaskRow":
         return replace(self, key=key)
 
+    def to_task_entry(self, task_key: str = "", display_name: str = "",
+                      title_click_bounds: Bounds | None = None) -> TaskEntry:
+        """转换为通用 ``TaskEntry``（写入 ``ctx.task_entry`` / 证据）。"""
+        bounds = self.title_bounds or self.button_bounds
+        return TaskEntry(
+            task_key=task_key or self.key,
+            display_name=display_name or self.title,
+            title=self.title,
+            title_bounds=bounds,
+            title_click_bounds=title_click_bounds or bounds,
+            description=self.description,
+            button_text=self.button_text,
+            button_bounds=self.button_bounds,
+            button_clickable=bool(self.button_bounds),
+            source=self.source,
+            row_bounds=self.row_bounds,
+        )
+
 
 @dataclass(frozen=True)
 class WelfareScanReport:
@@ -113,16 +134,26 @@ class WelfareScanReport:
     reached_bottom: bool = False
     readable_pages: int = 0
     unreadable_pages: int = 0
+    saw_task_list: bool = False  # 扫描过程中是否见过「日常任务」列表标记
 
 
 @dataclass(frozen=True)
 class TaskQuery:
-    """任务语义匹配条件：标题前缀/包含 + 按钮文案候选。"""
+    """任务入口匹配条件。
+
+    两种用法：
+    - 声明式规则（推荐）：``TaskQuery.from_rule(task_title_rule(key))``，
+      身份只由标题规则决定，按钮文案仅作为 ``require_button`` 时的动作/状态
+      约束；归一化走 NFKC + casefold + 去空白。
+    - 旧口径：标题前缀/包含 + 按钮精确文案（保留兼容）。
+    """
 
     key: str
     title_prefixes: tuple[str, ...] = ()
     title_contains: tuple[str, ...] = ()
     button_texts: tuple[str, ...] = ()
+    rule: TaskTitleRule | None = None
+    require_button: bool = True
 
     def __post_init__(self):
         def _tuple(value):
@@ -135,7 +166,15 @@ class TaskQuery:
                            _tuple(self.title_contains))
         object.__setattr__(self, "button_texts", _tuple(self.button_texts))
 
+    @classmethod
+    def from_rule(cls, rule: TaskTitleRule, key: str = "",
+                  require_button: bool = True) -> "TaskQuery":
+        return cls(key=key or rule.key, rule=rule,
+                   require_button=require_button)
+
     def matches_title(self, title: str) -> bool:
+        if self.rule is not None:
+            return self.rule.matches_title(title)
         text = _compact(title)
         if not text:
             return False
@@ -148,6 +187,15 @@ class TaskQuery:
         return bool(self.key) and _compact(self.key) in text
 
     def matches(self, row: WelfareTaskRow) -> bool:
+        if self.rule is not None:
+            if not self.rule.matches_title(
+                    row.title,
+                    has_button=bool((row.button_text or "").strip())):
+                return False
+            if self.require_button and not self.rule.matches_button(
+                    row.button_text):
+                return False
+            return self.rule.matches_description(row.description)
         if not self.matches_title(row.title):
             return False
         if self.button_texts:
@@ -583,14 +631,24 @@ class WelfareTaskLocator:
         return any("活动规则" in (t or "") for t in texts)
 
     # ---------- 定位 ----------
+    def find_all(self, query: TaskQuery,
+                 screen: Screen | None = None,
+                 allow_ocr: bool = True) -> list[WelfareTaskRow]:
+        screen = screen or self.snapshot()
+        return [row.with_key(query.key)
+                for row in self.visible_rows(screen, allow_ocr=allow_ocr)
+                if query.matches(row)]
+
     def find(self, query: TaskQuery,
              screen: Screen | None = None,
              allow_ocr: bool = True) -> WelfareTaskRow | None:
-        screen = screen or self.snapshot()
-        for row in self.visible_rows(screen, allow_ocr=allow_ocr):
-            if query.matches(row):
-                return row.with_key(query.key)
-        return None
+        rows = self.find_all(query, screen=screen, allow_ocr=allow_ocr)
+        if len(rows) > 1:
+            log.warning("「%s」命中 %d 行，拒绝选择入口: %s",
+                        query.key, len(rows),
+                        [row.title for row in rows])
+            return None
+        return rows[0] if rows else None
 
     def locate(self, query: TaskQuery,
                screen: Screen | None = None,
@@ -642,6 +700,7 @@ class WelfareTaskLocator:
         readable = 0
         unreadable = 0
         unchanged = 0
+        saw_task_list = False
         for index in range(max(0, max_swipes) + 1):
             pages += 1
             rows = self.visible_rows(screen, allow_ocr=allow_ocr)
@@ -649,16 +708,20 @@ class WelfareTaskLocator:
                 readable += 1
             else:
                 unreadable += 1
+            if self._has_task_list_marker(screen, rows):
+                saw_task_list = True
             for row in rows:
                 if query.matches(row):
                     return WelfareScanReport(
                         row=row.with_key(query.key), pages=pages,
                         reached_bottom=False, readable_pages=readable,
-                        unreadable_pages=unreadable)
+                        unreadable_pages=unreadable,
+                        saw_task_list=saw_task_list)
             if self.is_at_bottom(screen):
                 return WelfareScanReport(
                     row=None, pages=pages, reached_bottom=True,
-                    readable_pages=readable, unreadable_pages=unreadable)
+                    readable_pages=readable, unreadable_pages=unreadable,
+                    saw_task_list=saw_task_list)
             if index >= max_swipes:
                 break
             self._swipe_content_up()
@@ -673,13 +736,27 @@ class WelfareTaskLocator:
                     return WelfareScanReport(
                         row=None, pages=pages, reached_bottom=True,
                         readable_pages=readable,
-                        unreadable_pages=unreadable)
+                        unreadable_pages=unreadable,
+                        saw_task_list=saw_task_list)
             else:
                 unchanged = 0
             prev_image = image
         return WelfareScanReport(
             row=None, pages=pages, reached_bottom=False,
-            readable_pages=readable, unreadable_pages=unreadable)
+            readable_pages=readable, unreadable_pages=unreadable,
+            saw_task_list=saw_task_list)
+
+    @staticmethod
+    def _has_task_list_marker(screen: Screen,
+                              rows: Sequence[WelfareTaskRow]) -> bool:
+        markers = (config.DAILY_TASKS_HEADER, config.WELFARE_DRAMA_ROW_TEXT,
+                   config.SIGNIN_ROW_TEXT)
+        if _has_daily_header(screen) or is_h5_ready(screen):
+            return True
+        for row in rows:
+            if any(marker in (row.title or "") for marker in markers):
+                return True
+        return False
 
     # ---------- 点击 ----------
     def _blocked_regions(self, screen: Screen | None) -> list[Bounds]:

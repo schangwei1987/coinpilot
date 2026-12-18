@@ -18,6 +18,7 @@ from coinpilot.apps.hema.tasks.registry import TASK_ALIASES
 from coinpilot.cli import build_parser, build_task_params
 from coinpilot.modules.base import ModuleMatch
 from coinpilot.screen import Screen, parse_nodes
+from coinpilot.tasks.base import TaskResult, TaskStatus, TaskUnavailableError
 
 
 def node(text: str = "", bounds: str = "[0,0][10,10]", clickable: bool = False,
@@ -95,9 +96,11 @@ class SigninNodeTest(unittest.TestCase):
         self.assertEqual(state, "done")
         self.assertIsNone(entry)
 
-    def test_done_when_row_removed(self):
+    def test_row_removed_is_unknown_until_scanned(self):
+        # 严格版口径：只有「日常任务」标题、没有「今日签到」行时不能直接判
+        # done，需要扫描到列表底部确认（见 DailySignInTask._locate_entry）。
         state, _ = signin_state(make_screen(welfare_xml(signin=False)))
-        self.assertEqual(state, "done")
+        self.assertEqual(state, "unknown")
 
     def test_unknown_when_page_not_rendered(self):
         state, _ = signin_state(make_screen("<hierarchy/>"))
@@ -290,21 +293,49 @@ class DailySignInTaskTest(unittest.TestCase):
         ctx = make_ctx(view)
         task = DailySignInTask(max_scrolls=0)
 
-        task.run(ctx)
+        result = task.run(ctx)
 
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "今日签到成功")
+        self.assertEqual(result.evidence.get("state"), "signed")
+        self.assertEqual(result.evidence.get("title"), "今日签到 3888")
+        self.assertEqual(result.evidence.get("button"), "立即签到 +3888金币")
         self.assertEqual(ctx.device.clicks, [
             (807, 672, 1017, 774), (156, 1581, 924, 1713)])
         self.assertEqual(view.closed, 1)
 
     def test_already_signed_does_not_click(self):
-        view = FakeWelfareView(make_screen(welfare_xml(signin=False)))
-        ctx = make_ctx(view, xml=welfare_xml(signin=False))
+        # 整行已移除：列表扫到底且每屏可读 → 确认今日已签到。
+        xml = (welfare_xml(signin=False)
+               + node("如有疑问参考《活动规则》",
+                      bounds="[300,2100][780,2160]"))
+        view = FakeWelfareView(make_screen(xml))
+        ctx = make_ctx(view, xml=xml)
         task = DailySignInTask(max_scrolls=0)
 
-        task.run(ctx)
+        result = task.run(ctx)
 
+        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.reason, "今日已签到")
+        self.assertEqual(result.evidence.get("state"), "done")
+        self.assertTrue(result.evidence.get("reached_bottom"))
         self.assertEqual(ctx.device.clicks, [])
         self.assertEqual(view.closed, 0)
+
+    def test_already_signed_row_button_changed(self):
+        xml = (node("日常任务", bounds="[27,522][1053,636]")
+               + node("今日签到 3888", bounds="[63,663][789,729]")
+               + node("明日再来", bounds="[807,672][1017,774]",
+                      clickable=True))
+        view = FakeWelfareView(make_screen(xml))
+        ctx = make_ctx(view, xml=xml)
+
+        result = DailySignInTask(max_scrolls=0).run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.evidence.get("state"), "done")
+        self.assertEqual(result.evidence.get("button"), "明日再来")
+        self.assertEqual(ctx.device.clicks, [])
 
     def test_already_signed_modal_closes_without_confirm(self):
         view = FakeWelfareView(make_screen(welfare_xml()))
@@ -314,12 +345,15 @@ class DailySignInTaskTest(unittest.TestCase):
         ctx.device.on_click = lambda: setattr(view, "screen", done_modal)
         task = DailySignInTask(max_scrolls=0)
 
-        task.run(ctx)
+        result = task.run(ctx)
 
+        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.reason, "今日已签到")
+        self.assertEqual(result.evidence.get("state"), "done")
         self.assertEqual(ctx.device.clicks, [(807, 672, 1017, 774)])
         self.assertEqual(view.closed, 1)
 
-    def test_missing_modal_retries_then_stops(self):
+    def test_missing_modal_retries_then_blocked(self):
         view = FakeWelfareView(make_screen(welfare_xml()),
                                visible=True)
         view.confirm = None
@@ -327,12 +361,16 @@ class DailySignInTaskTest(unittest.TestCase):
         task = DailySignInTask(max_attempts=2, max_scrolls=0)
 
         with mock.patch("coinpilot.apps.hema.tasks.daily_signin.time.sleep"):
-            task.run(ctx)
+            result = task.run(ctx)
 
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertIn("2 次", result.reason)
+        self.assertEqual(result.evidence.get("state"), "modal_missing")
+        self.assertEqual(result.evidence.get("title"), "今日签到 3888")
         self.assertEqual(ctx.device.clicks, [(807, 672, 1017, 774)] * 2)
         self.assertEqual(view.closed, 0)
 
-    def test_confirm_without_done_stops_after_attempts(self):
+    def test_confirm_without_done_blocked_after_attempts(self):
         view = FakeWelfareView(make_screen(welfare_xml()))
         view.confirm = find_signin_confirm(make_screen(modal_xml()))
         view.done = False
@@ -340,11 +378,82 @@ class DailySignInTaskTest(unittest.TestCase):
         task = DailySignInTask(max_attempts=2, max_scrolls=0)
 
         with mock.patch("coinpilot.apps.hema.tasks.daily_signin.time.sleep"):
-            task.run(ctx)
+            result = task.run(ctx)
 
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.evidence.get("state"), "confirm_failed")
+        self.assertEqual(result.evidence.get("button"), "立即签到 +3888金币")
         self.assertEqual(ctx.device.clicks, [
             (807, 672, 1017, 774), (156, 1581, 924, 1713)] * 2)
         self.assertEqual(view.closed, 2)
+
+    def test_modal_without_confirm_button_is_failed(self):
+        view = FakeWelfareView(make_screen(welfare_xml()))
+        view.confirm = None
+        ctx = make_ctx(view)
+        modal = make_screen(modal_xml(confirm=False, done=False))
+        ctx.device.on_click = lambda: setattr(view, "screen", modal)
+        task = DailySignInTask(max_attempts=1, max_scrolls=0)
+
+        with mock.patch("coinpilot.apps.hema.tasks.daily_signin.time.sleep"):
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.FAILED)
+        self.assertIn("无法识别确认按钮", result.reason)
+        self.assertEqual(result.evidence.get("state"), "modal_unrecognized")
+
+    def test_no_task_list_raises_unavailable_error(self):
+        # 页面可读但完全没有日常任务列表标记 → 确认入口不存在。
+        xml = (node("福利中心", bounds="[0,0][1080,267]")
+               + node("去百度天天领现金", bounds="[63,900][789,960]")
+               + node("去赚钱", bounds="[807,910][1017,990]",
+                      clickable=True)
+               + node("如有疑问参考《活动规则》",
+                      bounds="[300,2100][780,2160]"))
+        view = FakeWelfareView(make_screen(xml))
+        ctx = make_ctx(view, xml=xml)
+        task = DailySignInTask(max_scrolls=0)
+
+        with mock.patch.object(config, "WELFARE_CONTENT_WAIT", 0), \
+                mock.patch("coinpilot.apps.hema.modules."
+                           "welfare_locator.time.sleep"):
+            with self.assertRaises(TaskUnavailableError) as raised:
+                task.run(ctx)
+
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
+        self.assertEqual(raised.exception.evidence.get("task_key"),
+                         "daily-signin")
+        self.assertEqual(raised.exception.evidence.get("state"), "not_found")
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_unreadable_pages_block_instead_of_done(self):
+        # 行缺失但存在不可读屏（H5 节点缺失且无 OCR）→ BLOCKED，不误报已签到。
+        view = FakeWelfareView(make_screen(welfare_xml(signin=False)))
+        ctx = make_ctx(view, xml=welfare_xml(signin=False))
+        task = DailySignInTask(max_scrolls=0)
+
+        result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.evidence.get("state"), "unconfirmed")
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_run_blocks_when_enter_fails(self):
+        view = FakeWelfareView(make_screen(welfare_xml()), visible=False)
+        view.enter_ok = False
+        ctx = make_ctx(view, activity=config.PLAYER_ACTIVITY)
+        ctx.nav.ensure_ok = False
+        result = DailySignInTask().run(ctx)
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.evidence.get("state"), "enter_failed")
+
+    def test_run_blocks_without_welfare_view(self):
+        view = FakeWelfareView(make_screen(welfare_xml()))
+        ctx = make_ctx(view)
+        ctx.nav._view = None
+        result = DailySignInTask().run(ctx)
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.evidence.get("state"), "no_view")
 
     def test_start_ensures_welfare_from_drama(self):
         view = FakeWelfareView(make_screen(welfare_xml()), visible=False)
@@ -521,6 +630,7 @@ class RegistryTest(unittest.TestCase):
         spec = HEMA.tasks["daily-signin"]
         self.assertEqual(spec.label, "今日签到")
         self.assertEqual(spec.resume_policy, "checkpoint")
+        self.assertEqual(spec.capture_policy, "always")
         self.assertIn("max_attempts", spec.param_names())
         self.assertEqual(TASK_ALIASES["签到"], "daily-signin")
 

@@ -17,7 +17,8 @@ from coinpilot.apps.hema.modules.other import OtherModule
 from coinpilot.apps.hema.modules.welfare import WelfareView
 from coinpilot.apps.hema.overlays.ring import WelfareRingOverlay
 from coinpilot.apps.hema.tasks.watch_drama import WatchDramaTask
-from coinpilot.tasks.base import TaskBlockedError
+from coinpilot.tasks.base import (TaskBlockedError, TaskFailedError,
+                                  TaskStatus)
 from coinpilot.apps.registry import get_app
 from coinpilot.apps.session import AppSession
 from coinpilot.cli import build_parser, build_task_params
@@ -51,6 +52,8 @@ class HemaProfileTest(unittest.TestCase):
         spec = HEMA.tasks["watch-drama"]
         self.assertEqual(spec.label, "看剧任务")
         self.assertEqual(spec.resume_policy, "always")
+        self.assertEqual(spec.max_recoveries, 0)
+        self.assertEqual(spec.capture_policy, "on_blocked")
         self.assertIn("max_episodes", spec.param_names())
 
     def test_session_wires_welfare_view(self):
@@ -917,6 +920,11 @@ class WatchDramaTaskTest(unittest.TestCase):
 
         self.assertIn("角度不变", raised.exception.reason)
         self.assertEqual(raised.exception.evidence["dead"], 5)
+        # 标准证据字段与快手 evidence 结构对齐
+        self.assertEqual(raised.exception.evidence["title"], "看剧领金币")
+        self.assertEqual(raised.exception.evidence["button"], "去领取")
+        self.assertEqual(raised.exception.evidence["state"], "blocked")
+        self.assertIn("description", raised.exception.evidence)
         self.assertEqual(incident.calls, [])
         self.assertEqual(ctx.device.swipes, 4)
 
@@ -1164,9 +1172,13 @@ class WatchDramaTaskTest(unittest.TestCase):
         task = make_task(full_ring_episodes=1)
         with mock.patch.object(task, "_claim_rewards",
                                return_value=0) as claim:
-            task.run(ctx)
+            result = task.run(ctx)
 
         self.assertEqual(claim.call_count, 1)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "看剧任务已完成")
+        self.assertEqual(result.evidence.get("claim_steps"), 0)
+        self.assertEqual(result.evidence.get("state"), "done")
         self.assertFalse(incident.calls)
         self.assertEqual(task._episodes, 0)
 
@@ -1261,8 +1273,12 @@ class WatchDramaTaskTest(unittest.TestCase):
         incident = FakeIncident()
         ctx = FakeCtx(FakeNav(ring), incident)
         task = make_task(max_episodes=2)
-        task.run(ctx)
+        result = task.run(ctx)
 
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertIn("max_episodes=2", result.reason)
+        self.assertEqual(result.evidence.get("episodes"), 2)
+        self.assertEqual(result.evidence.get("state"), "limit")
         self.assertFalse(incident.calls)
         self.assertEqual(task._episodes, 2)
         self.assertEqual(ctx.device.swipes, 1)
@@ -1279,6 +1295,15 @@ class WatchDramaTaskTest(unittest.TestCase):
                               ensure_ok=False))
         task = make_task()
         self.assertFalse(task.start(ctx))
+
+    def test_missing_welfare_ring_start_is_failed(self):
+        ctx = FakeCtx(FakeNav(None))
+        with self.assertRaises(TaskFailedError) as raised:
+            make_task().start(ctx)
+        self.assertIn("welfare_ring", raised.exception.reason)
+        self.assertEqual(raised.exception.evidence.get("state"), "no_widget")
+        self.assertEqual(raised.exception.evidence.get("task_key"),
+                         "watch-drama")
 
     def test_finish_returns_to_welfare(self):
         ring = FakeRing([], [])

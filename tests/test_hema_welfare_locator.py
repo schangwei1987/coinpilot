@@ -489,10 +489,12 @@ class SigninLocatorTest(unittest.TestCase):
         task = DailySignInTask(max_scrolls=0)
         with mock.patch("coinpilot.apps.hema.modules."
                         "welfare_locator.time.sleep"):
-            target = task._locate_entry(
+            lookup = task._locate_entry(
                 SimpleNamespace(device=device), View())
-        self.assertIsNotNone(target)
-        self.assertEqual(target.bounds, (807, 672, 1017, 774))
+        self.assertEqual(lookup.state, "pending")
+        self.assertIsNotNone(lookup.target)
+        self.assertEqual(lookup.target.button_bounds, (807, 672, 1017, 774))
+        self.assertEqual(lookup.evidence.get("button"), "去签到")
 
 
 class StrictScanTest(unittest.TestCase):
@@ -571,9 +573,14 @@ class StrictScanTest(unittest.TestCase):
         task = DailySignInTask(max_scrolls=8, scroll_interval=0)
         with mock.patch("coinpilot.apps.hema.modules."
                         "welfare_locator.time.sleep"):
-            target = task._locate_entry(
+            lookup = task._locate_entry(
                 SimpleNamespace(device=device), View())
-        self.assertIsNone(target)
+        # 扫到底但中间屏不可读（H5 节点缺失且无 OCR）→ 不能确认已签到。
+        self.assertEqual(lookup.state, "unconfirmed")
+        self.assertEqual(lookup.evidence.get("state"), "unconfirmed")
+        self.assertTrue(lookup.evidence.get("reached_bottom"))
+        self.assertGreater(lookup.evidence.get("unreadable_pages"), 0)
+        self.assertIsNone(lookup.target)
         self.assertGreaterEqual(len(device.swipes), 3)
 
     def test_daily_signin_finds_pending_entry_below_first_screen(self):
@@ -600,10 +607,161 @@ class StrictScanTest(unittest.TestCase):
         task = DailySignInTask(max_scrolls=5, scroll_interval=0)
         with mock.patch("coinpilot.apps.hema.modules."
                         "welfare_locator.time.sleep"):
-            target = task._locate_entry(
+            lookup = task._locate_entry(
                 SimpleNamespace(device=device), View())
-        self.assertIsNotNone(target)
-        self.assertEqual(target.button_bounds, (807, 672, 1017, 774))
+        self.assertEqual(lookup.state, "pending")
+        self.assertEqual(lookup.target.button_bounds, (807, 672, 1017, 774))
+
+
+class TitleRuleTest(unittest.TestCase):
+    def test_rules_come_from_spec(self):
+        from coinpilot.apps.hema import task_matching
+        rule = task_matching.task_title_rule("daily-signin")
+        self.assertIs(rule, task_matching.task_title_rule("daily-signin"))
+        self.assertIs(welfare.SIGNIN_ROW_QUERY.rule, rule)
+        self.assertIs(welfare.DRAMA_CLAIM_QUERY.rule,
+                      task_matching.task_title_rule("watch-drama-reward"))
+        with self.assertRaises(ValueError):
+            task_matching.task_title_rule("no-such-task")
+
+    def test_normalization_nfkc_case_and_spaces(self):
+        full_width = WelfareTaskRow(title="今日签到　３８８８",
+                                    button_text="去签到")
+        self.assertTrue(welfare.SIGNIN_QUERY.matches(full_width))
+        spaced = WelfareTaskRow(title="今 日 签 到 3888",
+                                button_text=" 去 签 到 ")
+        self.assertTrue(welfare.SIGNIN_QUERY.matches(spaced))
+        drama = WelfareTaskRow(title="看剧领金币 90", button_text="去领取")
+        self.assertTrue(welfare.DRAMA_CLAIM_QUERY.matches(drama))
+
+    def test_button_decoupled_from_row_identity(self):
+        done = WelfareTaskRow(title="今日签到 3888", button_text="明日再来")
+        self.assertTrue(welfare.SIGNIN_ROW_QUERY.matches(done))
+        self.assertFalse(welfare.SIGNIN_QUERY.matches(done))
+        self.assertEqual(welfare.signin_row_state(done), "done")
+        pending = WelfareTaskRow(title="今日签到 3888", button_text="去签到")
+        self.assertEqual(welfare.signin_row_state(pending), "pending")
+
+    def test_unknown_rule_field_rejected(self):
+        from coinpilot.apps.hema import task_matching
+        with self.assertRaises(ValueError):
+            task_matching._compile_rule("x", {"titles": ("a",), "bogus": 1})
+        with self.assertRaises(ValueError):
+            task_matching._compile_rule("x", {"patterns": ("([",)})
+
+    def test_duplicate_ocr_rows_refused(self):
+        native = make_screen(
+            "<hierarchy/>", image=Image.new("RGB", (10, 10)))
+        ocr = FakeOcr([
+            OcrLine("今日签到 3888", (63, 663, 789, 729)),
+            OcrLine("去签到", (807, 672, 1017, 774)),
+            OcrLine("今日签到 3888", (63, 1100, 789, 1166)),
+            OcrLine("去签到", (807, 1110, 1017, 1212)),
+        ])
+        locator = WelfareTaskLocator(
+            FakeDevice(), snapshot=lambda: native, ocr_engine=ocr)
+        with self.assertLogs("coinpilot.apps.hema.modules.welfare_locator",
+                             level="WARNING"):
+            row = locator.find(welfare.SIGNIN_ROW_QUERY, screen=native)
+        self.assertIsNone(row)
+        with self.assertLogs("coinpilot.apps.hema.modules.welfare",
+                             level="WARNING"):
+            state, target = welfare.signin_state_with_locator(locator, native)
+        self.assertEqual(state, "unknown")
+        self.assertIsNone(target)
+
+    def test_find_task_entry_returns_task_entry(self):
+        entry = welfare.find_task_entry(
+            make_screen(RowParserTest.XML), "watch-drama-reward")
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.task_key, "watch-drama-reward")
+        self.assertEqual(entry.display_name, "看剧领金币")
+        self.assertEqual(entry.title, "看剧领金币 90")
+        self.assertEqual(entry.source, "a11y")
+        self.assertIsNotNone(entry.row_bounds)
+        self.assertEqual(entry.button_bounds, (807, 873, 1017, 975))
+        self.assertTrue(entry.button_clickable)
+
+
+class _LocateView:
+    def __init__(self, device, snapshot):
+        self.device = device
+        self._snapshot = snapshot
+
+    def snapshot(self):
+        return self._snapshot()
+
+
+class LocateTaskEntryTest(unittest.TestCase):
+    NO_TARGET_XML = (
+        node("日常任务", bounds="[27,522][1053,636]")
+        + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                  "观看小视频，得丰厚金币奖励（0/9）",
+                  "[63,738][636,780]", "去观看", "[807,672][1017,774]")
+    )
+
+    def test_found(self):
+        screen = make_screen(RowParserTest.XML)
+        view = _LocateView(FakeDevice(), lambda: screen)
+        lookup = welfare.locate_task_entry(view, "watch-drama-reward")
+        self.assertTrue(lookup.found)
+        self.assertEqual(lookup.state, "found")
+        self.assertEqual(lookup.entry.button_text, "去领取")
+        self.assertEqual(lookup.evidence()["title"], "看剧领金币 90")
+
+    def test_not_found_when_scanned_to_bottom_and_readable(self):
+        xml = self.NO_TARGET_XML + node(
+            "如有疑问参考《活动规则》", bounds="[300,2100][780,2160]")
+        screen = make_screen(xml)
+        view = _LocateView(FakeDevice(), lambda: screen)
+        lookup = welfare.locate_task_entry(view, "watch-drama-reward")
+        self.assertEqual(lookup.state, "not_found")
+        self.assertIsNone(lookup.entry)
+        self.assertTrue(lookup.evidence()["reached_bottom"])
+
+    def test_unconfirmed_when_not_scanned_to_bottom(self):
+        screen = make_screen(self.NO_TARGET_XML)
+        view = _LocateView(FakeDevice(), lambda: screen)
+        lookup = welfare.locate_task_entry(
+            view, "watch-drama-reward", max_scrolls=0)
+        self.assertEqual(lookup.state, "unconfirmed")
+        self.assertFalse(lookup.evidence()["reached_bottom"])
+
+    def test_left_when_not_in_welfare(self):
+        screen = make_screen(self.NO_TARGET_XML,
+                             activity=config.PLAYER_ACTIVITY)
+        view = _LocateView(FakeDevice(), lambda: screen)
+        lookup = welfare.locate_task_entry(view, "watch-drama-reward")
+        self.assertEqual(lookup.state, "left")
+
+    def test_require_task_entry_semantics(self):
+        from coinpilot.apps.hema.tasks.base import require_task_entry
+        from coinpilot.tasks.base import TaskUnavailableError
+
+        found = _LocateView(FakeDevice(),
+                            lambda: make_screen(RowParserTest.XML))
+        entry = require_task_entry(found, "watch-drama-reward", "看剧领金币")
+        self.assertEqual(entry.title, "看剧领金币 90")
+
+        missing_xml = self.NO_TARGET_XML + node(
+            "如有疑问参考《活动规则》", bounds="[300,2100][780,2160]")
+        missing = _LocateView(FakeDevice(), lambda: make_screen(missing_xml))
+        with self.assertRaises(TaskUnavailableError) as raised:
+            require_task_entry(missing, "watch-drama-reward", "看剧领金币")
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
+        self.assertEqual(raised.exception.evidence.get("task_key"),
+                         "watch-drama-reward")
+
+        unconfirmed = _LocateView(
+            FakeDevice(), lambda: make_screen(self.NO_TARGET_XML))
+        self.assertIsNone(require_task_entry(
+            unconfirmed, "watch-drama-reward", max_scrolls=0))
+
+        left = _LocateView(
+            FakeDevice(),
+            lambda: make_screen(self.NO_TARGET_XML,
+                                activity=config.PLAYER_ACTIVITY))
+        self.assertIsNone(require_task_entry(left, "watch-drama-reward"))
 
 
 if __name__ == "__main__":

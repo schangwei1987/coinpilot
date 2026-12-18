@@ -17,6 +17,8 @@ TASK_SPECS: dict[str, TaskSpec] = {
             aliases=("daily_signin", "signin", "sign-in", "checkin",
                      "今日签到", "签到", "河马签到"),
             resume_policy="checkpoint",
+            # 扫描报告/已签到证据需要随结果持久化；UNAVAILABLE 也采证。
+            capture_policy="always",
         ),
         TaskSpec(
             "watch-drama",
@@ -25,6 +27,11 @@ TASK_SPECS: dict[str, TaskSpec] = {
             aliases=("watch_drama", "drama", "hema-watch-drama",
                      "看剧", "看剧任务", "河马看剧"),
             resume_policy="always",
+            # 恢复由任务内预算主导（max_app_restarts/max_app_jumps/
+            # max_ad_backs）：BLOCKED 时框架只采证一次后终态结束，避免
+            # 任务内 5 次重启耗尽后再叠加框架恢复。
+            max_recoveries=0,
+            capture_policy="on_blocked",
         ),
     )
 }

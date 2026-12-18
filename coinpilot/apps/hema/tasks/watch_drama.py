@@ -12,6 +12,19 @@
 - 出现广告/看视频页 → 只等待广告结束，不滑、不点；
 - 被广告带到其它应用 → 立刻把河马拉回前台；累计 5 次才异常结束。
 
+恢复职责
+    恢复由本任务内部预算主导（``max_app_restarts`` / ``max_app_jumps`` /
+    ``max_ad_backs``）；异常统一抛 ``TaskBlockedError`` + 标准证据字段
+    （title/description/button/state）。注册表为该任务声明
+    ``max_recoveries=0``，框架只采证一次后终态结束，不再追加重启恢复，
+    避免与任务内重启叠加。控件 ``welfare_ring`` 缺失属于确定性失配，
+    ``start()`` 抛 ``TaskFailedError``（不重启）。
+
+结果语义
+    - 达到调试上限 ``max_episodes`` / ``max_minutes`` → ``TaskResult.limited``；
+    - 满环后连续领取没有可领奖励 → ``TaskResult.done("看剧任务已完成")``；
+    - 异常（连续停滞/连续丢失/连续跳走/重启预算耗尽）→ ``TaskBlockedError``。
+
 不点击金币控件、不领奖、不点广告。
 """
 from __future__ import annotations
@@ -28,7 +41,8 @@ from ..modules import welfare as welfare_module
 from ..modules.welfare import (enter_welfare, h5_ready, in_welfare,
                                leave_welfare, scroll_welfare_down)
 from .... import timing
-from ....tasks.base import BaseTask, TaskBlockedError, task_progress
+from ....tasks.base import (BaseTask, TaskBlockedError, TaskFailedError,
+                            TaskResult, task_progress)
 
 log = logging.getLogger(__name__)
 
@@ -128,6 +142,7 @@ class WatchDramaTask(BaseTask):
         self._claims = 0
         self._skip_swipe = False
         self._started = 0.0
+        self._end_result = None
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
@@ -145,8 +160,16 @@ class WatchDramaTask(BaseTask):
 
     def start(self, ctx) -> bool:
         if self._ring_or_none(ctx) is None:
-            log.error("河马剧场未提供 welfare_ring 控件，无法执行看剧任务")
-            return False
+            # 控件装配/版本失配属于确定性失败：FAILED 终态，不触发重启恢复。
+            reason = "河马剧场未提供 welfare_ring 控件，无法执行看剧任务"
+            log.error(reason)
+            raise TaskFailedError(reason, {
+                "title": config.WELFARE_DRAMA_ROW_TEXT,
+                "description": "",
+                "button": "",
+                "state": "no_widget",
+                "task_key": "watch-drama",
+            })
         if not self._at_drama(ctx):
             if not ctx.nav.ensure(ModuleId.DRAMA,
                                   timeout=config.ENTRY_TIMEOUT,
@@ -157,7 +180,7 @@ class WatchDramaTask(BaseTask):
             log.warning("进入看剧页但未等待到金币控件，任务循环中按丢失处理")
         return True
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         self._dead = 0
         self._missing = 0
         self._episodes = 0
@@ -167,33 +190,34 @@ class WatchDramaTask(BaseTask):
         self._claims = 0
         self._skip_swipe = False
         self._started = time.monotonic()
+        self._end_result = None
 
         while True:
             if self._caps_reached():
-                return
+                return self._limit_result()
             task_progress(ctx, "看剧")
 
             screen = ctx.nav.snapshot()
             if screen.pkg != config.APP_PACKAGE:
                 if not self._recover_from_jump(ctx, screen):
-                    return
+                    return self._final_result()
                 continue
 
             module = ctx.nav.identify_screen(screen).module
             if module is ModuleId.AD or self._screen_ad_like(screen):
                 if not self._handle_ad(ctx, screen):
-                    return
+                    return self._final_result()
                 continue
             if module is not ModuleId.DRAMA:
                 if not self._recover_page(ctx, screen, "离开看剧页"):
-                    return
+                    return self._final_result()
                 continue
 
             ring = self._ring(ctx)
             widget = ring.find(screen)
             if widget is None:
                 if not self._recover_missing_ring(ctx, ring, screen):
-                    return
+                    return self._final_result()
                 continue
             self._missing = 0
             if self.settle_seconds > 0:
@@ -202,29 +226,29 @@ class WatchDramaTask(BaseTask):
                 screen = ctx.nav.snapshot()
                 if screen.pkg != config.APP_PACKAGE:
                     if not self._recover_from_jump(ctx, screen):
-                        return
+                        return self._final_result()
                     continue
                 module = ctx.nav.identify_screen(screen).module
                 if module is ModuleId.AD or self._screen_ad_like(screen):
                     if not self._handle_ad(ctx, screen):
-                        return
+                        return self._final_result()
                     continue
                 if (module is not ModuleId.DRAMA
                         or ring.find(screen) is None):
                     if not self._recover_missing_ring(
                             ctx, ring, screen, "取基线前控件消失"):
-                        return
+                        return self._final_result()
                     continue
 
             values, uncertain, reason = self._sample_window(ctx, ring, screen)
             if values is None:
                 if not self._recover_after_sample(ctx, ring, reason):
-                    return
+                    return self._final_result()
                 continue
 
             spread = max(values) - min(values)
             if not self._judge(ctx, values, spread, uncertain, screen):
-                return
+                return self._final_result()
 
             self._episodes += 1
             # 成功看完一集说明页面已恢复正常：重置连续跳转/重启计数，
@@ -232,12 +256,39 @@ class WatchDramaTask(BaseTask):
             self._jumps = 0
             self._restarts = 0
             if self._caps_reached():
-                return
+                return self._limit_result()
             if self._skip_swipe:
                 self._skip_swipe = False
                 continue
             if not self._swipe_next(ctx):
-                return
+                return self._final_result()
+
+    def _final_result(self) -> TaskResult:
+        """正常结束时的结果（满环领取完无可领等）；默认按完成收尾。"""
+        result = self._end_result
+        self._end_result = None
+        if result is not None:
+            return result
+        return TaskResult.done("看剧任务结束", **self._stats_evidence())
+
+    def _limit_result(self) -> TaskResult:
+        reason = self._limit_reason()
+        log.info("%s，结束看剧任务", reason)
+        evidence = self._stats_evidence()
+        evidence.update(state="limit", title=config.WELFARE_DRAMA_ROW_TEXT,
+                        description="", button=config.WELFARE_CLAIM_TEXT)
+        return TaskResult.limited(reason, **evidence)
+
+    def _stats_evidence(self) -> dict:
+        return {
+            "episodes": self._episodes,
+            "completed_episodes": self._episodes,
+            "dead": self._dead,
+            "missing": self._missing,
+            "jumps": self._jumps,
+            "restarts": self._restarts,
+            "claims": self._claims,
+        }
 
     # ---------- 判定 ----------
     def _sample_window(self, ctx, ring, screen):
@@ -342,6 +393,11 @@ class WatchDramaTask(BaseTask):
         self._claims += claimed
         if claimed == 0:
             log.info("没有可领取的「看剧领金币」，今日看剧任务已完成")
+            evidence = self._stats_evidence()
+            evidence.update(state="done", title=config.WELFARE_DRAMA_ROW_TEXT,
+                            description="", button=config.WELFARE_CLAIM_TEXT,
+                            claim_steps=claimed)
+            self._end_result = TaskResult.done("看剧任务已完成", **evidence)
             return False
         log.info("本轮连续领取 %d 步（累计 %d），继续看剧",
                  claimed, self._claims)
@@ -761,21 +817,25 @@ class WatchDramaTask(BaseTask):
         timing.pause(self.post_swipe_min, self.post_swipe_max)
         return True
 
-    def _caps_reached(self) -> bool:
+    def _limit_reason(self) -> str:
+        """命中调试上限时返回原因（空串表示未命中）。"""
         if self.max_episodes and self._episodes >= self.max_episodes:
-            log.info("达到调试上限 max_episodes=%d，结束看剧任务",
-                     self.max_episodes)
-            return True
+            return f"达到调试上限 max_episodes={self.max_episodes}"
         if (self.max_minutes
                 and time.monotonic() - self._started >= self.max_minutes * 60):
-            log.info("达到调试上限 max_minutes=%.0f，结束看剧任务",
-                     self.max_minutes)
-            return True
-        return False
+            return f"达到调试上限 max_minutes={self.max_minutes:.0f}"
+        return ""
+
+    def _caps_reached(self) -> bool:
+        return bool(self._limit_reason())
 
     def _record_anomaly(self, ctx, reason: str, screen=None, **extra) -> None:
         data = {
             "reason": reason,
+            "title": config.WELFARE_DRAMA_ROW_TEXT,
+            "description": "",
+            "button": config.WELFARE_CLAIM_TEXT,
+            "state": "blocked",
             "episode": self._episodes + 1,
             "completed_episodes": self._episodes,
             "dead": self._dead,

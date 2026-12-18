@@ -182,6 +182,28 @@ WELFARE_CLAIM_SCAN_SCROLLS = 3       # 看剧领金币未命中时最多向下�
 WELFARE_BOTTOM_DIFF_THRESHOLD = 0.003  # 连续截图平均像素差低于该值视为到底
 WELFARE_BOTTOM_STABLE_SWIPES = 2       # 连续 N 次滑动截图不变才确认到底
 
+# ---- 福利中心任务标题规则（声明式身份，对齐快手 TASK_TITLE_RULES）----
+# 字段（均由 task_matching 编译；未知字段启动即报错）：
+#   titles: 精确标题候选（归一化后全文匹配）
+#   patterns: 标题正则候选（对归一化文本 re.fullmatch；动态金额/天数用 .* 兜住）
+#   fallback_pattern / fallback_requires_button: 主标题都不匹配时的兜底
+#   button_patterns / description_patterns: 可选的行内容约束
+# 归一化：NFKC + casefold + 去空白（兼容 OCR 空格与全半角差异）。
+# 身份只由标题规则决定：按钮文案仅用于 pending/done 状态与动作选择，
+# 不参与「这一行是不是该任务」的身份判定。
+TASK_TITLE_RULES = {
+    # 「今日签到 3888」：标题后跟动态金币数。
+    "daily-signin": {
+        "patterns": (r"^今日签到.*$",),
+        "button_patterns": (r"^去签到$",),
+    },
+    # 「看剧领金币 90」：标题后跟动态金额。
+    "watch-drama-reward": {
+        "patterns": (r"^看剧领金币.*$",),
+        "button_patterns": (r"^去领取$",),
+    },
+}
+
 
 # ---- 福利中心入口弹窗守卫（参考快手 TaskCenterPopupGuard）----
 # 首版只落地真机已确认的规则（见 overlays/welfare_popups.py）；未确认前
