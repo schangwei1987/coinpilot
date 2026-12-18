@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 
 import adbutils
 from PIL import Image
@@ -234,6 +235,44 @@ class Device:
     def _valid_dump(xml: str) -> bool:
         return bool(xml) and "</hierarchy>" in xml and "<node" in xml
 
+    def _adb_dump_once(self) -> str:
+        """用 adb ``uiautomator dump`` 抓一次层级（先删旧文件避免读到脏数据）。"""
+        self._adb_shell("rm -f /sdcard/_coinpilot_ui.xml",
+                        timeout=defaults.ADB_DUMP_TIMEOUT)
+        self._adb_shell("uiautomator dump /sdcard/_coinpilot_ui.xml",
+                        timeout=defaults.ADB_DUMP_TIMEOUT)
+        return self._adb_shell("cat /sdcard/_coinpilot_ui.xml",
+                               timeout=defaults.ADB_DUMP_TIMEOUT) or ""
+
+    @contextmanager
+    def adb_dump_mode(self):
+        """临时切到 adb 后端（长 H5 列表定位兜底）。
+
+        uiautomator2 常驻 UiAutomation 在长 WebView 列表滚动若干屏后会丢失
+        H5 节点（43.1 实测），且会阻止 adb ``uiautomator dump`` 启动。
+        临时停掉 u2 服务后，dump / app_current / window_size / screenshot /
+        press_back 都会自动回退到 adb 实现，拿到完整 DOM 与可见节点 bounds。
+        退出时恢复 u2 连接；恢复失败则保持 adb 后端（功能不受影响）。
+        """
+        u2 = self._u2
+        if u2 is not None:
+            try:
+                u2.stop_uiautomator()
+            except Exception as e:
+                log.debug("暂停 uiautomator2 失败（忽略）: %s", e)
+            self._u2 = None
+        try:
+            yield self
+        finally:
+            if u2 is not None:
+                try:
+                    u2.start_uiautomator()
+                    self._u2 = u2
+                except Exception as e:
+                    log.warning("恢复 uiautomator2 失败，继续使用 adb 后端: %s",
+                                e)
+                    self._u2 = None
+
     def _u2_dump_once(self) -> str:
         if self._u2 is None:
             return ""
@@ -260,12 +299,7 @@ class Device:
 
             if not self._valid_dump(last):
                 try:
-                    self._adb_shell(
-                        "uiautomator dump /sdcard/_coinpilot_ui.xml",
-                        timeout=defaults.ADB_DUMP_TIMEOUT)
-                    last = self._adb_shell(
-                        "cat /sdcard/_coinpilot_ui.xml",
-                        timeout=defaults.ADB_DUMP_TIMEOUT) or ""
+                    last = self._adb_dump_once()
                 except Exception as e:
                     log.warning("adb 获取层级失败/超时: %s", e)
                     self._reconnect_adb()

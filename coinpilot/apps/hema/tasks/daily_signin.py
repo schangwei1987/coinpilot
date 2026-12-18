@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from .. import spec as config
 from ..modules import welfare
 from ..modules.ids import ModuleId
+from .base import (can_start_from_home, entry_evidence,
+                   evidence as _evidence, report_evidence, row_evidence)
 from ....tasks.base import (BaseTask, TaskResult, TaskUnavailableError,
                             task_progress)
 
@@ -50,60 +52,17 @@ class SigninLookup:
     evidence: dict = field(default_factory=dict)
 
 
-def _evidence(title: str = "", description: str = "", button: str = "",
-              state: str = "", **extra) -> dict:
-    data = {
-        "title": title,
-        "description": description,
-        "button": button,
-        "state": state,
-    }
-    data.update(extra)
-    return data
-
-
 def _row_evidence(row, state: str, **extra) -> dict:
-    data = _evidence(
-        title=row.title,
-        description=row.description,
-        button=row.button_text,
-        state=state,
-        source=row.source,
-    )
-    if row.row_bounds is not None:
-        data["row_bounds"] = list(row.row_bounds)
-    data.update(extra)
-    return data
+    return row_evidence(row, state, **extra)
 
 
 def _entry_evidence(entry, state: str, **extra) -> dict:
-    data = _evidence(
-        title=entry.title,
-        description=entry.description,
-        button=entry.button_text,
-        state=state,
-        source=entry.source,
-    )
-    if entry.row_bounds is not None:
-        data["row_bounds"] = list(entry.row_bounds)
-    data.update(extra)
-    return data
+    return entry_evidence(entry, state, **extra)
 
 
 def _report_evidence(report, state: str, row=None, **extra) -> dict:
-    if row is not None:
-        data = _row_evidence(row, state)
-    else:
-        data = _evidence(title=config.SIGNIN_ROW_TEXT, state=state)
-    data.update({
-        "pages": report.pages,
-        "readable_pages": report.readable_pages,
-        "unreadable_pages": report.unreadable_pages,
-        "reached_bottom": report.reached_bottom,
-        "saw_task_list": report.saw_task_list,
-    })
-    data.update(extra)
-    return data
+    return report_evidence(report, state, row=row,
+                           fallback_title=config.SIGNIN_ROW_TEXT, **extra)
 
 
 class DailySignInTask(BaseTask):
@@ -139,13 +98,7 @@ class DailySignInTask(BaseTask):
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
         """在河马剧场里就可尝试；签到状态由 run 进入福利中心后判断。"""
-        screen = ctx.nav.snapshot()
-        if screen.pkg != config.APP_PACKAGE:
-            return False
-        if welfare.in_welfare_screen(screen):
-            return True
-        return (ctx.nav.identify_screen(screen).module
-                is ModuleId.DRAMA)
+        return can_start_from_home(ctx)
 
     def is_done(self, ctx) -> bool | None:
         """只读探测：只在当前屏能确认「今日签到」行状态时给结论。

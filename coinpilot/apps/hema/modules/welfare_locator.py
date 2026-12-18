@@ -627,8 +627,17 @@ class WelfareTaskLocator:
 
     def is_at_bottom(self, screen: Screen | None = None) -> bool:
         screen = screen or self.last_screen or self.snapshot()
-        texts = self.visible_texts(screen)
-        return any("活动规则" in (t or "") for t in texts)
+        # adb dump 会带上整个 H5 DOM（离屏节点 bounds 为 0），必须只看可见节点，
+        # 否则页面顶部也能读到「活动规则」而误判到底。
+        for node in getattr(screen, "nodes", ()) or ():
+            if not node.bounds or node.area <= 0:
+                continue
+            text = node.text or ""
+            if "活动规则" in text or "如有疑问" in text:
+                return True
+        if is_h5_ready(screen):
+            return False
+        return any("活动规则" in (t or "") for t in self.visible_texts(screen))
 
     # ---------- 定位 ----------
     def find_all(self, query: TaskQuery,

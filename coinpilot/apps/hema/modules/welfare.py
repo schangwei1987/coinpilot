@@ -138,9 +138,11 @@ def h5_ready(screen: Screen) -> bool:
 # 入口身份只从 spec.TASK_TITLE_RULES 取；按钮文案仅作动作/状态约束。
 SIGNIN_TASK_KEY = "daily-signin"
 DRAMA_REWARD_KEY = "watch-drama-reward"
+SPLIT_COIN_TASK_KEY = "split-coin"
 TASK_DISPLAY_NAMES = {
     SIGNIN_TASK_KEY: config.SIGNIN_ROW_TEXT,
     DRAMA_REWARD_KEY: config.WELFARE_DRAMA_ROW_TEXT,
+    SPLIT_COIN_TASK_KEY: config.SPLIT_COIN_ROW_TEXT,
 }
 
 
@@ -155,6 +157,10 @@ SIGNIN_ROW_QUERY = TaskQuery.from_rule(
     task_title_rule(SIGNIN_TASK_KEY), key="daily-signin-row",
     require_button=False)
 DRAMA_CLAIM_QUERY = task_query(DRAMA_REWARD_KEY)
+SPLIT_COIN_QUERY = task_query(SPLIT_COIN_TASK_KEY)
+SPLIT_COIN_ROW_QUERY = TaskQuery.from_rule(
+    task_title_rule(SPLIT_COIN_TASK_KEY), key="split-coin-row",
+    require_button=False)
 
 
 @dataclass(frozen=True)
@@ -260,6 +266,7 @@ def find_task_entry(screen: Screen, task_key: str, *,
 
 
 def locate_task_entry(view, task_key: str, *,
+                      locator: WelfareTaskLocator | None = None,
                       max_scrolls: int | None = None,
                       settle: float | None = None,
                       allow_ocr: bool = True,
@@ -271,8 +278,10 @@ def locate_task_entry(view, task_key: str, *,
     由调用方按瞬态处理，不伪装成已完成。
     """
     query = task_query(task_key, require_button=False)
-    locator = (view.locator() if hasattr(view, "locator")
-               else WelfareTaskLocator(getattr(view, "device", None), view=view))
+    if locator is None:
+        locator = (view.locator() if hasattr(view, "locator")
+                   else WelfareTaskLocator(getattr(view, "device", None),
+                                           view=view))
     screen = view.snapshot()
     if in_welfare_center_screen(screen):
         screen = locator.wait_ready(
@@ -313,6 +322,24 @@ def signin_row_state(row: WelfareTaskRow) -> str:
     """行级签到状态：按钮命中声明式规则 → pending，否则视为 done。"""
     rule = task_title_rule(SIGNIN_TASK_KEY)
     return "pending" if rule.matches_button(row.button_text) else "done"
+
+
+def split_coin_row_state(row: WelfareTaskRow) -> str:
+    """行级平分金币状态：按钮命中「去打卡」→ pending，否则 done。"""
+    rule = task_title_rule(SPLIT_COIN_TASK_KEY)
+    return "pending" if rule.matches_button(row.button_text) else "done"
+
+
+def split_coin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
+    """当前屏「平分金币」行状态；返回 ``(state, row)``。
+
+    state：``pending`` / ``done`` / ``unknown``（没看到行或同屏多行歧义）。
+    行未出现在当前屏时不判 done，由任务继续扫描全列表。
+    """
+    row = find_task_row(screen, SPLIT_COIN_ROW_QUERY, locator=locator)
+    if row is None:
+        return "unknown", None
+    return split_coin_row_state(row), row
 
 
 def signin_target_entry(target, screen: Screen | None = None) -> TaskEntry:
@@ -469,9 +496,15 @@ def signin_modal_open(screen: Screen) -> bool:
             or find_signin_confirm(screen) is not None)
 
 
-def find_signin_modal_close(screen: Screen, window_size):
-    """签到浮层右上角无文案的可点击关闭 X。"""
+def find_modal_close(screen: Screen, window_size, *,
+                     x_ratio_min: float | None = None,
+                     y_ratio_max: float | None = None):
+    """浮层右上角无文案的可点击关闭 X（签到 / 平分金币浮层共用）。"""
     w, h = window_size
+    x_ratio_min = (config.MODAL_CLOSE_X_RATIO_MIN
+                   if x_ratio_min is None else x_ratio_min)
+    y_ratio_max = (config.MODAL_CLOSE_Y_RATIO_MAX
+                   if y_ratio_max is None else y_ratio_max)
     for node in screen.nodes:
         if not node.clickable or not node.bounds:
             continue
@@ -480,12 +513,111 @@ def find_signin_modal_close(screen: Screen, window_size):
         if "Image" not in node.cls:
             continue
         x1, y1, x2, y2 = node.bounds
-        if x1 < w * config.SIGNIN_CLOSE_X_RATIO_MIN:
+        if x1 < w * x_ratio_min:
             continue
-        if y1 > h * config.SIGNIN_CLOSE_Y_RATIO_MAX:
+        if y1 > h * y_ratio_max:
             continue
         return node
     return None
+
+
+def find_signin_modal_close(screen: Screen, window_size):
+    """签到浮层右上角无文案的可点击关闭 X（兼容旧接口）。"""
+    return find_modal_close(screen, window_size)
+
+
+# ---------- 平分金币活动页（WebActivity H5） ----------
+def in_split_coin_page(screen: Screen) -> bool:
+    """是否停在「平分金币」H5 活动页（通用 WebActivity 上的特定活动）。"""
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return False
+    if config.WEB_ACTIVITY not in (screen.activity or ""):
+        return False
+    xml = screen.xml or ""
+    return any(hint in xml for hint in config.SPLIT_COIN_PAGE_HINTS)
+
+
+def _visible_text_node(screen: Screen, text: str):
+    """当前屏可见、文案包含 ``text`` 的节点。"""
+    for node in getattr(screen, "nodes", ()) or ():
+        if (node.text and text in node.text
+                and node.bounds and node.area > 0):
+            return node
+    return None
+
+
+def find_split_coin_checkin_button(screen: Screen, window_size):
+    """活动页的打卡按钮。
+
+    43.1 实测待打卡按钮是无文案的居中大号 clickable TextView，因此按几何
+    定位：TextView、宽度 >= 45% 屏宽、高度 >= 3% 屏高、中心位于 40%~80%
+    屏高；同时排除「看视频最高再领 / 开启活动提醒 / 明天再来」等控件。
+    文案非空时只接受「立即打卡 / 去打卡 / 打卡」候选。
+    """
+    w, h = window_size
+    y_min, y_max = config.SPLIT_COIN_BUTTON_Y_RANGE
+    excluded = (config.SPLIT_COIN_VIDEO_HINT, config.SPLIT_COIN_REMIND_TEXT,
+                config.SPLIT_COIN_PAGE_DONE_TEXT, "返回", "规则")
+    candidates = []
+    for node in getattr(screen, "nodes", ()) or ():
+        if not node.clickable or not node.bounds or node.area <= 0:
+            continue
+        if "TextView" not in (node.cls or ""):
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if (x2 - x1) < w * config.SPLIT_COIN_BUTTON_MIN_WIDTH_RATIO:
+            continue
+        if (y2 - y1) < h * config.SPLIT_COIN_BUTTON_MIN_HEIGHT_RATIO:
+            continue
+        cy = (y1 + y2) / 2.0
+        if not (h * y_min <= cy <= h * y_max):
+            continue
+        text = (node.text or "").strip()
+        if any(text.startswith(prefix) for prefix in excluded):
+            continue
+        if text and not any(
+                text == candidate or text.startswith(candidate)
+                for candidate in config.SPLIT_COIN_CHECKIN_BUTTON_TEXTS):
+            continue
+        candidates.append(node)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda n: n.area)
+
+
+def split_coin_done(screen: Screen) -> bool:
+    """活动页已显示「明天再来」（今日已打卡）。"""
+    return (in_split_coin_page(screen)
+            and _visible_text_node(screen, config.SPLIT_COIN_PAGE_DONE_TEXT)
+            is not None)
+
+
+def split_coin_page_state(screen: Screen, window_size) -> tuple[str, object]:
+    """活动页状态：``pending`` / ``done`` / ``unknown`` + 打卡按钮节点。"""
+    if not in_split_coin_page(screen):
+        return "unknown", None
+    if split_coin_done(screen):
+        return "done", None
+    button = find_split_coin_checkin_button(screen, window_size)
+    if button is not None:
+        return "pending", button
+    return "unknown", None
+
+
+def split_coin_modal_open(screen: Screen) -> bool:
+    """「已完成今日打卡」浮层是否打开。"""
+    if not in_split_coin_page(screen):
+        return False
+    return any(
+        config.SPLIT_COIN_MODAL_HINT in (node.text or "")
+        for node in getattr(screen, "nodes", ()) or ())
+
+
+def split_coin_confirmed(screen: Screen) -> bool:
+    """打卡成功信号：出现成功浮层，或背景按钮已变成「明天再来」。"""
+    if split_coin_modal_open(screen):
+        return True
+    return split_coin_done(screen)
 
 
 class WelfareModule(BaseModule):
@@ -613,19 +745,25 @@ class WelfareView:
         return timing.wait_until(done, timeout, interval=0.5,
                                  desc="等待签到成功")
 
-    def close_modal(self, timeout: float = None) -> bool:
+    def close_modal(self, timeout: float = None, is_open=None) -> bool:
+        """关闭浮层：优先右上角匿名 X，找不到时按返回键兜底。
+
+        ``is_open`` 默认按签到浮层判断；平分金币等其它浮层可传入自己的
+        判定函数复用同一套关闭/确认逻辑。
+        """
+        is_open = signin_modal_open if is_open is None else is_open
         screen = self.snapshot()
-        if not signin_modal_open(screen):
+        if not is_open(screen):
             return True
-        node = find_signin_modal_close(screen, self.device.window_size())
+        node = find_modal_close(screen, self.device.window_size())
         if node is not None:
-            log.info("关闭签到浮层 @ %s", node.bounds)
+            log.info("关闭浮层 @ %s", node.bounds)
             self.device.click_bounds(node.bounds)
         else:
             # 兜底：返回键通常只关 H5 浮层；即使直接退出福利中心，
             # 后续导航也会把它当作离开页面处理。
             self.device.press_back()
         return timing.wait_until(
-            lambda: not signin_modal_open(self.snapshot()),
+            lambda: not is_open(self.snapshot()),
             config.SIGNIN_CLOSE_TIMEOUT if timeout is None else timeout,
-            interval=0.5, desc="关闭签到浮层")
+            interval=0.5, desc="关闭浮层")

@@ -16,6 +16,15 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_attempts": "hema_signin_attempts",
         "max_scrolls": "hema_signin_max_scrolls",
     },
+    "split-coin": {
+        "enter_timeout": "hema_split_enter_timeout",
+        "page_timeout": "hema_split_page_timeout",
+        "confirm_timeout": "hema_split_confirm_timeout",
+        "close_timeout": "hema_split_close_timeout",
+        "max_attempts": "hema_split_attempts",
+        "max_scrolls": "hema_split_max_scrolls",
+        "scroll_interval": "hema_split_scroll_interval",
+    },
     "watch-drama": {
         "min_watch_seconds": "hema_watch_min",
         "max_watch_seconds": "hema_watch_max",
@@ -63,6 +72,43 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=int, default=config.SIGNIN_MAX_SCROLLS, metavar="N",
         help=f"找不到签到行时最多回顶滑动几次"
              f"（默认 {config.SIGNIN_MAX_SCROLLS}）")
+
+    split = parser.add_argument_group("河马剧场平分金币任务")
+    split.add_argument(
+        "--hema-split-enter-timeout", dest="hema_split_enter_timeout",
+        type=float, default=config.SPLIT_COIN_ENTER_TIMEOUT, metavar="SEC",
+        help=f"进入福利中心的等待秒数"
+             f"（默认 {config.SPLIT_COIN_ENTER_TIMEOUT:g}）")
+    split.add_argument(
+        "--hema-split-page-timeout", dest="hema_split_page_timeout",
+        type=float, default=config.SPLIT_COIN_PAGE_TIMEOUT, metavar="SEC",
+        help=f"点击「去打卡」后等待活动页的秒数"
+             f"（默认 {config.SPLIT_COIN_PAGE_TIMEOUT:g}）")
+    split.add_argument(
+        "--hema-split-confirm-timeout", dest="hema_split_confirm_timeout",
+        type=float, default=config.SPLIT_COIN_CONFIRM_TIMEOUT, metavar="SEC",
+        help=f"点击打卡按钮后等待成功浮层的秒数"
+             f"（默认 {config.SPLIT_COIN_CONFIRM_TIMEOUT:g}）")
+    split.add_argument(
+        "--hema-split-close-timeout", dest="hema_split_close_timeout",
+        type=float, default=config.SPLIT_COIN_CLOSE_TIMEOUT, metavar="SEC",
+        help=f"关闭成功浮层的等待秒数"
+             f"（默认 {config.SPLIT_COIN_CLOSE_TIMEOUT:g}）")
+    split.add_argument(
+        "--hema-split-attempts", dest="hema_split_attempts", type=int,
+        default=config.SPLIT_COIN_MAX_ATTEMPTS, metavar="N",
+        help=f"整个打卡流程最多尝试几次"
+             f"（默认 {config.SPLIT_COIN_MAX_ATTEMPTS}）")
+    split.add_argument(
+        "--hema-split-max-scrolls", dest="hema_split_max_scrolls",
+        type=int, default=config.SPLIT_COIN_MAX_SCROLLS, metavar="N",
+        help=f"查找平分金币入口时最多回顶/扫描滑动几次"
+             f"（默认 {config.SPLIT_COIN_MAX_SCROLLS}）")
+    split.add_argument(
+        "--hema-split-scroll-interval", dest="hema_split_scroll_interval",
+        type=float, default=config.SPLIT_COIN_SCROLL_INTERVAL, metavar="SEC",
+        help=f"扫描任务列表时每次滑动后的等待秒数"
+             f"（默认 {config.SPLIT_COIN_SCROLL_INTERVAL:g}）")
 
     group = parser.add_argument_group("河马剧场看剧任务")
     group.add_argument(

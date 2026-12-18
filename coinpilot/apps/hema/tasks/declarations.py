@@ -46,6 +46,29 @@ _DAILY_SIGNIN = (
 )
 
 
+_SPLIT_COIN = (
+    _p("enter_timeout", "float", 8.0, "进入超时",
+       "等待进入福利中心的最长时间。", minimum=0, advanced=True, unit="秒"),
+    _p("page_timeout", "float", 8.0, "活动页超时",
+       "点击「去打卡」后等待活动页出现的最长时间。",
+       minimum=0, unit="秒"),
+    _p("confirm_timeout", "float", 6.0, "打卡确认超时",
+       "点击打卡按钮后等待成功浮层的最长时间。",
+       minimum=0, unit="秒"),
+    _p("close_timeout", "float", 3.0, "关闭超时",
+       "关闭成功浮层时的等待时间。",
+       minimum=0, advanced=True, unit="秒"),
+    _p("max_attempts", "int", 2, "最大尝试次数",
+       "整个打卡流程最多尝试的次数。", minimum=1, unit="次"),
+    _p("max_scrolls", "int", 30, "最多滑动次数",
+       "查找任务入口时最多回顶/扫描多少次。",
+       minimum=0, advanced=True, unit="次"),
+    _p("scroll_interval", "float", 0.8, "滑动间隔",
+       "扫描任务列表时每次滑动后的等待时间。",
+       minimum=0, advanced=True, unit="秒"),
+)
+
+
 _WATCH_DRAMA = (
     _p("min_watch_seconds", "float", 30.0, "每集最短观看",
        "每一集至少观看的时间。", minimum=0, unit="秒"),
@@ -130,6 +153,14 @@ TASK_DECLARATIONS = {
         resume_policy="checkpoint",
         estimate_minutes=(1, 3),
         params=_DAILY_SIGNIN,
+    ),
+    "split-coin": TaskDeclaration(
+        key="split-coin",
+        label="平分金币",
+        description="在福利中心完成平分金币每日打卡；已经打卡过时直接跳过。",
+        resume_policy="checkpoint",
+        estimate_minutes=(1, 3),
+        params=_SPLIT_COIN,
     ),
     "watch-drama": TaskDeclaration(
         key="watch-drama",

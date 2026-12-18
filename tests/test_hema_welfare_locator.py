@@ -367,6 +367,15 @@ class LocateTest(unittest.TestCase):
         self.assertIsNone(row)
         self.assertEqual(len(device.swipes), 1)
 
+    def test_hidden_bottom_anchor_does_not_stop_scan(self):
+        # adb dump 会带出离屏的「活动规则」节点（bounds 0,0），不能据此判到底。
+        top = self._screen(("看小视频领金币 最高8910", "去观看"))
+        screen = make_screen(
+            top.xml + node("如有疑问参考《活动规则》", bounds="[0,0][0,0]"))
+        locator = WelfareTaskLocator(FakeDevice(), snapshot=lambda: screen,
+                                     use_ocr=False)
+        self.assertFalse(locator.is_at_bottom(screen))
+
 
 class SafeClickTest(unittest.TestCase):
     def test_safe_click_bounds_inside_center_band(self):

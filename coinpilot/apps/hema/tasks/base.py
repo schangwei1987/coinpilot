@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""河马剧场任务共用逻辑：统一入口查找与缺失语义。
+"""河马剧场任务共用逻辑：统一入口查找、证据与缺失语义。
 
 对齐快手 ``require_task_entry``：
 
@@ -12,11 +12,81 @@ from __future__ import annotations
 
 import logging
 
+from .. import spec as config
 from ..modules import welfare
 from ..modules.ids import ModuleId
 from ....tasks.base import TaskUnavailableError
 
 log = logging.getLogger(__name__)
+
+
+# ---------- 结构化证据（title/description/button/state 统一口径） ----------
+def evidence(title: str = "", description: str = "", button: str = "",
+             state: str = "", **extra) -> dict:
+    data = {
+        "title": title,
+        "description": description,
+        "button": button,
+        "state": state,
+    }
+    data.update(extra)
+    return data
+
+
+def row_evidence(row, state: str, **extra) -> dict:
+    data = evidence(
+        title=row.title,
+        description=row.description,
+        button=row.button_text,
+        state=state,
+        source=row.source,
+    )
+    if row.row_bounds is not None:
+        data["row_bounds"] = list(row.row_bounds)
+    data.update(extra)
+    return data
+
+
+def entry_evidence(entry, state: str, **extra) -> dict:
+    data = evidence(
+        title=entry.title,
+        description=entry.description,
+        button=entry.button_text,
+        state=state,
+        source=entry.source,
+    )
+    if entry.row_bounds is not None:
+        data["row_bounds"] = list(entry.row_bounds)
+    data.update(extra)
+    return data
+
+
+def report_evidence(report, state: str, row=None, fallback_title: str = "",
+                    **extra) -> dict:
+    if row is not None:
+        data = row_evidence(row, state)
+    else:
+        data = evidence(title=fallback_title, state=state)
+    data.update({
+        "pages": report.pages,
+        "readable_pages": report.readable_pages,
+        "unreadable_pages": report.unreadable_pages,
+        "reached_bottom": report.reached_bottom,
+        "saw_task_list": report.saw_task_list,
+    })
+    data.update(extra)
+    return data
+
+
+def can_start_from_home(ctx) -> bool:
+    """河马任务通用开始条件：本应用在前台且停在福利中心或看剧页。"""
+    screen = ctx.nav.snapshot()
+    if screen.pkg != config.APP_PACKAGE:
+        return False
+    if welfare.in_welfare_screen(screen):
+        return True
+    return (ctx.nav.identify_screen(screen).module
+            is ModuleId.DRAMA)
 
 
 def set_task_entry(ctx, entry) -> None:
@@ -38,9 +108,9 @@ def require_task_entry(view, task_key: str, label: str = "", **kwargs):
     if lookup.found:
         return lookup.entry
     if lookup.state == "not_found":
-        evidence = {"task": label or task_key, "task_key": task_key}
-        evidence.update(lookup.evidence())
-        raise TaskUnavailableError("未找到任务入口", evidence)
+        evidence_data = {"task": label or task_key, "task_key": task_key}
+        evidence_data.update(lookup.evidence())
+        raise TaskUnavailableError("未找到任务入口", evidence_data)
     log.warning("未能确认任务入口（%s）：state=%s evidence=%s",
                 label or task_key, lookup.state, lookup.evidence())
     return None

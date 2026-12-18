@@ -5,6 +5,7 @@ from __future__ import annotations
 from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
 from .daily_signin import DailySignInTask
+from .split_coin import SplitCoinTask
 from .watch_drama import WatchDramaTask
 
 
@@ -18,6 +19,16 @@ TASK_SPECS: dict[str, TaskSpec] = {
                      "今日签到", "签到", "河马签到"),
             resume_policy="checkpoint",
             # 扫描报告/已签到证据需要随结果持久化；UNAVAILABLE 也采证。
+            capture_policy="always",
+        ),
+        TaskSpec(
+            "split-coin",
+            "平分金币",
+            SplitCoinTask,
+            aliases=("split_coin", "pingfen", "pingfen-coin",
+                     "平分金币", "河马平分金币"),
+            resume_policy="checkpoint",
+            # 扫描报告/已打卡证据需要随结果持久化；UNAVAILABLE 也采证。
             capture_policy="always",
         ),
         TaskSpec(

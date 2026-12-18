@@ -61,6 +61,12 @@
 因此下方任务行要逐行核对文字需要安装可选 OCR 依赖，否则日志会提示
 「N 屏 H5 节点缺失且未启用 OCR，未能逐行核对文字」。
 
+> 2026-12-18 补充：43.1 上 uiautomator2 常驻服务滚动后丢 H5 节点且阻止
+> adb `uiautomator dump`，`Device.adb_dump_mode()` 可临时停 u2 切 adb dump
+> 拿到完整 DOM 与可见节点 bounds（`split-coin` 定位入口时使用）。
+> adb dump 会带出离屏节点（bounds 0,0），`is_at_bottom` 只认可见节点的
+> 「活动规则 / 如有疑问」。
+
 `is_done()` 也改为严格判断：只有当前屏实际看到「今日签到」行（按钮已非
 「去签到」）才返回 True；只看到「日常任务」标题返回 None，交给 run 扫描。
 

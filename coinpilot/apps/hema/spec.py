@@ -202,7 +202,48 @@ TASK_TITLE_RULES = {
         "patterns": (r"^看剧领金币.*$",),
         "button_patterns": (r"^去领取$",),
     },
+    # 「平分金币 66亿」：标题后跟动态奖池金额。
+    "split-coin": {
+        "patterns": (r"^平分金币.*$",),
+        "button_patterns": (r"^去打卡$",),
+    },
 }
+
+# ---- 福利中心「平分金币」----
+# 任务行：「平分金币 66亿」/「再打卡N天可获平分资格」+「去打卡」；
+# 打卡成功后重新进入福利中心变为「已打卡」（当前页不会立即刷新）。
+# 点击「去打卡」进入通用 H5（WebActivity）打卡页：
+#   - 锚点文案：「连续打卡7天」「平分N亿金币」「N.NN准时开奖」；
+#   - 待打卡按钮：居中大号 clickable TextView，43.1 实测 text 为空、
+#     bounds [246,1428][834,1596]（不能依赖按钮文案识别）；
+#   - 打卡成功弹出「已完成今日打卡」浮层，右上角是匿名可点击 Image X，
+#     底部「看视频最高再领 N 金币」绝不能点击；背景按钮变为「明天再来」；
+#   - 底部还有「开启活动提醒」开关，不点击。
+SPLIT_COIN_ROW_TEXT = "平分金币"
+SPLIT_COIN_ENTRY_TEXT = "去打卡"
+SPLIT_COIN_DONE_ROW_TEXT = "已打卡"
+SPLIT_COIN_PAGE_HINTS = ("连续打卡7天", "准时开奖")
+SPLIT_COIN_PAGE_DESC_PREFIX = "再连续打卡"
+SPLIT_COIN_PAGE_DONE_TEXT = "明天再来"
+SPLIT_COIN_MODAL_HINT = "已完成今日打卡"
+SPLIT_COIN_VIDEO_HINT = "看视频最高再领"
+SPLIT_COIN_REMIND_TEXT = "开启活动提醒"
+SPLIT_COIN_CHECKIN_BUTTON_TEXTS = ("立即打卡", "去打卡", "打卡")
+SPLIT_COIN_BUTTON_MIN_WIDTH_RATIO = 0.45
+SPLIT_COIN_BUTTON_MIN_HEIGHT_RATIO = 0.03
+SPLIT_COIN_BUTTON_Y_RANGE = (0.40, 0.80)
+SPLIT_COIN_ENTER_TIMEOUT = 8.0
+SPLIT_COIN_PAGE_TIMEOUT = 8.0
+SPLIT_COIN_CONFIRM_TIMEOUT = 6.0
+SPLIT_COIN_CLOSE_TIMEOUT = 3.0
+SPLIT_COIN_BACK_TIMEOUT = 5.0
+SPLIT_COIN_MAX_ATTEMPTS = 2
+SPLIT_COIN_MAX_SCROLLS = 30
+SPLIT_COIN_SCROLL_INTERVAL = 0.8
+
+# 浮层关闭 X 通用几何（签到 / 平分金币共用）：右上角、近方形、无文案 Image。
+MODAL_CLOSE_X_RATIO_MIN = 0.75
+MODAL_CLOSE_Y_RATIO_MAX = 0.40
 
 
 # ---- 福利中心入口弹窗守卫（参考快手 TaskCenterPopupGuard）----
