@@ -19,6 +19,19 @@ STEP_SKIPPED = "skipped"
 STEP_UNAVAILABLE = "unavailable"
 STEP_INTERRUPTED = "interrupted"
 STEP_LIMIT = "limit"
+STEP_BLOCKED = "blocked"
+
+# 进入过任务执行体且可能已经做了领取/签到等动作的结果集合。
+# unavailable 表示进入后确认今日已完成/无可操作，本次没有做动作；
+# skipped 是未执行；其余进入过 run() 的结果一律保守视为可能有副作用。
+SIDE_EFFECT_OUTCOMES = (
+    STEP_DONE, STEP_LIMIT, STEP_BLOCKED, STEP_FAILED, STEP_INTERRUPTED,
+)
+
+
+def may_have_side_effects(outcome: str, entered: bool) -> bool:
+    """按新结果语义推导「可能已产生副作用」，不再等于 attempted。"""
+    return bool(entered) and outcome in SIDE_EFFECT_OUTCOMES
 
 
 @dataclass(frozen=True)
@@ -43,8 +56,10 @@ class ExecutionObserver(Protocol):
     def on_step_begin(self, step: StepRef) -> None: ...
 
     def on_step_end(self, step: StepRef, outcome: str, *,
-                    attempted: bool = False, reason: str = "",
-                    error: str = "") -> None: ...
+                    attempted: bool = False, entered: bool | None = None,
+                    reason: str = "", error: str = "",
+                    evidence: dict | None = None, recoveries: int = 0,
+                    incidents: list[str] | None = None) -> None: ...
 
 
 def notify(observer, method: str, *args, **kwargs) -> None:

@@ -132,10 +132,14 @@ UTF-8 编码的 JSON，位于本次执行目录中，文件名不固定为 `job.
       "round_no": null,
       "outcome": "done",
       "attempted": true,
+      "entered": true,
       "may_have_side_effects": true,
       "resumable": false,
-      "reason": "",
-      "error": ""
+      "reason": "没有可操作的饭补时段",
+      "error": "",
+      "evidence": {"rounds": 3},
+      "recoveries": 0,
+      "incidents": []
     }
   ]
 }
@@ -145,8 +149,8 @@ UTF-8 编码的 JSON，位于本次执行目录中，文件名不固定为 `job.
 
 | `status` | 含义 |
 | --- | --- |
-| `succeeded` | 执行流程完成，所有步骤为完成、跳过或调试上限结束 |
-| `failed` | 设备/流程失败，或任一步骤失败、无法开始、被中断 |
+| `succeeded` | 执行流程完成，所有步骤为完成、跳过、今日已完成/不可用或调试上限结束 |
+| `failed` | 设备/流程失败，或任一步骤失败、卡住、被中断 |
 | `cancelled` | 收到 Ctrl+C 或 SIGTERM，在结束当前步骤后停止 |
 
 `error` 给出整体失败原因；仅因部分步骤未完成而失败时为“部分步骤未完成”，
@@ -155,10 +159,21 @@ UTF-8 编码的 JSON，位于本次执行目录中，文件名不固定为 `job.
 步骤字段：
 
 - `outcome`：`done`、`failed`、`skipped`、`unavailable`、`interrupted`、
-  `limit`。因断点已完成或本轮已完成的跳过单独记为 `skipped`，不记成功。
-- `attempted`：是否真正进入了任务执行；未进入的跳过为 `false`。
-- `may_have_side_effects`：保守值，等于 `attempted`。进入过任务的步骤都
-  可能已经做了领取、签到等操作，即使步骤失败或被中断。
+  `limit`、`blocked`。因断点已完成或本轮已完成的跳过记为 `skipped`；
+  开始条件不满足、入口不存在或今日已完成记为 `unavailable`；
+  卡住/恢复耗尽记为 `blocked`（与确定性业务失败 `failed` 区分）。
+- `attempted`：兼容字段，等于 `entered`。
+- `entered`：`start()` 成功并真正进入 `run()` 为 `true`；`start` 失败、
+  入口缺失、断点跳过为 `false`。
+- `may_have_side_effects`：由 `entered` 与 `outcome` 推导：进入过 `run()`
+  且结果为 `done`/`limit`/`blocked`/`failed`/`interrupted` 时为 `true`；
+  `unavailable`、`skipped` 或未进入执行时为 `false`。
+- `reason`：业务/状态原因（`done` 也可能有，例如“没有可操作的饭补时段”）。
+- `error`：异常/框架错误文本；结构化业务原因只放 `reason`，不再与它重复。
+- `evidence`：任务声明的结构化证据（如 `rounds`），超过 4 KB 会截断为
+  `{"truncated": true, ...}`。
+- `recoveries`：框架为完成任务所做的恢复次数。
+- `incidents`：本次步骤产生的事故现场路径列表。
 - `resumable`：本次步骤是否处于任务级断点管理下；计划启用断点续跑时为
   `true`，单任务模式为 `false`。
 - `item_id`、`round_no`：计划中的稳定任务编号和轮次；单任务模式分别为

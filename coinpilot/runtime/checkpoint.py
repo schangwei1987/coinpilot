@@ -8,6 +8,7 @@
 - ``done``         正常完成 → 下次跳过（可选 is_done 复核）
 - ``unavailable``  开始条件不满足 → 下次重新检查
 - ``failed``       异常/启动失败 → 按 max_attempts 重试
+- ``blocked``      卡住/恢复耗尽 → 按 max_attempts 重试
 - ``limit``        调试上限到达 → 本次运行视为完成
 - ``interrupted``  Ctrl+C → 下次重试
 
@@ -22,9 +23,9 @@ from typing import Any
 
 from ..runner import TaskRunner
 from .context import task_context
-from .observer import (STEP_DONE, STEP_FAILED, STEP_INTERRUPTED,
-                       STEP_LIMIT, STEP_SKIPPED, STEP_UNAVAILABLE, StepRef,
-                       notify)
+from .observer import (STEP_BLOCKED, STEP_DONE, STEP_FAILED,
+                       STEP_INTERRUPTED, STEP_LIMIT, STEP_SKIPPED,
+                       STEP_UNAVAILABLE, StepRef, notify)
 from .recovery import TaskExecutor, TaskOutcome
 from .state import StateStore
 from ..tasks.base import (TaskError, TaskStatus, normalize_task_result)
@@ -36,6 +37,7 @@ STATUS_RUNNING = "running"
 STATUS_DONE = "done"
 STATUS_UNAVAILABLE = "unavailable"
 STATUS_FAILED = "failed"
+STATUS_BLOCKED = "blocked"
 STATUS_LIMIT = "limit"
 STATUS_INTERRUPTED = "interrupted"
 
@@ -133,7 +135,7 @@ class RunState:
             status = item.get("status")
             if status in (STATUS_DONE, STATUS_LIMIT):
                 continue
-            if (status == STATUS_FAILED
+            if (status in (STATUS_FAILED, STATUS_BLOCKED)
                     and int(item.get("attempts", 0)) >= max_attempts):
                 continue
             return False
@@ -178,6 +180,10 @@ class RunState:
             "finished_at": None,
             "duration_s": 0.0,
             "error": None,
+            "reason": "",
+            "evidence": {},
+            "entered": False,
+            "recoveries": 0,
         })
         self.save()
         return record
@@ -185,7 +191,10 @@ class RunState:
     def mark_finished(self, round_no: int, item_id: str, status: str,
                       outcome: str = "", error: Any = None,
                       incident: str | None = None,
-                      incidents: list[str] | None = None) -> dict:
+                      incidents: list[str] | None = None,
+                      reason: str = "", evidence: dict | None = None,
+                      entered: bool | None = None,
+                      recoveries: int | None = None) -> dict:
         record = self.item(round_no, item_id)
         started = record.get("started_at")
         record.update({
@@ -193,9 +202,15 @@ class RunState:
             "outcome": outcome or status,
             "finished_at": _now(),
             "error": error,
+            "reason": reason or "",
+            "evidence": dict(evidence or {}),
             "incident": incident,
             "incidents": list(incidents or []),
         })
+        if entered is not None:
+            record["entered"] = bool(entered)
+        if recoveries is not None:
+            record["recoveries"] = int(recoveries)
         if started:
             try:
                 start_ts = datetime.fromisoformat(started)
@@ -225,27 +240,32 @@ class StatefulTaskRunner(TaskRunner):
         self.max_attempts = max(1, int(max_attempts))
         self.verify_done = bool(verify_done)
 
-    def _observed_outcome(self, record: dict, attempted: bool) -> tuple[str, str]:
+    def _observed_outcome(self, record: dict,
+                          executed: bool) -> tuple[str, str, str]:
         status = record.get("status")
+        reason = str(record.get("reason") or "")
         error = str(record.get("error") or "")
-        if attempted:
+        if not reason:
+            reason = error
+        if executed:
             outcome = {
                 STATUS_DONE: STEP_DONE,
                 STATUS_FAILED: STEP_FAILED,
+                STATUS_BLOCKED: STEP_BLOCKED,
                 STATUS_UNAVAILABLE: STEP_UNAVAILABLE,
                 STATUS_INTERRUPTED: STEP_INTERRUPTED,
                 STATUS_LIMIT: STEP_LIMIT,
             }.get(status, STEP_FAILED)
-            return outcome, error
+            return outcome, reason, error
         if status == STATUS_UNAVAILABLE:
-            return STEP_UNAVAILABLE, "开始条件不满足"
+            return STEP_UNAVAILABLE, reason or "开始条件不满足", error
         if status == STATUS_DONE:
-            return STEP_SKIPPED, "断点已完成，跳过"
+            return STEP_SKIPPED, reason or "断点已完成，跳过", error
         if status == STATUS_LIMIT:
-            return STEP_SKIPPED, "已按调试上限结束，跳过"
-        if status == STATUS_FAILED:
-            return STEP_SKIPPED, "重试次数已用尽，跳过"
-        return STEP_SKIPPED, "未执行"
+            return STEP_SKIPPED, reason or "已按调试上限结束，跳过", error
+        if status in (STATUS_FAILED, STATUS_BLOCKED):
+            return STEP_SKIPPED, reason or "重试次数已用尽，跳过", error
+        return STEP_SKIPPED, reason or "未执行", error
 
     def run(self) -> bool:
         if not self._ensure_start():
@@ -265,9 +285,11 @@ class StatefulTaskRunner(TaskRunner):
                                      create=False)
             attempts_before = int(before.get("attempts", 0))
             outcome = STEP_FAILED
-            attempted = False
+            entered = False
             reason = ""
             error = ""
+            evidence: dict = {}
+            recoveries = 0
             incidents: list[str] = []
             try:
                 with task_context(
@@ -277,23 +299,30 @@ class StatefulTaskRunner(TaskRunner):
                     self._run_one(execution)
                 record = self.state.item(self.round_no, item.item_id,
                                          create=False)
-                attempted = int(record.get("attempts", 0)) > attempts_before
-                outcome, error = self._observed_outcome(record, attempted)
-                reason = error
+                executed = int(record.get("attempts", 0)) > attempts_before
+                entered = executed and bool(record.get("entered", False))
+                outcome, reason, error = self._observed_outcome(
+                    record, executed)
+                evidence = dict(record.get("evidence") or {})
+                recoveries = int(record.get("recoveries") or 0)
                 incidents = list(record.get("incidents") or [])
             except KeyboardInterrupt:
                 record = self.state.item(self.round_no, item.item_id,
                                          create=False)
-                attempted = int(record.get("attempts", 0)) > attempts_before
+                executed = int(record.get("attempts", 0)) > attempts_before
+                entered = executed and bool(record.get("entered", False))
                 outcome = STEP_INTERRUPTED
                 reason = "用户中断"
                 error = str(record.get("error") or reason)
+                evidence = dict(record.get("evidence") or {})
+                recoveries = int(record.get("recoveries") or 0)
                 incidents = list(record.get("incidents") or [])
                 raise
             finally:
                 notify(self.observer, "on_step_end", ref, outcome,
-                       attempted=attempted, reason=reason, error=error,
-                       incidents=incidents)
+                       attempted=entered, entered=entered, reason=reason,
+                       error=error, evidence=evidence,
+                       recoveries=recoveries, incidents=incidents)
 
         log.info("=" * 56)
         log.info("全部任务执行完毕")
@@ -321,7 +350,8 @@ class StatefulTaskRunner(TaskRunner):
             else:
                 log.info("断点：已完成，跳过：%s", task.name)
                 return
-        elif status in (STATUS_FAILED, STATUS_RUNNING, STATUS_INTERRUPTED):
+        elif status in (STATUS_FAILED, STATUS_BLOCKED, STATUS_RUNNING,
+                        STATUS_INTERRUPTED):
             if attempts >= self.max_attempts:
                 log.warning("断点：已尝试 %d 次仍未完成，跳过：%s",
                             attempts, task.name)
@@ -341,14 +371,16 @@ class StatefulTaskRunner(TaskRunner):
             can_start = task.can_start(self.ctx)
         except Exception as e:
             log.exception("检查任务开始条件异常：%s", task.name)
+            message = f"{type(e).__name__}: {e}"
             self.state.mark_finished(
                 self.round_no, item.item_id, STATUS_FAILED,
-                error=f"{type(e).__name__}: {e}")
+                reason=message, error=message, entered=False)
             return
         if not can_start:
-            self.state.mark_finished(self.round_no, item.item_id,
-                                     STATUS_UNAVAILABLE,
-                                     outcome="unavailable")
+            self.state.mark_finished(
+                self.round_no, item.item_id, STATUS_UNAVAILABLE,
+                outcome="unavailable", reason="开始条件不满足",
+                entered=False)
             log.info("开始条件不满足，跳过：%s", task.name)
             return
 
@@ -368,31 +400,33 @@ class StatefulTaskRunner(TaskRunner):
                            "app": item.app, "task_key": item.key},
                     spec=spec)
             except KeyboardInterrupt:
-                self.state.mark_finished(self.round_no, item.item_id,
-                                         STATUS_INTERRUPTED,
-                                         error="KeyboardInterrupt")
+                self.state.mark_finished(
+                    self.round_no, item.item_id, STATUS_INTERRUPTED,
+                    reason="用户中断", error="KeyboardInterrupt",
+                    entered=bool(executor.entered))
                 log.info("用户中断")
                 raise
-            if result.recoveries:
-                self.state.update_item(self.round_no, item.item_id,
-                                       recoveries=result.recoveries)
             if result.outcome is TaskOutcome.DONE:
                 status = STATUS_DONE
             elif result.outcome is TaskOutcome.UNAVAILABLE:
                 status = STATUS_UNAVAILABLE
             elif result.outcome is TaskOutcome.LIMIT:
                 status = STATUS_LIMIT
+            elif result.outcome is TaskOutcome.BLOCKED:
+                status = STATUS_BLOCKED
             else:
                 status = STATUS_FAILED
             self.state.mark_finished(
                 self.round_no, item.item_id, status,
                 outcome=result.outcome.value,
-                error=result.error or None,
+                reason=result.reason, error=result.error or None,
+                evidence=result.evidence, entered=result.entered,
+                recoveries=result.recoveries,
                 incident=result.incident,
                 incidents=result.incidents)
             log.info("任务结果：%s -> %s", task.name, result.outcome.value)
-            if result.error:
-                log.info("  原因：%s", result.error)
+            if result.reason or result.error:
+                log.info("  原因：%s", result.reason or result.error)
             if result.incidents:
                 log.info("  事故现场：%s", "、".join(result.incidents))
             return
@@ -401,27 +435,33 @@ class StatefulTaskRunner(TaskRunner):
         try:
             started = task.start(self.ctx)
         except KeyboardInterrupt:
-            self.state.mark_finished(self.round_no, item.item_id,
-                                     STATUS_INTERRUPTED,
-                                     error="KeyboardInterrupt")
+            self.state.mark_finished(
+                self.round_no, item.item_id, STATUS_INTERRUPTED,
+                reason="用户中断", error="KeyboardInterrupt", entered=False)
             log.info("用户中断")
             raise
         except TaskError as e:
-            status = (STATUS_UNAVAILABLE
-                      if e.status is TaskStatus.UNAVAILABLE else STATUS_FAILED)
-            if e.status is TaskStatus.LIMIT:
+            if e.status is TaskStatus.UNAVAILABLE:
+                status = STATUS_UNAVAILABLE
+            elif e.status is TaskStatus.LIMIT:
                 status = STATUS_LIMIT
+            elif e.status is TaskStatus.BLOCKED:
+                status = STATUS_BLOCKED
+            else:
+                status = STATUS_FAILED
             log.warning("任务启动失败：%s | %s", task.name, e.reason)
             self.state.mark_finished(
                 self.round_no, item.item_id, status,
-                error=e.reason or None)
+                outcome=e.status.value, reason=e.reason or "",
+                evidence=e.evidence, entered=False)
             self._ensure_start()
             return
         except Exception as e:
             log.exception("任务启动异常：%s", task.name)
+            message = f"{type(e).__name__}: {e}"
             self.state.mark_finished(
                 self.round_no, item.item_id, STATUS_FAILED,
-                error=f"{type(e).__name__}: {e}")
+                reason=message, error=message, entered=False)
             self._ensure_start()
             return
 
@@ -429,11 +469,12 @@ class StatefulTaskRunner(TaskRunner):
             if spec.start_failure_policy == "unavailable":
                 self.state.mark_finished(
                     self.round_no, item.item_id, STATUS_UNAVAILABLE,
-                    outcome="unavailable", error="start failed")
+                    outcome="unavailable", reason="任务启动失败",
+                    entered=False)
             else:
                 self.state.mark_finished(
-                    self.round_no, item.item_id, STATUS_FAILED,
-                    error="start failed")
+                    self.round_no, item.item_id, STATUS_BLOCKED,
+                    outcome="blocked", reason="任务启动失败", entered=False)
             log.warning("任务启动失败：%s", task.name)
             self._ensure_start()
             return
@@ -442,9 +483,9 @@ class StatefulTaskRunner(TaskRunner):
             value = task.run(self.ctx)
             result = normalize_task_result(value)
         except KeyboardInterrupt:
-            self.state.mark_finished(self.round_no, item.item_id,
-                                     STATUS_INTERRUPTED,
-                                     error="KeyboardInterrupt")
+            self.state.mark_finished(
+                self.round_no, item.item_id, STATUS_INTERRUPTED,
+                reason="用户中断", error="KeyboardInterrupt", entered=True)
             log.info("用户中断")
             raise
         except TaskError as e:
@@ -452,17 +493,21 @@ class StatefulTaskRunner(TaskRunner):
                 status = STATUS_UNAVAILABLE
             elif e.status is TaskStatus.LIMIT:
                 status = STATUS_LIMIT
+            elif e.status is TaskStatus.BLOCKED:
+                status = STATUS_BLOCKED
             else:
                 status = STATUS_FAILED
             log.warning("任务执行未完成：%s | %s", task.name, e.reason)
             self.state.mark_finished(
                 self.round_no, item.item_id, status,
-                outcome=e.status.value, error=e.reason or None)
+                outcome=e.status.value, reason=e.reason or "",
+                evidence=e.evidence, entered=True)
         except Exception as e:
             log.exception("任务执行异常：%s", task.name)
+            message = f"{type(e).__name__}: {e}"
             self.state.mark_finished(
                 self.round_no, item.item_id, STATUS_FAILED,
-                error=f"{type(e).__name__}: {e}")
+                reason=message, error=message, entered=True)
         else:
             if result.status is TaskStatus.UNAVAILABLE:
                 status, outcome = STATUS_UNAVAILABLE, "unavailable"
@@ -470,11 +515,14 @@ class StatefulTaskRunner(TaskRunner):
                 status, outcome = STATUS_LIMIT, "limit"
             elif result.status is TaskStatus.DONE:
                 status, outcome = STATUS_DONE, "done"
+            elif result.status is TaskStatus.BLOCKED:
+                status, outcome = STATUS_BLOCKED, "blocked"
             else:
                 status, outcome = STATUS_FAILED, result.status.value
             self.state.mark_finished(
                 self.round_no, item.item_id, status, outcome=outcome,
-                error=result.reason or None)
+                reason=result.reason or "", evidence=result.evidence,
+                entered=True)
         finally:
             log.info("收尾：回到起点页")
             try:

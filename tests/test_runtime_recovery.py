@@ -166,7 +166,30 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(task.starts, 1)
         self.assertEqual(task.runs, 0)
         self.assertEqual(task.finishes, 0)
+        self.assertFalse(result.entered)
         self.assertEqual(ctx.nav.ensures, 0)
+
+    def test_done_result_keeps_reason_evidence_and_entered(self):
+        ctx = FakeCtx()
+        task = ResultTask([TaskResult.done("没有可操作的时段", rounds=3)])
+        result = TaskExecutor(ctx, self.settings(),
+                              FakeIncident()).execute(task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.DONE)
+        self.assertEqual(result.reason, "没有可操作的时段")
+        self.assertEqual(result.error, "")
+        self.assertEqual(result.evidence, {"rounds": 3})
+        self.assertTrue(result.entered)
+
+    def test_start_failure_exhausts_to_blocked_without_entering(self):
+        ctx = FakeCtx()
+        task = FakeTask(start_failures=5)
+        result = TaskExecutor(ctx, self.settings(max_recoveries=1),
+                              FakeIncident()).execute(task, item_id="i")
+        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
+        self.assertFalse(result.entered)
+        self.assertEqual(result.recoveries, 1)
+        self.assertEqual(result.reason, "start returned False")
+        self.assertEqual(result.error, "")
 
     def test_start_failure_recovers_by_default(self):
         ctx = FakeCtx()
@@ -291,10 +314,12 @@ class TaskResultContractTest(unittest.TestCase):
         result = TaskExecutor(ctx, self.settings(),
                               FakeIncident()).execute(
             task, item_id="i", spec=self.spec(max_recoveries=1))
-        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
         self.assertEqual(result.recoveries, 1)
         self.assertEqual(task.runs, 2)
-        self.assertEqual(result.error, "still stuck")
+        self.assertEqual(result.reason, "still stuck")
+        self.assertEqual(result.error, "")
+        self.assertTrue(result.entered)
 
     def test_failed_result_is_terminal_and_captured(self):
         ctx = FakeCtx()
@@ -315,7 +340,9 @@ class TaskResultContractTest(unittest.TestCase):
         result = TaskExecutor(ctx, self.settings(),
                               FakeIncident()).execute(task, item_id="i")
         self.assertIs(result.outcome, TaskOutcome.LIMIT)
-        self.assertEqual(result.error, "debug cap")
+        self.assertEqual(result.reason, "debug cap")
+        self.assertEqual(result.evidence, {"videos": 2})
+        self.assertTrue(result.entered)
         self.assertEqual(task.finishes, 1)
 
     def test_capture_policy_never_suppresses_capture(self):
@@ -337,7 +364,10 @@ class TaskResultContractTest(unittest.TestCase):
             task, item_id="i")
         self.assertIs(result.outcome, TaskOutcome.FAILED)
         self.assertEqual(result.recoveries, 0)
-        self.assertEqual(result.error, "连续签到动作未定义：按钮='去看视频'")
+        self.assertEqual(result.reason, "连续签到动作未定义：按钮='去看视频'")
+        self.assertEqual(result.error, "")
+        self.assertFalse(result.entered)
+        self.assertEqual(result.evidence, {"button": "去看视频"})
         self.assertEqual(task.starts, 1)
         self.assertEqual(task.runs, 0)
         self.assertEqual(ctx.session.restarts, 0)
@@ -355,7 +385,10 @@ class TaskResultContractTest(unittest.TestCase):
         result = TaskExecutor(ctx, self.settings(), incident).execute(
             task, item_id="i")
         self.assertIs(result.outcome, TaskOutcome.UNAVAILABLE)
-        self.assertEqual(result.error, "未找到任务入口")
+        self.assertEqual(result.reason, "未找到任务入口")
+        self.assertEqual(result.error, "")
+        self.assertFalse(result.entered)
+        self.assertEqual(result.evidence, {"task": "连续签到X天得X元"})
         self.assertEqual(result.recoveries, 0)
         self.assertEqual(task.starts, 1)
         self.assertEqual(task.runs, 0)
@@ -381,7 +414,9 @@ class TaskResultContractTest(unittest.TestCase):
         task = ResultTask([TaskBlockedError("看剧卡住", {"state": "blocked"})])
         result = TaskExecutor(ctx, self.settings(), incident).execute(
             task, item_id="i", spec=TASK_SPECS["watch-drama"])
-        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
+        self.assertEqual(result.reason, "看剧卡住")
+        self.assertEqual(result.evidence, {"state": "blocked"})
         self.assertEqual(result.recoveries, 0)
         self.assertEqual(task.runs, 1)
         self.assertEqual(ctx.session.restarts, 0)

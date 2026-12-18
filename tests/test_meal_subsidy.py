@@ -349,21 +349,26 @@ class MealTaskTest(unittest.TestCase):
         ctx = FakeCtx(page, ad, center, device, nav)
         with mock.patch(
                 "coinpilot.apps.kuaishou.tasks.meal_subsidy.timing.pause"):
-            self.task().run(ctx)
+            result = self.task().run(ctx)
 
         self.assertEqual(page.pending, [])
         self.assertEqual(len(device.clicks), 4)
         self.assertEqual(ad.watch_count, 4)
         self.assertEqual(device.backs, 4)
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.evidence, {"rounds": 4})
 
     def test_run_stops_when_no_actionable_slots(self):
         page, ad, center, device, nav = self.make_env(pending=())
         ctx = FakeCtx(page, ad, center, device, nav)
         with mock.patch(
                 "coinpilot.apps.kuaishou.tasks.meal_subsidy.timing.pause"):
-            self.task().run(ctx)
+            result = self.task().run(ctx)
         self.assertEqual(device.clicks, [])
         self.assertEqual(ad.watch_count, 0)
+        self.assertEqual(result.status.value, "unavailable")
+        self.assertEqual(result.reason, "没有可操作的饭补时段")
+        self.assertEqual(result.evidence, {"rounds": 0})
 
     def test_run_respects_max_rounds(self):
         page, ad, center, device, nav = self.make_env()

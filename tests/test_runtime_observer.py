@@ -13,8 +13,8 @@ from coinpilot.plan import PlanItem, plan_from_dict
 from coinpilot.runner import TaskRunner
 from coinpilot.runtime.checkpoint import (RunState, StatefulTaskRunner,
                                           TaskExecution)
-from coinpilot.runtime.observer import (STEP_DONE, STEP_FAILED, STEP_SKIPPED,
-                                       STEP_UNAVAILABLE, StepRef)
+from coinpilot.runtime.observer import (STEP_BLOCKED, STEP_DONE, STEP_FAILED,
+                                       STEP_SKIPPED, STEP_UNAVAILABLE, StepRef)
 from coinpilot.runtime.state import StateStore
 from coinpilot.tasks.base import TaskFailedError, TaskUnavailableError
 from coinpilot.tasks.spec import TaskSpec
@@ -91,9 +91,11 @@ class TaskRunnerObserverTest(unittest.TestCase):
         self.assertEqual(observer.begins, refs)
         self.assertEqual([item[0] for item in observer.ends], refs)
         self.assertEqual([item[1] for item in observer.ends],
-                         [STEP_DONE, STEP_SKIPPED, STEP_FAILED])
+                         [STEP_DONE, STEP_UNAVAILABLE, STEP_BLOCKED])
         self.assertEqual([item[2]["attempted"] for item in observer.ends],
-                         [True, False, True])
+                         [True, False, False])
+        self.assertEqual([item[2]["entered"] for item in observer.ends],
+                         [True, False, False])
         self.assertEqual(tasks[0].runs, 1)
         self.assertEqual(tasks[1].runs, 0)
 
@@ -116,7 +118,11 @@ class TaskRunnerObserverTest(unittest.TestCase):
         self.assertTrue(runner.run())
         self.assertEqual([item[1] for item in observer.ends],
                          [STEP_FAILED, STEP_UNAVAILABLE])
-        self.assertTrue(all(item[2]["attempted"] for item in observer.ends))
+        # start 阶段失败没有进入 run()，不算已执行
+        self.assertTrue(all(not item[2]["attempted"]
+                            for item in observer.ends))
+        self.assertTrue(all(not item[2]["entered"]
+                            for item in observer.ends))
 
     def test_observer_error_does_not_interrupt_task(self):
         class Broken(Collector):

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.plan import PlanItem
-from coinpilot.runtime.checkpoint import (STATUS_DONE, STATUS_FAILED,
-                                          STATUS_INTERRUPTED,
+from coinpilot.runtime.checkpoint import (STATUS_BLOCKED, STATUS_DONE,
+                                          STATUS_FAILED, STATUS_INTERRUPTED,
                                           STATUS_UNAVAILABLE, RunState,
                                           StatefulTaskRunner, TaskExecution)
 from coinpilot.runtime.state import StateStore
@@ -156,7 +156,9 @@ class CheckpointTest(unittest.TestCase):
         self.assertTrue(self.run_one(self.execution(task)))
         record = self.state.item(1, "item-1")
         self.assertEqual(record["status"], STATUS_UNAVAILABLE)
-        self.assertEqual(record["error"], "未找到任务入口")
+        self.assertEqual(record["reason"], "未找到任务入口")
+        self.assertEqual(record["error"], None)
+        self.assertFalse(record["entered"])
         self.assertEqual(task.runs, 0)
 
     def test_failure_retries_until_max_attempts(self):
@@ -222,6 +224,22 @@ class CheckpointTest(unittest.TestCase):
         self.state.finish_round(1)
         self.assertTrue(self.state.round_done(1))
         self.assertTrue(self.store.path.exists())
+
+    def test_blocked_state_retries_until_max_attempts(self):
+        self.state.mark_finished(1, "a", STATUS_BLOCKED, reason="卡住",
+                                 entered=True)
+        self.assertFalse(self.state.round_complete(1, 2))
+        self.state.update_item(1, "a", attempts=2)
+        self.assertTrue(self.state.round_complete(1, 2))
+
+    def test_mark_finished_keeps_reason_evidence_and_entered(self):
+        record = self.state.mark_finished(
+            1, "a", STATUS_DONE, reason="ok", evidence={"rounds": 3},
+            entered=True, recoveries=1)
+        self.assertEqual(record["reason"], "ok")
+        self.assertEqual(record["evidence"], {"rounds": 3})
+        self.assertTrue(record["entered"])
+        self.assertEqual(record["recoveries"], 1)
 
 
 if __name__ == "__main__":

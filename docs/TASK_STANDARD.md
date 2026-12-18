@@ -46,6 +46,9 @@
   `UNAVAILABLE`，通过 `reason` / `evidence` 区分；
 - `evidence` 至少带 `title`、`description`、`button`、`state` 等定位字段，
   方便从事故现场补规则。
+- 步骤结果会保留 `done` 的 `reason` / `evidence`、框架恢复次数 `recoveries`；
+  `blocked` 与 `failed` 在结果和页面上保持区分，`unavailable` 不再把整个
+  作业判为失败。
 
 ## 4. 入口识别与状态分类
 

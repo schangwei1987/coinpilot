@@ -36,6 +36,7 @@ class TaskOutcome(str, Enum):
     INTERRUPTED = "interrupted"
     UNAVAILABLE = "unavailable"
     LIMIT = "limit"
+    BLOCKED = "blocked"
 
 
 @dataclass(frozen=True)
@@ -53,10 +54,13 @@ class RecoverySettings:
 @dataclass
 class TaskRunResult:
     outcome: TaskOutcome
-    error: str = ""
+    error: str = ""            # 异常/框架错误文本；结构化业务原因见 reason
     recoveries: int = 0
     incident: str | None = None
     incidents: list[str] = field(default_factory=list)
+    reason: str = ""           # 业务/状态原因（done 也可能有）
+    evidence: dict = field(default_factory=dict)
+    entered: bool = False      # start() 成功、进入过 run()
 
 
 def _outcome_for(status: TaskStatus) -> TaskOutcome:
@@ -64,7 +68,7 @@ def _outcome_for(status: TaskStatus) -> TaskOutcome:
         TaskStatus.DONE: TaskOutcome.DONE,
         TaskStatus.UNAVAILABLE: TaskOutcome.UNAVAILABLE,
         TaskStatus.LIMIT: TaskOutcome.LIMIT,
-        TaskStatus.BLOCKED: TaskOutcome.FAILED,
+        TaskStatus.BLOCKED: TaskOutcome.BLOCKED,
         TaskStatus.FAILED: TaskOutcome.FAILED,
     }
     return mapping.get(status, TaskOutcome.FAILED)
@@ -83,6 +87,7 @@ class TaskExecutor:
         self._incidents: list[str] = []
         self._last_incident: str | None = None
         self._capture_policy = "on_blocked"
+        self.entered = False
 
     # ---------- 对外 ----------
     def execute(self, task, item_id: str = "",
@@ -91,6 +96,7 @@ class TaskExecutor:
         self._incidents = []
         self._last_incident = None
         self._captures = 0
+        self.entered = False
         self._capture_policy = getattr(spec, "capture_policy", "on_blocked")
         if spec is not None and getattr(spec, "key", None):
             self._extra.setdefault("task_key", spec.key)
@@ -128,7 +134,8 @@ class TaskExecutor:
                         log.warning("「%s」开始条件不满足（入口不存在/今日"
                                     "已完成），记为 unavailable", task.name)
                         return self._result(TaskOutcome.UNAVAILABLE,
-                                            reason, recoveries)
+                                            reason, recoveries,
+                                            entered=False)
                     self._capture(
                         reason, task, item_id, suffix="before",
                         status=TaskStatus.BLOCKED.value,
@@ -137,8 +144,8 @@ class TaskExecutor:
                     if recoveries >= max_recoveries:
                         log.error("「%s」开始失败且恢复 %d 次仍失败，放弃",
                                   task.name, recoveries)
-                        return self._result(TaskOutcome.FAILED, reason,
-                                            recoveries)
+                        return self._result(TaskOutcome.BLOCKED, reason,
+                                            recoveries, entered=False)
                     recoveries += 1
                     log.warning("「%s」开始动作失败：%s；开始第 %d/%d 次恢复",
                                 task.name, reason, recoveries,
@@ -148,6 +155,7 @@ class TaskExecutor:
                     continue
 
                 started = True
+                self.entered = True
                 value = task.run(self.ctx)
                 result = normalize_task_result(value)
                 if result.status is TaskStatus.DONE:
@@ -158,11 +166,14 @@ class TaskExecutor:
                     if result.reason:
                         log.info("「%s」结束：%s", task.name, result.reason)
                     self._finish(task)
-                    return self._result(TaskOutcome.DONE, "", recoveries)
+                    return self._result(
+                        TaskOutcome.DONE, result.reason, recoveries,
+                        evidence=result.evidence, entered=True)
                 if result.status is TaskStatus.LIMIT:
                     self._finish(task)
-                    return self._result(TaskOutcome.LIMIT, result.reason,
-                                        recoveries)
+                    return self._result(
+                        TaskOutcome.LIMIT, result.reason, recoveries,
+                        evidence=result.evidence, entered=True)
                 if result.status is TaskStatus.UNAVAILABLE:
                     if self._capture_policy == "always":
                         self._capture(
@@ -170,8 +181,9 @@ class TaskExecutor:
                             suffix="before", status=result.status.value,
                             evidence=result.evidence)
                     self._finish(task)
-                    return self._result(TaskOutcome.UNAVAILABLE,
-                                        result.reason, recoveries)
+                    return self._result(
+                        TaskOutcome.UNAVAILABLE, result.reason, recoveries,
+                        evidence=result.evidence, entered=True)
                 if (result.status is TaskStatus.FAILED
                         and not recover_on_failure):
                     self._capture(
@@ -180,9 +192,10 @@ class TaskExecutor:
                         evidence=result.evidence, attempt=recoveries + 1,
                         recoveries=recoveries)
                     self._finish(task)
-                    return self._result(TaskOutcome.FAILED,
-                                        result.reason or "task failed",
-                                        recoveries)
+                    return self._result(
+                        TaskOutcome.FAILED,
+                        result.reason or "task failed", recoveries,
+                        evidence=result.evidence, entered=True)
 
                 reason = result.reason or result.status.value
                 self._capture(
@@ -194,8 +207,9 @@ class TaskExecutor:
                     log.error("「%s」恢复 %d 次仍失败，放弃：%s",
                               task.name, recoveries, reason)
                     self._finish(task)
-                    return self._result(TaskOutcome.FAILED, reason,
-                                        recoveries)
+                    return self._result(
+                        _outcome_for(result.status), reason, recoveries,
+                        evidence=result.evidence, entered=True)
                 recoveries += 1
                 log.warning("「%s」执行未完成：%s；开始第 %d/%d 次恢复",
                             task.name, reason, recoveries,
@@ -211,28 +225,31 @@ class TaskExecutor:
             except TaskError as e:
                 watchdog.reset()
                 reason = e.reason or str(e)
+                evidence = e.evidence
                 if e.status is TaskStatus.UNAVAILABLE:
                     if self._capture_policy == "always":
                         self._capture(
                             reason, task, item_id, suffix="before",
-                            status=e.status.value, evidence=e.evidence)
+                            status=e.status.value, evidence=evidence)
                     if started:
                         self._finish(task)
                     return self._result(TaskOutcome.UNAVAILABLE, reason,
-                                        recoveries)
+                                        recoveries, evidence=evidence,
+                                        entered=started)
                 if (e.status is TaskStatus.FAILED
                         and not recover_on_failure):
                     self._capture(
                         reason, task, item_id, suffix="before",
-                        status=e.status.value, evidence=e.evidence,
+                        status=e.status.value, evidence=evidence,
                         attempt=recoveries + 1, recoveries=recoveries)
                     if started:
                         self._finish(task)
                     return self._result(TaskOutcome.FAILED, reason,
-                                        recoveries)
+                                        recoveries, evidence=evidence,
+                                        entered=started)
                 self._capture(
                     reason, task, item_id, suffix="before",
-                    status=e.status.value, evidence=e.evidence,
+                    status=e.status.value, evidence=evidence,
                     attempt=recoveries + 1, recoveries=recoveries,
                     extra={"recoveries": recoveries, "started": started})
                 if recoveries >= max_recoveries:
@@ -240,8 +257,9 @@ class TaskExecutor:
                               task.name, recoveries, reason)
                     if started:
                         self._finish(task)
-                    return self._result(TaskOutcome.FAILED, reason,
-                                        recoveries)
+                    return self._result(_outcome_for(e.status), reason,
+                                        recoveries, evidence=evidence,
+                                        entered=started)
                 recoveries += 1
                 log.warning("「%s」执行异常：%s；开始第 %d/%d 次恢复",
                             task.name, reason, recoveries, max_recoveries)
@@ -263,7 +281,8 @@ class TaskExecutor:
                     if started:
                         self._finish(task)
                     return self._result(TaskOutcome.FAILED, reason,
-                                        recoveries)
+                                        recoveries, error=reason,
+                                        entered=started)
                 recoveries += 1
                 log.warning("「%s」执行异常：%s；开始第 %d/%d 次恢复",
                             task.name, reason, recoveries,
@@ -276,13 +295,18 @@ class TaskExecutor:
                 self._detach(watchdog)
 
     def _result(self, outcome: TaskOutcome, reason: str,
-                recoveries: int) -> TaskRunResult:
+                recoveries: int, *, error: str = "",
+                evidence: dict | None = None,
+                entered: bool = False) -> TaskRunResult:
         return TaskRunResult(
             outcome,
-            reason,
+            error or "",
             recoveries,
             self._last_incident,
             list(self._incidents),
+            reason or "",
+            dict(evidence or {}),
+            bool(entered),
         )
 
     # ---------- 恢复 ----------

@@ -135,6 +135,9 @@ class MealSubsidyTask(BaseTask):
             actions = page.slot_actions(screen)
             if not actions:
                 log.info("没有可补签或可领取的饭补时段，结束「%s」", self.name)
+                if rounds == 0:
+                    return TaskResult.unavailable(
+                        "没有可操作的饭补时段", rounds=rounds)
                 return TaskResult.done("没有可操作的饭补时段",
                                        rounds=rounds)
 

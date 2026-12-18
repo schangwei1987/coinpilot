@@ -189,6 +189,14 @@
     offered: "已投递", accepted: "已接受", rejected: "已拒绝", expired: "已过期",
   };
 
+  // 步骤结果使用独立映射，避免和作业/设备状态混用。
+  const STEP_LABELS = {
+    done: "完成", unavailable: "未执行", limit: "达到上限",
+    blocked: "卡住", failed: "失败", skipped: "跳过", interrupted: "中断",
+  };
+  const SIDE_EFFECT_TIP =
+    "该步骤已进入任务执行，可能已在手机完成领取/签到；重跑前请先核对";
+
   function esc(value) {
     return String(value == null ? "" : value)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -1423,18 +1431,90 @@
     return steps;
   }
 
+  function stepBadge(outcome) {
+    const status = outcome || "unknown";
+    const text = STEP_LABELS[status] || status;
+    return `<span class="badge status-${esc(status)}">${esc(text)}</span>`;
+  }
+
+  function evidenceSummary(evidence) {
+    if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) {
+      return "";
+    }
+    const keys = Object.keys(evidence).filter((key) =>
+      evidence[key] !== null && evidence[key] !== undefined &&
+      evidence[key] !== "");
+    if (!keys.length) return "";
+    return keys.slice(0, 6).map((key) => {
+      const value = evidence[key];
+      const text = typeof value === "object"
+        ? JSON.stringify(value) : String(value);
+      return `${key}=${text.length > 40 ? text.slice(0, 40) + "…" : text}`;
+    }).join(" · ");
+  }
+
   function renderStepsHtml(job) {
     const steps = resultSteps(job);
     if (!steps.length) return `<div class="muted">还没有步骤结果</div>`;
     return steps.map((step) => {
       const name = step.name || step.task || step.item_id || "步骤";
-      const parts = [badge(step.outcome || step.status || "unknown")];
-      if (step.attempted) parts.push(`<span class="muted">已执行</span>`);
-      if (step.may_have_side_effects) parts.push(`<span class="muted">可能有副作用</span>`);
+      const outcome = step.outcome || step.status || "unknown";
+      // 旧结果没有 entered 字段，回退到 attempted。
+      const entered = step.entered !== undefined
+        ? Boolean(step.entered) : Boolean(step.attempted);
+      const parts = [stepBadge(outcome)];
+      if (entered && (outcome === "done" || outcome === "limit")) {
+        parts.push(`<span class="muted">已执行</span>`);
+      } else if (step.may_have_side_effects &&
+                 ["blocked", "failed", "interrupted"].includes(outcome)) {
+        parts.push(`<span class="muted" title="${esc(SIDE_EFFECT_TIP)}">可能已产生副作用</span>`);
+      }
       if (step.reason) parts.push(`<span>${esc(step.reason)}</span>`);
-      if (step.error) parts.push(`<span class="error">${esc(step.error)}</span>`);
+      if (step.error && step.error !== step.reason) {
+        parts.push(`<span class="error">${esc(step.error)}</span>`);
+      }
+      const evidence = evidenceSummary(step.evidence);
+      if (evidence) parts.push(`<span class="muted">${esc(evidence)}</span>`);
+      if (Number(step.recoveries) > 0) {
+        parts.push(`<span class="muted">已自动恢复 ${esc(step.recoveries)} 次</span>`);
+      }
+      const incidents = Array.isArray(step.incidents) ? step.incidents : [];
+      if (incidents.length) {
+        parts.push(`<span class="muted" title="${esc(incidents.join("\n"))}">事故现场 ${incidents.length} 份</span>`);
+      }
       return `<div class="step"><strong>${esc(name)}</strong> ${parts.join(" ")}</div>`;
     }).join("");
+  }
+
+  function jobSectionKeys(job) {
+    const attempts = job.attempts || [];
+    return {
+      steps: JSON.stringify(resultSteps(job)),
+      attempts: JSON.stringify(attempts),
+      events: JSON.stringify(job.events || []),
+      attachments: JSON.stringify(
+        attempts.map((attempt) => attempt.attachments || [])),
+    };
+  }
+
+  function markJobSections(job) {
+    const keys = jobSectionKeys(job);
+    const ids = {
+      steps: "job-steps", attempts: "job-attempts",
+      events: "job-events", attachments: "job-attachments",
+    };
+    Object.keys(ids).forEach((name) => {
+      const el = $(ids[name]);
+      if (el) el.dataset.renderKey = keys[name];
+    });
+  }
+
+  // 每秒轮询时数据没变就不重写 DOM，避免步骤结果等区域闪动、丢失选中文本。
+  function updateJobSection(id, key, render) {
+    const el = $(id);
+    if (!el || el.dataset.renderKey === key) return;
+    el.innerHTML = render();
+    el.dataset.renderKey = key;
   }
 
   function renderAttemptsHtml(job) {
@@ -1572,6 +1652,7 @@
       </div>
       <div class="card"><h3>失败附件</h3><div id="job-attachments">${renderAttachmentsHtml(job)}</div></div>
       <div class="card"><h3>设备与操作事件</h3><div id="job-events">${renderEventsHtml(job)}</div></div>`;
+    markJobSections(job);
     state.actionsKey = actionsKey;
     if (existingNote !== null) {
       const note = $("resolve-note");
@@ -1623,14 +1704,11 @@
       if (newNote) newNote.value = noteValue;
       if (noteFocused && newNote) newNote.focus();
     }
-    const steps = $("job-steps");
-    if (steps) steps.innerHTML = renderStepsHtml(job);
-    const attemptsEl = $("job-attempts");
-    if (attemptsEl) attemptsEl.innerHTML = renderAttemptsHtml(job);
-    const eventsEl = $("job-events");
-    if (eventsEl) eventsEl.innerHTML = renderEventsHtml(job);
-    const attachmentsEl = $("job-attachments");
-    if (attachmentsEl) attachmentsEl.innerHTML = renderAttachmentsHtml(job);
+    const keys = jobSectionKeys(job);
+    updateJobSection("job-steps", keys.steps, () => renderStepsHtml(job));
+    updateJobSection("job-attempts", keys.attempts, () => renderAttemptsHtml(job));
+    updateJobSection("job-events", keys.events, () => renderEventsHtml(job));
+    updateJobSection("job-attachments", keys.attachments, () => renderAttachmentsHtml(job));
     const statusBadge = document.querySelector(".page-head .badge");
     if (statusBadge) statusBadge.outerHTML = badge(job.status);
   }

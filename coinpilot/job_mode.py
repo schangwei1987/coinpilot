@@ -44,7 +44,8 @@ _TASK_KEYS = {"app", "task", "params"}
 _RUNTIME_KEYS = {"state_dir", "incident_dir"}
 _OUTPUT_FILES = ("result.json", "run-events.jsonl", "run.log",
                  "events.jsonl", "summary.json", "plan.json")
-_STEP_OK = {"done", "skipped", "limit"}
+# unavailable 表示今日已完成/入口不存在，不算作业失败。
+_STEP_OK = {"done", "skipped", "limit", "unavailable"}
 
 
 class JobFileError(ValueError):

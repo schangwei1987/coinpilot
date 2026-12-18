@@ -33,24 +33,25 @@
 
 ### 1.1 "可能有副作用"是什么意思
 
-作业详情里步骤结果的 `may_have_side_effects` 字段来自
-[coinpilot/runtime/job_output.py:85](coinpilot/runtime/job_output.py#L85)：
+作业详情里步骤结果的 `may_have_side_effects` 字段按 `entered` 与
+`outcome` 推导（[coinpilot/runtime/observer.py](coinpilot/runtime/observer.py)）：
 
 ```python
-"may_have_side_effects": bool(attempted),
+"may_have_side_effects": may_have_side_effects(outcome, entered)
+# entered 且 outcome 属于 done/limit/blocked/failed/interrupted 时为 true
 ```
 
-含义：**这一步任务真的进入了执行体**（不只是跳过），所以它可能已经在
-手机上完成了领取、签到、看广告等动作。判定是保守的——只要进过任务就算
-"可能有"，不看最后成功还是失败。
+含义：**这一步真正进入了 `run()`**，所以它可能已经在手机上完成了领取、
+签到、看广告等动作。`unavailable`（今日已完成/入口不存在）、`skipped`
+以及 `start()` 失败（`entered=false`）不再标为“可能有副作用”。
 
-为什么重要：金币、签到这类动作有每日次数限制。一个"失败"的步骤很可能
-已经领过奖励，重跑会白跑甚至触发风控。所以系统对 `unknown` 结果不自动
-重试，必须人工核对（[JOB_FILE.md](JOB_FILE.md) §3 也有说明）。
+为什么重要：金币、签到这类动作有每日次数限制。一个“失败/卡住”的步骤
+很可能已经领过奖励，重跑会白跑甚至触发风控。所以系统对 `unknown` 结果
+不自动重试，必须人工核对（[JOB_FILE.md](JOB_FILE.md) §3 也有说明）。
 
-现在 UI 只是把"可能有副作用"当标签平铺，没有解释。**建议**：在步骤行
-加 tooltip「已进入任务执行，可能已在手机完成领取/签到；重跑前请先核对」，
-并把它作为"结果未知"处理页面的判断依据展示。
+页面现在只在 `blocked`/`failed`/`interrupted` 时显示“可能已产生副作用”，
+并带 tooltip「已进入任务执行，可能已在手机完成领取/签到；重跑前请先核对」；
+`done`/`limit` 显示“已执行”并展示 `reason` / `evidence`（如 `rounds=3`）。
 
 ### 1.2 "待处理"是什么，为什么没有数据
 

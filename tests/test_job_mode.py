@@ -17,7 +17,7 @@ from coinpilot.cli import main
 from coinpilot.job_mode import (JobFileError, _CancelGuard, read_job_file,
                                 run_job_file)
 from coinpilot.runtime.state import safe_name, state_date
-from coinpilot.tasks.base import TaskContext
+from coinpilot.tasks.base import TaskContext, TaskResult
 from coinpilot.tasks.declaration import ParamSpec, TaskDeclaration
 from coinpilot.tasks.spec import TaskSpec
 
@@ -46,6 +46,12 @@ class JobTask:
             raise RuntimeError("boom")
         if self.behavior == "cancel":
             raise KeyboardInterrupt
+        if self.behavior == "evidence":
+            return TaskResult.done("没有可操作的时段", rounds=3)
+        if self.behavior == "unavailable":
+            return TaskResult.unavailable("今日已签到", state="done")
+        if self.behavior == "blocked":
+            return TaskResult.blocked("弹窗挡路", popup="x")
 
     def finish(self, ctx):
         pass
@@ -65,7 +71,9 @@ FAKE_APP = AppProfile(
                 ParamSpec("limit", "int", "数量", "测试数量", default=1,
                           minimum=0),
                 ParamSpec("behavior", "string", "行为", "测试行为",
-                          default="ok", choices=("ok", "error", "cancel")),
+                          default="ok",
+                          choices=("ok", "error", "cancel", "evidence",
+                                   "unavailable", "blocked")),
             ),
         ),
     },
@@ -279,6 +287,59 @@ class JobModeTest(unittest.TestCase):
         self.assertEqual(result_three["status"], "succeeded")
         self.assertEqual(result_three["steps"][0]["outcome"], "done")
         self.assertTrue(list(saved.parent.glob("*.bak-*")))
+
+    def test_step_result_carries_reason_evidence_and_side_effect_rules(self):
+        path = self.write_job(self.job(tasks=[{
+            "app": "fake", "task": "run",
+            "params": {"behavior": "evidence"},
+        }]))
+        self.assertEqual(self.run_quiet(path), 0)
+        result = json.loads(
+            (path.parent / "result.json").read_text("utf-8"))
+        self.assertEqual(result["status"], "succeeded")
+        step = result["steps"][0]
+        self.assertEqual(step["outcome"], "done")
+        self.assertTrue(step["attempted"])
+        self.assertTrue(step["entered"])
+        self.assertTrue(step["may_have_side_effects"])
+        self.assertEqual(step["reason"], "没有可操作的时段")
+        self.assertEqual(step["error"], "")
+        self.assertEqual(step["evidence"], {"rounds": 3})
+        self.assertEqual(step["recoveries"], 0)
+        self.assertEqual(step["incidents"], [])
+
+    def test_unavailable_step_is_not_side_effect_and_job_succeeds(self):
+        path = self.write_job(self.job(tasks=[{
+            "app": "fake", "task": "run",
+            "params": {"behavior": "unavailable"},
+        }]))
+        self.assertEqual(self.run_quiet(path), 0)
+        result = json.loads(
+            (path.parent / "result.json").read_text("utf-8"))
+        self.assertEqual(result["status"], "succeeded")
+        step = result["steps"][0]
+        self.assertEqual(step["outcome"], "unavailable")
+        self.assertTrue(step["entered"])
+        self.assertFalse(step["may_have_side_effects"])
+        self.assertEqual(step["reason"], "今日已签到")
+        self.assertEqual(step["evidence"], {"state": "done"})
+
+    def test_blocked_step_is_distinct_from_failed(self):
+        path = self.write_job(self.job(tasks=[{
+            "app": "fake", "task": "run",
+            "params": {"behavior": "blocked"},
+        }]))
+        self.assertEqual(self.run_quiet(path), 0)
+        result = json.loads(
+            (path.parent / "result.json").read_text("utf-8"))
+        self.assertEqual(result["status"], "failed")
+        step = result["steps"][0]
+        self.assertEqual(step["outcome"], "blocked")
+        self.assertTrue(step["entered"])
+        self.assertTrue(step["may_have_side_effects"])
+        self.assertEqual(step["reason"], "弹窗挡路")
+        self.assertEqual(step["evidence"], {"popup": "x"})
+        self.assertGreaterEqual(step["recoveries"], 1)
 
     def test_task_failure_is_failed_result_with_normal_process_exit(self):
         path = self.write_job(self.job(tasks=[{

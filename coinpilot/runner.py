@@ -6,8 +6,8 @@
 """
 import logging
 
-from .runtime.observer import (STEP_DONE, STEP_FAILED, STEP_INTERRUPTED,
-                               STEP_LIMIT, STEP_SKIPPED, STEP_UNAVAILABLE,
+from .runtime.observer import (STEP_BLOCKED, STEP_DONE, STEP_FAILED,
+                               STEP_INTERRUPTED, STEP_LIMIT, STEP_UNAVAILABLE,
                                StepRef, notify)
 from .runtime.recovery import TaskExecutor, TaskOutcome
 from .tasks.base import (TaskError, TaskStatus, normalize_task_result,
@@ -78,31 +78,36 @@ class TaskRunner:
             ref = self._step_ref(index, task)
             notify(self.observer, "on_step_begin", ref)
             outcome = STEP_FAILED
-            attempted = False
+            entered = False
             reason = ""
             error = ""
+            evidence: dict = {}
+            recoveries = 0
             incidents: list[str] = []
             try:
                 self.ctx.task_entry = None
                 log.info("=" * 56)
                 log.info("检查任务：%s", task.name)
                 if not task.can_start(self.ctx):
-                    outcome = STEP_SKIPPED
+                    outcome = STEP_UNAVAILABLE
                     reason = "开始条件不满足"
                     log.info("开始条件不满足，跳过：%s", task.name)
                     continue
 
                 log.info("开始条件满足，执行：%s", task.name)
                 if executor is not None:
-                    attempted = True
                     try:
                         result = executor.execute(task,
                                                   spec=self._spec_for(index))
                     except KeyboardInterrupt:
                         outcome = STEP_INTERRUPTED
                         reason = "用户中断"
+                        entered = bool(getattr(executor, "entered", False))
                         log.info("用户中断")
                         raise
+                    entered = bool(result.entered)
+                    recoveries = int(result.recoveries or 0)
+                    evidence = dict(result.evidence or {})
                     incidents = list(result.incidents)
                     if result.outcome is TaskOutcome.DONE:
                         outcome = STEP_DONE
@@ -112,14 +117,16 @@ class TaskRunner:
                         outcome = STEP_INTERRUPTED
                     elif result.outcome is TaskOutcome.LIMIT:
                         outcome = STEP_LIMIT
+                    elif result.outcome is TaskOutcome.BLOCKED:
+                        outcome = STEP_BLOCKED
                     else:
                         outcome = STEP_FAILED
-                    reason = result.error or ""
+                    reason = result.reason or ""
                     error = result.error or ""
                     log.info("任务结果：%s -> %s", task.name,
                              result.outcome.value)
-                    if result.error:
-                        log.info("  原因：%s", result.error)
+                    if result.reason:
+                        log.info("  原因：%s", result.reason)
                     if result.recoveries:
                         log.info("  恢复次数：%d", result.recoveries)
                     if result.incidents:
@@ -129,29 +136,31 @@ class TaskRunner:
                     continue
 
                 # 未启用恢复时的原路径
-                attempted = True
                 try:
                     started = task.start(self.ctx)
                 except TaskError as e:
                     reason = e.reason or str(e)
-                    error = reason
+                    evidence = dict(e.evidence or {})
                     if e.status is TaskStatus.UNAVAILABLE:
                         outcome = STEP_UNAVAILABLE
                     elif e.status is TaskStatus.LIMIT:
                         outcome = STEP_LIMIT
+                    elif e.status is TaskStatus.BLOCKED:
+                        outcome = STEP_BLOCKED
                     else:
                         outcome = STEP_FAILED
+                    error = reason if outcome == STEP_FAILED else ""
                     log.warning("任务启动失败：%s | %s", task.name, reason)
                     self._ensure_start()
                     continue
                 if not started:
-                    outcome = STEP_FAILED
+                    outcome = STEP_BLOCKED
                     reason = "任务启动失败"
-                    error = reason
                     log.warning("任务启动失败：%s", task.name)
                     self._ensure_start()
                     continue
 
+                entered = True
                 try:
                     value = task.run(self.ctx)
                     result = normalize_task_result(value)
@@ -160,30 +169,47 @@ class TaskRunner:
                     reason = "用户中断"
                     log.info("用户中断")
                     raise
+                except TaskError as e:
+                    reason = e.reason or str(e)
+                    evidence = dict(e.evidence or {})
+                    if e.status is TaskStatus.UNAVAILABLE:
+                        outcome = STEP_UNAVAILABLE
+                    elif e.status is TaskStatus.LIMIT:
+                        outcome = STEP_LIMIT
+                    elif e.status is TaskStatus.BLOCKED:
+                        outcome = STEP_BLOCKED
+                    else:
+                        outcome = STEP_FAILED
+                    error = reason if outcome == STEP_FAILED else ""
+                    log.warning("任务执行未完成：%s | %s", task.name, reason)
                 except Exception as e:
                     outcome = STEP_FAILED
                     reason = f"{type(e).__name__}: {e}"
                     error = reason
                     log.exception("任务执行异常：%s", task.name)
                 else:
+                    reason = result.reason or ""
+                    evidence = dict(result.evidence or {})
                     if result.status is TaskStatus.DONE:
                         outcome = STEP_DONE
                     elif result.status is TaskStatus.UNAVAILABLE:
                         outcome = STEP_UNAVAILABLE
                     elif result.status is TaskStatus.LIMIT:
                         outcome = STEP_LIMIT
+                    elif result.status is TaskStatus.BLOCKED:
+                        outcome = STEP_BLOCKED
                     else:
                         outcome = STEP_FAILED
-                        reason = result.reason or result.status.value
-                        error = reason
+                        error = reason or result.status.value
                 finally:
                     log.info("收尾：回到起点页")
                     task.finish(self.ctx)
                     log.info("任务结束：%s", task.name)
             finally:
                 notify(self.observer, "on_step_end", ref, outcome,
-                       attempted=attempted, reason=reason, error=error,
-                       incidents=incidents)
+                       attempted=entered, entered=entered, reason=reason,
+                       error=error, evidence=evidence,
+                       recoveries=recoveries, incidents=incidents)
                 self.ctx.task_entry = None
 
         log.info("=" * 56)

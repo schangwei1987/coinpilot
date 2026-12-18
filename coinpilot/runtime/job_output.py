@@ -10,11 +10,32 @@ from pathlib import Path
 from typing import Any
 
 from ..contracts.job import EVENT_SCHEMA_VERSION
-from .observer import StepRef
+from .observer import StepRef, may_have_side_effects
+
+MAX_EVIDENCE_BYTES = 4096
 
 
 def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+def _safe_evidence(evidence) -> dict[str, Any]:
+    """任务声明的证据只保留 JSON 可序列化且体积受控的部分。"""
+    if not isinstance(evidence, dict) or not evidence:
+        return {}
+    try:
+        data = json.loads(json.dumps(evidence, ensure_ascii=False,
+                                     default=str))
+    except (TypeError, ValueError):
+        return {"truncated": True, "reason": "证据无法序列化"}
+    encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_EVIDENCE_BYTES:
+        return {
+            "truncated": True,
+            "bytes": len(encoded),
+            "keys": sorted(str(key) for key in data)[:20],
+        }
+    return data
 
 
 class JobEventWriter:
@@ -76,16 +97,23 @@ class JobEventWriter:
         self._write("step_started", **self._step_fields(step))
 
     def on_step_end(self, step: StepRef, outcome: str, *,
-                    attempted: bool = False, reason: str = "",
-                    error: str = "", incidents=None) -> None:
+                    attempted: bool = False, entered: bool | None = None,
+                    reason: str = "", error: str = "",
+                    evidence: dict | None = None, recoveries: int = 0,
+                    incidents=None) -> None:
+        entered_flag = bool(attempted) if entered is None else bool(entered)
         record = {
             **self._step_fields(step),
             "outcome": outcome,
-            "attempted": bool(attempted),
-            "may_have_side_effects": bool(attempted),
+            "attempted": entered_flag,
+            "entered": entered_flag,
+            "may_have_side_effects": may_have_side_effects(
+                outcome, entered_flag),
             "resumable": self.resumable,
             "reason": reason or "",
             "error": error or "",
+            "evidence": _safe_evidence(evidence),
+            "recoveries": int(recoveries or 0),
             "incidents": list(incidents or []),
         }
         self._steps.append(record)
