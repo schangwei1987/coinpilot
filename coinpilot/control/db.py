@@ -295,6 +295,69 @@ _ARCHIVE_SOFT_DELETE = (
     "ALTER TABLE schedules ADD COLUMN deleted_at TEXT",
 )
 
+# 9：任务状态记录（每个执行步骤一行）与金币余额快照。
+_TASK_STATUS = (
+    """
+    CREATE TABLE task_records (
+        id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id             TEXT NOT NULL,
+        app                   TEXT NOT NULL,
+        task                  TEXT NOT NULL,
+        task_name             TEXT NOT NULL DEFAULT '',
+        job_id                TEXT NOT NULL,
+        attempt_id            TEXT NOT NULL,
+        item_id               TEXT NOT NULL DEFAULT '',
+        round_no              INTEGER,
+        outcome               TEXT NOT NULL,
+        entered               INTEGER NOT NULL DEFAULT 0,
+        may_have_side_effects INTEGER NOT NULL DEFAULT 0,
+        reason                TEXT NOT NULL DEFAULT '',
+        error                 TEXT NOT NULL DEFAULT '',
+        evidence              TEXT NOT NULL DEFAULT '{}',
+        recoveries            INTEGER NOT NULL DEFAULT 0,
+        source                TEXT NOT NULL DEFAULT 'manual',
+        started_at            TEXT NOT NULL,
+        finished_at           TEXT NOT NULL,
+        day                   TEXT NOT NULL,
+        created_at            TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX idx_task_records_day
+        ON task_records(day, device_id, app, task)
+    """,
+    """
+    CREATE INDEX idx_task_records_cell
+        ON task_records(device_id, app, task, finished_at DESC)
+    """,
+    "CREATE INDEX idx_task_records_job ON task_records(job_id)",
+    """
+    CREATE UNIQUE INDEX idx_task_records_unique
+        ON task_records(attempt_id, app, task, item_id,
+                        COALESCE(round_no, -1))
+    """,
+    """
+    CREATE TABLE coin_snapshots (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id       TEXT NOT NULL,
+        app             TEXT NOT NULL,
+        coins           INTEGER NOT NULL,
+        coins_per_yuan  INTEGER NOT NULL,
+        amount_yuan     TEXT NOT NULL,
+        captured_at     TEXT NOT NULL,
+        day             TEXT NOT NULL,
+        job_id          TEXT,
+        attempt_id      TEXT,
+        source          TEXT NOT NULL DEFAULT 'auto',
+        created_at      TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX idx_coin_snapshots_day
+        ON coin_snapshots(day, device_id, app, captured_at DESC)
+    """,
+)
+
 # (版本, 名称, 语句序列)。新增结构只能追加条目。
 MIGRATIONS = (
     (1, "initial", _INITIAL),
@@ -305,6 +368,7 @@ MIGRATIONS = (
     (6, "attachments", _ATTACHMENTS),
     (7, "job_title", _JOB_TITLE),
     (8, "archive_soft_delete", _ARCHIVE_SOFT_DELETE),
+    (9, "task_status", _TASK_STATUS),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 

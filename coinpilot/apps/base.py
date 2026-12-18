@@ -46,8 +46,16 @@ class AppProfile:
     home_activity_hint: str = "HomeActivity"
     visual_skip_activity_hints: tuple[str, ...] = ()
     webview_accessibility: bool = False  # 启动前确保 H5 DOM 可被 dump
+    # 金币余额折算人民币的汇率（多少金币 = 1 元）；None 表示不参与收益统计。
+    coins_per_yuan: int | None = None
 
     def __post_init__(self):
+        if self.coins_per_yuan is not None and (
+                isinstance(self.coins_per_yuan, bool)
+                or not isinstance(self.coins_per_yuan, int)
+                or self.coins_per_yuan <= 0):
+            raise ValueError(
+                f"应用 {self.key!r} 的 coins_per_yuan 必须是正整数")
         if self.cli_task_params and self.cli_arguments is None:
             raise ValueError(
                 f"应用 {self.key!r} 定义了 CLI 参数映射但没有 cli_arguments")

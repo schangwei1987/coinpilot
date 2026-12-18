@@ -246,6 +246,18 @@ MODAL_CLOSE_X_RATIO_MIN = 0.75
 MODAL_CLOSE_Y_RATIO_MAX = 0.40
 
 
+# ---- 金币余额（截图数字识别）----
+# 新版福利中心顶部把金币余额渲染成自定义滚动数字控件：无障碍树里的
+# text 恒为「0123456789」重复 N 次（N = 余额位数），真实数字只画在画布上。
+# 因此按「金币余额(币)」下方该节点的 bounds 裁剪截图、分割白色字形并做
+# 0~9 模板匹配（模板见 assets/balance_digits/，40×40 灰度归一化字形）。
+BALANCE_DIGIT_DIR = "assets/balance_digits"
+BALANCE_DIGIT_SIZE = (40, 40)
+BALANCE_DIGIT_MAX_DIFF = 0.06     # 最佳模板平均像素差上限（0~1）
+BALANCE_DIGIT_MIN_MARGIN = 0.04   # 最佳与次佳数字的分差下限（0~1）
+BALANCE_READ_ATTEMPTS = 6
+BALANCE_READ_INTERVAL = 0.8
+
 # ---- 福利中心入口弹窗守卫（参考快手 TaskCenterPopupGuard）----
 # 首版只落地真机已确认的规则（见 overlays/welfare_popups.py）；未确认前
 # DEFAULT_WELFARE_POPUP_RULES 为空，守卫等价于空操作，不盲点未知遮挡层。

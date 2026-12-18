@@ -169,4 +169,12 @@ TASK_DECLARATIONS = {
         resume_policy="always",
         params=_WATCH_DRAMA,
     ),
+    "coin-balance": TaskDeclaration(
+        key="coin-balance",
+        label="读取金币余额",
+        description="内部任务：读取当前账户金币余额快照，供收益统计使用。",
+        resume_policy="always",
+        estimate_minutes=(0, 1),
+        params=(),
+    ),
 }

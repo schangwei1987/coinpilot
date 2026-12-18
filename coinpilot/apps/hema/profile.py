@@ -42,4 +42,5 @@ HEMA = AppProfile(
         config.WEB_ACTIVITY,
     ),
     webview_accessibility=True,
+    coins_per_yuan=33000,
 )

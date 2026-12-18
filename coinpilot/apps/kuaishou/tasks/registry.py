@@ -6,6 +6,7 @@ from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
 from .checkin_phone import CheckinPhoneTask
 from .claim_chest import ClaimChestTask
+from .coin_balance import CoinBalanceTask
 from .continuous_signin import ContinuousSigninTask
 from .gold_challenge import GoldChallengeTask
 from .meal_subsidy import MealSubsidyTask
@@ -78,6 +79,12 @@ TASK_SPECS: dict[str, TaskSpec] = {
                           "continuous_checkin", "signin-reward",
                           "连续签到", "连续签到任务", "连续签到得现金",
                           "连续签到X天得X元")),
+        TaskSpec("coin-balance", "读取金币余额", CoinBalanceTask,
+                 aliases=("coin_balance", "balance", "读取金币余额",
+                          "金币余额"),
+                 resume_policy="always",
+                 max_recoveries=0,
+                 capture_policy="on_blocked"),
     )
 }
 

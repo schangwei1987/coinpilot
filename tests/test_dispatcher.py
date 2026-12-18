@@ -292,6 +292,26 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual([item["status"] for item in attempts],
                          ["rejected", "succeeded"])
 
+    def test_device_unavailable_backoff_grows_and_marks_device_offline(self):
+        self.add_client("a1", "serial:D1", "192.0.2.10:5555")
+        dispatcher = ControlDispatcher(self.store, self.server)
+        self.assertEqual(
+            [dispatcher._device_backoff_seconds(n)
+             for n in (1, 2, 3, 4, 10)],
+            [2.0, 4.0, 8.0, 16.0, 300.0])
+        dispatcher._note_device_failure("a1", "serial:D1")
+        self.assertEqual(dispatcher._device_failures[("a1", "serial:D1")], 1)
+        self.assertEqual(
+            self.store.get_device("serial:D1")["connection_status"], "online")
+        dispatcher._note_device_failure("a1", "serial:D1")
+        dispatcher._note_device_failure("a1", "serial:D1")
+        self.assertEqual(dispatcher._device_failures[("a1", "serial:D1")], 3)
+        self.assertEqual(
+            self.store.get_device("serial:D1")["connection_status"], "offline")
+        dispatcher.reset_device_retry("serial:D1")
+        self.assertNotIn(("a1", "serial:D1"), dispatcher._device_failures)
+        self.assertNotIn(("a1", "serial:D1"), dispatcher._device_retry_after)
+
     def test_template_import_preserves_plan_snapshot(self):
         path = self.root / "plan.toml"
         path.write_text(

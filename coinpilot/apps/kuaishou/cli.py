@@ -85,6 +85,7 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
     "meal-subsidy": {},
     "walk-coin": {},
     "continuous-signin": {},
+    "coin-balance": {},
 }
 
 INTERACTION_PARAMS = ("like_prob", "comment_prob", "favorite_prob")

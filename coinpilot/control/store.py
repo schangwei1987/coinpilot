@@ -8,6 +8,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -42,6 +43,10 @@ FINAL_ATTEMPT_STATUSES = (ATTEMPT_SUCCEEDED, ATTEMPT_FAILED,
 FINISH_OUTCOMES = (ATTEMPT_SUCCEEDED, ATTEMPT_FAILED, ATTEMPT_CANCELLED,
                    ATTEMPT_UNKNOWN)
 UNKNOWN_DECISIONS = ("complete", "requeue", "abandon")
+# 内部任务：写入 task_records 供审计，但不出现在统计矩阵/任务记录查询中。
+INTERNAL_TASK_KEYS = ("coin-balance",)
+DEFAULT_COINS_PER_YUAN = {"kuaishou": 10000, "hema": 33000}
+FAILED_STEP_OUTCOMES = ("failed", "blocked", "interrupted", "unknown")
 
 
 class ControlError(RuntimeError):
@@ -146,17 +151,127 @@ def _decode_event(row) -> dict[str, Any]:
     return data
 
 
+def _safe_json(value: Any) -> str:
+    if not isinstance(value, (dict, list)):
+        value = {}
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        return "{}"
+
+
+def _unwrap_job_result(result: Any):
+    """兼容代理结果包装和裸 result.json，返回 (内层结果, events, 缺失标记)。"""
+    if not isinstance(result, dict):
+        return None, [], False
+    if "result" in result and any(
+            key in result for key in ("result_missing", "events", "exit_code")):
+        inner = result.get("result")
+        events = result.get("events")
+        return (inner if isinstance(inner, dict) else None,
+                events if isinstance(events, list) else [],
+                bool(result.get("result_missing")))
+    events = result.get("events")
+    return result, (events if isinstance(events, list) else []), False
+
+
+def _event_time_maps(events):
+    started: dict[tuple, list[str]] = {}
+    finished: dict[tuple, list[str]] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("event")
+        if kind not in ("step_started", "step_finished"):
+            continue
+        stamp = event.get("ts")
+        if not isinstance(stamp, str) or not stamp:
+            continue
+        key = (event.get("app") or "", event.get("task") or "",
+               event.get("item_id") or "", event.get("round_no"))
+        bucket = started if kind == "step_started" else finished
+        bucket.setdefault(key, []).append(stamp)
+    return started, finished
+
+
+def _pop_event_time(mapping, key):
+    values = mapping.get(key)
+    if values:
+        return values.pop(0)
+    return None
+
+
+def _plan_tasks(snapshot: Any) -> list[dict[str, Any]]:
+    if not isinstance(snapshot, dict):
+        return []
+    plan = snapshot.get("plan")
+    items = plan.get("tasks") if isinstance(plan, dict) else None
+    if not isinstance(items, list):
+        items = snapshot.get("tasks")
+    if not isinstance(items, list):
+        return []
+    return [item for item in items
+            if isinstance(item, dict) and item.get("app") and item.get("task")]
+
+
 class ControlStore:
     """线程内串行、跨连接用事务隔离的 SQLite 控制面存储。"""
 
     def __init__(self, path: str | Path, *, migrate: bool = True,
-                 timeout: float = 5.0):
+                 timeout: float = 5.0,
+                 day_timezone: str = "Asia/Shanghai",
+                 day_reset_hour: int = 0):
         self.path = Path(path)
         self._lock = threading.RLock()
         self._conn = connect(self.path, timeout=timeout)
+        self.day_timezone = day_timezone or "Asia/Shanghai"
+        try:
+            self.day_reset_hour = max(0, min(23, int(day_reset_hour or 0)))
+        except (TypeError, ValueError):
+            self.day_reset_hour = 0
         if migrate:
             with self._lock:
                 apply_migrations(self._conn)
+
+    def day_for(self, value=None) -> str:
+        """按配置时区和重置小时把时间归属到自然日 YYYY-MM-DD。"""
+        dt = _as_dt(value)
+        try:
+            from .tz import get_timezone
+            local = dt.astimezone(get_timezone(self.day_timezone))
+        except Exception:
+            local = dt
+        day = local.date()
+        if self.day_reset_hour and local.hour < self.day_reset_hour:
+            day = day - timedelta(days=1)
+        return day.isoformat()
+
+    @staticmethod
+    def _coins_per_yuan(app_key: str) -> int:
+        try:
+            from ..apps.registry import get_app
+            rate = getattr(get_app(app_key), "coins_per_yuan", None)
+            if isinstance(rate, int) and not isinstance(rate, bool) and rate > 0:
+                return rate
+        except Exception:
+            pass
+        rate = DEFAULT_COINS_PER_YUAN.get(app_key)
+        return int(rate) if rate else 0
+
+    @staticmethod
+    def _task_label(app_key: str, task_key: str) -> str:
+        try:
+            from ..apps.registry import get_app
+            from ..tasks.registry import resolve_task_key
+            profile = get_app(app_key)
+            key = resolve_task_key(task_key, profile.tasks) or task_key
+            spec = profile.tasks.get(key)
+            if spec is not None:
+                return spec.label
+        except Exception:
+            pass
+        return task_key
 
     def close(self) -> None:
         with self._lock:
@@ -1206,6 +1321,266 @@ class ControlStore:
             rows = self._conn.execute(sql, params).fetchall()
             return [_decode_job(row) for row in rows]
 
+    # ------------------------------------------------------------ 任务状态与收益快照
+    def _insert_task_record(self, conn, *, device_id: str, app: str,
+                            task: str, task_name: str, job_id: str,
+                            attempt_id: str, item_id: str,
+                            round_no: int | None, outcome: str,
+                            entered: bool, may_have_side_effects: bool,
+                            reason: str, error: str, evidence: Any,
+                            recoveries: int, source: str,
+                            started_at: str, finished_at: str,
+                            ts: str) -> None:
+        conn.execute(
+            "INSERT OR IGNORE INTO task_records("
+            "device_id, app, task, task_name, job_id, attempt_id, item_id, "
+            "round_no, outcome, entered, may_have_side_effects, reason, "
+            "error, evidence, recoveries, source, started_at, finished_at, "
+            "day, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (device_id, app, task, task_name or task, job_id, attempt_id,
+             item_id or "", round_no, outcome,
+             1 if entered else 0, 1 if may_have_side_effects else 0,
+             reason or "", error or "", _safe_json(evidence),
+             int(recoveries or 0), source or "manual",
+             started_at, finished_at, self.day_for(started_at), ts))
+
+    def _record_coin_snapshot(self, conn, *, device_id: str, app: str,
+                              evidence: Any, captured_at: str,
+                              job_id: str, attempt_id: str, source: str,
+                              ts: str) -> None:
+        if not isinstance(evidence, dict):
+            return
+        rate = self._coins_per_yuan(app)
+        if not rate:
+            return
+        raw = evidence.get("coins")
+        raw_yuan = evidence.get("yuan")
+        coins = None
+        amount = None
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+            coins = raw
+            amount = (Decimal(coins) / Decimal(rate)).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        elif isinstance(raw, str):
+            text = raw.strip().replace(",", "")
+            if text.isdigit():
+                coins = int(text)
+                amount = (Decimal(coins) / Decimal(rate)).quantize(
+                    Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        if coins is None and raw_yuan is not None and not isinstance(
+                raw_yuan, bool):
+            try:
+                yuan = Decimal(str(raw_yuan).strip().replace(",", ""))
+            except (InvalidOperation, ValueError):
+                yuan = None
+            if yuan is not None and yuan >= 0:
+                amount = yuan.quantize(Decimal("0.0001"),
+                                       rounding=ROUND_HALF_UP)
+                coins = int((amount * Decimal(rate)).to_integral_value(
+                    rounding=ROUND_HALF_UP))
+        if coins is None or amount is None or coins < 0:
+            return
+        snapshot_source = "manual" if source == "manual" else "auto"
+        conn.execute(
+            "INSERT INTO coin_snapshots("
+            "device_id, app, coins, coins_per_yuan, amount_yuan, captured_at, "
+            "day, job_id, attempt_id, source, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (device_id, app, coins, rate, format(amount, "f"),
+             captured_at, self.day_for(captured_at), job_id, attempt_id,
+             snapshot_source, ts))
+
+    def _record_attempt_task_records(self, conn, job: dict, attempt: dict,
+                                     outcome: str, result: Any, error: str,
+                                     ts: str) -> None:
+        """把一次尝试的结果拆成单任务记录，并提取金币余额快照。"""
+        inner, events, missing = _unwrap_job_result(result)
+        steps = inner.get("steps") if isinstance(inner, dict) else None
+        plan_tasks = _plan_tasks(job.get("plan_snapshot"))
+        device_id = job["device_id"]
+        source = job.get("source") or "manual"
+        default_start = (attempt.get("started_at")
+                         or job.get("started_at") or ts)
+        default_finish = (ts or attempt.get("finished_at")
+                          or job.get("finished_at") or ts)
+
+        if isinstance(steps, list) and steps:
+            started, finished = _event_time_maps(events)
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                app = str(step.get("app") or "").strip()
+                task = str(step.get("task") or "").strip()
+                step_outcome = str(step.get("outcome") or "").strip()
+                if not app or not task or not step_outcome:
+                    continue
+                item_id = str(step.get("item_id") or "")
+                round_no = step.get("round_no")
+                if isinstance(round_no, bool) or not isinstance(round_no, int):
+                    round_no = None
+                key = (app, task, item_id, round_no)
+                started_at = (_pop_event_time(started, key)
+                              or default_start)
+                finished_at = (_pop_event_time(finished, key)
+                               or default_finish)
+                self._insert_task_record(
+                    conn, device_id=device_id, app=app, task=task,
+                    task_name=(str(step.get("name") or "")
+                               or self._task_label(app, task)),
+                    job_id=job["id"], attempt_id=attempt["id"],
+                    item_id=item_id, round_no=round_no,
+                    outcome=step_outcome,
+                    entered=bool(step.get("entered",
+                                         step.get("attempted", False))),
+                    may_have_side_effects=bool(
+                        step.get("may_have_side_effects", False)),
+                    reason=str(step.get("reason") or ""),
+                    error=str(step.get("error") or ""),
+                    evidence=step.get("evidence") or {},
+                    recoveries=int(step.get("recoveries") or 0),
+                    source=source, started_at=started_at,
+                    finished_at=finished_at, ts=ts)
+                if task == "coin-balance" and step_outcome == "done":
+                    self._record_coin_snapshot(
+                        conn, device_id=device_id, app=app,
+                        evidence=step.get("evidence") or {},
+                        captured_at=finished_at, job_id=job["id"],
+                        attempt_id=attempt["id"], source=source, ts=ts)
+            return
+
+        # 没有 steps：结果未知/结果缺失按计划快照合成 unknown 记录；
+        # 其他终态没有步骤时按作业状态合成对应结果，避免统计漏项。
+        if outcome == ATTEMPT_UNKNOWN or missing:
+            synth_outcome = "unknown"
+            entered = False
+        elif plan_tasks:
+            synth_outcome = {
+                ATTEMPT_SUCCEEDED: "done",
+                ATTEMPT_FAILED: "failed",
+                ATTEMPT_CANCELLED: "interrupted",
+            }.get(outcome, "unknown")
+            entered = outcome != ATTEMPT_UNKNOWN
+        else:
+            return
+        reason = error or ("结果未知" if synth_outcome == "unknown" else "")
+        for item in plan_tasks:
+            app = str(item.get("app") or "").strip()
+            task = str(item.get("task") or "").strip()
+            if not app or not task:
+                continue
+            item_id = str(item.get("id") or item.get("item_id") or "")
+            self._insert_task_record(
+                conn, device_id=device_id, app=app, task=task,
+                task_name=self._task_label(app, task),
+                job_id=job["id"], attempt_id=attempt["id"],
+                item_id=item_id, round_no=None, outcome=synth_outcome,
+                entered=entered, may_have_side_effects=False,
+                reason=reason, error=error or "", evidence={},
+                recoveries=0, source=source, started_at=default_start,
+                finished_at=default_finish, ts=ts)
+
+    def list_task_records(self, *, day: str | None = None,
+                          device_id: str | None = None,
+                          app: str | None = None,
+                          task: str | None = None,
+                          include_internal: bool = False,
+                          limit: int | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM task_records"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if day is not None:
+            clauses.append("day = ?")
+            params.append(day)
+        if device_id is not None:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        if app is not None:
+            clauses.append("app = ?")
+            params.append(app)
+        if task is not None:
+            clauses.append("task = ?")
+            params.append(task)
+        if not include_internal and INTERNAL_TASK_KEYS:
+            clauses.append(
+                "task NOT IN (" + ",".join("?" for _ in INTERNAL_TASK_KEYS)
+                + ")")
+            params.extend(INTERNAL_TASK_KEYS)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY finished_at DESC, id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        records = []
+        for row in rows:
+            data = dict(row)
+            try:
+                data["evidence"] = json.loads(data.get("evidence") or "{}")
+            except (TypeError, ValueError):
+                data["evidence"] = {}
+            records.append(data)
+        return records
+
+    def list_coin_snapshots(self, *, day: str | None = None,
+                            device_id: str | None = None,
+                            app: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM coin_snapshots"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if day is not None:
+            clauses.append("day = ?")
+            params.append(day)
+        if device_id is not None:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        if app is not None:
+            clauses.append("app = ?")
+            params.append(app)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY captured_at ASC, id ASC"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def prune_task_records(self, before_iso: str) -> int:
+        with self._write() as conn:
+            cursor = conn.execute(
+                "DELETE FROM task_records WHERE finished_at < ?",
+                (before_iso,))
+            return cursor.rowcount
+
+    def prune_coin_snapshots(self, before_iso: str) -> int:
+        with self._write() as conn:
+            cursor = conn.execute(
+                "DELETE FROM coin_snapshots WHERE captured_at < ?",
+                (before_iso,))
+            return cursor.rowcount
+
+    def has_active_job(self, device_id: str, *,
+                       include_queued: bool = True) -> bool:
+        statuses = ((JOB_QUEUED, JOB_LEASED, JOB_RUNNING, JOB_UNKNOWN)
+                    if include_queued else ACTIVE_JOB_STATUSES)
+        sql = ("SELECT 1 FROM jobs WHERE device_id = ? AND status IN ("
+               + ",".join("?" for _ in statuses) + ") LIMIT 1")
+        with self._lock:
+            row = self._conn.execute(
+                sql, (device_id, *statuses)).fetchone()
+        return row is not None
+
+    def has_pending_balance_job(self, device_id: str) -> bool:
+        statuses = (JOB_QUEUED, JOB_LEASED, JOB_RUNNING, JOB_UNKNOWN)
+        sql = ("SELECT 1 FROM jobs WHERE device_id = ? AND status IN ("
+               + ",".join("?" for _ in statuses)
+               + ") AND plan_snapshot LIKE ? LIMIT 1")
+        with self._lock:
+            row = self._conn.execute(
+                sql, (device_id, *statuses, '%"coin-balance"%')).fetchone()
+        return row is not None
+
     def cancel_job(self, job_id: str, *, now=None, actor: str = ""
                    ) -> dict[str, Any]:
         ts = _stamp(now)
@@ -1340,7 +1715,8 @@ class ControlStore:
 
     def dispatch_next(self, agent_id: str, *, device_id: str | None = None,
                       now=None, lease_seconds: float = 60.0,
-                      require_online: bool = False
+                      require_online: bool = False,
+                      exclude_device_ids: Sequence[str] | None = None
                       ) -> dict[str, Any] | None:
         """为一个代理占用空闲设备并创建执行尝试；没有可派发作业返回 None。"""
         now_dt = _as_dt(now)
@@ -1364,6 +1740,12 @@ class ControlStore:
             if device_id is not None:
                 sql += "AND j.device_id = ? "
                 params.append(device_id)
+            excluded = [str(item) for item in (exclude_device_ids or ())
+                        if item]
+            if excluded:
+                sql += ("AND j.device_id NOT IN ("
+                        + ",".join("?" for _ in excluded) + ") ")
+                params.extend(excluded)
             sql += ("ORDER BY j.priority DESC, j.created_at ASC, j.id ASC "
                     "LIMIT 1")
             row = conn.execute(sql, params).fetchone()
@@ -1569,6 +1951,8 @@ class ControlStore:
                             agent_id=attempt["agent_id"],
                             detail={"attempt_id": attempt_id,
                                     "outcome": outcome})
+            self._record_attempt_task_records(
+                conn, job, attempt, outcome, result, error or "", ts)
             return self._attempt_row(conn, attempt_id)
 
     def expire_attempt(self, attempt_id: str, *, now=None,
@@ -1619,6 +2003,8 @@ class ControlStore:
                             agent_id=attempt["agent_id"],
                             detail={"reason": "lease_expired",
                                     "attempt_id": attempt_id})
+                self._record_attempt_task_records(
+                    conn, job, attempt, ATTEMPT_UNKNOWN, None, reason, ts)
             return self._attempt_row(conn, attempt_id)
 
     def list_active_attempts(self, *,

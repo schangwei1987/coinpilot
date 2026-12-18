@@ -115,7 +115,8 @@ class AgentServer:
                  inventory_interval: float = proto.DEFAULT_INVENTORY_SECONDS,
                  log_store=None, job_result_handler=None,
                  attempt_renew_handler=None, screen_handler=None,
-                 attachment_store=None, agent_connected_handler=None):
+                 attachment_store=None, agent_connected_handler=None,
+                 inventory_handler=None):
         self.store = store
         self.log_store = log_store
         self.attachment_store = attachment_store
@@ -123,6 +124,7 @@ class AgentServer:
         self.attempt_renew_handler = attempt_renew_handler
         self.screen_handler = screen_handler
         self.agent_connected_handler = agent_connected_handler
+        self.inventory_handler = inventory_handler
         self._job_results: dict[str, dict] = {}
         self.host = host
         self.port = port
@@ -337,6 +339,11 @@ class AgentServer:
                                          "devices 必须是数组", request_id)
                         continue
                     results = self.store.apply_inventory(agent_id, entries)
+                    if self.inventory_handler is not None:
+                        try:
+                            self.inventory_handler(agent_id, results)
+                        except Exception:
+                            log.exception("处理设备清单回调失败")
                     wire.send(make_message("inventory_result", {
                         "server_id": self.server_id,
                         "results": results,

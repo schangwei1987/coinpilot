@@ -64,6 +64,12 @@
     updateAvailable: null,
     updateTimer: null,
     fullscreenPending: false,
+    statsDay: null,
+    statsData: null,
+    statsIncome: null,
+    statsSelected: null,
+    statsRecords: [],
+    statsLastFetch: 0,
   };
 
   let liveDecoder = null;
@@ -145,6 +151,7 @@
         plansTab: state.plansTab,
         selectedTaskKey: state.selectedTaskKey,
         prefDevice: state.prefDevice,
+        statsSelected: state.statsSelected,
       }));
     } catch (e) {}
   }
@@ -194,6 +201,19 @@
     done: "完成", unavailable: "未执行", limit: "达到上限",
     blocked: "卡住", failed: "失败", skipped: "跳过", interrupted: "中断",
   };
+  const STATS_INTERNAL_TASKS = ["coin-balance"];
+  const STATS_FAILED_OUTCOMES = ["failed", "blocked", "interrupted", "unknown"];
+  const STATS_STATE_LABELS = {
+    done: "完成", failed: "失败", invalid: "无效", notrun: "未执行",
+  };
+  const STATS_OUTCOME_LABELS = {
+    done: "完成", failed: "失败", blocked: "卡住", interrupted: "中断",
+    unknown: "未知", skipped: "跳过", unavailable: "不可用", limit: "达到上限",
+  };
+
+  function isInternalTask(taskKey) {
+    return STATS_INTERNAL_TASKS.includes(taskKey);
+  }
   const SIDE_EFFECT_TIP =
     "该步骤已进入任务执行，可能已在手机完成领取/签到；重跑前请先核对";
 
@@ -1080,6 +1100,7 @@
     if (!state.catalog) return list;
     state.catalog.apps.forEach((app) => {
       app.tasks.forEach((task) => {
+        if (isInternalTask(task.key)) return;
         list.push({ app, task, key: app.key + "|" + task.key });
       });
     });
@@ -1102,6 +1123,7 @@
     state.catalog.apps.forEach((app) => {
       options += `<optgroup label="${esc(app.label)}">`;
       app.tasks.forEach((task) => {
+        if (isInternalTask(task.key)) return;
         const key = app.key + "|" + task.key;
         options += `<option value="${esc(key)}" ${key === state.selectedTaskKey ? "selected" : ""}>${esc(task.label)}</option>`;
       });
@@ -2977,11 +2999,103 @@
             state.screenDeviceId)),
           refreshUsers(),
         ]);
+        if (state.view === "stats") {
+          state.statsDay = null;
+          state.statsLastFetch = 0;
+          await refreshStats();
+        }
         if (state.selectedJobId) {
           await refreshJobDetail();
           await refreshLogs();
         }
       } catch (e) { toast(e.message); }
+      return;
+    }
+    if (action === "stats-prev-day" || action === "stats-next-day") {
+      const current = state.statsDay ||
+        (state.statsData && state.statsData.day);
+      if (!current) return;
+      state.statsDay = statsShiftDay(
+        current, action === "stats-prev-day" ? -1 : 1);
+      state.statsLastFetch = 0;
+      try { await refreshStats(); } catch (e) { toast(e.message); }
+      return;
+    }
+    if (action === "stats-today") {
+      state.statsDay = null;
+      state.statsLastFetch = 0;
+      try { await refreshStats(); } catch (e) { toast(e.message); }
+      return;
+    }
+    if (action === "stats-refresh") {
+      // 统计页刷新始终拉取当天数据，不沿用之前选择的日期。
+      state.statsDay = null;
+      state.statsLastFetch = 0;
+      try {
+        await refreshStats();
+        toast("已刷新");
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (action === "stats-cell") {
+      state.statsSelected = {
+        deviceId: target.dataset.device,
+        app: target.dataset.app,
+        task: target.dataset.task,
+      };
+      updateStatsMatrixSelection();
+      try { await refreshStatsRecords(); }
+      catch (e) { state.statsRecords = []; toast(e.message); }
+      renderStatsDetail();
+      return;
+    }
+    if (action === "stats-open-job") {
+      const jobId = target.dataset.jobId;
+      if (jobId) openJob(jobId);
+      return;
+    }
+    if (action === "stats-resubmit") {
+      const sel = state.statsSelected;
+      const data = state.statsData;
+      if (!sel || !data) return;
+      const device = (data.devices || []).find((d) => d.id === sel.deviceId);
+      const app = (data.apps || []).find((a) => a.key === sel.app);
+      const task = app && (app.tasks || []).find((t) => t.key === sel.task);
+      if (!device || !app || !task) return;
+      const latest = (state.statsRecords || [])[0];
+      const params = latest && latest.params && typeof latest.params === "object"
+        ? latest.params : {};
+      const paramText = Object.keys(params).length
+        ? JSON.stringify(params) : "任务默认参数";
+      if (!window.confirm(
+        `确认在设备「${device.name}」重新提交任务「${app.label} / ${task.label}」？\n参数：${paramText}`)) {
+        return;
+      }
+      target.disabled = true;
+      try {
+        const submit = (bodyParams) => api("/api/jobs", {
+          method: "POST",
+          idempotencyKey: newKey(),
+          body: {
+            device_id: sel.deviceId,
+            tasks: [{ app: sel.app, task: sel.task, params: bodyParams }],
+          },
+        });
+        try {
+          await submit(params);
+        } catch (e) {
+          if (Object.keys(params).length && e.code === "invalid_params") {
+            await submit({});
+          } else {
+            throw e;
+          }
+        }
+        toast("已提交到队列");
+        refreshJobs().catch(() => {});
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
       return;
     }
     if (action === "submit-device") {
@@ -3291,11 +3405,383 @@
     }
   }
 
+  // ------------------------------------------------------------ 统计页
+  const STATS_PHONE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="1.75" width="7" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M7 12.1h2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>';
+  const STATS_RESUBMIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.9 8a4.9 4.9 0 11-1.55-3.57" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M13.1 2.6v3.1H10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 5.9l3.1 2.1L7 10.1z" fill="currentColor"/></svg>';
+  const STATS_EXTERNAL_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8h6v6M12.2 3.8L4.2 11.8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const STATS_INFO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 7.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="5.2" r=".8" fill="currentColor"/></svg>';
+
+  function statsShiftDay(day, delta) {
+    const parts = String(day || "").split("-").map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return day;
+    const date = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + delta));
+    const y = date.getUTCFullYear();
+    const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(date.getUTCDate()).padStart(2, "0");
+    return y + "-" + m + "-" + d;
+  }
+
+  function statsYuan(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    const n = Number(value);
+    return Number.isFinite(n) ? n.toFixed(2) : "—";
+  }
+
+  function statsClock(value) {
+    if (!value) return "—";
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    return d.toLocaleTimeString("zh-CN", { hour12: false });
+  }
+
+  function statsDuration(start, end) {
+    const s = new Date(start).getTime();
+    const e = new Date(end).getTime();
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) return "";
+    const sec = Math.round((e - s) / 1000);
+    if (sec < 60) return sec + "秒";
+    const min = Math.floor(sec / 60);
+    const rest = sec % 60;
+    if (min < 60) return min + "分" + String(rest).padStart(2, "0") + "秒";
+    return Math.floor(min / 60) + "时" + (min % 60) + "分";
+  }
+
+  function statsOutcomeCategory(outcome) {
+    if (outcome === "done") return "done";
+    if (STATS_FAILED_OUTCOMES.includes(outcome)) return "failed";
+    return "other";
+  }
+
+  function statsSourceLabel(source) {
+    return { manual: "手动", schedule: "定时", retry: "重试" }[source] || source || "";
+  }
+
+  function statsAppClass(key) {
+    return key === "kuaishou" ? "ks" : key === "hema" ? "hm" : "";
+  }
+
+  function statsTasks(data) {
+    const list = [];
+    if (!data) return list;
+    (data.apps || []).forEach((app) => {
+      (app.tasks || []).forEach((task) => list.push({ app, task }));
+    });
+    return list;
+  }
+
+  function ensureStatsSelection() {
+    const data = state.statsData;
+    if (!data) {
+      state.statsSelected = null;
+      return;
+    }
+    const devices = data.devices || [];
+    const tasks = statsTasks(data);
+    const sel = state.statsSelected;
+    const valid = sel && devices.some((d) => d.id === sel.deviceId) &&
+      tasks.some((t) => t.app.key === sel.app && t.task.key === sel.task);
+    if (valid) return;
+    if (devices.length && tasks.length) {
+      state.statsSelected = {
+        deviceId: devices[0].id,
+        app: tasks[0].app.key,
+        task: tasks[0].task.key,
+      };
+    } else {
+      state.statsSelected = null;
+    }
+  }
+
+  function statsCurrentDay() {
+    return state.statsDay || (state.statsData && state.statsData.day) || "";
+  }
+
+  async function refreshStatsRecords() {
+    const sel = state.statsSelected;
+    const day = statsCurrentDay();
+    if (!sel || !day) {
+      state.statsRecords = [];
+      return;
+    }
+    const params = new URLSearchParams({
+      day,
+      device_id: sel.deviceId,
+      app: sel.app,
+      task: sel.task,
+    });
+    const data = await api("/api/task-records?" + params.toString());
+    state.statsRecords = data.records || [];
+  }
+
+  async function refreshStats() {
+    if (state.view !== "stats") return;
+    // statsDay 为 null 表示「今天」：请求不带 day，由服务端按当前自然日
+    // 返回，跨零点轮询刷新也会自动切到新的一天。
+    const query = state.statsDay
+      ? "?day=" + encodeURIComponent(state.statsDay) : "";
+    const data = await api("/api/task-status" + query);
+    state.statsData = data;
+    const income = await api(
+      "/api/income?day=" + encodeURIComponent(data.day));
+    state.statsIncome = income;
+    ensureStatsSelection();
+    await refreshStatsRecords();
+    state.statsLastFetch = Date.now();
+    if (state.view === "stats" && !isEditingMain()) renderStats();
+  }
+
+  function statsDetailHtml() {
+    const data = state.statsData;
+    if (!data || !state.statsSelected) {
+      return `<div class="stats-empty">${STATS_PHONE_ICON}<span>请选择设备与任务</span></div>`;
+    }
+    const { deviceId, app: appKey, task: taskKey } = state.statsSelected;
+    const device = (data.devices || []).find((d) => d.id === deviceId);
+    const app = (data.apps || []).find((a) => a.key === appKey);
+    const task = app && (app.tasks || []).find((t) => t.key === taskKey);
+    if (!device || !app || !task) {
+      return `<div class="stats-empty">${STATS_PHONE_ICON}<span>请选择设备与任务</span></div>`;
+    }
+    const cell = (device.cells || {})[appKey + ":" + taskKey] || { state: "notrun" };
+    const stateLabel = STATS_STATE_LABELS[cell.state] || cell.state;
+    const records = state.statsRecords || [];
+    let doneCount = 0;
+    let failCount = 0;
+    let otherCount = 0;
+    records.forEach((record) => {
+      const cat = statsOutcomeCategory(record.outcome);
+      if (cat === "done") doneCount += 1;
+      else if (cat === "failed") failCount += 1;
+      else otherCount += 1;
+    });
+
+    let recordsHtml = "";
+    if (!records.length) {
+      recordsHtml = `<div class="stats-empty">${STATS_PHONE_ICON}<span>${esc(state.statsDay || data.day)} 无记录</span></div>`;
+    } else {
+      recordsHtml = records.map((record) => {
+        const cat = statsOutcomeCategory(record.outcome);
+        const duration = statsDuration(record.started_at, record.finished_at);
+        let evidence = "";
+        if (record.evidence && typeof record.evidence === "object" &&
+            Object.keys(record.evidence).length) {
+          let text = JSON.stringify(record.evidence);
+          if (text.length > 90) text = text.slice(0, 89) + "…";
+          evidence = `<span class="stats-evidence" title="${esc(JSON.stringify(record.evidence))}">${esc(text)}</span>`;
+        }
+        return `
+          <article class="stats-record">
+            <div class="stats-record-top">
+              <span class="stats-outcome-dot ${cat}"></span>
+              <span class="stats-record-outcome">${esc(STATS_OUTCOME_LABELS[record.outcome] || record.outcome)}</span>
+              <span class="stats-record-time">${esc(statsClock(record.started_at))}</span>
+              <span class="stats-record-dur">${esc(duration)}</span>
+              <button type="button" class="stats-link-btn stats-record-job" data-action="stats-open-job" data-job-id="${esc(record.job_id)}" title="打开作业详情">${esc(record.job_id)}${STATS_EXTERNAL_ICON}</button>
+            </div>
+            <div class="stats-record-reason">${esc(record.reason || "")}</div>
+            ${record.error ? `<div class="stats-record-error">${esc(record.error)}</div>` : ""}
+            <div class="stats-record-foot">
+              <span>${esc(statsSourceLabel(record.source))}</span>
+              <span class="row-sub-inline">${esc(record.attempt_id || "")}</span>
+              ${evidence}
+            </div>
+          </article>`;
+      }).join("");
+    }
+
+    return `
+      <div class="stats-detail-head">
+        <div class="stats-detail-title">
+          <span class="stats-detail-device">${STATS_PHONE_ICON}${esc(device.name)}</span>
+          <span class="stats-detail-task">${esc(task.label)}</span>
+          <span class="stats-detail-meta">
+            <span class="stats-state-badge"><span class="stats-state-dot ${esc(cell.state)}"></span>${esc(stateLabel)}</span>
+            <span>·</span>
+            <span>${esc(app.label)}</span>
+            <span class="row-sub-inline">${esc(appKey)}/${esc(taskKey)}</span>
+          </span>
+        </div>
+        <button type="button" class="stats-icon-btn" data-action="stats-resubmit" title="${device.blocked ? "设备被结果未知作业封锁，请先处理" : "重新提交任务"}" aria-label="重新提交任务"${device.blocked ? " disabled" : ""}>${STATS_RESUBMIT_ICON}</button>
+      </div>
+      <div class="stats-mini">
+        <div class="stats-mini-item"><div class="k">记录</div><div class="v">${records.length}</div></div>
+        <div class="stats-mini-item good"><div class="k">完成</div><div class="v">${doneCount}</div></div>
+        <div class="stats-mini-item bad"><div class="k">失败</div><div class="v">${failCount}</div></div>
+        <div class="stats-mini-item"><div class="k">无效</div><div class="v">${otherCount}</div></div>
+      </div>
+      <div class="stats-records">${recordsHtml}</div>`;
+  }
+
+  function renderStatsDetail() {
+    const el = $("stats-detail");
+    if (el) el.innerHTML = statsDetailHtml();
+  }
+
+  function updateStatsMatrixSelection() {
+    const sel = state.statsSelected;
+    document.querySelectorAll(".stats-cell-btn").forEach((button) => {
+      const active = Boolean(sel) && button.dataset.device === sel.deviceId &&
+        button.dataset.app === sel.app && button.dataset.task === sel.task;
+      button.classList.toggle("selected", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function statsMatrixHtml(data, income) {
+    const devices = data.devices || [];
+    const incomeByDevice = {};
+    ((income && income.devices) || []).forEach((item) => {
+      const map = {};
+      (item.apps || []).forEach((entry) => { map[entry.app] = entry; });
+      incomeByDevice[item.id] = map;
+    });
+    let html = "<thead><tr>";
+    html += `<th class="corner" scope="col"><span class="stats-corner-inner">${STATS_PHONE_ICON}设备</span></th>`;
+    devices.forEach((device) => {
+      const online = device.connection_status === "online";
+      html += `<th class="stats-device-th" scope="col" title="${esc(device.name)}"><span class="stats-dev-head"><span class="stats-online-dot${online ? "" : " off"}"></span><span class="stats-dev-name">${esc(device.name)}</span></span></th>`;
+    });
+    html += "</tr></thead>";
+
+    html += '<tbody class="stats-summary-body">';
+    const summaryRows = [
+      {
+        label: "成功/有效/执行",
+        render: (device) => {
+          const stats = device.stats || {};
+          return `<td class="stats-summary-cell">${esc(stats.success ?? 0)}/${esc(stats.valid ?? 0)}/${esc(stats.executed ?? 0)}</td>`;
+        },
+      },
+      {
+        label: "成功率",
+        render: (device) => {
+          const rate = (device.stats || {}).success_rate;
+          if (rate === null || rate === undefined) {
+            return '<td class="stats-summary-cell stats-rate-none">—</td>';
+          }
+          const cls = Number(rate) === 1 ? "stats-rate-ok" : "stats-rate-bad";
+          return `<td class="stats-summary-cell ${cls}">${(Number(rate) * 100).toFixed(1)}%</td>`;
+        },
+      },
+    ];
+    summaryRows.forEach((row) => {
+      html += `<tr><th class="stats-summary-label" scope="row">${row.label}</th>`;
+      devices.forEach((device) => { html += row.render(device); });
+      html += "</tr>";
+    });
+    html += "</tbody><tbody>";
+
+    (data.apps || []).forEach((app) => {
+      html += `<tr class="stats-app-row"><th class="stats-app-label" scope="rowgroup">${esc(app.label)}<span class="stats-count">${(app.tasks || []).length}</span></th>`;
+      devices.forEach((device) => {
+        const cell = (incomeByDevice[device.id] || {})[app.key];
+        if (!cell || cell.amount_yuan === null || cell.amount_yuan === undefined) {
+          html += `<td class="stats-income-cell empty" title="${esc(app.label)} · ${esc(device.name)}：无快照">—</td>`;
+          return;
+        }
+        const stale = cell.stale
+          ? '<span class="stats-stale-dot" title="数据过期" aria-label="数据过期"></span>'
+          : "";
+        const title = `${app.label} · ${device.name} · ${fmtTime(cell.captured_at)}`;
+        html += `<td class="stats-income-cell" title="${esc(title)}">¥${statsYuan(cell.amount_yuan)}${stale}</td>`;
+      });
+      html += "</tr>";
+      (app.tasks || []).forEach((task) => {
+        html += `<tr><th class="stats-task-head" scope="row" title="${esc(app.label)} · ${esc(task.label)}"><span class="stats-task-label">${esc(task.label)}</span></th>`;
+        devices.forEach((device) => {
+          const cell = (device.cells || {})[app.key + ":" + task.key] || { state: "notrun" };
+          const selected = Boolean(state.statsSelected) &&
+            state.statsSelected.deviceId === device.id &&
+            state.statsSelected.app === app.key &&
+            state.statsSelected.task === task.key;
+          const title = `${device.name} · ${app.label} / ${task.label}：${STATS_STATE_LABELS[cell.state] || cell.state}`;
+          html += `<td><button type="button" class="stats-cell-btn state-${esc(cell.state)}${selected ? " selected" : ""}" data-action="stats-cell" data-device="${esc(device.id)}" data-app="${esc(app.key)}" data-task="${esc(task.key)}" title="${esc(title)}" aria-label="${esc(title)}" aria-pressed="${selected ? "true" : "false"}"><span class="stats-cell-box"></span></button></td>`;
+        });
+        html += "</tr>";
+      });
+    });
+    html += "</tbody>";
+    return html;
+  }
+
+  function renderStats() {
+    if (state.view !== "stats") return;
+    const main = $("main");
+    const data = state.statsData;
+    if (!data) {
+      main.innerHTML = `
+        <div class="page-head">
+          <h2>统计</h2>
+          <span class="spacer"></span>
+          <button type="button" class="small" data-action="stats-refresh">刷新</button>
+        </div>
+        <div class="card empty">加载中…</div>`;
+      return;
+    }
+    const income = state.statsIncome || {};
+    const summary = income.summary || {};
+    const incomeApps = income.apps || data.apps || [];
+    const day = state.statsDay || data.day;
+    const overview = `
+      <section class="stats-overview" aria-label="整体收益">
+        <div class="stats-overview-main">
+          <span class="stats-overview-label">整体收益
+            <span class="stats-info" title="账户金币余额快照折算人民币；快手极速版 10000 金币 = 1 元，河马剧场 33000 金币 = 1 元；每日汇总取当日每设备每 APP 最新快照" aria-label="收益口径说明">${STATS_INFO_ICON}</span>
+          </span>
+          <strong class="stats-overview-value">¥${statsYuan(summary.total_yuan)}</strong>
+          <span class="stats-overview-date" title="当日所有设备最新快照中的最后统计时间（精确到秒）">最后统计 ${summary.latest_captured_at ? esc(fmtTime(summary.latest_captured_at)) : "—"}</span>
+        </div>
+        <div class="stats-overview-split">
+          ${incomeApps.map((app) => `
+            <span class="stats-overview-app">
+              <span class="stats-app-sw ${statsAppClass(app.key)}"></span>${esc(app.label)}
+              <b>¥${statsYuan((summary.by_app || {})[app.key])}</b>
+            </span>`).join("")}
+        </div>
+      </section>`;
+
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>统计</h2>
+        <span class="spacer"></span>
+        <div class="stats-date-picker" role="group" aria-label="选择日期" title="自然日 00:00–24:00 · ${esc(data.timezone || "")}">
+          <button type="button" data-action="stats-prev-day" aria-label="前一天" title="前一天">‹</button>
+          <span class="stats-date-label">${esc(day)}</span>
+          <button type="button" data-action="stats-next-day" aria-label="后一天" title="后一天">›</button>
+        </div>
+        <button type="button" class="small" data-action="stats-today">今天</button>
+        <button type="button" class="small" data-action="stats-refresh">刷新</button>
+      </div>
+      ${overview}
+      <div class="stats-layout">
+        <section class="stats-card" aria-label="任务矩阵">
+          <div class="stats-card-head">
+            <h3>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25"><rect x="2" y="2.4" width="12" height="11.2" rx="2"/><path d="M2 6h12M6.2 6v7.6M10.2 6v7.6"/></g></svg>
+              任务矩阵
+              <span class="stats-info" title="成功/有效/执行：成功任务数 / 有效任务数（完成 + 失败）/ 执行任务数（当天有记录的任务数）；成功率 = 成功 / 有效，100% 绿色，其余红色" aria-label="统计口径说明">${STATS_INFO_ICON}</span>
+            </h3>
+            <div class="stats-legend" aria-label="状态图例">
+              <span class="stats-legend-item"><span class="stats-legend-box done"></span>完成</span>
+              <span class="stats-legend-item"><span class="stats-legend-box failed"></span>失败</span>
+              <span class="stats-legend-item"><span class="stats-legend-box invalid"></span>无效</span>
+              <span class="stats-legend-item"><span class="stats-legend-box notrun"></span>未执行</span>
+            </div>
+          </div>
+          <div class="stats-matrix-scroll" tabindex="0" aria-label="任务状态矩阵，可横向与纵向滚动">
+            <table class="stats-matrix">${statsMatrixHtml(data, income)}</table>
+          </div>
+        </section>
+        <aside class="stats-card stats-detail" id="stats-detail" aria-label="任务详情">${statsDetailHtml()}</aside>
+      </div>`;
+  }
+
   const VIEW_META = {
     devices: { group: "工作", label: "设备" },
     tasks: { group: "工作", label: "任务" },
     runs: { group: "工作", label: "运行" },
     pending: { group: "工作", label: "待处理" },
+    stats: { group: "工作", label: "统计" },
     plans: { group: "配置", label: "计划" },
     users: { group: "配置", label: "用户" },
     system: { group: "配置", label: "系统" },
@@ -3337,6 +3823,12 @@
     } else if (view === "pending") {
       renderPending();
       refreshJobs().catch(() => {});
+    } else if (view === "stats") {
+      // 进入统计页默认展示当天数据。
+      state.statsDay = null;
+      renderStats();
+      state.statsLastFetch = 0;
+      refreshStats().catch((e) => toast(e.message));
     } else if (view === "plans") {
       renderPlans();
     } else if (view === "users") {
@@ -3369,6 +3861,10 @@
       }
       if (state.view === "users") {
         await refreshUsers();
+      }
+      if (state.view === "stats" &&
+          Date.now() - state.statsLastFetch >= 10000) {
+        await refreshStats();
       }
       setOnline(true);
     } catch (e) {
@@ -3502,7 +3998,10 @@
         if (typeof saved.prefDevice === "string") {
           state.prefDevice = saved.prefDevice;
         }
-        const view = ["devices", "tasks", "runs", "pending", "plans", "users", "system"]
+        if (saved.statsSelected && typeof saved.statsSelected === "object") {
+          state.statsSelected = saved.statsSelected;
+        }
+        const view = ["devices", "tasks", "runs", "pending", "stats", "plans", "users", "system"]
           .includes(saved.view) ? saved.view : "devices";
         if (view === "runs" && saved.selectedJobId) {
           openJob(saved.selectedJobId);

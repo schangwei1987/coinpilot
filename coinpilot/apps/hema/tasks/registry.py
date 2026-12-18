@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
+from .coin_balance import CoinBalanceTask
 from .daily_signin import DailySignInTask
 from .split_coin import SplitCoinTask
 from .watch_drama import WatchDramaTask
@@ -41,6 +42,16 @@ TASK_SPECS: dict[str, TaskSpec] = {
             # 恢复由任务内预算主导（max_app_restarts/max_app_jumps/
             # max_ad_backs）：BLOCKED 时框架只采证一次后终态结束，避免
             # 任务内 5 次重启耗尽后再叠加框架恢复。
+            max_recoveries=0,
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "coin-balance",
+            "读取金币余额",
+            CoinBalanceTask,
+            aliases=("coin_balance", "balance", "读取金币余额",
+                     "金币余额"),
+            resume_policy="always",
             max_recoveries=0,
             capture_policy="on_blocked",
         ),

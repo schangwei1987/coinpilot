@@ -92,6 +92,20 @@ def entry_bounds(screen: Screen, ring=None):
     return None
 
 
+WELFARE_BOTTOM_TAB_RID = "com.dz.hmjc:id/lv_welfare_bottom"
+
+
+def welfare_tab_bounds(screen: Screen):
+    """新版本首页底部「福利」tab 图标节点的 bounds（进入福利中心的入口）。"""
+    node = find_rid(screen, WELFARE_BOTTOM_TAB_RID)
+    if node is None or not node.bounds:
+        return None
+    x1, y1, x2, y2 = node.bounds
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return node.bounds
+
+
 def wait_welfare(device, timeout: float = None) -> bool:
     """等待当前 Activity 切到福利中心/其 H5 页面。"""
     return bool(timing.wait_until(
@@ -108,10 +122,14 @@ def enter_welfare_device(device, nav=None, ring=None, timeout: float = None,
     if screen is None:
         screen = nav.snapshot() if nav is not None else Screen.capture(device)
     bounds = entry_bounds(screen, ring)
+    source = "金币控件"
     if bounds is None:
-        log.warning("未找到金币控件，无法进入福利中心")
+        bounds = welfare_tab_bounds(screen)
+        source = "底部福利 tab"
+    if bounds is None:
+        log.warning("未找到金币控件/福利 tab，无法进入福利中心")
         return False
-    log.info("点击金币控件进入福利中心 @ %s", bounds)
+    log.info("点击%s进入福利中心 @ %s", source, bounds)
     device.click_bounds(bounds)
     return wait_welfare(device, timeout)
 

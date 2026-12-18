@@ -134,7 +134,8 @@ class DramaModule(BaseModule):
             return False
 
         ring = _welfare_ring(nav)
-        if welfare.entry_bounds(screen, ring) is None:
+        if (welfare.entry_bounds(screen, ring) is None
+                and welfare.welfare_tab_bounds(screen) is None):
             log.warning("未找到金币控件，无法从看剧页进入福利中心")
             return False
 

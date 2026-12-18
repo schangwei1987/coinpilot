@@ -11,7 +11,8 @@ import json
 import logging
 import queue
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,12 +29,14 @@ from ..contracts import agent as agent_proto
 from .agent_server import AgentOffline, AgentRemoteError
 from .compat import agent_compatibility_detail
 from .db import LATEST_SCHEMA_VERSION, backup_database
+from .income import enqueue_balance_jobs
 from .scheduling import (ScheduleRuleError, create_schedule as create_rule,
                          preview_rule,
                          update_schedule as update_rule)
 from .screen_hub import ScreenUnavailable
-from .store import (ControlError, ControlStore, IdempotencyConflict,
-                    InvalidTransition, LeaseMismatch, NotFoundError)
+from .store import (FAILED_STEP_OUTCOMES, INTERNAL_TASK_KEYS, ControlError,
+                    ControlStore, IdempotencyConflict, InvalidTransition,
+                    LeaseMismatch, NotFoundError)
 
 log = logging.getLogger(__name__)
 
@@ -297,6 +300,56 @@ def _device_dto(device: dict, active_job: dict | None, queued: int,
                           if active_job else None)
     data["queued_jobs"] = queued
     return data
+
+
+def _parse_iso_dt(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _extract_task_params(job, app: str, task: str,
+                         item_id: str = "") -> dict:
+    if not isinstance(job, dict):
+        return {}
+    snapshot = job.get("plan_snapshot")
+    if not isinstance(snapshot, dict):
+        return {}
+    plan = snapshot.get("plan")
+    items = plan.get("tasks") if isinstance(plan, dict) else None
+    if not isinstance(items, list):
+        items = snapshot.get("tasks")
+    if not isinstance(items, list):
+        return {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("app") != app or item.get("task") != task:
+            continue
+        item_key = str(item.get("id") or item.get("item_id") or "")
+        if item_id and item_key and item_key != item_id:
+            continue
+        params = item.get("params")
+        return dict(params) if isinstance(params, dict) else {}
+    return {}
+
+
+def _decode_evidence(value):
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
 
 
 class CoinpilotRequestHandler(BaseHTTPRequestHandler):
@@ -682,6 +735,18 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._session(required=True)
             self._api_attachment_content(attachment_id)
             return
+        if path == "/api/task-status":
+            self._session(required=True)
+            self._api_task_status(query)
+            return
+        if path == "/api/task-records":
+            self._session(required=True)
+            self._api_task_records(query)
+            return
+        if path == "/api/income":
+            self._session(required=True)
+            self._api_income(query)
+            return
         if path == "/api/events":
             self._session(required=True)
             self._api_events(query)
@@ -807,6 +872,16 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         server = self._require_agent_channel()
         result = self._agent_call(
             lambda: server.reconnect_device(device["agent_id"], address))
+        if result.get("ok"):
+            # 重连成功后清掉派发器对该设备的失败退避并恢复在线，
+            # 让排队作业立即重新尝试（失败会重新进入退避）。
+            if self.app.dispatcher is not None:
+                self.app.dispatcher.reset_device_retry(device_id)
+            try:
+                self.app.store.set_device_connection(
+                    device_id, "online")
+            except ControlError:
+                pass
         self.app.store.record_event(
             "device_reconnect_requested", actor=session["username"],
             device_id=device_id, agent_id=device["agent_id"],
@@ -1082,6 +1157,209 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         finally:
             hub.unsubscribe(device_id, subscriber)
 
+    def _parse_day(self, query) -> str:
+        raw = (self._query_one(query, "day") or "").strip()
+        if not raw:
+            return self.app.store.day_for(None)
+        try:
+            return date.fromisoformat(raw).isoformat()
+        except ValueError:
+            raise ApiError(400, "bad_request", "day 必须是 YYYY-MM-DD")
+
+    def _api_task_status(self, query):
+        day = self._parse_day(query)
+        catalog = build_catalog()
+        apps = []
+        for app in catalog.get("apps", []):
+            tasks = [
+                {"key": task["key"], "label": task["label"]}
+                for task in app.get("tasks", [])
+                if task.get("key") not in INTERNAL_TASK_KEYS
+            ]
+            apps.append({
+                "key": app["key"], "label": app["label"],
+                "tasks": tasks,
+            })
+        devices = self.app.store.list_devices()
+        records = self.app.store.list_task_records(day=day)
+        by_cell: dict[tuple, list[dict]] = {}
+        for record in records:
+            key = (record["device_id"], record["app"], record["task"])
+            by_cell.setdefault(key, []).append(record)
+
+        device_rows = []
+        for device in devices:
+            cells = {}
+            executed = valid = success = 0
+            for app in apps:
+                for task in app["tasks"]:
+                    cell_records = by_cell.get(
+                        (device["id"], app["key"], task["key"]), [])
+                    if not cell_records:
+                        state = "notrun"
+                        last = None
+                    else:
+                        outcomes = [item["outcome"]
+                                    for item in cell_records]
+                        if "done" in outcomes:
+                            state = "done"
+                        elif any(outcome in FAILED_STEP_OUTCOMES
+                                 for outcome in outcomes):
+                            state = "failed"
+                        else:
+                            state = "invalid"
+                        last = cell_records[0]
+                        executed += 1
+                        if state in ("done", "failed"):
+                            valid += 1
+                        if state == "done":
+                            success += 1
+                    cells[f"{app['key']}:{task['key']}"] = {
+                        "state": state,
+                        "record_count": len(cell_records),
+                        "last_outcome": last["outcome"] if last else None,
+                        "last_finished_at": (last["finished_at"]
+                                             if last else None),
+                    }
+            device_rows.append({
+                "id": device["id"],
+                "name": device.get("name") or device.get("id"),
+                "connection_status": device.get("connection_status"),
+                "blocked": bool(device.get("blocked_by_job_id")),
+                "stats": {
+                    "executed": executed,
+                    "valid": valid,
+                    "success": success,
+                    "success_rate": (success / valid) if valid else None,
+                },
+                "cells": cells,
+            })
+        self._send_json(200, {
+            "day": day,
+            "timezone": self.app.store.day_timezone,
+            "apps": apps,
+            "devices": device_rows,
+        })
+
+    def _api_task_records(self, query):
+        day = self._parse_day(query)
+        device_id = (self._query_one(query, "device_id") or "").strip()
+        app = (self._query_one(query, "app") or "").strip()
+        task = (self._query_one(query, "task") or "").strip()
+        if not device_id or not app or not task:
+            raise ApiError(400, "bad_request",
+                           "device_id、app、task 不能为空")
+        self.app.store.get_device(device_id)
+        records = self.app.store.list_task_records(
+            day=day, device_id=device_id, app=app, task=task)
+        jobs: dict[str, dict | None] = {}
+        for record in records:
+            job_id = record["job_id"]
+            if job_id not in jobs:
+                try:
+                    jobs[job_id] = self.app.store.get_job(job_id)
+                except ControlError:
+                    jobs[job_id] = None
+            record["evidence"] = _decode_evidence(record.get("evidence"))
+            record["params"] = _extract_task_params(
+                jobs[job_id], record["app"], record["task"],
+                record.get("item_id") or "")
+        self._send_json(200, {"day": day, "records": records})
+
+    def _api_income(self, query):
+        day = self._parse_day(query)
+        store = self.app.store
+        apps = []
+        for app in build_catalog().get("apps", []):
+            try:
+                profile = get_app(app["key"])
+            except UnknownAppError:
+                continue
+            rate = getattr(profile, "coins_per_yuan", None)
+            if isinstance(rate, int) and not isinstance(rate, bool) and rate > 0:
+                apps.append({
+                    "key": app["key"], "label": app["label"],
+                    "coins_per_yuan": rate,
+                })
+        snapshots = store.list_coin_snapshots(day=day)
+        latest: dict[tuple, dict] = {}
+        latest_dt = None
+        latest_at = None
+        for snap in snapshots:
+            latest[(snap["device_id"], snap["app"])] = snap
+            parsed = _parse_iso_dt(snap.get("captured_at"))
+            if parsed is not None and (latest_dt is None or parsed > latest_dt):
+                latest_dt = parsed
+                latest_at = snap.get("captured_at")
+
+        total = Decimal("0")
+        by_app = {app["key"]: Decimal("0") for app in apps}
+        devices = []
+        for device in store.list_devices():
+            device_apps = []
+            for app in apps:
+                snap = latest.get((device["id"], app["key"]))
+                if snap is None:
+                    device_apps.append({
+                        "app": app["key"], "label": app["label"],
+                        "coins": None, "amount_yuan": None,
+                        "captured_at": None, "stale": False,
+                    })
+                    continue
+                amount = Decimal(snap["amount_yuan"])
+                total += amount
+                by_app[app["key"]] = by_app.get(app["key"], Decimal("0")) + amount
+                snap_dt = _parse_iso_dt(snap.get("captured_at"))
+                stale = bool(
+                    latest_dt is not None and snap_dt is not None
+                    and latest_dt - snap_dt > timedelta(minutes=30))
+                device_apps.append({
+                    "app": app["key"], "label": app["label"],
+                    "coins": snap["coins"],
+                    "amount_yuan": snap["amount_yuan"],
+                    "captured_at": snap["captured_at"],
+                    "stale": stale,
+                })
+            devices.append({
+                "id": device["id"],
+                "name": device.get("name") or device.get("id"),
+                "apps": device_apps,
+            })
+        self._send_json(200, {
+            "day": day,
+            "rates": {app["key"]: app["coins_per_yuan"] for app in apps},
+            "apps": apps,
+            "devices": devices,
+            "summary": {
+                "total_yuan": format(total.quantize(Decimal("0.0001")), "f"),
+                "by_app": {key: format(value.quantize(Decimal("0.0001")), "f")
+                           for key, value in by_app.items()},
+                "latest_captured_at": latest_at,
+            },
+        })
+
+    def _api_income_collect(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        device_ids = None
+        if "device_ids" in body:
+            device_ids = self._validate_devices(body.get("device_ids"))
+        elif "device_id" in body:
+            device_id = body.get("device_id")
+            if not isinstance(device_id, str) or not device_id.strip():
+                raise ApiError(400, "bad_request", "device_id 无效")
+            device_ids = self._validate_devices([device_id])
+        jobs = enqueue_balance_jobs(
+            self.app.store, device_ids, apps=None,
+            created_by=session["username"])
+        names = _device_name_map(self.app.store)
+        schedules = _schedule_name_map(self.app.store)
+        self._send_json(200, {
+            "jobs": [_job_summary(job, names.get(job["device_id"], ""),
+                                  schedules) for job in jobs],
+            "count": len(jobs),
+        })
+
     def _api_jobs(self, query):
         try:
             limit = max(1, min(1000, int(self._query_one(query, "limit",
@@ -1304,6 +1582,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                     return
         if path == "/api/system/backup":
             self._api_system_backup()
+            return
+        if path == "/api/income/collect":
+            self._api_income_collect()
             return
         if path == "/api/jobs":
             self._api_submit_job()

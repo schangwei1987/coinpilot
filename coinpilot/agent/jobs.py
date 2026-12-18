@@ -710,12 +710,16 @@ class AgentJobManager:
         try:
             try:
                 states = self.backend.list_devices()
-                identity = self.backend.read_identity(spec.device_address)
             except Exception as e:
                 raise JobStartError(
                     "device_unavailable", f"无法核对设备: {e}") from e
             if states.get(spec.device_address) != "device":
                 raise JobStartError("device_unavailable", "设备当前不在线")
+            try:
+                identity = self.backend.read_identity(spec.device_address)
+            except Exception as e:
+                raise JobStartError(
+                    "device_unavailable", f"无法核对设备: {e}") from e
             if identity != spec.device_id:
                 raise JobStartError(
                     "device_identity_mismatch",

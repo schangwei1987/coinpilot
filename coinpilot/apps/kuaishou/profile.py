@@ -46,4 +46,5 @@ KUAISHOU = AppProfile(
         *config.NOVEL_ACTIVITY_HINTS,
         config.SEARCH_ACTIVITY_HINT,
     ),
+    coins_per_yuan=10000,
 )

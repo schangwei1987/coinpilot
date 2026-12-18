@@ -28,11 +28,16 @@ class RetentionManager:
 
     def __init__(self, store, log_store=None, *, retention_days: float = 14,
                  event_retention_days: float = 90,
+                 task_record_retention_days: float = 180,
+                 coin_snapshot_retention_days: float = 180,
                  interval: float = 3600.0):
         self.store = store
         self.log_store = log_store
         self.retention_days = float(retention_days)
         self.event_retention_days = float(event_retention_days)
+        self.task_record_retention_days = float(task_record_retention_days)
+        self.coin_snapshot_retention_days = float(
+            coin_snapshot_retention_days)
         self.interval = float(interval)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -69,10 +74,20 @@ class RetentionManager:
                 item["id"])
         removed_events = self.store.prune_events(
             event_cutoff.isoformat(timespec="milliseconds"))
+        record_cutoff = (now_dt - timedelta(
+            days=self.task_record_retention_days)).isoformat(
+            timespec="milliseconds")
+        snapshot_cutoff = (now_dt - timedelta(
+            days=self.coin_snapshot_retention_days)).isoformat(
+            timespec="milliseconds")
+        removed_records = self.store.prune_task_records(record_cutoff)
+        removed_snapshots = self.store.prune_coin_snapshots(snapshot_cutoff)
         return {
             "logs_removed": removed_logs,
             "attachments_removed": removed_attachments,
             "events_removed": removed_events,
+            "task_records_removed": removed_records,
+            "coin_snapshots_removed": removed_snapshots,
             "skipped": skipped,
             "cutoff": log_cutoff.isoformat(timespec="milliseconds"),
         }

@@ -11,6 +11,7 @@ from typing import Any
 
 from .agent_server import AgentOffline, AgentRemoteError
 from .compat import agent_compatible
+from .income import enqueue_balance_jobs, job_plan_apps
 from .store import (ATTEMPT_ACCEPTED, ATTEMPT_OFFERED, ATTEMPT_RUNNING,
                     ControlError, ControlStore, InvalidTransition,
                     LeaseMismatch, NotFoundError)
@@ -18,11 +19,15 @@ from .store import (ATTEMPT_ACCEPTED, ATTEMPT_OFFERED, ATTEMPT_RUNNING,
 log = logging.getLogger(__name__)
 
 _RETRY_SAME_ATTEMPT = {"device_busy", "device_locked"}
-_SAFE_REJECT = {
-    "device_unavailable", "device_identity_mismatch", "invalid_job",
-    "spawn_failed", "run_dir_error", "agent_stopping",
+_DEVICE_SAFE_REJECT = {"device_unavailable", "device_identity_mismatch"}
+_SAFE_REJECT = _DEVICE_SAFE_REJECT | {
+    "invalid_job", "spawn_failed", "run_dir_error", "agent_stopping",
 }
 _REJECT_BACKOFF_SECONDS = 2.0
+_REJECT_BACKOFF_MAX_SECONDS = 300.0
+# 连续设备不可用达到该次数后把设备标记为离线，停止继续派发，等待代理
+# 设备清单或人工重连把它恢复为在线。
+_DEVICE_OFFLINE_AFTER_FAILURES = 3
 
 
 class ControlDispatcher:
@@ -45,6 +50,10 @@ class ControlDispatcher:
         self._retry_after: dict[str, float] = {}
         # 安全拒绝后的代理冷却，避免设备短暂掉线/重连时持续生成新尝试。
         self._agent_retry_after: dict[str, float] = {}
+        # 设备级退避（agent_id, device_id）：单台设备不可用不应拖慢同代理的
+        # 其它设备，也不能每 2 秒无限生成新的拒绝尝试。
+        self._device_retry_after: dict[tuple[str, str], float] = {}
+        self._device_failures: dict[tuple[str, str], int] = {}
         # 正在排空的代理：不再向它派发新作业，直到它断开并由新连接替换。
         self._draining_agents: set[str] = set()
         self._stop = threading.Event()
@@ -54,6 +63,7 @@ class ControlDispatcher:
         server.job_result_handler = self._handle_job_result
         server.attempt_renew_handler = self._handle_attempt_renew
         server.agent_connected_handler = self._handle_agent_connected
+        server.inventory_handler = self._handle_inventory
 
     # ------------------------------------------------------------ 生命周期
     def start(self) -> "ControlDispatcher":
@@ -101,6 +111,38 @@ class ControlDispatcher:
         with self._lock:
             self._draining_agents.discard(agent_id)
             self._agent_retry_after.pop(agent_id, None)
+            for key in [key for key in self._device_failures
+                        if key[0] == agent_id]:
+                self._device_failures.pop(key, None)
+                self._device_retry_after.pop(key, None)
+
+    def _handle_inventory(self, agent_id: str,
+                          results: list[dict[str, Any]]) -> None:
+        """代理上报设备在线时清除该设备的失败退避。"""
+        online = {str(item.get("device_id"))
+                  for item in results or ()
+                  if item.get("outcome") in ("accepted", "address_changed")
+                  and item.get("device_id")}
+        if not online:
+            return
+        cleared = False
+        with self._lock:
+            for key in [key for key in self._device_failures
+                        if key[0] == agent_id and key[1] in online]:
+                self._device_failures.pop(key, None)
+                self._device_retry_after.pop(key, None)
+                cleared = True
+        if cleared:
+            self._wake.set()
+
+    def reset_device_retry(self, device_id: str) -> None:
+        """人工重连成功后立即清除该设备的失败退避。"""
+        with self._lock:
+            for key in [key for key in self._device_failures
+                        if key[1] == device_id]:
+                self._device_failures.pop(key, None)
+                self._device_retry_after.pop(key, None)
+        self._wake.set()
 
     def dispatch_available(self, now: datetime | None = None) -> int:
         now_dt = now or self._now()
@@ -115,6 +157,12 @@ class ControlDispatcher:
                 key: until for key, until in self._agent_retry_after.items()
                 if until > now_mono and key in connected}
             cooling = set(self._agent_retry_after)
+            self._device_retry_after = {
+                key: until for key, until in self._device_retry_after.items()
+                if until > now_mono}
+            cooling_devices: dict[str, list[str]] = {}
+            for (aid, dev_id) in self._device_retry_after:
+                cooling_devices.setdefault(aid, []).append(dev_id)
         for agent_id in connected:
             if agent_id in draining or agent_id in cooling:
                 continue
@@ -124,10 +172,11 @@ class ControlDispatcher:
                 continue
             if not agent_compatible(agent):
                 continue
+            excluded = tuple(cooling_devices.get(agent_id, ()))
             while True:
                 dispatched = self.store.dispatch_next(
                     agent_id, now=now_dt, lease_seconds=self.lease_seconds,
-                    require_online=True)
+                    require_online=True, exclude_device_ids=excluded)
                 if dispatched is None:
                     break
                 attempt = dispatched["attempt"]
@@ -244,6 +293,10 @@ class ControlDispatcher:
             except (TimeoutError, ConnectionError, OSError) as e:
                 log.debug("作业投递暂未确认，稍后重试同一尝试: %s", e)
                 return
+            with self._lock:
+                key = (agent_id, job["device_id"])
+                self._device_failures.pop(key, None)
+                self._device_retry_after.pop(key, None)
             now = self._now()
             try:
                 current = self.store.get_attempt(attempt_id)
@@ -291,6 +344,26 @@ class ControlDispatcher:
                 self._retry_after[attempt_id] = (
                     time.monotonic() + max(0.05, self.tick_interval))
             return
+        if code in _DEVICE_SAFE_REJECT:
+            device_id = None
+            try:
+                attempt = self.store.get_attempt(attempt_id)
+                device_id = self.store.get_job(attempt["job_id"])["device_id"]
+            except ControlError:
+                pass
+            if device_id is not None:
+                self._note_device_failure(agent_id, device_id, now=now)
+            else:
+                with self._lock:
+                    self._agent_retry_after[agent_id] = (
+                        time.monotonic() + _REJECT_BACKOFF_SECONDS)
+            try:
+                self.store.reject_attempt(
+                    attempt_id, lease_token,
+                    reason=f"{code}: {message}", now=now)
+            except ControlError:
+                pass
+            return
         if code in _SAFE_REJECT:
             with self._lock:
                 self._agent_retry_after[agent_id] = (
@@ -309,6 +382,31 @@ class ControlDispatcher:
                 error=f"{code}: {message}", now=now)
         except ControlError:
             pass
+
+    @staticmethod
+    def _device_backoff_seconds(failures: int) -> float:
+        exponent = max(0, int(failures) - 1)
+        return min(_REJECT_BACKOFF_SECONDS * (2 ** exponent),
+                   _REJECT_BACKOFF_MAX_SECONDS)
+
+    def _note_device_failure(self, agent_id: str, device_id: str, *,
+                             now: datetime | None = None) -> None:
+        key = (agent_id, device_id)
+        with self._lock:
+            failures = self._device_failures.get(key, 0) + 1
+            self._device_failures[key] = failures
+            delay = self._device_backoff_seconds(failures)
+            self._device_retry_after[key] = time.monotonic() + delay
+        log.info("设备 %s 暂不可用，%.0f 秒后重试（连续失败 %d 次）",
+                 device_id, delay, failures)
+        if failures >= _DEVICE_OFFLINE_AFTER_FAILURES:
+            try:
+                device = self.store.get_device(device_id)
+                if device.get("connection_status") == "online":
+                    self.store.set_device_connection(
+                        device_id, "offline", now=now)
+            except ControlError:
+                pass
 
     # ------------------------------------------------------------ 恢复和超时
     def reap_expired(self, now: datetime | None = None) -> int:
@@ -379,7 +477,23 @@ class ControlDispatcher:
         self.store.finish_attempt(
             attempt_id, lease_token, outcome, result=result,
             error=str(payload.get("error") or ""), now=self._now())
+        self._maybe_enqueue_balance_refresh(attempt["job_id"])
         self._wake.set()
+
+    def _maybe_enqueue_balance_refresh(self, job_id: str) -> None:
+        """普通作业终态后，为该设备涉及的应用补一次余额快照作业。"""
+        try:
+            job = self.store.get_job(job_id)
+            if job.get("status") not in ("succeeded", "failed", "cancelled"):
+                return
+            apps = job_plan_apps(job.get("plan_snapshot"))
+            if not apps:
+                return
+            enqueue_balance_jobs(
+                self.store, [job["device_id"]], apps=apps,
+                created_by="system", now=self._now())
+        except Exception:
+            log.warning("触发余额快照作业失败: %s", job_id, exc_info=True)
 
     # ------------------------------------------------------------ 设备截图
     def capture_screenshot(self, device_id: str, *,
