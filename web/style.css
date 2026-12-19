@@ -1171,7 +1171,7 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 28px; }
     padding: 0 4px;
   }
   .nav-gl { display: none; }
-  /* 手机上只留四个高频页 + 「更多」 */
+  /* 手机上只留五个高频页 + 「更多」 */
   .nav > .nav-button[data-view="plans"],
   .nav > .nav-button[data-view="users"],
   .nav > .nav-button[data-view="system"] { display: none; }
@@ -1197,6 +1197,12 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 28px; }
   }
   .nav-button svg { width: 20px; height: 20px; }
   .nav-button > span { max-width: 100%; }
+  /* 窄屏底部 tab 用两字短标签，避免 6 个四字标签拥挤 */
+  .nav-button > .nav-label { font-size: 0; }
+  .nav-button > .nav-label::after {
+    content: attr(data-short);
+    font-size: 10.5px;
+  }
   .nav-button.active { color: var(--fg); font-weight: 600; }
   .nav-button.active svg { color: var(--fg); }
   .nav-button .badge {

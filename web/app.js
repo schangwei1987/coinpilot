@@ -781,7 +781,7 @@
     main.innerHTML = `
       ${renderScreenPanel()}
       <div class="page-head">
-        <h2>设备</h2>
+        <h2>设备管理</h2>
         <span class="muted">共 ${state.devices.length} 台</span>
         <label class="field checkbox"><input id="show-archived-devices" type="checkbox" ${state.showArchivedDevices ? "checked" : ""}><span>显示已删除</span></label>
         <span class="spacer"></span>
@@ -1153,7 +1153,7 @@
     }).join("");
     main.innerHTML = `
       <div class="page-head">
-        <h2>用户</h2>
+        <h2>用户管理</h2>
         <span class="muted">共 ${state.users.length} 个登录用户</span>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
@@ -1200,7 +1200,7 @@
     const info = state.systemInfo;
     if (!info) {
       main.innerHTML = `
-        <div class="page-head"><h2>系统</h2><span class="spacer"></span>
+        <div class="page-head"><h2>系统管理</h2><span class="spacer"></span>
           <button type="button" class="small" data-action="system-backup">立即备份</button>
           <button type="button" class="small" data-action="system-refresh">刷新</button></div>
         <div class="card ${state.systemError ? "" : "empty"}">${esc(state.systemError || "加载中…")}</div>`;
@@ -1232,7 +1232,7 @@
     const logs = storage.logs;
     main.innerHTML = `
       <div class="page-head">
-        <h2>系统</h2>
+        <h2>系统管理</h2>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="system-backup">立即备份</button>
         <button type="button" class="small" data-action="system-refresh">刷新</button>
@@ -1324,7 +1324,7 @@
     });
     main.innerHTML = `
       <div class="page-head">
-        <h2>任务</h2>
+        <h2>任务中心</h2>
         <span class="muted">表单由任务声明生成</span>
       </div>
       <div class="card">
@@ -1490,12 +1490,9 @@
   }
 
   function jobBackLabel() {
-    const labels = {
-      runs: "返回运行列表", pending: "返回待处理", stats: "返回统计",
-      devices: "返回设备", tasks: "返回任务", plans: "返回计划",
-    };
     const origin = state.jobOrigin || "runs";
-    return labels[origin] || "返回列表";
+    const meta = VIEW_META[origin];
+    return meta ? `返回${meta.label}` : "返回列表";
   }
 
   // 返回按钮上写明确的动作，完整说明放在 title/aria-label。
@@ -1567,7 +1564,7 @@
 
   const FILTERS = [
     ["all", "全部"], ["active", "进行中"], ["queued", "排队中"],
-    ["unknown", "待处理"], ["succeeded", "成功"], ["failed", "失败"],
+    ["unknown", "结果未知"], ["succeeded", "成功"], ["failed", "失败"],
     ["cancelled", "已取消"],
   ];
 
@@ -1603,13 +1600,13 @@
       : "";
     main.innerHTML = `
       <div class="page-head">
-        <h2>运行</h2>
+        <h2>运行记录</h2>
         <span class="muted">共显示 ${filteredJobs().length} 个作业</span>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       <div class="tabs">${chips}</div>
-      ${rows ? jobListHtml(filteredJobs()) : `<div class="card empty-state"><b>暂无作业</b>在设备页选择一台设备即可提交任务。</div>`}
+      ${rows ? jobListHtml(filteredJobs()) : `<div class="card empty-state"><b>暂无作业</b>在设备管理页选择一台设备即可提交任务。</div>`}
       ${more}`;
     runsRenderKey = JSON.stringify([state.jobs, state.runFilter]);
   }
@@ -1620,14 +1617,14 @@
     const main = $("main");
     main.innerHTML = `
       <div class="page-head">
-        <h2>待处理</h2>
+        <h2>异常处理</h2>
         <span class="muted">${pending.length} 个结果未知作业</span>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       ${pending.length ? `<div class="panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>
       ${jobListHtml(pending)}` :
-        `<div class="card empty-state"><b>没有待处理作业</b>只有结果文件缺失、租约到期失联或代理回报结果不确定时，作业才会出现在这里。</div>`}`;
+        `<div class="card empty-state"><b>没有异常作业</b>只有结果文件缺失、租约到期失联或代理回报结果不确定时，作业才会出现在这里。</div>`}`;
     pendingRenderKey = JSON.stringify(pending);
   }
 
@@ -2420,7 +2417,7 @@
     const main = $("main");
     main.innerHTML = `
       <div class="page-head">
-        <h2>计划</h2>
+        <h2>计划调度</h2>
         <span class="muted">模板、设备组和定时规则</span>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="plans-refresh">刷新</button>
@@ -4545,7 +4542,7 @@
     if (!data) {
       main.innerHTML = `
         <div class="page-head">
-          <h2>统计</h2>
+          <h2>收益统计</h2>
           <span class="spacer"></span>
           <button type="button" class="small" data-action="stats-refresh">刷新</button>
         </div>
@@ -4567,7 +4564,7 @@
 
     main.innerHTML = `
       <div class="page-head">
-        <h2>统计</h2>
+        <h2>收益统计</h2>
         <span class="spacer"></span>
         <div class="stats-date-picker" role="group" aria-label="选择日期" title="自然日 00:00–24:00 · ${esc(data.timezone || "")}">
           <button type="button" data-action="stats-prev-day" aria-label="前一天" title="前一天">‹</button>
@@ -4584,7 +4581,7 @@
             <h3>
               <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25"><rect x="2" y="2.4" width="12" height="11.2" rx="2"/><path d="M2 6h12M6.2 6v7.6M10.2 6v7.6"/></g></svg>
               任务矩阵
-              <span class="stats-info" title="成功/有效/执行：成功任务数 / 有效任务数（完成 + 失败）/ 执行任务数（当天有记录的任务数）；成功率 = 成功 / 有效，100% 绿色，其余红色" aria-label="统计口径说明">${STATS_INFO_ICON}</span>
+              <span class="stats-info" title="任务矩阵：每行为一个任务（按 APP 分组），每列为一台设备，单元格显示当天该设备执行该任务的结果——完成、失败、无效或未执行，点击单元格可在右侧查看当天记录；成功/有效/执行 = 成功任务数 / 有效任务数（完成 + 失败）/ 执行任务数（当天有记录的任务数）；成功率 = 成功 / 有效，100% 绿色，其余红色" aria-label="统计口径说明">${STATS_INFO_ICON}</span>
             </h3>
             <div class="stats-legend" aria-label="状态图例">
               <span class="stats-legend-item"><span class="stats-legend-box done"></span>完成</span>
@@ -4605,14 +4602,14 @@
   }
 
   const VIEW_META = {
-    devices: { group: "工作", label: "设备" },
-    tasks: { group: "工作", label: "任务" },
-    runs: { group: "工作", label: "运行" },
-    pending: { group: "工作", label: "待处理" },
-    stats: { group: "工作", label: "统计" },
-    plans: { group: "配置", label: "计划" },
-    users: { group: "配置", label: "用户" },
-    system: { group: "配置", label: "系统" },
+    devices: { group: "工作", label: "设备管理" },
+    tasks: { group: "工作", label: "任务中心" },
+    runs: { group: "工作", label: "运行记录" },
+    pending: { group: "工作", label: "异常处理" },
+    stats: { group: "工作", label: "收益统计" },
+    plans: { group: "管理", label: "计划调度" },
+    users: { group: "管理", label: "用户管理" },
+    system: { group: "管理", label: "系统管理" },
   };
 
   function activeNavView() {
