@@ -89,6 +89,14 @@ _META = {
     "max_minutes": _meta(
         "float", "最长执行时间", "最多执行多少分钟；0 表示不限制。",
         minimum=0, unit="分钟"),
+    "fallback_minutes": _meta(
+        "float", "兜底阅读时长",
+        "读不到服务端阅读进度时，本次按该分钟数阅读后结束；0 表示不限制。",
+        minimum=0, advanced=True, unit="分钟"),
+    "goal_buffer_minutes": _meta(
+        "float", "阅读目标缓冲",
+        "按服务端剩余分钟阅读时额外多读的缓冲分钟数。",
+        minimum=0, advanced=True, unit="分钟"),
     "max_episodes": _meta(
         "int", "最多集数", "最多观看多少集；0 表示不按集数限制。",
         minimum=0, advanced=True, unit="集"),
@@ -349,11 +357,12 @@ TASK_DECLARATIONS = {
     "watch-novel": TaskDeclaration(
         key="watch-novel",
         label="看小说领金币",
-        description="进入小说频道阅读小说，定时翻页并领取已完成的阅读福利。",
+        description="进入小说频道阅读小说，按频道福利卡片的服务端阅读进度只补剩余分钟，"
+                    "定时翻页并领取已完成的阅读福利。",
         resume_policy="auto",
         estimate_minutes=(60, 70),
         params=(
-            P("max_minutes", 60.0),
+            P("max_minutes", 0.0),
             P("max_pages", 0),
             P("max_books", 0),
             P("page_interval_min", 5.0),
@@ -363,6 +372,8 @@ TASK_DECLARATIONS = {
             P("max_ad_failures", 10),
             P("entry_scrolls", 30),
             P("max_idle", 3),
+            P("fallback_minutes", 60.0),
+            P("goal_buffer_minutes", 1.0),
         ),
     ),
     "search-coin": TaskDeclaration(

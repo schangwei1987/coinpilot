@@ -130,7 +130,7 @@
 | `meal-subsidy` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核时段按钮新文案 |
 | `walk-coin` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核领取按钮文案 |
 | `search-coin` | 🚧 | 第一批：入口缺失/已完成按钮改 `TaskUnavailableError`；后续复核搜索页异常状态 |
-| `watch-novel` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核频道入口按钮 |
+| `watch-novel` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；结束条件改为按频道福利卡片服务端阅读进度（`已看N分钟`/`再看N分钟`）只补剩余分钟并领取阶段奖励；后续复核真机卡片领取后的文案变化 |
 | `watch-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核入口消失/已完成区分与按钮状态 |
 | `watch-ad-video` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核入口按钮文案 |
 | `watch-continuous-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核页面形态切换 |

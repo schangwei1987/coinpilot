@@ -17,12 +17,18 @@
 
 结束条件
     1. 页面出现「今日已完成 / 今日已达上限 / 明天再来」等提示 → 任务完成；
-    2. 累计阅读时长达到 ``max_minutes``（默认 60 分钟，0 = 不限）；
-    3. 调试参数 ``max_pages`` / ``max_books`` 达到上限；
-    4. 连续多次离开小说页且无法重新进入。
+    2. 小说频道福利卡片的服务端阅读进度已完成：没有可领取的阶段（「已看
+       N分钟…」），也没有下一阶段（「再看N分钟…」）→ 任务完成；
+       有「再看N分钟」时，本次只读剩余分钟（加缓冲），读完回频道领奖并
+       重新读取进度，重跑时天然只补剩余部分；
+    3. 读不到服务端进度时，按 ``fallback_minutes`` 兜底阅读一次后结束；
+    4. 总安全上限 ``max_minutes``（默认 0 = 不限）；
+    5. 连续多轮阅读后服务端进度没有变化 → 结束；
+    6. 调试参数 ``max_pages`` / ``max_books`` 达到上限；
+    7. 连续多次离开小说页且无法重新进入。
 
 页面识别、选书、翻页手势、退出都交给基础模块 ``NovelModule`` /
-``NovelView``；本任务只负责节奏与金币进度判定。
+``NovelView``；本任务只负责节奏、阅读目标与金币进度判定。
 """
 import logging
 import time
@@ -47,9 +53,11 @@ class WatchNovelTask(BaseTask):
                  max_dead_books: int = None,
                  max_ad_failures: int = None,
                  entry_scrolls: int = None,
-                 max_idle: int = None):
+                 max_idle: int = None,
+                 fallback_minutes: float = None,
+                 goal_buffer_minutes: float = None):
         """
-        max_minutes: 累计阅读多少分钟后结束（0 = 不限）
+        max_minutes: 总安全上限，累计阅读多少分钟后强制结束（0 = 不限）
         max_pages: 调试用，最多翻多少页后结束（0 = 按结束条件）
         max_books: 调试用，最多打开多少本小说后结束（0 = 按结束条件）
         page_interval_min / page_interval_max: 两次翻页之间的随机间隔（秒）
@@ -58,6 +66,8 @@ class WatchNovelTask(BaseTask):
         max_ad_failures: 连续多少次关不掉阅读页广告后结束
         entry_scrolls: 任务中心入口最多下滑查找多少屏
         max_idle: 连续多少次不在小说页后结束（中间会尝试重进）
+        fallback_minutes: 读不到服务端阅读进度时的兜底阅读分钟数（0 = 不限）
+        goal_buffer_minutes: 服务端剩余分钟之外额外多读的缓冲分钟数
         """
         self.max_minutes = (config.NOVEL_MAX_MINUTES
                             if max_minutes is None else max_minutes)
@@ -81,6 +91,12 @@ class WatchNovelTask(BaseTask):
                               if entry_scrolls is None else entry_scrolls)
         self.max_idle = (config.NOVEL_MAX_IDLE
                          if max_idle is None else max_idle)
+        self.fallback_minutes = (config.NOVEL_FALLBACK_MINUTES
+                                 if fallback_minutes is None
+                                 else fallback_minutes)
+        self.goal_buffer_minutes = (config.NOVEL_READING_GOAL_BUFFER_MINUTES
+                                    if goal_buffer_minutes is None
+                                    else goal_buffer_minutes)
         if self.page_interval_min > self.page_interval_max:
             self.page_interval_min, self.page_interval_max = (
                 self.page_interval_max, self.page_interval_min)
@@ -89,7 +105,14 @@ class WatchNovelTask(BaseTask):
     def can_start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.NOVEL)
         if page.is_novel_page():
-            if page.finished():
+            screen = page.snapshot()
+            if page.is_channel(screen):
+                progress = page.reading_progress(screen)
+                if progress.done:
+                    log.info("小说频道已无待领取阶段和下一阶段，"
+                             "今日阅读里程碑已完成，跳过")
+                    return False
+            if page.finished(screen):
                 log.info("页面提示今日小说任务已完成，将检查待领取福利")
             return True
         if not ctx.center.is_task_center():
@@ -99,10 +122,15 @@ class WatchNovelTask(BaseTask):
         return True
 
     def is_done(self, ctx) -> bool | None:
-        """小说页出现完成提示时返回 True；在任务中心无法可靠判断。"""
+        """频道页读到服务端进度完成时返回 True；其余无法可靠判断。"""
         page = ctx.nav.view(ModuleId.NOVEL)
         if page.is_novel_page():
-            return page.finished()
+            screen = page.snapshot()
+            if page.is_channel(screen):
+                progress = page.reading_progress(screen)
+                if progress.seen:
+                    return progress.done
+            return page.finished(screen)
         return None
 
     def start(self, ctx) -> bool:
@@ -125,7 +153,16 @@ class WatchNovelTask(BaseTask):
         log.warning("点击后未识别到小说页")
         return False
 
-    def run(self, ctx) -> None:
+    @staticmethod
+    def _same_progress(prev, cur) -> bool:
+        """两轮阅读后的服务端进度是否完全一致（用于停滞保护）。"""
+        if prev is None or cur is None:
+            return False
+        return (prev.accumulated_minutes == cur.accumulated_minutes
+                and prev.remaining_minutes == cur.remaining_minutes
+                and prev.claimable == cur.claimable)
+
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.NOVEL)
         started = time.monotonic()
         limit = self.max_minutes * 60.0 if self.max_minutes else 0.0
@@ -141,11 +178,33 @@ class WatchNovelTask(BaseTask):
         last_sig = None
         stall = 0
 
+        # ---- 服务端阅读进度驱动的本次目标 ----
+        goal_seconds = None
+        session_started = None
+        session_completed = False
+        fallback_used = False
+        stalled_cycles = 0
+        last_progress = None
+        ever_seen_progress = False
+
+        # 从阅读页/介绍页开始时先回频道读服务端进度，避免重复阅读
+        if page.is_novel_page() and not page.is_channel():
+            if self._back_to_channel(ctx, page):
+                log.info("已回到小说频道读取服务端阅读进度")
+            else:
+                log.warning("无法回到小说频道，按兜底 %.1f 分钟阅读",
+                            self.fallback_minutes)
+                fallback_used = True
+                goal_seconds = (self.fallback_minutes * 60.0
+                                if self.fallback_minutes else None)
+                session_started = time.monotonic()
+
         while True:
             task_progress(ctx, "小说翻页")
-            elapsed = time.monotonic() - started
+            now = time.monotonic()
+            elapsed = now - started
             if limit and elapsed >= limit:
-                log.info("累计阅读 %.1f 分钟，达到 %.1f 分钟上限，结束「%s」",
+                log.info("累计阅读 %.1f 分钟，达到 %.1f 分钟安全上限，结束「%s」",
                          elapsed / 60.0, self.max_minutes, self.name)
                 return TaskResult.limited("达到阅读时长上限",
                                           minutes=round(elapsed / 60.0, 1))
@@ -240,8 +299,93 @@ class WatchNovelTask(BaseTask):
                 timing.pause(2.0, 4.0)
                 continue
 
-            # ---- 频道页：点最近阅读/推荐小说，进入一本 ----
+            # ---- 频道页：读服务端进度 → 领奖 → 计算本次目标 → 开书 ----
             if not page.is_reader(screen):
+                progress = page.reading_progress(screen)
+                for _ in range(3):
+                    if not progress.claimable:
+                        break
+                    log.info("小说频道发现可领取的阅读奖励：%s",
+                             "、".join(progress.claimable))
+                    page.claim_ready_rewards()
+                    screen = page.snapshot()
+                    if not page.is_channel(screen):
+                        break
+                    progress = page.reading_progress(screen)
+                if not page.is_channel(screen):
+                    continue
+                if progress.claimable:
+                    return TaskResult.blocked(
+                        "阅读奖励点击后仍显示可领取",
+                        claimable=list(progress.claimable),
+                        pages=pages, books=books)
+
+                if progress.seen:
+                    ever_seen_progress = True
+                    if session_completed:
+                        if self._same_progress(last_progress, progress):
+                            stalled_cycles += 1
+                        else:
+                            stalled_cycles = 0
+                        if (stalled_cycles
+                                >= config.NOVEL_PROGRESS_MAX_STALLED_CYCLES):
+                            log.warning(
+                                "连续 %d 轮阅读后服务端进度没有变化"
+                                "（已看=%s，再看=%s），结束「%s」",
+                                stalled_cycles,
+                                progress.accumulated_minutes,
+                                progress.remaining_minutes, self.name)
+                            return TaskResult.limited(
+                                "阅读进度连续多轮未推进",
+                                accumulated=progress.accumulated_minutes,
+                                remaining=progress.remaining_minutes,
+                                pages=pages, books=books)
+                    session_completed = False
+                    last_progress = progress
+                    if progress.done:
+                        log.info("小说频道已无待领取阶段和下一阶段"
+                                 "（已看 %s 分钟），今日阅读里程碑完成，"
+                                 "结束「%s」",
+                                 progress.accumulated_minutes, self.name)
+                        return TaskResult.done(
+                            "今日阅读里程碑已完成",
+                            accumulated=progress.accumulated_minutes,
+                            pages=pages, books=books)
+                    if progress.remaining_minutes is None:
+                        return TaskResult.blocked(
+                            "阅读进度缺少剩余分钟",
+                            accumulated=progress.accumulated_minutes,
+                            claimable=list(progress.claimable),
+                            pages=pages, books=books)
+                    goal_seconds = (
+                        progress.remaining_minutes * 60.0
+                        + self.goal_buffer_minutes * 60.0)
+                    log.info("服务端阅读进度：已看 %s 分钟，距下一阶段还差 "
+                             "%d 分钟；本次阅读目标 %.1f 分钟",
+                             progress.accumulated_minutes
+                             if progress.accumulated_minutes is not None
+                             else "?",
+                             progress.remaining_minutes,
+                             goal_seconds / 60.0)
+                else:
+                    if ever_seen_progress and session_completed:
+                        log.info("阅读福利卡片已消失（此前进度已完成），"
+                                 "视为今日阅读里程碑完成，结束「%s」", self.name)
+                        return TaskResult.done(
+                            "今日阅读里程碑已完成（福利卡片已消失）",
+                            pages=pages, books=books)
+                    if fallback_used:
+                        log.warning("仍读不到服务端阅读进度，按兜底时长结束"
+                                    "「%s」", self.name)
+                        return TaskResult.limited(
+                            "读不到阅读进度，按兜底时长结束",
+                            pages=pages, books=books)
+                    fallback_used = True
+                    goal_seconds = (self.fallback_minutes * 60.0
+                                    if self.fallback_minutes else None)
+                    log.info("未读到服务端阅读进度，按兜底 %.1f 分钟阅读",
+                             self.fallback_minutes)
+
                 if not self._open_book(page, screen):
                     dead_books += 1
                     log.warning("未能打开小说（连续 %d/%d）",
@@ -259,8 +403,30 @@ class WatchNovelTask(BaseTask):
                 missing_coin = 0
                 last_sig = None
                 stall = 0
+                session_started = time.monotonic()
                 log.info("▶ 第 %d 本小说（已阅读 %.1f 分钟）",
                          books, elapsed / 60.0)
+                continue
+
+            # ---- 本次阅读目标达到：回频道核对服务端进度并领奖 ----
+            if (goal_seconds and session_started is not None
+                    and now - session_started >= goal_seconds):
+                log.info("本次已阅读 %.1f 分钟，达到目标 %.1f 分钟，"
+                         "回小说频道核对进度",
+                         (now - session_started) / 60.0,
+                         goal_seconds / 60.0)
+                if not self._back_to_channel(ctx, page):
+                    return TaskResult.blocked(
+                        "阅读目标完成但无法回到小说频道",
+                        pages=pages, books=books)
+                session_completed = True
+                session_started = None
+                goal_seconds = None
+                last_coin = None
+                no_progress = 0
+                missing_coin = 0
+                last_sig = None
+                stall = 0
                 continue
 
             # ---- 翻页是否真的生效：正文指纹连续不变 → 被广告/覆盖层拦截 ----
@@ -369,6 +535,22 @@ class WatchNovelTask(BaseTask):
             screen = page.snapshot()
         log.info("小说频道：从「最近阅读」或「推荐小说」选一本")
         return page.open_book(screen)
+
+    def _back_to_channel(self, ctx, page) -> bool:
+        """退出阅读页/介绍页回到小说频道；中途退回任务中心则重新进入。"""
+        for _ in range(3):
+            if page.is_channel():
+                return True
+            if not page.is_novel_page():
+                break
+            log.info("返回小说频道")
+            ctx.nav.step_out(ModuleId.NOVEL)
+            time.sleep(1.5)
+        if page.is_channel():
+            return True
+        if ctx.center.is_task_center() and self.start(ctx):
+            return page.is_channel()
+        return page.is_channel()
 
     def _switch_book(self, ctx, page) -> bool:
         """退出当前阅读页，回到频道后重新选一本。

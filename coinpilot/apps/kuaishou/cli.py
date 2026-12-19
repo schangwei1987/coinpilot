@@ -213,7 +213,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     n = p.add_argument_group("看小说领金币")
     n.add_argument("--novel-minutes", type=float,
                    default=config.NOVEL_MAX_MINUTES,
-                   help=f"累计阅读多少分钟后结束（0 = 不限），"
+                   help=f"总安全上限：累计阅读多少分钟后强制结束（0 = 不限，"
+                        f"默认按服务端进度结束），"
                         f"默认 {config.NOVEL_MAX_MINUTES:g}")
     n.add_argument("--max-novel-pages", type=int, default=0,
                    help="调试用：最多翻 N 页后结束（0 = 按结束条件）")

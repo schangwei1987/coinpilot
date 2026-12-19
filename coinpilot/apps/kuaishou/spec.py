@@ -400,9 +400,24 @@ NOVEL_REWARD_CLAIM_CARD_RID = \
 NOVEL_REWARD_CLAIM_BUTTON_TEXT = "立即领取"
 NOVEL_REWARD_CLAIM_TARGETS = (
     ("今日签到", ("今日签到",)),
-    ("已看120分钟", ("已看120分钟", "已阅读120分钟")),
+    # 阅读时长阶段卡片：达到阶段后标题为「已看N分钟可领X金币」
+    ("阅读时长", ("已看", "已阅读")),
     ("边看小说边赚金币", ("边看小说边赚金币",)),
 )
+# 服务端阅读进度（小说频道福利卡片）：未达阶段「再看N分钟可领X金币」，
+# 已达阶段「已看N分钟可领X金币」+ 立即领取。任务据此计算剩余阅读时长，
+# 不再依赖单次运行的本地计时器，重跑时只补剩余分钟。
+NOVEL_READING_DONE_RE = r"已(?:看|阅读)\s*(\d+)\s*分钟"
+NOVEL_READING_REMAIN_RE = r"再看\s*(\d+)\s*分钟"
+# 阶段全部领完后卡片文案实测为「已看231分钟，明日再来」：仍带「已看N分钟」，
+# 但没有「立即领取」按钮，不能当可领取项，应视为今日阅读已完成。
+NOVEL_READING_DONE_TITLE_HINTS = ("明日再来", "明天再来", "已领完", "已领取",
+                                  "今日已完成", "已达上限")
+NOVEL_READING_PROGRESS_TITLE_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title"
+NOVEL_READING_GOAL_BUFFER_MINUTES = 1.0   # 剩余分钟之外的缓冲
+NOVEL_FALLBACK_MINUTES = 60.0             # 读不到进度时的兜底阅读分钟数（0 = 不限）
+NOVEL_PROGRESS_MAX_STALLED_CYCLES = 3     # 连续 N 轮阅读后进度没变化 → 结束
 # 频道页锚点（必须够具体，避免把任务中心入口行当成小说页）
 NOVEL_CHANNEL_HINTS = ("最近阅读", "推荐小说", "小说书城", "猜你喜欢")
 NOVEL_CHANNEL_RIDS = (
@@ -499,7 +514,7 @@ NOVEL_READER_TIMEOUT = 12.0              # 点击一本书后等待阅读页
 NOVEL_OPEN_SETTLE = 2.0                  # 点书后等待页面稳定（介绍页/正文页切换）
 NOVEL_PAGE_INTERVAL_MIN = 5.0            # 翻页间隔（随机）
 NOVEL_PAGE_INTERVAL_MAX = 10.0
-NOVEL_MAX_MINUTES = 60.0                 # 累计阅读上限（分钟，0 = 不限）
+NOVEL_MAX_MINUTES = 0.0                  # 总安全上限（分钟，0 = 不限；按 App 进度结束）
 NOVEL_NO_PROGRESS_PAGES = 22             # 连续 N 页金币无变化 → 换一本
 NOVEL_MAX_DEAD_BOOKS = 3                 # 连续 N 次打不开/换不成书 → 结束
 NOVEL_MAX_IDLE = 3                       # 连续 N 次不在小说页 → 尝试重进/结束

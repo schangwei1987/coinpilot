@@ -23,7 +23,13 @@
 
     任务只负责「每 5~10 秒翻一页 + 监测金币变化」，页面识别与退出由
     模块和 Navigator 负责。读不到金币进度时不强行判定结束，只在日志里
-    提示，继续按时间上限阅读；连续多页金币不变时由任务换一本小说。
+    提示，继续按阅读目标阅读；连续多页金币不变时由任务换一本小说。
+
+    频道页顶部福利卡片暴露服务端阅读进度：未达阶段显示
+    「再看N分钟可领X金币」，已达阶段显示「已看N分钟可领X金币」。
+    ``find_reading_progress()`` / ``NovelView.reading_progress()`` 解析成
+    ``ReadingProgress``，任务据此只补剩余分钟并领取阶段奖励，重跑时天然
+    幂等；读不到进度时由任务回退到本地兜底时长。
 
     阅读中途可能出现盖住正文中间区域的大面积广告，左滑会被广告吞掉。
     ``NovelView.ad_visible()`` 通过「跳过/关闭」文案、广告标记和大面积
@@ -37,6 +43,7 @@ import hashlib
 import logging
 import re
 import time
+from dataclasses import dataclass
 
 from .. import spec as config
 from .... import timing
@@ -230,6 +237,70 @@ def find_coin_nodes(screen: Screen):
         if any(hint in _label(node) for hint in config.NOVEL_COIN_HINTS):
             result.append(node)
     return result
+
+
+@dataclass(frozen=True)
+class ReadingProgress:
+    """小说频道福利卡片里的服务端阅读进度。
+
+    - ``accumulated_minutes``：页面显示「已看N分钟」时的 N（已到达阶段）；
+    - ``remaining_minutes``：页面显示「再看N分钟」时的 N（距下一阶段）；
+    - ``claimable``：标题为「已看N分钟…」且未带「明日再来/已领完」等完成文案
+      的阶段卡片（可领取）；带完成文案时只计入 ``accumulated_minutes``，
+      ``done`` 随之为 True；
+    - ``seen``：页面上是否读到任何阅读进度信息。
+    """
+
+    accumulated_minutes: int | None = None
+    remaining_minutes: int | None = None
+    claimable: tuple[str, ...] = ()
+    seen: bool = False
+
+    @property
+    def done(self) -> bool:
+        """已读到进度且没有待领取阶段、也没有下一阶段 → 今日阅读里程碑完成。"""
+        return (self.seen and not self.claimable
+                and self.remaining_minutes is None)
+
+
+def find_reading_progress(screen: Screen) -> ReadingProgress:
+    """从频道页福利卡片解析阅读进度（只读，不点击）。"""
+    done_re = re.compile(config.NOVEL_READING_DONE_RE)
+    remain_re = re.compile(config.NOVEL_READING_REMAIN_RE)
+    accumulated = None
+    remaining = None
+    claimable: list[str] = []
+    seen = False
+    for node in screen.nodes:
+        if _is_content_node(node):
+            continue
+        text = (node.text or node.desc).strip()
+        if not text or len(text) > 40:
+            continue
+        m = done_re.search(text)
+        if m:
+            seen = True
+            value = int(m.group(1))
+            accumulated = (value if accumulated is None
+                           else max(accumulated, value))
+            # 「已看N分钟，明日再来」表示阶段已全部领完，不是可领取项
+            if not any(hint in text
+                       for hint in config.NOVEL_READING_DONE_TITLE_HINTS):
+                if text not in claimable:
+                    claimable.append(text)
+            continue
+        m = remain_re.search(text)
+        if m:
+            seen = True
+            value = int(m.group(1))
+            remaining = (value if remaining is None
+                         else min(remaining, value))
+    return ReadingProgress(
+        accumulated_minutes=accumulated,
+        remaining_minutes=remaining,
+        claimable=tuple(claimable),
+        seen=seen,
+    )
 
 
 def find_reward_claim_button(screen: Screen, title_hints):
@@ -670,6 +741,10 @@ class NovelView:
 
     def coin_progress(self, screen: Screen = None):
         return self.coin_state(screen)[0]
+
+    def reading_progress(self, screen: Screen = None) -> ReadingProgress:
+        """频道页服务端阅读进度（已看/再看 N 分钟）。"""
+        return find_reading_progress(screen or self.snapshot())
 
     def finished(self, screen: Screen = None) -> bool:
         screen = screen or self.snapshot()

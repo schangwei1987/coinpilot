@@ -7,10 +7,12 @@ from unittest import mock
 from coinpilot.apps.kuaishou import spec as config
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.modules.novel import (
-                                  NovelModule, NovelView, find_ad_close_node,
+                                  NovelModule, NovelView, ReadingProgress,
+                                  find_ad_close_node,
                                   find_ad_container, find_ad_label_node,
                                   find_ad_skip_node, find_coin_nodes,
                                   find_end_hint, find_large_ad_overlay,
+                                  find_reading_progress,
                                   find_reward_claim_button, find_section_book,
                                   is_intro_page,
                                   is_novel_channel, is_novel_reader,
@@ -18,11 +20,23 @@ from coinpilot.apps.kuaishou.modules.novel import (
 from coinpilot.apps.kuaishou.overlays import OverlayRegistry
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
-from coinpilot.tasks.base import TaskUnavailableError
+from coinpilot.tasks.base import TaskStatus, TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
 HOME = "com.kuaishou.nebula.HomeActivity"
+
+
+class _FakeClock:
+    """每次读取向前推进固定秒数，用于验证按分钟计的目标逻辑。"""
+
+    def __init__(self, step=10.0):
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self):
+        self.now += self.step
+        return self.now
 
 
 def node(text="", desc="", rid="", cls="android.widget.TextView",
@@ -232,7 +246,7 @@ class NovelParsingTest(unittest.TestCase):
         with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
             claimed = page.claim_ready_rewards()
         self.assertEqual(claimed, {
-            "今日签到", "已看120分钟", "边看小说边赚金币"
+            "今日签到", "阅读时长", "边看小说边赚金币"
         })
         self.assertEqual(len(device.taps), 3)
 
@@ -316,6 +330,64 @@ class NovelParsingTest(unittest.TestCase):
         self.assertIsNone(find_end_hint(make_screen(node("明日再来"))))
         screen = make_screen(node("今日阅读金币已领完，明日再来"))
         self.assertEqual(find_end_hint(screen), "明日再来")
+
+    def test_reading_progress_remaining(self):
+        prefix = "com.kuaishou.nebula.growth_novel_plugin:id/"
+        screen = make_screen(
+            node("今日签到领88金币", rid=prefix + "task_item_title"),
+            node("再看1分钟可领80金币", rid=prefix + "task_item_title"),
+            node("1分钟", rid=prefix + "stage_item_text"))
+        progress = find_reading_progress(screen)
+        self.assertTrue(progress.seen)
+        self.assertEqual(progress.remaining_minutes, 1)
+        self.assertIsNone(progress.accumulated_minutes)
+        self.assertEqual(progress.claimable, ())
+        self.assertFalse(progress.done)
+
+    def test_reading_progress_reached_is_claimable(self):
+        prefix = "com.kuaishou.nebula.growth_novel_plugin:id/"
+        screen = make_screen(
+            node("", rid=prefix + "task_item_root",
+                 bounds="[57,456][927,786]"),
+            node("已看120分钟可领1107金币", rid=prefix + "task_item_title",
+                 bounds="[105,513][612,579]"),
+            node("立即领取", rid=prefix + "task_item_button",
+                 bounds="[651,564][879,678]"))
+        progress = find_reading_progress(screen)
+        self.assertTrue(progress.seen)
+        self.assertEqual(progress.accumulated_minutes, 120)
+        self.assertIsNone(progress.remaining_minutes)
+        self.assertEqual(progress.claimable, ("已看120分钟可领1107金币",))
+        self.assertFalse(progress.done)
+
+    def test_reading_progress_done_title_is_not_claimable(self):
+        # 实测阶段全部领完后卡片文案：「已看231分钟，明日再来」
+        prefix = "com.kuaishou.nebula.growth_novel_plugin:id/"
+        screen = make_screen(
+            node("已看231分钟，明日再来",
+                 rid=prefix + "task_item_title"))
+        progress = find_reading_progress(screen)
+        self.assertTrue(progress.seen)
+        self.assertEqual(progress.accumulated_minutes, 231)
+        self.assertIsNone(progress.remaining_minutes)
+        self.assertEqual(progress.claimable, ())
+        self.assertTrue(progress.done)
+
+    def test_reading_progress_ignores_novel_content(self):
+        screen = make_screen(
+            node("他已看120分钟，再看10分钟就天亮",
+                 rid=config.NOVEL_CONTENT_RIDS[0]))
+        progress = find_reading_progress(screen)
+        self.assertFalse(progress.seen)
+        self.assertFalse(progress.done)
+
+    def test_reading_progress_absent(self):
+        progress = find_reading_progress(
+            make_screen(node("今日签到领88金币",
+                             rid="com.kuaishou.nebula.growth_novel_plugin:id/"
+                                 "task_item_title")))
+        self.assertFalse(progress.seen)
+        self.assertFalse(progress.done)
 
     def test_coin_nodes_ignore_novel_content(self):
         screen = make_screen(
@@ -462,8 +534,7 @@ class FakeNav:
         return self._view
 
     def step_out(self, module_id):
-        self._view.index = min(self._view.index + 1,
-                               len(self._view.states) - 1)
+        self._view.step_out(module_id)
 
 
 class FakeNovelView:
@@ -477,9 +548,18 @@ class FakeNovelView:
         self.opened = 0
         self.ads_dismissed = 0
         self.claimed_rewards = False
+        self.claim_calls = 0
+        self.channel_index = None
+        self.progress_queue = None
 
     def _cur(self):
         return self.states[min(self.index, len(self.states) - 1)]
+
+    def step_out(self, module_id):
+        if self.channel_index is not None:
+            self.index = self.channel_index
+        else:
+            self.index = min(self.index + 1, len(self.states) - 1)
 
     def snapshot(self):
         return self._cur()
@@ -495,12 +575,24 @@ class FakeNovelView:
 
     def claim_ready_rewards(self):
         self.claimed_rewards = True
+        self.claim_calls += 1
+        cur = self._cur()
+        after = getattr(cur, "after_claim", None)
+        if after is not None:
+            cur.progress = after
+        return {"阅读时长"} if getattr(cur, "progress", None) else set()
 
     def is_intro_page(self, screen=None):
         return False
 
     def enter_from_intro(self, screen=None):
         return False
+
+    def reading_progress(self, screen=None):
+        if self.progress_queue:
+            return self.progress_queue.pop(0)
+        progress = getattr(self._cur(), "progress", None)
+        return progress if progress is not None else ReadingProgress()
 
     def finished(self, screen=None):
         return getattr(self._cur(), "finished", False)
@@ -539,8 +631,14 @@ class FakeNovelView:
         return True
 
 
-def state(coin=None, reader=True, finished=False, ad=False):
-    return SimpleNamespace(coin=coin, reader=reader, finished=finished, ad=ad)
+def state(coin=None, reader=True, finished=False, ad=False, progress=None,
+          after_claim=None):
+    return SimpleNamespace(coin=coin, reader=reader, finished=finished, ad=ad,
+                           progress=progress, after_claim=after_claim)
+
+
+def channel_state(progress=None, after_claim=None):
+    return state(reader=False, progress=progress, after_claim=after_claim)
 
 
 class NovelTaskTest(unittest.TestCase):
@@ -613,21 +711,25 @@ class NovelTaskTest(unittest.TestCase):
     def test_run_turns_pages_until_debug_limit(self):
         task = WatchNovelTask(max_minutes=0, max_pages=2,
                               page_interval_min=0, page_interval_max=0)
-        view = FakeNovelView([state(coin=100), state(coin=101),
-                              state(coin=102)])
+        view = FakeNovelView([
+            channel_state(progress=ReadingProgress(
+                seen=True, remaining_minutes=100)),
+            state(coin=100), state(coin=101), state(coin=102)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
         with mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.timing.pause", return_value=0), \
                 mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.sleep"):
             task.run(ctx)
         self.assertEqual(view.turns, 2)
-        self.assertEqual(view.opened, 0)
+        self.assertEqual(view.opened, 1)
 
     def test_run_opens_book_from_channel(self):
         task = WatchNovelTask(max_minutes=0, max_pages=1,
                               page_interval_min=0, page_interval_max=0)
-        view = FakeNovelView([state(reader=False), state(coin=100),
-                              state(coin=101)])
+        view = FakeNovelView([
+            channel_state(progress=ReadingProgress(
+                seen=True, remaining_minutes=100)),
+            state(coin=100), state(coin=101)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
         with mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.timing.pause", return_value=0), \
@@ -654,8 +756,11 @@ class NovelTaskTest(unittest.TestCase):
     def test_run_dismisses_ad_before_turning_page(self):
         task = WatchNovelTask(max_minutes=0, max_pages=1,
                               page_interval_min=0, page_interval_max=0)
-        view = FakeNovelView([state(coin=100, ad=True), state(coin=100),
-                              state(coin=101)])
+        view = FakeNovelView([
+            channel_state(progress=ReadingProgress(
+                seen=True, remaining_minutes=100)),
+            state(coin=100, ad=True), state(coin=100),
+            state(coin=101)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
         with mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.timing.pause", return_value=0), \
@@ -682,8 +787,106 @@ class NovelTaskTest(unittest.TestCase):
         view = FakeNovelView([state(coin=100, finished=True)])
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
-        task.run(ctx)
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.sleep"):
+            result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
         self.assertEqual(view.turns, 0)
+
+    def test_run_reads_only_remaining_minutes_then_finishes(self):
+        task = WatchNovelTask(max_minutes=0, fallback_minutes=0,
+                              goal_buffer_minutes=0,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([channel_state(), state(coin=100)])
+        view.channel_index = 0
+        view.progress_queue = [
+            ReadingProgress(seen=True, remaining_minutes=1),
+            ReadingProgress(seen=True, accumulated_minutes=120),
+        ]
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        clock = _FakeClock(step=10.0)
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.monotonic",
+                           clock):
+            result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(view.opened, 1)
+        self.assertGreaterEqual(view.turns, 1)
+        # 1 分钟目标 + 缓冲 0：到达后立刻回频道核对，不需要读满兜底 60 分钟
+        self.assertLess(clock.now, 120.0)
+
+    def test_run_claims_reached_stage_then_reads_next_remaining(self):
+        task = WatchNovelTask(max_minutes=0, fallback_minutes=0,
+                              goal_buffer_minutes=0,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([channel_state(), state(coin=100)])
+        view.channel_index = 0
+        view.progress_queue = [
+            ReadingProgress(seen=True, accumulated_minutes=1,
+                            claimable=("已看1分钟可领46金币",)),
+            ReadingProgress(seen=True, remaining_minutes=1),
+            ReadingProgress(seen=True, accumulated_minutes=120),
+        ]
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        clock = _FakeClock(step=10.0)
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.monotonic",
+                           clock):
+            result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(view.claim_calls, 1)
+        self.assertEqual(view.opened, 1)
+
+    def test_run_returns_done_when_reading_progress_already_done(self):
+        task = WatchNovelTask(max_minutes=0)
+        view = FakeNovelView([channel_state(progress=ReadingProgress(
+            seen=True, accumulated_minutes=120))])
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(view.opened, 0)
+        self.assertEqual(view.turns, 0)
+
+    def test_run_falls_back_to_fixed_minutes_when_progress_unreadable(self):
+        task = WatchNovelTask(max_minutes=0, fallback_minutes=0.5,
+                              goal_buffer_minutes=0,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([channel_state(), state(coin=100)])
+        view.channel_index = 0
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        clock = _FakeClock(step=10.0)
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.timing.pause", return_value=0), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.tasks.watch_novel.time.monotonic",
+                           clock):
+            result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertIn("读不到阅读进度", result.reason)
+        self.assertEqual(view.opened, 1)
+
+    def test_is_done_uses_channel_reading_progress(self):
+        task = WatchNovelTask(max_minutes=0)
+        done_view = FakeNovelView([channel_state(progress=ReadingProgress(
+            seen=True, accumulated_minutes=120))])
+        pending_view = FakeNovelView([channel_state(progress=ReadingProgress(
+            seen=True, remaining_minutes=1))])
+        for view, expected in ((done_view, True), (pending_view, False)):
+            ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                                  device=mock.Mock())
+            self.assertIs(task.is_done(ctx), expected)
+
+    def test_can_start_false_when_reading_done_on_channel(self):
+        task = WatchNovelTask(max_minutes=0)
+        view = FakeNovelView([channel_state(progress=ReadingProgress(
+            seen=True, accumulated_minutes=120))])
+        ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
+                              device=mock.Mock())
+        self.assertFalse(task.can_start(ctx))
 
 
 if __name__ == "__main__":
