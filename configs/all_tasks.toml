@@ -1,0 +1,339 @@
+# 全部任务示例配置：收录快手极速版与河马剧场当前注册的全部任务
+#
+# 用法：
+#   python main.py --config configs/all_tasks.toml --dry-run      # 只看抽样后的参数
+#   python main.py --config configs/all_tasks.toml                # 执行 1 轮
+#   python main.py --config configs/all_tasks.toml --only-apps hema   # 只跑河马剧场
+#
+# 说明：
+# - 每项任务都写出了任务构造函数支持的全部参数，值均为任务声明中的默认值；
+#   不需要调整的参数可整段删除（未写参数使用任务默认值）。
+# - 参数值支持随机表达式（每轮重新抽样，见 coinpilot/plan.py）：
+#   "random(10, 20)" / "random(10-20)" / "randint(10, 20)" /
+#   "uniform(1.5, 2.5)" / "choice(1, 2, 3)" / {random = [10, 20]}
+# - 参数名由任务构造函数签名决定，写错会在连接设备之前报错。
+# - enabled = false 可临时跳过某一行（例如暂时停用的领取宝箱）。
+
+version = 2
+name = "全部任务"
+default_app = "kuaishou"
+state_key = "all-tasks"
+day_reset_hour = 0
+
+# consecutive = 相邻同应用任务合并（本文件按 快手 → 河马 排列，只切换一次应用）
+app_grouping = "consecutive"
+app_switch_interval = "random(10, 30)"
+
+rounds = 1
+round_interval = "random(60, 180)"
+task_interval = "random(5, 15)"
+
+[resume]
+enabled = true
+state_dir = "state"
+verify_done = true
+max_attempts = 2
+
+[logging]
+dir = "logs"
+level = "INFO"
+console = true
+file = true
+jsonl = true
+max_bytes = 10000000
+backup_count = 10
+keep_days = 14
+log_tail_lines = 500
+
+[recovery]
+io_timeout = 120
+progress_timeout = 600
+max_recoveries = 3
+restart_first = true
+incident_dir = "debug/incidents"
+capture_on_start_end = false
+screenshot_on_error = true
+keep_days = 14
+
+# ================================================================
+# 快手极速版（kuaishou）
+# ================================================================
+
+# 1. 看视频：首页视频流连续观看并跟踪金币进度，期间随机点赞/评论/收藏。
+[[tasks]]
+id = "ks-video"
+app = "kuaishou"
+task = "watch-video"
+[tasks.params]
+max_videos = 0                # 最多视频数；0 = 按任务完成条件持续执行
+sample_interval = 5.0         # 进度采样间隔（秒）
+epsilon = 1.0                 # 进度角度变化小于该值视为无进展（度）
+max_dead = 5                  # 连续多少次无进展后结束
+max_watch_per_video = 120.0   # 单个视频最长观看（秒）
+like_prob = 0.3               # 随机点赞概率（0~1）
+comment_prob = 0.05           # 随机评论概率（0~1）
+favorite_prob = 0.15          # 随机收藏概率（0~1）
+swipe_delay_min = 1.0         # 上滑前最短等待（秒）
+swipe_delay_max = 5.0         # 上滑前最长等待（秒）
+
+# 2. 连续打卡白拿好礼：完成今日打卡中的签到、观看视频和广告子任务。
+[[tasks]]
+id = "ks-checkin"
+app = "kuaishou"
+task = "checkin-phone"
+[tasks.params]
+max_rounds = 20               # 最多轮数；0 = 按任务完成条件持续执行
+action_timeout = 15.0         # 单个页面操作超时（秒）
+max_attempts = 2              # 单个动作最多尝试次数
+nav_max_attempts = 3          # 页面跳转/返回最多尝试次数
+ad_max_ads = 15               # 子任务最多观看广告数
+ad_max_failures = 3           # 广告连续失败上限
+ad_progress_timeout = 10.0    # 等待广告进度变化的最长时间（秒）
+video_poll_interval = 3.0     # 视频进度轮询间隔（秒）
+video_stall_polls = 2         # 连续无变化轮询次数视为停滞
+video_max_seconds = 0.0       # 单个视频固定最长观看；0 = 不限制
+download_wait = 30.0          # 跳到应用商店后等待拉回的时间（秒）
+round_delay_min = 1.0         # 轮间最短等待（秒）
+round_delay_max = 3.0         # 轮间最长等待（秒）
+
+# 3. 看小说领金币：按服务端阅读进度只补剩余分钟，定时翻页并领取阶段奖励。
+[[tasks]]
+id = "ks-novel"
+app = "kuaishou"
+task = "watch-novel"
+[tasks.params]
+max_minutes = 0.0             # 总安全上限（分钟）；0 = 不限制
+max_pages = 0                 # 最多翻阅页数；0 = 不限制
+max_books = 0                 # 最多切换书籍数；0 = 不限制
+page_interval_min = 5.0       # 翻页最短间隔（秒）
+page_interval_max = 10.0      # 翻页最长间隔（秒）
+no_progress_pages = 22        # 连续多少页金币无变化后换书/结束
+max_dead_books = 3            # 连续多少本书无进展后结束
+max_ad_failures = 10          # 广告连续失败上限
+entry_scrolls = 30            # 查找入口最多上滑次数
+max_idle = 3                  # 连续多少次检查无可执行动作后结束
+fallback_minutes = 60.0       # 读不到服务端进度时的兜底阅读分钟数
+goal_buffer_minutes = 1.0     # 按剩余分钟阅读时额外多读的缓冲（分钟）
+
+# 4. 金币大挑战：自动识别报名、每日打卡或领奖阶段（无参数）。
+[[tasks]]
+id = "ks-gold-challenge"
+app = "kuaishou"
+task = "gold-challenge"
+
+# 5. 搜索赚金币：搜索预置词并浏览结果直到完成当日次数。
+[[tasks]]
+id = "ks-search"
+app = "kuaishou"
+task = "search-coin"
+[tasks.params]
+max_rounds = 6                # 最多轮数；0 = 按任务完成条件持续执行
+max_failures = 3              # 连续失败上限
+entry_scrolls = 30            # 查找入口最多上滑次数
+swipe_interval = 3.0          # 结果页连续上滑浏览间隔（秒）
+round_delay_min = 1.0         # 轮间最短等待（秒）
+round_delay_max = 3.0         # 轮间最长等待（秒）
+
+# 6. 看广告得金币：连续观看奖励视频，奖励低于阈值或组完成时退出。
+[[tasks]]
+id = "ks-watch-ad"
+app = "kuaishou"
+task = "watch-ad"
+[tasks.params]
+sample_interval = 5.0         # 倒计时采样间隔（秒）
+max_wait = 180.0              # 单条广告最长等待（秒）
+max_rounds = 0                # 最多轮数；0 = 按任务完成条件持续执行
+max_failures = 5              # 连续失败上限
+probe_timeout = 10.0          # 进入广告页等待有效倒计时的时间（秒）
+probe_interval = 1.0          # 探测倒计时轮询间隔（秒）
+back_delay_min = 1.0          # 领取后返回前最短等待（秒）
+back_delay_max = 5.0          # 领取后返回前最长等待（秒）
+round_delay_min = 1.0         # 轮间最短等待（秒）
+round_delay_max = 4.0         # 轮间最长等待（秒）
+live_wait = 30.0              # 直播广告无倒计时时的等待（秒）
+min_reward_coins = 50         # 低于该金币奖励时结束当前广告组
+
+# 7. 刷广告视频赚金币：活动页连续观看广告视频并跟踪进度环。
+[[tasks]]
+id = "ks-ad-video"
+app = "kuaishou"
+task = "watch-ad-video"
+[tasks.params]
+max_videos = 0                # 最多视频数；0 = 按任务完成条件持续执行
+sample_interval = 5.0         # 进度采样间隔（秒）
+epsilon = 1.0                 # 进度角度变化阈值（度）
+max_dead = 5                  # 连续无进展上限
+max_watch_per_video = 120.0   # 单个视频最长观看（秒）
+like_prob = 0.3               # 随机点赞概率
+comment_prob = 0.05           # 随机评论概率
+favorite_prob = 0.15          # 随机收藏概率
+swipe_delay_min = 1.0         # 上滑前最短等待（秒）
+swipe_delay_max = 5.0         # 上滑前最长等待（秒）
+
+# 8. 连续刷广告得金币：跟随底部倒计时观看并上滑下一条。
+[[tasks]]
+id = "ks-continuous-ad"
+app = "kuaishou"
+task = "watch-continuous-ad"
+[tasks.params]
+max_videos = 0                # 最多视频数；0 = 按任务完成条件持续执行
+swipe_delay_min = 1.0         # 上滑前最短等待（秒）
+swipe_delay_max = 5.0         # 上滑前最长等待（秒）
+
+# 9. 看短剧领金币：短剧频道按集上滑，观看一段时间后换剧。
+[[tasks]]
+id = "ks-short-drama"
+app = "kuaishou"
+task = "watch-short-drama"
+[tasks.params]
+max_minutes = 0.0             # 最长执行时间（分钟）；0 = 不限制
+max_episodes = 0              # 最多观看集数；0 = 不限制
+max_dramas = 0                # 最多切换短剧数；0 = 不限制
+sample_interval = 5.0         # 进度采样间隔（秒）
+max_dead = 5                  # 连续无进展上限
+episode_seconds_min = 30.0    # 每集最短观看（秒）
+episode_seconds_max = 45.0    # 每集最长观看（秒）
+rotate_minutes_min = 30.0     # 同一部短剧最短观看（分钟）
+rotate_minutes_max = 40.0     # 同一部短剧最长观看（分钟）
+ad_skip_wait = 10.0           # 遇到广告等待多久再尝试跳过（秒）
+swipe_delay_min = 1.0         # 上滑前最短等待（秒）
+swipe_delay_max = 5.0         # 上滑前最长等待（秒）
+
+# 10. 看热门短剧得海量金币：累计有效观看时长逐步完成进度点。
+[[tasks]]
+id = "ks-hot-drama"
+app = "kuaishou"
+task = "watch-hot-drama"
+[tasks.params]
+max_minutes = 0.0             # 最长执行时间（分钟）；0 = 不限制
+max_points = 0                # 调试用：最多完成进度点次数；0 = 不限制
+sample_interval = 5.0         # 进度采样间隔（秒）
+stall_seconds = 90.0          # 进度长时间不变判定停滞（秒）
+max_dead = 5                  # 连续无进展上限
+entry_scrolls = 3             # 查找入口最多上滑次数
+entry_attempts = 3            # 尝试进入入口的最大次数
+minutes_per_point = 20.0      # 每累计多少分钟增加一个进度点
+ad_skip_wait = 10.0           # 遇到广告等待多久再尝试跳过（秒）
+
+# 11. 领取宝箱：跟随挂件倒计时观看奖励视频，冷却期间每分钟检查。
+#     daily.toml 中暂时停用，这里默认也禁用；需要时改为 enabled = true。
+[[tasks]]
+id = "ks-claim-chest"
+app = "kuaishou"
+task = "claim-chest"
+enabled = false
+
+# 12. 到饭点领饭补：依次领取当前可补签或可领时段的补贴并观看奖励广告。
+[[tasks]]
+id = "ks-meal-subsidy"
+app = "kuaishou"
+task = "meal-subsidy"
+[tasks.params]
+max_rounds = 8                # 最多轮数；0 = 按任务完成条件持续执行
+max_failures = 3              # 连续失败上限
+entry_scrolls = 30            # 查找入口最多上滑次数
+click_wait = 10.0             # 点击时段后等待页面响应（秒）
+slot_update_timeout = 10.0    # 等待时段按钮状态更新（秒）
+round_delay_min = 1.0         # 轮间最短等待（秒）
+round_delay_max = 3.0         # 轮间最长等待（秒）
+
+# 13. 走路赚金币：按今日步数里程碑领取达标奖励（无广告）。
+[[tasks]]
+id = "ks-walk-coin"
+app = "kuaishou"
+task = "walk-coin"
+[tasks.params]
+max_rounds = 5                # 最多轮数；0 = 按任务完成条件持续执行
+max_failures = 3              # 连续失败上限
+entry_scrolls = 30            # 查找入口最多上滑次数
+action_timeout = 10.0         # 等待单个页面操作完成（秒）
+round_delay_min = 1.0         # 轮间最短等待（秒）
+round_delay_max = 3.0         # 轮间最长等待（秒）
+
+# 14. 连续签到X天得X元：按标题与右侧按钮识别签到行，必要时看视频确认。
+[[tasks]]
+id = "ks-continuous-signin"
+app = "kuaishou"
+task = "continuous-signin"
+[tasks.params]
+entry_scrolls = 30            # 查找入口最多上滑次数
+action_timeout = 10.0         # 等待单个页面操作完成（秒）
+max_attempts = 2              # 单个动作最多尝试次数
+poll_interval = 0.5           # 等待状态更新的轮询间隔（秒）
+state_retries = 2             # 状态无法识别时重抓快照的次数
+
+# 15. 读取金币余额（内部只读任务）：停在任务中心读取余额快照，供收益统计使用。
+[[tasks]]
+id = "ks-coin-balance"
+app = "kuaishou"
+task = "coin-balance"
+
+# ================================================================
+# 河马剧场（hema）
+# ================================================================
+
+# 16. 河马剧场今日签到：福利中心「去签到」→「立即签到」。
+[[tasks]]
+id = "hema-signin"
+app = "hema"
+task = "daily-signin"
+[tasks.params]
+enter_timeout = 8.0           # 等待进入福利中心（秒）
+modal_timeout = 6.0           # 等待弹窗出现/消失（秒）
+confirm_timeout = 10.0        # 点击签到后等待确认结果（秒）
+close_timeout = 3.0           # 关闭弹窗/浮层等待（秒）
+max_attempts = 2              # 单个动作最多尝试次数
+max_scrolls = 30              # 查找签到入口最多上滑次数
+scroll_interval = 0.8         # 连续上滑间隔（秒）
+
+# 17. 河马剧场平分金币：福利中心「去打卡」→ 活动页打卡 → 关闭成功浮层。
+[[tasks]]
+id = "hema-split-coin"
+app = "hema"
+task = "split-coin"
+[tasks.params]
+enter_timeout = 8.0           # 等待进入福利中心（秒）
+page_timeout = 8.0            # 点击「去打卡」后等待活动页（秒）
+confirm_timeout = 6.0         # 点击打卡后等待成功浮层（秒）
+close_timeout = 3.0           # 关闭成功浮层等待（秒）
+max_attempts = 2              # 整个打卡流程最多尝试次数
+max_scrolls = 30              # 查找任务入口最多回顶/扫描次数
+scroll_interval = 0.8         # 扫描任务列表时每次滑动后的等待（秒）
+
+# 18. 河马剧场看剧：每集随机观看后上滑下一集，采样金币环判断进展。
+[[tasks]]
+id = "hema-drama"
+app = "hema"
+task = "watch-drama"
+[tasks.params]
+min_watch_seconds = 30.0      # 每集至少观看（秒）
+max_watch_seconds = 45.0      # 每集最多观看（秒）
+sample_interval_min = 3.5     # 采样金币控件最短间隔（秒）
+sample_interval_max = 5.0     # 采样金币控件最长间隔（秒）
+min_samples = 2               # 每集至少采样次数
+max_samples = 20              # 每集最多采样次数
+max_dead_videos = 5           # 连续多少集采样无变化后结束
+max_missing_videos = 5        # 连续多少集找不到金币控件后结束
+epsilon = 3.0                 # 金币环角度变化阈值（度）
+max_episodes = 0              # 最多观看集数；0 = 不限制
+max_minutes = 0.0             # 最长执行时间（分钟）；0 = 不限制
+post_swipe_min = 1.5          # 上滑后最短等待（秒）
+post_swipe_max = 3.0          # 上滑后最长等待（秒）
+outside_wait = 10.0           # 离开看剧页后等待恢复（秒）
+settle_seconds = 1.5          # 进入新剧集后等待稳定（秒）
+missing_grace = 6.0           # 金币控件暂时消失的宽限时间（秒）
+ad_wait = 45.0                # 遇到广告等待跳过/关闭（秒）
+max_app_jumps = 5             # 连续被切到其他应用上限（看完一集清零）
+max_app_restarts = 5          # 无法恢复时连续重启应用上限（看完一集清零）
+full_ring_episodes = 2        # 金币环满环后继续确认的连续集数
+max_claim_steps = 30          # 领取看剧福利允许的最大步骤数
+grace_interval = 0.5          # 控件丢失宽限期采样间隔（秒）
+ad_settle = 1.5               # 跳过/关闭广告后等待稳定（秒）
+ad_back_interval = 1.5        # 从广告返回看剧页的等待间隔（秒）
+max_ad_backs = 8              # 单次广告尝试返回看剧页的最大次数
+
+# 19. 读取金币余额（内部只读任务）：停在福利中心读取金币余额快照。
+[[tasks]]
+id = "hema-coin-balance"
+app = "hema"
+task = "coin-balance"
