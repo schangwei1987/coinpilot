@@ -119,6 +119,22 @@ class MealSlotParsingTest(unittest.TestCase):
         actions = find_slot_actions(screen)
         self.assertEqual([n.text for n in actions], ["领夜宵补贴"])
 
+    def test_real_ready_main_button_without_slot_name(self):
+        """实测到点主按钮文案「领取饭补48金币」不含时段名，也必须可点。"""
+        screen = make_screen(
+            node("领夜宵补贴啦!", bounds="[0,255][1080,384]"),
+            node("早饭·已领", bounds="[99,600][258,654]"),
+            node("午饭已补签", bounds="[366,579][474,633]"),
+            node("晚饭已补签", bounds="[606,579][714,633]"),
+            node("夜宵", bounds="[867,579][939,633]"),
+            node("21:00-24:00", bounds="[822,627][984,675]"),
+            node("领取饭补48金币", clickable=True,
+                 bounds="[177,1623][903,1806]"),
+            node("看广告", bounds="[207,2142][312,2184]"),
+        )
+        actions = find_slot_actions(screen)
+        self.assertEqual([n.text for n in actions], ["领取饭补48金币"])
+
     def test_countdown_only_is_not_actionable(self):
         screen = make_screen(
             node("21:00领夜宵补贴", bounds="[0,255][1080,384]"),

@@ -4,14 +4,17 @@ import re
 import time
 
 from .. import spec as config
+from ..modules.ad_video import AdSession, AdVideoView
 from ..modules.ids import ModuleId
 from ..modules.task_center import is_task_center_bottom
 from ..overlays.daily_task_entry import DailyTaskEntryOverlay
-from ....tasks.base import (BaseTask, TaskFailedError, TaskResult,
-                           TaskUnavailableError, task_progress)
+from ....tasks.base import (BaseTask, TaskBlockedError, TaskFailedError,
+                           TaskResult, TaskUnavailableError, task_progress)
 
 log = logging.getLogger(__name__)
 _PROGRESS_RE = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
+_VIDEO_PROGRESS_RE = re.compile(config.GOLD_CHALLENGE_VIDEO_PROGRESS_RE)
+_VIDEO_COUNTDOWN_RE = re.compile(config.GOLD_CHALLENGE_VIDEO_COUNTDOWN_RE)
 _CLAIM_POPUP_RE = re.compile(config.GOLD_CHALLENGE_CLAIM_POPUP_RE)
 _CLAIM_RENEWED_RE = re.compile(config.GOLD_CHALLENGE_CLAIM_RENEWED_RE)
 _CLAIM_RENEWED_BUTTON_RE = re.compile(
@@ -26,6 +29,25 @@ _ENTRY_ACTIONS = (
     ("signup", (config.GOLD_CHALLENGE_SIGNUP_TEXT,)),
     ("daily", (config.GOLD_CHALLENGE_DAILY_OPEN_TEXT,)),
 )
+# 活动页「今日任务」子任务：按 (环节, 行标题, 待完成按钮文案) 精确匹配。
+# 打卡任务放最前：只需一次点击，先完成它再处理需要跳转的视频/广告子任务。
+_DAILY_SUBTASK_SPECS = (
+    ("daily", config.GOLD_CHALLENGE_DAILY_TASK_TITLE,
+     config.GOLD_CHALLENGE_DAILY_CLAIM_TEXTS),
+    ("video", config.GOLD_CHALLENGE_VIDEO_TASK_TITLE,
+     config.GOLD_CHALLENGE_VIDEO_OPEN_TEXTS),
+    ("ad", config.GOLD_CHALLENGE_AD_TASK_TITLE,
+     config.GOLD_CHALLENGE_AD_OPEN_TEXTS),
+)
+# 报名/领奖/打卡不可重复执行；看视频/看广告进度可累计，允许有限重试。
+_STAGE_ATTEMPT_LIMITS = {
+    "signup": 1,
+    "claim": 1,
+    "daily": 1,
+    "video": 3,
+    "ad": 2,
+}
+_MAX_STEPS = 8
 
 
 class GoldChallengeStageError(TaskFailedError):
@@ -34,6 +56,10 @@ class GoldChallengeStageError(TaskFailedError):
     阶段动作不可重复执行，抛出后由框架统一采证并直接判定失败，不做
     重启重试；任务规格同时保留 max_recoveries=0 作为双保险。
     """
+
+
+class GoldChallengeBlockedError(TaskBlockedError):
+    """视频/广告子任务导航或等待卡住（可重复进入，交由框架恢复重试）。"""
 
 
 class GoldChallengeTask(BaseTask):
@@ -45,7 +71,7 @@ class GoldChallengeTask(BaseTask):
     def __init__(self):
         self._entry_attempted = False
         self._entry_stage = None
-        self._attempted_stages = set()
+        self._stage_attempts = {}
 
     def can_start(self, ctx) -> bool:
         return (not self._entry_attempted
@@ -90,11 +116,11 @@ class GoldChallengeTask(BaseTask):
     def run(self, ctx) -> TaskResult:
         if self._entry_stage == "complete":
             log.info("金币大挑战今日任务已完成，跳过")
-            return TaskResult.unavailable("今日已完成",
-                                          stage="complete")
+            return TaskResult.done("今日已完成", stage="complete")
         screen = self._event_screen(ctx)
-        for _ in range(3):
-            stage, bounds = self._event_action(ctx, screen)
+        screen = self._ensure_daily_card(ctx, screen)
+        for _ in range(_MAX_STEPS):
+            stage, payload = self._event_action(ctx, screen)
             if stage == "complete":
                 log.info("金币大挑战当前可见环节已完成或暂无待领奖项")
                 return TaskResult.done(
@@ -103,21 +129,42 @@ class GoldChallengeTask(BaseTask):
             if stage is None:
                 raise GoldChallengeStageError(
                     "无法安全识别金币大挑战当前环节，停止操作")
-            if stage in self._attempted_stages:
+            attempts = self._stage_attempts.get(stage, 0)
+            limit = _STAGE_ATTEMPT_LIMITS.get(stage, 1)
+            if attempts >= limit:
+                if stage in ("video", "ad"):
+                    raise GoldChallengeBlockedError(
+                        f"金币大挑战「{stage}」已尝试 {limit} 次仍未完成，"
+                        "交由框架恢复")
                 raise GoldChallengeStageError(
                     f"「{stage}」动作已尝试过，不重复点击")
-            self._attempted_stages.add(stage)
+            self._stage_attempts[stage] = attempts + 1
 
             if stage == "signup":
-                self._submit_signup(ctx, bounds)
+                self._submit_signup(ctx, payload)
+                screen = self._event_screen(ctx)
             elif stage == "daily":
-                self._submit_daily_checkin(ctx, screen, bounds)
-                return TaskResult.done("每日打卡完成", stage=stage)
+                outcome = self._submit_daily_checkin(ctx, screen, payload)
+                if isinstance(outcome, TaskResult):
+                    return outcome
+                screen = outcome or self._event_screen(ctx)
+            elif stage == "video":
+                outcome = self._submit_watch_video(ctx, screen, payload)
+                if isinstance(outcome, TaskResult):
+                    return outcome
+                screen = outcome or self._event_screen(ctx)
+            elif stage == "ad":
+                outcome = self._submit_watch_ad(ctx, screen, payload)
+                if isinstance(outcome, TaskResult):
+                    return outcome
+                screen = outcome or self._event_screen(ctx)
             elif stage == "claim":
-                self._submit_claim(ctx, bounds)
+                self._submit_claim(ctx, payload)
                 return TaskResult.done("领奖完成", stage=stage)
-
-            screen = self._event_screen(ctx)
+            else:
+                raise GoldChallengeStageError(
+                    f"未知的金币大挑战环节：{stage}")
+            screen = self._ensure_daily_card(ctx, screen)
         raise GoldChallengeStageError(
             "金币大挑战环节发生变化过多，停止本次执行")
 
@@ -128,7 +175,7 @@ class GoldChallengeTask(BaseTask):
         # 入口点击仍然只发生一次。
         self._entry_attempted = False
         self._entry_stage = None
-        self._attempted_stages.clear()
+        self._stage_attempts.clear()
         if not ctx.nav.ensure(ModuleId.TASK_CENTER):
             log.warning("金币大挑战结束后未能返回任务中心")
 
@@ -166,6 +213,9 @@ class GoldChallengeTask(BaseTask):
                 "金币大挑战标题命中多行，无法安全选择入口",
                 evidence={"rows": [row.title for row in rows]})
         row = rows[0]
+        screen, row = self._settle_entry_row(ctx, screen, row)
+        if row is None:
+            return None
         for stage, button_texts in _ENTRY_ACTIONS:
             if row.button_text in button_texts:
                 return (stage, row.button_text, row.title_click_bounds,
@@ -176,6 +226,25 @@ class GoldChallengeTask(BaseTask):
             f"金币大挑战入口按钮未定义：{row.button_text!r}",
             evidence={"title": row.title, "description": row.description,
                       "button": row.button_text})
+
+    def _settle_entry_row(self, ctx, screen, row):
+        """命中入口后把标题滚到屏幕中部再重新解析按钮。
+
+        任务中心列表滚到底部时，行可能只露出半截并被底部导航栏覆盖；
+        先滚动居中再读按钮，避免把底栏节点（如「我」）误当成行按钮。
+        """
+        settle = getattr(ctx.center, "settle_title_screen", None)
+        if not callable(settle):
+            return screen, row
+        settled = settle(row.title, screen)
+        if settled is None or settled is screen:
+            return screen, row
+        rows = ctx.center.find_task_rows("gold-challenge", screen=settled)
+        if len(rows) != 1:
+            log.warning("金币大挑战标题居中滚动后命中 %d 行，重新查找入口",
+                        len(rows))
+            return settled, None
+        return settled, rows[0]
 
     def _event_screen(self, ctx):
         deadline = time.monotonic() + config.GOLD_CHALLENGE_PAGE_WAIT
@@ -231,18 +300,78 @@ class GoldChallengeTask(BaseTask):
             current, total = progress
             if current >= total:
                 return "complete", None
-            daily_bounds = DailyTaskEntryOverlay(ctx.device).find(
-                config.GOLD_CHALLENGE_DAILY_TASK_TITLE,
-                config.GOLD_CHALLENGE_DAILY_CLAIM_TEXT,
-                screen=screen)
-            if daily_bounds is not None:
-                return "daily", daily_bounds
-            raise GoldChallengeStageError(
-                "今日任务未完成，但未找到明确的「去签到」按钮")
+            return self._daily_action(screen)
 
         if signup_done:
             return "complete", None
         return None, None
+
+    def _daily_action(self, screen):
+        """从「今日任务」子任务行里选一个待完成项。"""
+        rows = _daily_subtask_rows(screen)
+        pending = []
+        unknown = []
+        for key, title, open_texts, row in rows:
+            if row.button_text in open_texts:
+                pending.append((key, row))
+            elif row.button_text == config.GOLD_CHALLENGE_SUBTASK_DONE_TEXT:
+                continue
+            else:
+                unknown.append((title, row))
+        if unknown:
+            title, row = unknown[0]
+            log.error("金币大挑战子任务「%s」按钮未定义：%r（描述=%r）",
+                      title, row.button_text, row.description)
+            raise GoldChallengeStageError(
+                f"金币大挑战子任务「{title}」按钮未定义：{row.button_text!r}",
+                evidence={"title": row.title, "description": row.description,
+                          "button": row.button_text})
+        if pending:
+            return pending[0][0], pending[0][1]
+        raise GoldChallengeStageError(
+            "今日任务未完成，但未找到可执行的子任务按钮")
+
+    def _ensure_daily_card(self, ctx, screen):
+        """把活动页滚动到能完整看到「今日任务」子任务区。
+
+        活动页是 RN ScrollView，小屏或刚进入时下方子任务行可能在屏幕外
+        （uiautomator 给 offscreen 节点 bounds 为 [0,0][0,0]）。只有在
+        已确认处于今日任务阶段、但找不到可执行子任务行时才上滑。
+        """
+        if not _is_gold_challenge_page(screen):
+            return screen
+        if self._entry_stage == "claim":
+            return screen
+        if (self._entry_stage == "signup"
+                and _today_progress(screen) is None):
+            return screen
+        if _claim_popup_visible(screen) or _claim_page_done(screen):
+            return screen
+        try:
+            if _claim_button_bounds(screen) is not None:
+                return screen
+        except GoldChallengeStageError:
+            return screen
+        if (_screen_has_any(screen, config.GOLD_CHALLENGE_SIGNUP_HINTS)
+                or _screen_has_any(
+                    screen, config.GOLD_CHALLENGE_SIGNUP_DONE_HINTS)):
+            return screen
+
+        for _ in range(config.GOLD_CHALLENGE_DAILY_SCROLLS):
+            progress = _today_progress(screen)
+            if progress is not None:
+                if progress[0] >= progress[1]:
+                    return screen
+                if _has_actionable_subtask(screen):
+                    return screen
+            swipe = getattr(ctx.device, "swipe_up", None)
+            if not callable(swipe):
+                break
+            log.info("金币大挑战今日任务区未完整显示，上滑查找子任务")
+            swipe()
+            time.sleep(config.GOLD_CHALLENGE_SCROLL_WAIT)
+            screen = ctx.nav.snapshot()
+        return screen
 
     def _submit_signup(self, ctx, bounds) -> None:
         if bounds is None:
@@ -264,7 +393,7 @@ class GoldChallengeTask(BaseTask):
         raise GoldChallengeStageError(
             "已提交一次报名，但页面未显示成功状态；不重试")
 
-    def _submit_daily_checkin(self, ctx, screen, bounds) -> None:
+    def _submit_daily_checkin(self, ctx, screen, row):
         progress = _today_progress(screen)
         if progress is None:
             raise GoldChallengeStageError(
@@ -272,12 +401,14 @@ class GoldChallengeTask(BaseTask):
         current, total = progress
         if current >= total:
             log.info("金币大挑战今日任务已完成 %d/%d", current, total)
-            return
+            return TaskResult.done(
+                "今日任务已完成", stage="daily", progress=[current, total])
+        bounds = row.button_bounds if row is not None else None
         if bounds is None:
             raise GoldChallengeStageError("今日打卡入口不存在，停止且不重试")
 
-        log.info("今日任务进度 %d/%d，点击「%s」一次",
-                 current, total, config.GOLD_CHALLENGE_DAILY_CLAIM_TEXT)
+        log.info("今日任务进度 %d/%d，点击子任务「%s」按钮「%s」一次",
+                 current, total, row.title, row.button_text)
         ctx.device.click_bounds(bounds)
 
         deadline = time.monotonic() + config.GOLD_CHALLENGE_DAILY_POLL_TIMEOUT
@@ -287,16 +418,232 @@ class GoldChallengeTask(BaseTask):
             if _daily_completed(result):
                 log.info("金币大挑战今日打卡完成（页面提示已完成）")
                 self._dismiss_daily_done_popup(ctx, result)
-                return
+                return TaskResult.done("每日打卡完成", stage="daily")
             progress = _today_progress(result)
-            if progress is not None and progress[0] >= progress[1]:
-                log.info("金币大挑战今日打卡完成 %d/%d", *progress)
-                return
+            if progress is not None and progress[0] > current:
+                if progress[0] >= progress[1]:
+                    log.info("金币大挑战今日打卡完成 %d/%d", *progress)
+                    return TaskResult.done(
+                        "每日打卡完成", stage="daily",
+                        progress=list(progress))
+                log.info("金币大挑战「%s」完成，今日任务进度 %d/%d，"
+                         "继续其余子任务", row.title, *progress)
+                return result
             if time.monotonic() >= deadline:
                 break
             time.sleep(config.GOLD_CHALLENGE_DAILY_POLL_INTERVAL)
         raise GoldChallengeStageError(
             "打卡按钮已点击一次，但未观察到今日任务完成；不重试")
+
+    # ---------- 看视频打卡 / 看1个广告子任务 ----------
+    def _submit_watch_video(self, ctx, screen, row):
+        """点「去完成」进入视频详情页，等观看时长跑完后自动回活动页。"""
+        before = _today_progress(screen)
+        before_current = before[0] if before else None
+        video_progress = _video_progress(row.description)
+        if video_progress is not None:
+            watched, required = video_progress
+            remaining = max(0, required - watched) * 60.0
+            log.info("今日任务「%s」进度 %d/%d 分钟，点击「%s」一次 @ %s",
+                     row.title, watched, required, row.button_text,
+                     row.button_bounds)
+        else:
+            remaining = config.GOLD_CHALLENGE_VIDEO_DEFAULT_SECONDS
+            log.info("今日任务「%s」进度未知（%r），点击「%s」一次 @ %s",
+                     row.title, row.description, row.button_text,
+                     row.button_bounds)
+        ctx.device.click_bounds(row.button_bounds)
+
+        if not self._wait_leave_event_page(ctx, "看视频打卡"):
+            raise GoldChallengeStageError(
+                "点击「去完成」后未进入视频页；不重试")
+        log.info("已进入视频页，等待看视频打卡完成（剩余约 %.0fs）", remaining)
+
+        budget = min(config.GOLD_CHALLENGE_VIDEO_MAX_WAIT,
+                     remaining + config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER)
+        start = time.monotonic()
+        deadline = start + budget
+        countdown_seen = False
+        zero_since = None
+        back_sent = False
+        while True:
+            task_progress(ctx, "金币大挑战看视频打卡")
+            snap = ctx.nav.snapshot()
+            if _is_gold_challenge_page(snap):
+                break
+            if snap.pkg != config.APP_PACKAGE:
+                raise GoldChallengeBlockedError(
+                    "看视频打卡期间离开快手"
+                    f"（{snap.pkg}/{snap.activity}），交由框架恢复")
+            seconds = _video_countdown_seconds(snap)
+            if seconds is not None and not countdown_seen:
+                countdown_seen = True
+                extended = min(
+                    time.monotonic() + seconds
+                    + config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER,
+                    start + config.GOLD_CHALLENGE_VIDEO_MAX_WAIT)
+                if extended > deadline:
+                    deadline = extended
+                    budget = deadline - start
+            if seconds == 0:
+                if zero_since is None:
+                    zero_since = time.monotonic()
+                elif (not back_sent and time.monotonic() - zero_since
+                      >= config.GOLD_CHALLENGE_VIDEO_RETURN_GRACE):
+                    log.info("看视频倒计时归零但未自动返回，按一次返回校验进度")
+                    ctx.device.press_back()
+                    back_sent = True
+                    time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+                    continue
+            if time.monotonic() >= deadline:
+                log.warning("等待看视频打卡完成超时（约 %.0fs），"
+                            "按一次返回校验进度", budget)
+                ctx.device.press_back()
+                time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+                snap = ctx.nav.snapshot()
+                if _is_gold_challenge_page(snap):
+                    break
+                raise GoldChallengeBlockedError(
+                    "看视频打卡超时且未能回到金币大挑战活动页，"
+                    "交由框架恢复")
+            time.sleep(config.GOLD_CHALLENGE_VIDEO_POLL_INTERVAL)
+
+        return self._settle_subtask(
+            ctx, snap, row, before_current, "看视频打卡")
+
+    def _submit_watch_ad(self, ctx, screen, row):
+        """点「去观看」进入奖励视频页，看完一个广告后返回活动页。"""
+        before = _today_progress(screen)
+        before_current = before[0] if before else None
+        log.info("今日任务「%s」进度（%s），点击「%s」一次 @ %s",
+                 row.title, row.description or "未知", row.button_text,
+                 row.button_bounds)
+        ctx.device.click_bounds(row.button_bounds)
+
+        ad = _ad_view(ctx)
+        if not self._wait_ad_page(ctx, ad):
+            raise GoldChallengeBlockedError(
+                "点击「去观看」后未进入广告页，交由框架恢复")
+        log.info("已进入广告页，等待领取奖励")
+        session = AdSession(ad)
+        result = session.watch_one()
+        log.info("广告观看结果：%s（%s）", result.kind,
+                 result.text or "无文案")
+        if result.kind not in ("claimed", "live_closed", "unclaimed"):
+            raise GoldChallengeBlockedError(
+                f"广告未完成（{result.kind}），交由框架恢复")
+
+        snap = self._return_to_event_page(ctx)
+        if snap is None:
+            raise GoldChallengeBlockedError(
+                "看完广告后未能回到金币大挑战活动页，交由框架恢复")
+        return self._settle_subtask(ctx, snap, row, before_current, "看1个广告")
+
+    def _wait_leave_event_page(self, ctx, label) -> bool:
+        """点击子任务按钮后等待离开活动页（进入视频/广告等原生页）。"""
+        deadline = (time.monotonic()
+                    + config.GOLD_CHALLENGE_VIDEO_ENTER_TIMEOUT)
+        while True:
+            task_progress(ctx, f"金币大挑战进入{label}")
+            snap = ctx.nav.snapshot()
+            if not _is_gold_challenge_page(snap):
+                if snap.pkg != config.APP_PACKAGE:
+                    raise GoldChallengeBlockedError(
+                        f"点击子任务后离开快手（{snap.pkg}/{snap.activity}），"
+                        "交由框架恢复")
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(config.GOLD_CHALLENGE_PAGE_POLL_INTERVAL)
+
+    def _wait_ad_page(self, ctx, ad) -> bool:
+        deadline = (time.monotonic()
+                    + config.GOLD_CHALLENGE_AD_ENTER_TIMEOUT)
+        while True:
+            task_progress(ctx, "金币大挑战看广告")
+            snap = ctx.nav.snapshot()
+            if config.AD_ACTIVITY_HINT in snap.activity:
+                return True
+            if ad is not None and ad.is_visible():
+                return True
+            if snap.pkg != config.APP_PACKAGE:
+                raise GoldChallengeBlockedError(
+                    f"点击「去观看」后离开快手（{snap.pkg}/{snap.activity}），"
+                    "交由框架恢复")
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(config.GOLD_CHALLENGE_PAGE_POLL_INTERVAL)
+
+    def _return_to_event_page(self, ctx):
+        """退出广告页并回到金币大挑战活动页。"""
+        deadline = (time.monotonic()
+                    + config.GOLD_CHALLENGE_AD_RETURN_TIMEOUT)
+        close_button = getattr(
+            getattr(ctx.nav, "overlays", None), "close_button", None)
+        pressed = False
+        while True:
+            task_progress(ctx, "返回金币大挑战活动页")
+            snap = ctx.nav.snapshot()
+            if _is_gold_challenge_page(snap):
+                return snap
+            if _is_foreign_challenge_page(snap):
+                log.warning("看完广告后进入其他活动页 (%s/%s)",
+                            snap.pkg, snap.activity)
+                return None
+            if snap.pkg != config.APP_PACKAGE:
+                log.warning("看完广告后离开快手 (%s/%s)",
+                            snap.pkg, snap.activity)
+                return None
+            cand = (close_button.find(kinds=("close_view",))
+                    if close_button is not None else None)
+            if cand is not None:
+                close_button.click(cand)
+                time.sleep(config.CLOSE_TAP_WAIT)
+                if time.monotonic() >= deadline:
+                    return None
+                continue
+            if not pressed:
+                ctx.device.press_back()
+                pressed = True
+                time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+                continue
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(config.GOLD_CHALLENGE_PAGE_POLL_INTERVAL)
+
+    def _settle_subtask(self, ctx, screen, row, before_current, label):
+        """返回活动页后关掉可能的完成弹窗，并确认进度有推进。"""
+        deadline = (time.monotonic()
+                    + config.GOLD_CHALLENGE_PROGRESS_POLL_TIMEOUT)
+        while True:
+            if _daily_completed(screen):
+                if self._dismiss_daily_done_popup(ctx, screen):
+                    screen = ctx.nav.snapshot()
+                    continue
+            progress = _today_progress(screen)
+            row_after = _find_subtask_row(screen, row.title)
+            if (progress is not None and before_current is not None
+                    and progress[0] > before_current):
+                log.info("「%s」完成，今日任务进度 %d/%d",
+                         label, *progress)
+                return screen
+            if (row_after is not None
+                    and row_after.button_text
+                    == config.GOLD_CHALLENGE_SUBTASK_DONE_TEXT):
+                log.info("「%s」完成（子任务显示已完成）", label)
+                return screen
+            if (row_after is not None and row_after.description
+                    and row_after.description != row.description):
+                log.info("「%s」进度变化：%s -> %s，继续补做",
+                         label, row.description, row_after.description)
+                return screen
+            if time.monotonic() >= deadline:
+                log.warning("「%s」已返回活动页但进度未变化，稍后重试",
+                            label)
+                return screen
+            task_progress(ctx, "等待金币大挑战今日任务进度更新")
+            time.sleep(config.GOLD_CHALLENGE_DAILY_POLL_INTERVAL)
+            screen = ctx.nav.snapshot()
 
     def _dismiss_daily_done_popup(self, ctx, screen) -> bool:
         """点掉「完成今日任务」浮层的「我知道了」按钮。"""
@@ -339,6 +686,68 @@ class GoldChallengeTask(BaseTask):
             time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
             return True
         return False
+
+
+def _valid_bounds(bounds) -> bool:
+    return bool(bounds and bounds[2] > bounds[0] and bounds[3] > bounds[1])
+
+
+def _find_subtask_row(screen, title):
+    row = DailyTaskEntryOverlay(None).find_row(
+        title, screen=screen, partial=False)
+    if row is None:
+        return None
+    if not (_valid_bounds(row.title_bounds)
+            and _valid_bounds(row.button_bounds)):
+        return None
+    return row
+
+
+def _daily_subtask_rows(screen):
+    """活动页「今日任务」中可见且已完整布局的子任务行。"""
+    rows = []
+    for key, title, open_texts in _DAILY_SUBTASK_SPECS:
+        row = _find_subtask_row(screen, title)
+        if row is not None:
+            rows.append((key, title, open_texts, row))
+    return rows
+
+
+def _has_actionable_subtask(screen) -> bool:
+    return any(
+        row.button_text != config.GOLD_CHALLENGE_SUBTASK_DONE_TEXT
+        for _, _, _, row in _daily_subtask_rows(screen))
+
+
+def _video_progress(description):
+    match = _VIDEO_PROGRESS_RE.search(description or "")
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _video_countdown_seconds(screen):
+    node = screen.find_rid(config.GOLD_CHALLENGE_VIDEO_COUNTDOWN_RID)
+    text = (node.text or "").strip() if node is not None else ""
+    if not text:
+        for candidate in screen.nodes:
+            if "倒计时" in (candidate.text or ""):
+                text = candidate.text
+                break
+    match = _VIDEO_COUNTDOWN_RE.search(text or "")
+    if match is None:
+        return None
+    return int(match.group(1)) * 60 + int(match.group(2))
+
+
+def _ad_view(ctx):
+    nav = getattr(ctx, "nav", None)
+    view = getattr(nav, "view", None)
+    if callable(view):
+        ad = view(ModuleId.AD_VIDEO)
+        if ad is not None:
+            return ad
+    return AdVideoView(ctx.device)
 
 
 def _is_gold_challenge_page(screen) -> bool:

@@ -200,14 +200,76 @@ def _backup_directory(app: "WebApp") -> Path:
             else Path(app.store.path).parent / "backups")
 
 
-def _job_detail(store: ControlStore, job: dict) -> dict:
+_INCIDENT_TEXT_FIELDS = ("reason", "suffix", "phase", "status", "task",
+                         "task_key", "item_id", "app", "ts")
+
+
+def _incident_json_summary(attachment_store, attachment: dict) -> dict:
+    """从事故现场目录里的 incident.json 提取摘要，读取失败时返回空摘要。"""
+    if attachment_store is None:
+        return {}
+    try:
+        raw = attachment_store.read_content(attachment)
+        data = json.loads(raw.decode("utf-8"))
+    except (ControlError, OSError, UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    summary: dict = {}
+    for key in _INCIDENT_TEXT_FIELDS:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            summary[key] = value.strip()[:300]
+    for key in ("recoveries", "attempt"):
+        value = data.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            summary[key] = value
+    module = data.get("module")
+    if isinstance(module, dict):
+        name = module.get("module")
+        if isinstance(name, str) and name.strip():
+            summary["module"] = name.strip()[:100]
+    return summary
+
+
+def _attempt_incident_summaries(attachments: list[dict],
+                                attachment_store) -> list[dict]:
+    """按 incident_id 汇总每次尝试的事故现场：文件数、总大小和摘要。"""
+    entries: dict[str, dict] = {}
+    sources: dict[str, dict] = {}
+    for attachment in attachments:
+        incident_id = attachment.get("incident_id") or "_incident"
+        entry = entries.get(incident_id)
+        if entry is None:
+            entry = {"incident_id": incident_id, "file_count": 0,
+                     "size_bytes": 0}
+            entries[incident_id] = entry
+        entry["file_count"] += 1
+        entry["size_bytes"] += int(attachment.get("size_bytes") or 0)
+        name = str(attachment.get("relative_path") or "").rsplit("/", 1)[-1]
+        if name == "incident.json" and incident_id not in sources:
+            sources[incident_id] = attachment
+    summaries = []
+    for incident_id, entry in entries.items():
+        source = sources.get(incident_id)
+        if source is not None:
+            entry.update(_incident_json_summary(attachment_store, source))
+        summaries.append(entry)
+    return summaries
+
+
+def _job_detail(store: ControlStore, job: dict,
+                attachment_store=None) -> dict:
     device = store.get_device(job["device_id"])
     detail = _job_summary(job, device.get("name") or "",
                           _schedule_name_map(store))
     detail["plan_snapshot"] = job.get("plan_snapshot")
     attempts = store.list_attempts(job["id"])
     for attempt in attempts:
-        attempt["attachments"] = store.list_attachments(attempt["id"])
+        attachments = store.list_attachments(attempt["id"])
+        attempt["attachments"] = attachments
+        attempt["incidents"] = _attempt_incident_summaries(
+            attachments, attachment_store)
     detail["attempts"] = attempts
     detail["events"] = store.list_events(job_id=job["id"], limit=500)
     return detail
@@ -716,7 +778,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 raise ApiError(404, "not_found", "接口不存在")
             self._session(required=True)
             job = self.app.store.get_job(job_id)
-            self._send_json(200, {"job": _job_detail(self.app.store, job)})
+            self._send_json(200, {"job": _job_detail(
+                self.app.store, job, self.app.attachment_store)})
             return
         if path.startswith("/api/attempts/") and path.endswith("/log"):
             attempt_id = path[len("/api/attempts/"):-len("/log")]
@@ -732,9 +795,12 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 raise ApiError(404, "not_found", "接口不存在")
             self._session(required=True)
             self.app.store.get_attempt(attempt_id)
+            attachments = self.app.store.list_attachments(attempt_id)
             self._send_json(200, {
                 "attempt_id": attempt_id,
-                "attachments": self.app.store.list_attachments(attempt_id),
+                "attachments": attachments,
+                "incidents": _attempt_incident_summaries(
+                    attachments, self.app.attachment_store),
             })
             return
         if path.startswith("/api/attachments/") and path.endswith("/content"):
@@ -2019,7 +2085,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 idempotency_key=job_key, priority=priority, source=source,
                 created_by=session["username"], title=title))
         self._send_json(201, {
-            "job": (_job_detail(self.app.store, jobs[0])
+            "job": (_job_detail(self.app.store, jobs[0],
+                                self.app.attachment_store)
                     if len(jobs) == 1 else None),
             "jobs": [_job_summary(job, names.get(job["device_id"], ""),
                                   schedules)

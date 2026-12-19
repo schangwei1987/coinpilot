@@ -254,6 +254,20 @@ class AttachmentStoreTest(unittest.TestCase):
 
     def test_web_download_requires_login_and_returns_content(self):
         ack = self.attachments.accept("a1", self.payload(b"PNGDATA"))
+        incident_meta = {
+            "reason": "stuck", "suffix": "before", "recoveries": 2,
+            "app": "kuaishou", "task": "看广告得金币", "status": "failed",
+            "attempt": 3, "module": {"module": "task_center"},
+        }
+        self.attachments.accept("a1", self.payload(
+            json.dumps(incident_meta, ensure_ascii=False).encode("utf-8"),
+            relative_path="incident.json", file_name="incident.json",
+            content_type="application/json"))
+        # 另一个事故现场的 incident.json 损坏，不能影响接口返回。
+        self.attachments.accept("a1", self.payload(
+            b"not-json", incident_id="inc-2",
+            relative_path="incident.json", file_name="incident.json",
+            content_type="application/json"))
         stop = threading.Event()
         app = WebApp(
             self.store, stop_event=stop,
@@ -295,12 +309,29 @@ class AttachmentStoreTest(unittest.TestCase):
             status, data = web.request(
                 "GET", f"/api/attempts/{self.attempt['id']}/attachments")
             self.assertEqual(status, 200)
-            self.assertEqual(len(data["attachments"]), 1)
+            self.assertEqual(len(data["attachments"]), 3)
+            incidents = {item["incident_id"]: item
+                         for item in data["incidents"]}
+            self.assertEqual(set(incidents), {"inc-1", "inc-2"})
+            self.assertEqual(incidents["inc-1"]["file_count"], 2)
+            self.assertEqual(incidents["inc-1"]["reason"], "stuck")
+            self.assertEqual(incidents["inc-1"]["suffix"], "before")
+            self.assertEqual(incidents["inc-1"]["recoveries"], 2)
+            self.assertEqual(incidents["inc-1"]["module"], "task_center")
+            self.assertEqual(incidents["inc-1"]["task"], "看广告得金币")
+            self.assertEqual(incidents["inc-2"]["file_count"], 1)
+            self.assertNotIn("reason", incidents["inc-2"])
             status, data = web.request(
                 "GET", f"/api/jobs/{self.store.get_attempt(self.attempt['id'])['job_id']}")
             self.assertEqual(status, 200)
-            self.assertEqual(
-                len(data["job"]["attempts"][0]["attachments"]), 1)
+            attempt = data["job"]["attempts"][0]
+            self.assertEqual(len(attempt["attachments"]), 3)
+            job_incidents = {item["incident_id"]: item
+                             for item in attempt["incidents"]}
+            self.assertEqual(set(job_incidents), {"inc-1", "inc-2"})
+            self.assertEqual(job_incidents["inc-1"]["reason"], "stuck")
+            self.assertEqual(job_incidents["inc-1"]["attempt"], 3)
+            self.assertEqual(job_incidents["inc-1"]["status"], "failed")
             status, _ = web.request("GET", "/api/attachments/missing/content")
             self.assertEqual(status, 404)
         finally:

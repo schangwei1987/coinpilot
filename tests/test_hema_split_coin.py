@@ -684,7 +684,7 @@ class SplitCoinRegistryTest(unittest.TestCase):
         spec = HEMA.tasks["split-coin"]
         self.assertEqual(spec.label, "平分金币")
         self.assertEqual(spec.resume_policy, "checkpoint")
-        self.assertEqual(spec.capture_policy, "always")
+        self.assertEqual(spec.capture_policy, "on_blocked")
         self.assertIn("max_attempts", spec.param_names())
         self.assertEqual(TASK_ALIASES["平分金币"], "split-coin")
         self.assertEqual(TASK_ALIASES["pingfen"], "split-coin")

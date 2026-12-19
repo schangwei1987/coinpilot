@@ -28,6 +28,8 @@
     selectedTaskKey: "",
     formKey: null,
     selectedJobId: null,
+    // 从哪个页面进入作业详情，用于面包屑与返回按钮回到原位置。
+    jobOrigin: null,
     currentJob: null,
     logAttemptId: null,
     logCursor: 0,
@@ -35,6 +37,8 @@
     logGaps: [],
     resolveNote: "",
     actionsKey: "",
+    attachmentOpen: {},
+    attachmentSeen: {},
     polling: false,
     online: true,
     plansTab: "templates",
@@ -78,6 +82,9 @@
   let devicesRenderKey = "";
   let runsRenderKey = "";
   let pendingRenderKey = "";
+  let breadcrumbKey = "";
+  let confirmState = null;
+  let attachmentPreview = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -129,6 +136,7 @@
       return false;
     }
     if (state.screenLive) return false;
+    if (confirmState || attachmentPreview) return false;
     return true;
   }
 
@@ -148,6 +156,7 @@
       sessionStorage.setItem("coinpilot.ui", JSON.stringify({
         view: state.view,
         selectedJobId: state.selectedJobId,
+        jobOrigin: state.jobOrigin,
         runFilter: state.runFilter,
         plansTab: state.plansTab,
         selectedTaskKey: state.selectedTaskKey,
@@ -258,6 +267,184 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
   }
 
+  // 统一的站内确认弹窗，替代 window.confirm，保证明暗主题与交互一致。
+  function confirmDialog(options) {
+    const opts = typeof options === "string" ? { message: options } : (options || {});
+    const root = $("confirm-modal");
+    if (!root) return Promise.resolve(false);
+    if (confirmState) confirmState.finish(false);
+    const titleEl = $("confirm-title");
+    const messageEl = $("confirm-message");
+    const okBtn = $("confirm-ok");
+    const cancelBtn = $("confirm-cancel");
+    const danger = Boolean(opts.danger);
+    titleEl.textContent = opts.title || "确认操作";
+    messageEl.textContent = opts.message || "";
+    okBtn.textContent = opts.confirmLabel || "确认";
+    cancelBtn.textContent = opts.cancelLabel || "取消";
+    okBtn.classList.toggle("primary", !danger);
+    okBtn.classList.toggle("danger-solid", danger);
+    const previousFocus = document.activeElement;
+    root.classList.remove("hidden");
+    return new Promise((resolve) => {
+      let settled = false;
+      function onKeydown(event) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          finish(false);
+          return;
+        }
+        if (event.key !== "Tab") return;
+        event.preventDefault();
+        const buttons = [cancelBtn, okBtn];
+        const index = buttons.indexOf(document.activeElement);
+        if (index === -1) {
+          buttons[event.shiftKey ? buttons.length - 1 : 0].focus();
+        } else if (event.shiftKey) {
+          buttons[(index - 1 + buttons.length) % buttons.length].focus();
+        } else {
+          buttons[(index + 1) % buttons.length].focus();
+        }
+      }
+      function onBackdrop(event) {
+        if (event.target === root) finish(false);
+      }
+      function onOk() { finish(true); }
+      function onCancel() { finish(false); }
+      function finish(result) {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener("keydown", onKeydown, true);
+        root.removeEventListener("mousedown", onBackdrop);
+        okBtn.removeEventListener("click", onOk);
+        cancelBtn.removeEventListener("click", onCancel);
+        root.classList.add("hidden");
+        if (confirmState && confirmState.finish === finish) confirmState = null;
+        if (previousFocus && typeof previousFocus.focus === "function") {
+          try { previousFocus.focus(); } catch (e) {}
+        }
+        resolve(result);
+      }
+      confirmState = { finish };
+      document.addEventListener("keydown", onKeydown, true);
+      root.addEventListener("mousedown", onBackdrop);
+      okBtn.addEventListener("click", onOk);
+      cancelBtn.addEventListener("click", onCancel);
+      (danger ? cancelBtn : okBtn).focus();
+    });
+  }
+
+  // ------------------------------------------------------------ 表单校验
+  // 统一使用站内字段错误提示，禁用浏览器原生校验气泡。
+  function fieldLabel(el) {
+    const custom = el.getAttribute("aria-label");
+    if (custom) return custom;
+    const label = el.closest("label");
+    if (label) {
+      const clone = label.cloneNode(true);
+      clone.querySelectorAll("small, .field-error, input, select, textarea, button")
+        .forEach((node) => node.remove());
+      const text = (clone.textContent || "").replace(/\s+/g, " ").trim();
+      if (text) return text;
+    }
+    if (el.placeholder) return el.placeholder;
+    return el.name || el.id || "此项";
+  }
+
+  function fieldValidationMessage(el) {
+    const validity = el.validity;
+    if (!validity) return "";
+    const label = fieldLabel(el);
+    if (validity.badInput) return `${label}需要是有效数字`;
+    if (validity.valueMissing) {
+      return el.tagName === "SELECT" ? `请选择${label}` : `请填写${label}`;
+    }
+    if (el.required && (el.tagName === "TEXTAREA" ||
+        (el.tagName === "INPUT" && (el.type === "text" || el.type === "search"))) &&
+        el.value.trim() === "") {
+      return `请填写${label}`;
+    }
+    if (validity.rangeUnderflow) return `${label}不能小于 ${el.getAttribute("min")}`;
+    if (validity.rangeOverflow) return `${label}不能大于 ${el.getAttribute("max")}`;
+    if (validity.stepMismatch) {
+      return el.getAttribute("step") === "1"
+        ? `${label}必须是整数` : `${label}不符合步进要求`;
+    }
+    if (validity.tooLong) return `${label}最多 ${el.getAttribute("maxlength")} 个字符`;
+    if (validity.tooShort) return `${label}至少 ${el.getAttribute("minlength")} 个字符`;
+    if (validity.patternMismatch || validity.typeMismatch) return `${label}格式不正确`;
+    if (validity.valid) return "";
+    return `${label}不符合要求`;
+  }
+
+  function ensureFieldError(el) {
+    if (el._fieldError && el._fieldError.isConnected) return el._fieldError;
+    const errorEl = document.createElement("span");
+    errorEl.className = "field-error";
+    errorEl.setAttribute("role", "alert");
+    const field = el.closest("label.field, .login-card label");
+    if (field) {
+      field.appendChild(errorEl);
+    } else if (el.form) {
+      el.form.appendChild(errorEl);
+    } else {
+      el.insertAdjacentElement("afterend", errorEl);
+    }
+    el._fieldError = errorEl;
+    return errorEl;
+  }
+
+  function showFieldError(el, message) {
+    const errorEl = ensureFieldError(el);
+    errorEl.textContent = message;
+    el.classList.add("invalid");
+    el.setAttribute("aria-invalid", "true");
+  }
+
+  function clearFieldError(el) {
+    el.classList.remove("invalid");
+    el.removeAttribute("aria-invalid");
+    if (el._fieldError) {
+      el._fieldError.remove();
+      el._fieldError = null;
+    }
+  }
+
+  function refreshFieldError(el) {
+    if (!el || !el.form || !el.classList.contains("invalid")) return;
+    const message = fieldValidationMessage(el);
+    if (message) showFieldError(el, message);
+    else clearFieldError(el);
+  }
+
+  function validateForm(form) {
+    if (!form) return true;
+    form.querySelectorAll(".field-error").forEach((el) => el.remove());
+    form.querySelectorAll(".invalid").forEach((el) => {
+      el.classList.remove("invalid");
+      el.removeAttribute("aria-invalid");
+      el._fieldError = null;
+    });
+    form.querySelectorAll(".error").forEach((el) => { el.textContent = ""; });
+    let firstInvalid = null;
+    Array.from(form.elements).forEach((el) => {
+      if (!el.willValidate || el.disabled) return;
+      const message = fieldValidationMessage(el);
+      if (!message) return;
+      showFieldError(el, message);
+      if (!firstInvalid) firstInvalid = el;
+    });
+    if (!firstInvalid) return true;
+    const details = firstInvalid.closest("details");
+    if (details) details.open = true;
+    firstInvalid.focus();
+    if (typeof firstInvalid.scrollIntoView === "function") {
+      firstInvalid.scrollIntoView({ block: "nearest" });
+    }
+    return false;
+  }
+
   async function api(path, options) {
     options = options || {};
     const method = options.method || "GET";
@@ -308,6 +495,9 @@
   function showLogin() {
     state.user = null;
     state.csrf = null;
+    breadcrumbKey = "";
+    if (confirmState) confirmState.finish(false);
+    closeAttachmentPreview();
     $("app-view").classList.add("hidden");
     $("login-view").classList.remove("hidden");
   }
@@ -429,7 +619,7 @@
           <button type="button" class="small" data-action="refresh-devices">刷新状态</button>
           <button type="button" class="small" data-action="close-device-wizard">关闭</button>
         </div>
-        <form id="device-wizard-form" class="form-grid">
+        <form id="device-wizard-form" class="form-grid" novalidate>
           <label class="field">所属代理
             <select name="agent_id" required>
               <option value="">请选择代理</option>
@@ -450,7 +640,7 @@
         ${wizard.error ? `<p class="error" role="alert">${esc(wizard.error)}</p>` : ""}
         <details class="pair-box" ${state.pairResult && !state.pairResult.ok ? "open" : ""}>
           <summary>Android 11+ 无线调试配对（可选）</summary>
-          <form id="device-pair-form" class="form-grid">
+          <form id="device-pair-form" class="form-grid" novalidate>
             <label class="field full">配对地址
               <input name="pair_address" type="text" value="${esc(wizard.pairAddress || "")}" placeholder="192.168.1.10">
             </label>
@@ -520,13 +710,13 @@
         state.deviceNameEdit.deviceId === device.id;
       if (editingAddress || renaming) {
         const form = editingAddress ? `
-          <form id="device-address-form" class="inline-form" data-device-id="${esc(device.id)}">
-            <input name="address" type="text" required value="${esc(state.deviceAddressEdit.address || "")}" placeholder="192.168.1.10:5555">
+          <form id="device-address-form" class="inline-form" data-device-id="${esc(device.id)}" novalidate>
+            <input name="address" type="text" required aria-label="设备连接地址" value="${esc(state.deviceAddressEdit.address || "")}" placeholder="192.168.1.10:5555">
             <button type="submit" class="primary small">保存地址</button>
             <button type="button" class="small" data-action="cancel-device-address">取消</button>
           </form>` : `
-          <form id="device-name-form" class="inline-form" data-device-id="${esc(device.id)}">
-            <input name="name" type="text" maxlength="100" value="${esc(state.deviceNameEdit.name || "")}" placeholder="设备显示名（留空恢复上报名）">
+          <form id="device-name-form" class="inline-form" data-device-id="${esc(device.id)}" novalidate>
+            <input name="name" type="text" maxlength="100" aria-label="设备名称" value="${esc(state.deviceNameEdit.name || "")}" placeholder="设备显示名（留空恢复上报名）">
             <button type="submit" class="primary small">保存名称</button>
             <button type="button" class="small" data-action="cancel-device-name">取消</button>
           </form>`;
@@ -944,8 +1134,8 @@
               <span>创建于 ${esc(fmtTime(user.created_at))}</span>
             </div>
             ${editing ? `
-              <form id="user-password-form" class="inline-form row-form" data-username="${esc(user.username)}">
-                <input name="password" type="password" required placeholder="新密码" autocomplete="new-password">
+              <form id="user-password-form" class="inline-form row-form" data-username="${esc(user.username)}" novalidate>
+                <input name="password" type="password" required aria-label="新密码" placeholder="新密码" autocomplete="new-password">
                 <button type="submit" class="primary small">保存新密码</button>
                 <button type="button" class="small" data-action="user-password-cancel">取消</button>
               </form>` : ""}
@@ -968,7 +1158,7 @@
         <span class="spacer"></span>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
-      <form id="user-create-form" class="card">
+      <form id="user-create-form" class="card" novalidate>
         <h3>新建登录用户</h3>
         <div class="form-grid">
           <label class="field">用户名
@@ -1299,11 +1489,33 @@
     return job.title || "未命名作业";
   }
 
+  function jobBackLabel() {
+    const labels = {
+      runs: "返回运行列表", pending: "返回待处理", stats: "返回统计",
+      devices: "返回设备", tasks: "返回任务", plans: "返回计划",
+    };
+    const origin = state.jobOrigin || "runs";
+    return labels[origin] || "返回列表";
+  }
+
+  // 返回按钮上写明确的动作，完整说明放在 title/aria-label。
+  function jobBackShort() {
+    const origin = state.jobOrigin || "runs";
+    if (origin === "runs") return "← 返回列表";
+    const meta = VIEW_META[origin] || VIEW_META.runs;
+    return `← 返回${meta.label}`;
+  }
+
   function deviceLabel(deviceId, deviceName) {
     if (!deviceName) return deviceId || "-";
     const id = String(deviceId || "");
     const tail = id.includes(":") ? id.split(":").pop() : id;
     return `${deviceName}（${tail.slice(-6)}）`;
+  }
+
+  // 详情页只展示设备名称，完整编号放在悬浮提示里。
+  function jobDeviceName(job) {
+    return job.device_name || job.device_id || "-";
   }
 
   function jobDuration(job) {
@@ -1419,7 +1631,11 @@
     pendingRenderKey = JSON.stringify(pending);
   }
 
-  function openJob(jobId) {
+  function openJob(jobId, origin) {
+    // 记住来源页，详情页的面包屑和「返回」才能回到用户刚才所在的位置。
+    const from = origin || (state.selectedJobId && state.jobOrigin
+      ? state.jobOrigin : state.view);
+    state.jobOrigin = VIEW_META[from] ? from : "runs";
     state.view = "runs";
     state.selectedJobId = jobId;
     saveUiState();
@@ -1430,16 +1646,41 @@
     state.logGaps = [];
     state.resolveNote = "";
     state.actionsKey = "";
+    state.attachmentOpen = {};
+    state.attachmentSeen = {};
+    closeAttachmentPreview();
     updateNav();
     renderRuns();
   }
 
   function closeJob() {
+    const origin = state.jobOrigin || "runs";
     state.selectedJobId = null;
     state.currentJob = null;
+    state.jobOrigin = null;
+    state.logAttemptId = null;
+    state.logCursor = 0;
     state.logEntries = [];
+    state.logGaps = [];
+    state.attachmentOpen = {};
+    state.attachmentSeen = {};
+    closeAttachmentPreview();
     saveUiState();
-    renderRuns();
+    if (origin === "runs") {
+      updateNav();
+      renderRuns();
+      return;
+    }
+    // 从统计页点进作业时保留所选日期和矩阵选中项，不回到「今天」。
+    if (origin === "stats" && state.statsData) {
+      state.view = "stats";
+      updateNav();
+      renderStats();
+      state.statsLastFetch = 0;
+      refreshStats().catch((e) => toast(e.message));
+      return;
+    }
+    setView(VIEW_META[origin] ? origin : "runs");
   }
 
   function resultSteps(job) {
@@ -1447,6 +1688,13 @@
     const result = wrapper && wrapper.result;
     const steps = result && Array.isArray(result.steps) ? result.steps : [];
     return steps;
+  }
+
+  function appLabel(key) {
+    if (!key) return "";
+    const apps = (state.catalog && state.catalog.apps) || [];
+    const found = apps.find((app) => app.key === key);
+    return found ? found.label : key;
   }
 
   function stepBadge(outcome) {
@@ -1474,8 +1722,11 @@
   function renderStepsHtml(job) {
     const steps = resultSteps(job);
     if (!steps.length) return `<div class="muted">还没有步骤结果</div>`;
-    return steps.map((step) => {
+    const multiple = steps.length > 1;
+    return steps.map((step, index) => {
+      const app = appLabel(step.app);
       const name = step.name || step.task || step.item_id || "步骤";
+      const title = app ? `${app} · ${name}` : name;
       const outcome = step.outcome || step.status || "unknown";
       // 旧结果没有 entered 字段，回退到 attempted。
       const entered = step.entered !== undefined
@@ -1498,9 +1749,17 @@
       }
       const incidents = Array.isArray(step.incidents) ? step.incidents : [];
       if (incidents.length) {
-        parts.push(`<span class="muted" title="${esc(incidents.join("\n"))}">事故现场 ${incidents.length} 份</span>`);
+        // 步骤结果里记录的是现场目录完整路径，附件表里存的是目录名。
+        const incidentIds = incidents.map((value) => {
+          const text = String(value || "").replace(/[\\/]+$/, "");
+          const parts = text.split(/[\\/]/);
+          return parts[parts.length - 1] || "";
+        }).filter(Boolean);
+        parts.push(`<button type="button" class="button-link" data-action="jump-incident" data-incident-ids="${esc(incidentIds.join(","))}" title="${esc(incidents.join("\n"))}">事故现场 ${esc(incidents.length)} 份</button>`);
       }
-      return `<div class="step"><strong>${esc(name)}</strong> ${parts.join(" ")}</div>`;
+      const prefix = multiple
+        ? `<span class="step-no">步骤 ${index + 1}</span>` : "";
+      return `<div class="step" id="job-step-${index + 1}">${prefix}<strong>${esc(title)}</strong> ${parts.join(" ")}</div>`;
     }).join("");
   }
 
@@ -1544,7 +1803,7 @@
         <div class="device-head">
           <strong>第 ${esc(attempt.number)} 次</strong>
           ${badge(attempt.status)}
-          ${attempt.id === latest.id ? `<span class="muted">最新</span>` : ""}
+          ${attempt.id === latest.id ? `<span class="attempt-latest" title="最近一次执行尝试" aria-label="最新一次尝试">最新</span>` : ""}
           <button type="button" class="small" data-action="select-log" data-attempt-id="${esc(attempt.id)}">查看日志</button>
         </div>
         <dl class="kv">
@@ -1557,29 +1816,379 @@
       </div>`).join("");
   }
 
-  function renderAttachmentsHtml(job) {
-    const attempts = job.attempts || [];
-    const items = [];
-    attempts.forEach((attempt) => {
+  // 失败附件统一归档到“尝试 → 事故现场 → 文件”：同一事故的截图和文本
+  // 归在一张可折叠卡片里，避免一次作业几十个附件平铺。
+  const INCIDENT_ROLE_ORDER = ["before", "after", "start", "end"];
+  const INCIDENT_ROLE_LABELS = {
+    before: "失败前", after: "失败后", start: "开始", end: "结束",
+  };
+
+  function attachmentUrl(item) {
+    return "/api/attachments/" + encodeURIComponent(item.id) + "/content";
+  }
+
+  function attachmentKind(item) {
+    const path = String(item.relative_path || item.file_name || "");
+    const lower = path.toLowerCase();
+    const contentType = String(item.content_type || "");
+    if (contentType.startsWith("image/")) {
+      const match = /(?:^|[_-])(before|after|start|end)\.[a-z0-9]+$/.exec(lower);
+      const role = match ? match[1] : "";
+      const rank = role ? INCIDENT_ROLE_ORDER.indexOf(role)
+        : INCIDENT_ROLE_ORDER.length;
+      return {
+        image: true, previewable: true, rank,
+        label: role ? INCIDENT_ROLE_LABELS[role] : "截图",
+      };
+    }
+    if (lower.endsWith(".json")) {
+      return { image: false, previewable: true, rank: 10, label: "事故信息" };
+    }
+    if (lower.endsWith("log_tail.txt") || lower.endsWith(".log")) {
+      return { image: false, previewable: true, rank: 11, label: "日志尾部" };
+    }
+    if (lower.endsWith(".xml")) {
+      return { image: false, previewable: true, rank: 12, label: "界面结构" };
+    }
+    if (lower.endsWith(".txt") || contentType.startsWith("text/")) {
+      return { image: false, previewable: true, rank: 13, label: "文本" };
+    }
+    return { image: false, previewable: false, rank: 19, label: "文件" };
+  }
+
+  function incidentTime(incidentId) {
+    const match = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})_/
+      .exec(String(incidentId || ""));
+    if (!match) return null;
+    const date = new Date(+match[1], +match[2] - 1, +match[3],
+      +match[4], +match[5], +match[6]);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  function fmtIncidentTime(date) {
+    if (!date) return "-";
+    const pad = (n) => String(n).padStart(2, "0");
+    const now = new Date();
+    const sameDay = date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    return sameDay ? clock : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`;
+  }
+
+  // incident_id 形如 20261219-224208_192.168.0.201_5555_kuaishou_看广告得金币_316，
+  // 拆出可读的「应用 · 任务」，设备地址等原始信息留在 title 里。
+  function incidentTitle(incidentId) {
+    const raw = String(incidentId || "");
+    if (!raw || raw === "_incident") return "未分组现场";
+    const match = /^\d{8}-\d{6}_(.+)$/.exec(raw);
+    const rest = match ? match[1] : raw;
+    const parts = rest.split("_");
+    if (parts.length >= 4) {
+      const app = appLabel(parts[2]);
+      const task = parts.slice(3).join("_").replace(/_\d+$/, "");
+      if (task) return app ? `${app} · ${task}` : task;
+    }
+    return rest;
+  }
+
+  function buildAttachmentGroups(job) {
+    const groups = [];
+    (job.attempts || []).forEach((attempt) => {
+      const summaries = new Map();
+      (attempt.incidents || []).forEach((incident) => {
+        if (incident && incident.incident_id) {
+          summaries.set(incident.incident_id, incident);
+        }
+      });
+      const byIncident = new Map();
       (attempt.attachments || []).forEach((item) => {
-        items.push({ attempt, item });
+        const incidentId = item.incident_id || "_incident";
+        let group = byIncident.get(incidentId);
+        if (!group) {
+          group = { attempt, incidentId, items: [],
+            summary: summaries.get(incidentId) || null };
+          byIncident.set(incidentId, group);
+          groups.push(group);
+        }
+        group.items.push(item);
       });
     });
-    if (!items.length) return `<div class="muted">没有失败附件</div>`;
-    return items.map(({ attempt, item }) => {
-      const url = "/api/attachments/" + encodeURIComponent(item.id) + "/content";
-      const isImage = String(item.content_type || "").startsWith("image/");
-      return `
-        <div class="attachment-item">
-          <div class="device-head">
-            <strong>${esc(item.file_name || item.relative_path)}</strong>
-            <span class="muted">第 ${esc(attempt.number)} 次 · ${esc(fmtBytes(item.size_bytes))} · ${esc(fmtTime(item.received_at))}</span>
-            <a class="small-link" href="${url}" target="_blank" rel="noopener">打开</a>
-          </div>
-          <div class="muted">${esc(item.incident_id)} / ${esc(item.relative_path)}</div>
-          ${isImage ? `<a href="${url}" target="_blank" rel="noopener"><img class="attachment-thumb" src="${url}" alt="${esc(item.file_name || "失败截图")}" loading="lazy"></a>` : ""}
+    groups.forEach((group) => {
+      const ordered = group.items.slice().sort((a, b) => {
+        const ka = attachmentKind(a);
+        const kb = attachmentKind(b);
+        if (ka.image !== kb.image) return ka.image ? -1 : 1;
+        if (ka.rank !== kb.rank) return ka.rank - kb.rank;
+        return String(a.relative_path || "").localeCompare(
+          String(b.relative_path || ""));
+      });
+      group.images = ordered.filter((item) => attachmentKind(item).image);
+      group.files = ordered.filter((item) => !attachmentKind(item).image);
+      group.size = group.items.reduce(
+        (sum, item) => sum + Number(item.size_bytes || 0), 0);
+      const parsed = incidentTime(group.incidentId);
+      if (parsed) {
+        group.stamp = parsed.getTime();
+      } else {
+        const fallback = Date.parse(group.items[0].received_at || "");
+        group.stamp = Number.isNaN(fallback) ? 0 : fallback;
+      }
+      group.key = group.attempt.id + "::" + group.incidentId;
+    });
+    groups.sort((a, b) => {
+      const na = Number(a.attempt.number || 0);
+      const nb = Number(b.attempt.number || 0);
+      if (na !== nb) return na - nb;
+      if (a.stamp !== b.stamp) return a.stamp - b.stamp;
+      return a.incidentId.localeCompare(b.incidentId);
+    });
+    return groups;
+  }
+
+  function renderIncidentHtml(group) {
+    const open = Boolean(state.attachmentOpen[group.key]);
+    const summary = group.summary || {};
+    const parsed = incidentTime(group.incidentId);
+    const time = parsed ? fmtIncidentTime(parsed)
+      : fmtTime(group.items[0].received_at);
+    const title = summary.task
+      ? (summary.app ? `${appLabel(summary.app)} · ${summary.task}` : summary.task)
+      : incidentTitle(group.incidentId);
+    const reason = summary.reason ? String(summary.reason) : "";
+    const recoveries = Number(summary.recoveries || 0);
+    const thumbs = group.images.slice(0, 3).map((item) => {
+      const kind = attachmentKind(item);
+      return `<img class="incident-thumb" src="${esc(attachmentUrl(item))}" alt="${esc(kind.label)}" loading="lazy">`;
+    }).join("");
+    const shots = group.images.map((item) => {
+      const kind = attachmentKind(item);
+      return `<button type="button" class="incident-shot" data-action="preview-attachment" data-attachment-id="${esc(item.id)}" title="${esc(item.file_name || kind.label)}">
+          <img src="${esc(attachmentUrl(item))}" alt="${esc(kind.label)}" loading="lazy">
+          <span class="incident-shot-label">${esc(kind.label)}</span>
+        </button>`;
+    }).join("");
+    const files = group.files.map((item) => {
+      const kind = attachmentKind(item);
+      const url = attachmentUrl(item);
+      const name = item.file_name || item.relative_path || "附件";
+      return `<div class="incident-file">
+          <span class="attachment-tag">${esc(kind.label)}</span>
+          <span class="incident-file-name" title="${esc(item.relative_path || name)}">${esc(name)}</span>
+          <span class="muted">${esc(fmtBytes(item.size_bytes))}</span>
+          <span class="spacer"></span>
+          ${kind.previewable ? `<button type="button" class="small" data-action="preview-attachment" data-attachment-id="${esc(item.id)}">查看</button>` : ""}
+          <a class="small-link" href="${esc(url)}" download="${esc(name)}">下载</a>
         </div>`;
     }).join("");
+    return `
+      <div class="incident-block${open ? " open" : ""}" data-incident-key="${esc(group.key)}" data-incident-id="${esc(group.incidentId)}">
+        <button type="button" class="incident-head" data-action="toggle-incident" data-incident-key="${esc(group.key)}" aria-expanded="${open ? "true" : "false"}">
+          <span class="incident-caret" aria-hidden="true">▸</span>
+          <span class="incident-time">${esc(time)}</span>
+          <span class="incident-title" title="${esc(group.incidentId)}">${esc(title)}</span>
+          ${reason ? `<span class="incident-reason" title="${esc(reason)}">${esc(reason)}</span>` : ""}
+          ${recoveries > 0 ? `<span class="muted incident-recoveries">恢复 ${esc(recoveries)} 次</span>` : ""}
+          <span class="spacer"></span>
+          ${thumbs ? `<span class="incident-thumbs">${thumbs}</span>` : ""}
+          <span class="muted incident-count">${esc(group.items.length)} 个文件</span>
+        </button>
+        <div class="incident-body${open ? "" : " hidden"}">
+          ${shots ? `<div class="incident-shots">${shots}</div>` : ""}
+          ${files ? `<div class="incident-files">${files}</div>` : ""}
+        </div>
+      </div>`;
+  }
+
+  function renderAttachmentsHtml(job) {
+    const groups = buildAttachmentGroups(job);
+    if (!groups.length) return `<div class="muted">没有失败附件</div>`;
+    // 新出现的事故默认展开；用户手动折叠后记住状态，轮询重绘不丢。
+    groups.forEach((group) => {
+      if (!state.attachmentSeen[group.key]) {
+        state.attachmentSeen[group.key] = true;
+        state.attachmentOpen[group.key] = true;
+      }
+    });
+    const totalFiles = groups.reduce((sum, group) => sum + group.items.length, 0);
+    const totalSize = groups.reduce((sum, group) => sum + group.size, 0);
+    const attemptGroups = [];
+    groups.forEach((group) => {
+      const last = attemptGroups[attemptGroups.length - 1];
+      if (last && last.attempt.id === group.attempt.id) {
+        last.groups.push(group);
+      } else {
+        attemptGroups.push({ attempt: group.attempt, groups: [group] });
+      }
+    });
+    const showAttemptHead = attemptGroups.length > 1;
+    const summary = `<div class="attachment-summary muted">${groups.length} 个事故现场 · ${totalFiles} 个文件 · ${esc(fmtBytes(totalSize))}</div>`;
+    return summary + attemptGroups.map(({ attempt, groups: list }) => {
+      const head = showAttemptHead ? `
+        <div class="attachment-attempt-head">
+          <strong>第 ${esc(attempt.number)} 次尝试</strong>
+          ${badge(attempt.status)}
+          <span class="muted">${esc(list.length)} 个事故</span>
+        </div>` : "";
+      return head + list.map(renderIncidentHtml).join("");
+    }).join("");
+  }
+
+  // ------------------------------------------------------------ 附件预览
+  function openAttachmentPreview(attachmentId) {
+    const job = state.currentJob;
+    if (!job) return;
+    const groups = buildAttachmentGroups(job);
+    for (const group of groups) {
+      const item = group.items.find((candidate) => candidate.id === attachmentId);
+      if (!item) continue;
+      if (attachmentKind(item).image) {
+        const entries = [];
+        groups.forEach((each) => {
+          each.images.forEach((image) => entries.push({ item: image, group: each }));
+        });
+        let index = entries.findIndex((entry) => entry.item.id === attachmentId);
+        if (index < 0) index = 0;
+        showAttachmentPreview({ entries, index, single: null });
+      } else {
+        showAttachmentPreview({ entries: [], index: -1, single: { item, group } });
+      }
+      return;
+    }
+  }
+
+  function currentPreviewEntry() {
+    if (!attachmentPreview) return null;
+    if (attachmentPreview.single) return attachmentPreview.single;
+    return attachmentPreview.entries[attachmentPreview.index] || null;
+  }
+
+  function showAttachmentPreview(preview) {
+    const root = $("attachment-modal");
+    if (!root) return;
+    if (!attachmentPreview) preview.previousFocus = document.activeElement;
+    else preview.previousFocus = attachmentPreview.previousFocus;
+    attachmentPreview = preview;
+    root.classList.remove("hidden");
+    renderAttachmentPreview();
+    const closeBtn = $("attachment-modal-close");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeAttachmentPreview() {
+    if (!attachmentPreview) return;
+    const previousFocus = attachmentPreview.previousFocus;
+    attachmentPreview = null;
+    const root = $("attachment-modal");
+    if (root) root.classList.add("hidden");
+    const body = $("attachment-modal-body");
+    if (body) body.innerHTML = "";
+    if (previousFocus && typeof previousFocus.focus === "function") {
+      try { previousFocus.focus(); } catch (e) {}
+    }
+  }
+
+  function stepAttachmentPreview(delta) {
+    if (!attachmentPreview || attachmentPreview.single) return;
+    const count = attachmentPreview.entries.length;
+    if (count < 2) return;
+    attachmentPreview.index =
+      (attachmentPreview.index + delta + count) % count;
+    renderAttachmentPreview();
+  }
+
+  function previewEntryMatches(entry) {
+    const current = currentPreviewEntry();
+    return Boolean(current && current.item.id === entry.item.id);
+  }
+
+  function renderAttachmentPreview() {
+    const preview = attachmentPreview;
+    const entry = currentPreviewEntry();
+    if (!preview || !entry) return;
+    const item = entry.item;
+    const kind = attachmentKind(item);
+    const url = attachmentUrl(item);
+    const title = $("attachment-modal-title");
+    const meta = $("attachment-modal-meta");
+    const body = $("attachment-modal-body");
+    const prevBtn = $("attachment-modal-prev");
+    const nextBtn = $("attachment-modal-next");
+    const download = $("attachment-modal-download");
+    const navigating = !preview.single && preview.entries.length > 1;
+    if (title) title.textContent = item.file_name || item.relative_path || "附件";
+    if (meta) {
+      const bits = [];
+      if (entry.group) {
+        bits.push(incidentTitle(entry.group.incidentId));
+        bits.push(fmtIncidentTime(incidentTime(entry.group.incidentId)));
+      }
+      bits.push(kind.label);
+      bits.push(fmtBytes(item.size_bytes));
+      bits.push(fmtTime(item.received_at));
+      if (navigating) {
+        bits.push(`${preview.index + 1} / ${preview.entries.length}`);
+      }
+      meta.textContent = bits.join(" · ");
+    }
+    if (prevBtn) prevBtn.classList.toggle("hidden", !navigating);
+    if (nextBtn) nextBtn.classList.toggle("hidden", !navigating);
+    if (download) {
+      download.href = url;
+      download.setAttribute("download", item.file_name || "attachment");
+    }
+    if (!body) return;
+    if (kind.image) {
+      body.innerHTML = "";
+      const img = new Image();
+      img.className = "attachment-preview-image";
+      img.alt = item.file_name || kind.label;
+      img.onerror = () => {
+        if (attachmentPreview !== preview || !previewEntryMatches(entry)) return;
+        body.innerHTML = `<div class="attachment-preview-loading error">图片加载失败</div>`;
+      };
+      img.src = url;
+      body.appendChild(img);
+    } else {
+      body.innerHTML = `<div class="attachment-preview-loading muted">加载中…</div>`;
+      loadAttachmentText(item, preview, entry).catch(() => {});
+    }
+  }
+
+  async function loadAttachmentText(item, preview, entry) {
+    const body = $("attachment-modal-body");
+    if (!body) return;
+    let response;
+    try {
+      response = await fetch(attachmentUrl(item), { credentials: "same-origin" });
+    } catch (e) {
+      if (attachmentPreview !== preview || !previewEntryMatches(entry)) return;
+      body.innerHTML = `<div class="attachment-preview-loading error">无法连接服务器</div>`;
+      return;
+    }
+    if (attachmentPreview !== preview || !previewEntryMatches(entry)) return;
+    if (!response.ok) {
+      body.innerHTML = `<div class="attachment-preview-loading error">读取失败 (${esc(response.status)})</div>`;
+      return;
+    }
+    let text = await response.text();
+    if (attachmentPreview !== preview || !previewEntryMatches(entry)) return;
+    if (String(item.content_type || "").includes("json")) {
+      try { text = JSON.stringify(JSON.parse(text), null, 2); } catch (e) {}
+    }
+    const limit = 200000;
+    const truncated = text.length > limit;
+    if (truncated) text = text.slice(0, limit);
+    body.innerHTML = "";
+    if (truncated) {
+      const note = document.createElement("div");
+      note.className = "muted attachment-preview-note";
+      note.textContent = `内容较长，仅显示前 ${limit} 个字符，完整内容请下载查看。`;
+      body.appendChild(note);
+    }
+    const pre = document.createElement("pre");
+    pre.className = "attachment-preview-text";
+    pre.textContent = text;
+    body.appendChild(pre);
   }
 
   function renderEventsHtml(job) {
@@ -1636,9 +2245,7 @@
     const existingNote = $("resolve-note") ? $("resolve-note").value : null;
     main.innerHTML = `
       <div class="page-head">
-        <button type="button" class="small" data-action="back-runs">返回列表</button>
-        <h2>作业详情</h2>
-        ${badge(job.status)}
+        <button type="button" class="small page-back" data-action="back-runs" title="${esc(jobBackLabel())}" aria-label="${esc(jobBackLabel())}">${esc(jobBackShort())}</button>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
@@ -1647,8 +2254,7 @@
         <h3>基本信息</h3>
         <dl class="kv">
           <dt>作业编号</dt><dd>${esc(job.id)}</dd>
-          <dt>任务</dt><dd>${esc(jobTitle(job))}${job.task_count > 1 ? `（${esc(job.task_count)} 步）` : ""}</dd>
-          <dt>设备</dt><dd>${esc(deviceLabel(job.device_id, job.device_name))}</dd>
+          <dt>设备</dt><dd title="${esc(deviceLabel(job.device_id, job.device_name))}">${esc(jobDeviceName(job))}</dd>
           <dt>来源</dt><dd>${esc(job.source_label || job.source || "手动")}</dd>
           <dt>提交人</dt><dd>${esc(job.created_by || "-")}</dd>
           <dt>创建时间</dt><dd>${esc(fmtTime(job.created_at))}</dd>
@@ -1683,6 +2289,7 @@
       const note = $("resolve-note");
       if (note) note.focus();
     }
+    updateBreadcrumb();
     renderLogs(true);
   }
 
@@ -1700,6 +2307,7 @@
     const job = data.job;
     state.currentJob = job;
     if (state.view !== "runs" || !state.selectedJobId) return;
+    updateBreadcrumb();
     if (!document.querySelector("#job-steps")) {
       renderJobDetail(job);
       return;
@@ -1727,8 +2335,6 @@
     updateJobSection("job-attempts", keys.attempts, () => renderAttemptsHtml(job));
     updateJobSection("job-events", keys.events, () => renderEventsHtml(job));
     updateJobSection("job-attachments", keys.attachments, () => renderAttachmentsHtml(job));
-    const statusBadge = document.querySelector(".page-head .badge");
-    if (statusBadge) statusBadge.outerHTML = badge(job.status);
   }
 
   // ------------------------------------------------------------ 日志
@@ -1917,7 +2523,7 @@
     const editor = state.templateEditor;
     const steps = editor.steps.map(templateStepHtml).join("");
     return `
-      <form id="template-form" class="card">
+      <form id="template-form" class="card" novalidate>
         <div class="page-head"><h3>${editor.id ? "编辑模板" : "新建模板"}</h3></div>
         <div class="form-grid">
           <label class="field">模板名称
@@ -1954,7 +2560,7 @@
       });
       if (!state.templateSubmitKey) state.templateSubmitKey = newKey();
       submitPanel = `
-        <form id="template-submit-form" class="card panel-warning">
+        <form id="template-submit-form" class="card panel-warning" novalidate>
           <h3>用模板提交</h3>
           <div class="form-grid">
             <label class="field">目标
@@ -2181,7 +2787,7 @@
         <span>${esc(device.name || device.id)} <span class="muted">${esc(device.id)} · ${esc(STATUS_LABELS[device.connection_status] || device.connection_status || "")}</span></span>
       </label>`).join("");
     return `
-      <form id="group-form" class="card">
+      <form id="group-form" class="card" novalidate>
         <div class="page-head"><h3>${editor.id ? "编辑设备组" : "新建设备组"}</h3></div>
         <label class="field">名称
           <input id="group-name" type="text" value="${esc(editor.name)}" required>
@@ -2332,7 +2938,7 @@
       ? state.schedulePreviewTimes.map((text) => `<div>${esc(text)}</div>`).join("")
       : "";
     return `
-      <form id="schedule-form" class="card">
+      <form id="schedule-form" class="card" novalidate>
         <div class="page-head"><h3>${editor.id ? "编辑定时规则" : "新建定时规则"}</h3></div>
         <div class="form-grid">
           <label class="field">名称
@@ -2638,7 +3244,13 @@
       const deviceId = target.dataset.deviceId;
       const device = state.devices.find((item) => item.id === deviceId);
       const label = device ? (device.name || device.id) : deviceId;
-      if (!window.confirm(`确认删除设备「${label}」？删除后将从列表隐藏并停止派发，历史作业保留。`)) return;
+      const confirmed = await confirmDialog({
+        title: "删除设备",
+        message: `确认删除设备「${label}」？删除后将从列表隐藏并停止派发，历史作业保留。`,
+        confirmLabel: "删除设备",
+        danger: true,
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         await api("/api/devices/" + encodeURIComponent(deviceId) + "/delete", {
@@ -2689,7 +3301,12 @@
       return;
     }
     if (action === "system-backup") {
-      if (!window.confirm("立即生成一份数据库在线备份？")) return;
+      const confirmed = await confirmDialog({
+        title: "数据库备份",
+        message: "立即生成一份数据库在线备份？",
+        confirmLabel: "立即备份",
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         const data = await api("/api/system/backup", {
@@ -2761,7 +3378,13 @@
     if (action === "template-delete") {
       const templateId = target.dataset.templateId;
       const name = target.dataset.name || templateId;
-      if (!window.confirm(`确认删除模板「${name}」？历史作业会保留计划快照。`)) return;
+      const confirmed = await confirmDialog({
+        title: "删除模板",
+        message: `确认删除模板「${name}」？历史作业会保留计划快照。`,
+        confirmLabel: "删除模板",
+        danger: true,
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         await api(
@@ -2833,7 +3456,13 @@
     if (action === "group-delete") {
       const groupId = target.dataset.groupId;
       const name = target.dataset.name || groupId;
-      if (!window.confirm(`确认删除设备组「${name}」？成员设备本身不会被删除。`)) return;
+      const confirmed = await confirmDialog({
+        title: "删除设备组",
+        message: `确认删除设备组「${name}」？成员设备本身不会被删除。`,
+        confirmLabel: "删除设备组",
+        danger: true,
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         await api(
@@ -2918,7 +3547,13 @@
     if (action === "schedule-delete") {
       const scheduleId = target.dataset.scheduleId;
       const name = target.dataset.name || scheduleId;
-      if (!window.confirm(`确认删除定时规则「${name}」？历史触发记录会保留。`)) return;
+      const confirmed = await confirmDialog({
+        title: "删除定时规则",
+        message: `确认删除定时规则「${name}」？历史触发记录会保留。`,
+        confirmLabel: "删除规则",
+        danger: true,
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         await api(
@@ -2967,7 +3602,13 @@
     }
     if (action === "user-kick") {
       const username = target.dataset.username || "";
-      if (!window.confirm(`确认让用户「${username}」的所有登录会话失效？`)) return;
+      const confirmed = await confirmDialog({
+        title: "踢下线",
+        message: `确认让用户「${username}」的所有登录会话失效？`,
+        confirmLabel: "踢下线",
+        danger: true,
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         const data = await api(
@@ -3091,10 +3732,12 @@
         ? latest.params : {};
       const paramText = Object.keys(params).length
         ? JSON.stringify(params) : "任务默认参数";
-      if (!window.confirm(
-        `确认在设备「${device.name}」重新提交任务「${app.label} / ${task.label}」？\n参数：${paramText}`)) {
-        return;
-      }
+      const confirmed = await confirmDialog({
+        title: "重新提交任务",
+        message: `确认在设备「${device.name}」重新提交任务「${app.label} / ${task.label}」？\n参数：${paramText}`,
+        confirmLabel: "重新提交",
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         const submit = (bodyParams) => api("/api/jobs", {
@@ -3138,6 +3781,50 @@
       closeJob();
       return;
     }
+    if (action === "toggle-incident") {
+      const key = target.dataset.incidentKey;
+      if (!key) return;
+      const next = !state.attachmentOpen[key];
+      state.attachmentOpen[key] = next;
+      state.attachmentSeen[key] = true;
+      const block = target.closest(".incident-block");
+      if (block) {
+        block.classList.toggle("open", next);
+        target.setAttribute("aria-expanded", next ? "true" : "false");
+        const body = block.querySelector(".incident-body");
+        if (body) body.classList.toggle("hidden", !next);
+      }
+      return;
+    }
+    if (action === "jump-incident") {
+      const ids = String(target.dataset.incidentIds || "")
+        .split(",").filter(Boolean);
+      if (!ids.length) return;
+      let firstBlock = null;
+      document.querySelectorAll(".incident-block").forEach((block) => {
+        const incidentId = block.dataset.incidentId || "";
+        if (!ids.includes(incidentId)) return;
+        const key = block.dataset.incidentKey;
+        if (key) {
+          state.attachmentOpen[key] = true;
+          state.attachmentSeen[key] = true;
+        }
+        block.classList.add("open");
+        const head = block.querySelector(".incident-head");
+        if (head) head.setAttribute("aria-expanded", "true");
+        const body = block.querySelector(".incident-body");
+        if (body) body.classList.remove("hidden");
+        if (!firstBlock) firstBlock = block;
+      });
+      if (firstBlock && typeof firstBlock.scrollIntoView === "function") {
+        firstBlock.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+      return;
+    }
+    if (action === "preview-attachment") {
+      openAttachmentPreview(target.dataset.attachmentId || "");
+      return;
+    }
     if (action === "select-log") {
       const attemptId = target.dataset.attemptId;
       if (attemptId && attemptId !== state.logAttemptId) {
@@ -3151,7 +3838,13 @@
       return;
     }
     if (action === "cancel-job") {
-      if (!window.confirm("确认取消这个作业？已经发生的操作不会回滚。")) return;
+      const confirmed = await confirmDialog({
+        title: "取消作业",
+        message: "确认取消这个作业？已经发生的操作不会回滚。",
+        confirmLabel: "取消作业",
+        danger: true,
+      });
+      if (!confirmed) return;
       target.disabled = true;
       try {
         await api("/api/jobs/" + encodeURIComponent(state.selectedJobId) + "/cancel", { method: "POST" });
@@ -3173,13 +3866,16 @@
     if (action === "resolve-job") {
       const decision = target.dataset.decision;
       const labels = {
-        complete: "确认标记为完成？",
-        requeue: "确认手机上未执行，并重新排队？",
-        abandon: "确认放弃这个作业？",
+        complete: { title: "标记完成", message: "确认标记为完成？", confirmLabel: "标记完成" },
+        requeue: { title: "重新排队", message: "确认手机上未执行，并重新排队？", confirmLabel: "重新排队" },
+        abandon: { title: "放弃作业", message: "确认放弃这个作业？", confirmLabel: "放弃作业", danger: true },
       };
       const noteEl = $("resolve-note");
       const note = noteEl ? noteEl.value : "";
-      if (!window.confirm(labels[decision] || "确认处理？")) return;
+      const options = labels[decision] ||
+        { title: "处理作业", message: "确认处理？", confirmLabel: "确认" };
+      const confirmed = await confirmDialog(options);
+      if (!confirmed) return;
       target.disabled = true;
       try {
         await api("/api/jobs/" + encodeURIComponent(state.selectedJobId) + "/resolve", {
@@ -3230,39 +3926,31 @@
   }
 
   async function handleMainSubmit(event) {
-    if (event.target.id === "task-form") {
-      event.preventDefault();
-      await submitTask(event.target);
-    } else if (event.target.id === "template-form") {
-      event.preventDefault();
+    const form = event.target;
+    event.preventDefault();
+    if (!validateForm(form)) return;
+    if (form.id === "task-form") {
+      await submitTask(form);
+    } else if (form.id === "template-form") {
       await submitTemplateForm();
-    } else if (event.target.id === "template-submit-form") {
-      event.preventDefault();
+    } else if (form.id === "template-submit-form") {
       await submitTemplateTargets();
-    } else if (event.target.id === "group-form") {
-      event.preventDefault();
+    } else if (form.id === "group-form") {
       await submitGroupForm();
-    } else if (event.target.id === "schedule-form") {
-      event.preventDefault();
+    } else if (form.id === "schedule-form") {
       await submitScheduleForm();
-    } else if (event.target.id === "device-wizard-form") {
-      event.preventDefault();
-      await submitDeviceWizard(event.target);
-    } else if (event.target.id === "device-pair-form") {
-      event.preventDefault();
-      await submitDevicePair(event.target);
-    } else if (event.target.id === "device-address-form") {
-      event.preventDefault();
-      await submitDeviceAddress(event.target);
-    } else if (event.target.id === "device-name-form") {
-      event.preventDefault();
-      await submitDeviceName(event.target);
-    } else if (event.target.id === "user-create-form") {
-      event.preventDefault();
-      await submitUserCreate(event.target);
-    } else if (event.target.id === "user-password-form") {
-      event.preventDefault();
-      await submitUserPassword(event.target);
+    } else if (form.id === "device-wizard-form") {
+      await submitDeviceWizard(form);
+    } else if (form.id === "device-pair-form") {
+      await submitDevicePair(form);
+    } else if (form.id === "device-address-form") {
+      await submitDeviceAddress(form);
+    } else if (form.id === "device-name-form") {
+      await submitDeviceName(form);
+    } else if (form.id === "user-create-form") {
+      await submitUserCreate(form);
+    } else if (form.id === "user-password-form") {
+      await submitUserPassword(form);
     }
   }
 
@@ -3409,7 +4097,13 @@
     const username = form.dataset.username || "";
     const password = (form.querySelector("[name=password]") || {}).value || "";
     if (!password) { toast("请输入新密码"); return; }
-    if (!window.confirm(`确认重置用户「${username}」的密码？该用户所有登录会失效。`)) return;
+    const confirmed = await confirmDialog({
+      title: "重置密码",
+      message: `确认重置用户「${username}」的密码？该用户所有登录会失效。`,
+      confirmLabel: "重置密码",
+      danger: true,
+    });
+    if (!confirmed) return;
     const button = form.querySelector("button[type=submit]");
     if (button) button.disabled = true;
     try {
@@ -3431,10 +4125,7 @@
 
   // ------------------------------------------------------------ 统计页
   const STATS_PHONE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="1.75" width="7" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M7 12.1h2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>';
-  const STATS_RESUBMIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.9 8a4.9 4.9 0 11-1.55-3.57" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M13.1 2.6v3.1H10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 5.9l3.1 2.1L7 10.1z" fill="currentColor"/></svg>';
-  const STATS_EXTERNAL_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8h6v6M12.2 3.8L4.2 11.8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const STATS_INFO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 7.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="5.2" r=".8" fill="currentColor"/></svg>';
-  const STATS_COLLECT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.55" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M13.2 2.7v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
 
   function statsShiftDay(day, delta) {
     const parts = String(day || "").split("-").map(Number);
@@ -3469,6 +4160,34 @@
     const rest = sec % 60;
     if (min < 60) return min + "分" + String(rest).padStart(2, "0") + "秒";
     return Math.floor(min / 60) + "时" + (min % 60) + "分";
+  }
+
+  // 长 ID（32 位十六进制）只显示前 8 位，完整值放在 title 里。
+  function statsShortId(value) {
+    const text = String(value || "");
+    if (!text) return "";
+    return text.length > 10 ? text.slice(0, 8) + "…" : text;
+  }
+
+  function statsEvidenceHtml(evidence) {
+    if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) {
+      return "";
+    }
+    const entries = Object.entries(evidence);
+    if (!entries.length) return "";
+    const full = JSON.stringify(evidence);
+    const chips = entries.slice(0, 3).map(([key, value]) => {
+      let text;
+      if (value === null || value === undefined) text = "—";
+      else if (typeof value === "object") text = JSON.stringify(value);
+      else text = String(value);
+      if (text.length > 24) text = text.slice(0, 23) + "…";
+      return `<span class="stats-evidence" title="${esc(full)}"><span class="stats-evidence-k">${esc(key)}</span>${esc(text)}</span>`;
+    });
+    if (entries.length > 3) {
+      chips.push(`<span class="stats-evidence" title="${esc(full)}">+${entries.length - 3}</span>`);
+    }
+    return chips.join("");
   }
 
   function statsOutcomeCategory(outcome) {
@@ -3607,13 +4326,11 @@
       recordsHtml = records.map((record) => {
         const cat = statsOutcomeCategory(record.outcome);
         const duration = statsDuration(record.started_at, record.finished_at);
-        let evidence = "";
-        if (record.evidence && typeof record.evidence === "object" &&
-            Object.keys(record.evidence).length) {
-          let text = JSON.stringify(record.evidence);
-          if (text.length > 90) text = text.slice(0, 89) + "…";
-          evidence = `<span class="stats-evidence" title="${esc(JSON.stringify(record.evidence))}">${esc(text)}</span>`;
-        }
+        const evidence = statsEvidenceHtml(record.evidence);
+        const reason = record.reason || "";
+        const error = record.error && record.error !== reason ? record.error : "";
+        const jobId = record.job_id || "";
+        const attemptId = record.attempt_id || "";
         return `
           <article class="stats-record">
             <div class="stats-record-top">
@@ -3621,13 +4338,13 @@
               <span class="stats-record-outcome">${esc(STATS_OUTCOME_LABELS[record.outcome] || record.outcome)}</span>
               <span class="stats-record-time">${esc(statsClock(record.started_at))}</span>
               <span class="stats-record-dur">${esc(duration)}</span>
-              <button type="button" class="stats-link-btn stats-record-job" data-action="stats-open-job" data-job-id="${esc(record.job_id)}" title="打开作业详情">${esc(record.job_id)}${STATS_EXTERNAL_ICON}</button>
+              ${jobId ? `<button type="button" class="stats-link-btn stats-record-job" data-action="stats-open-job" data-job-id="${esc(jobId)}" title="作业 ${esc(jobId)} · 点击打开作业详情">作业详情</button>` : ""}
             </div>
-            <div class="stats-record-reason">${esc(record.reason || "")}</div>
-            ${record.error ? `<div class="stats-record-error">${esc(record.error)}</div>` : ""}
+            ${reason ? `<div class="stats-record-reason">${esc(reason)}</div>` : ""}
+            ${error ? `<div class="stats-record-error">${esc(error)}</div>` : ""}
             <div class="stats-record-foot">
               <span>${esc(statsSourceLabel(record.source))}</span>
-              <span class="row-sub-inline">${esc(record.attempt_id || "")}</span>
+              ${attemptId ? `<span class="stats-record-attempt" title="尝试 ${esc(attemptId)}"><span class="stats-id-label">尝试</span><span class="stats-id-code">${esc(statsShortId(attemptId))}</span></span>` : ""}
               ${evidence}
             </div>
           </article>`;
@@ -3646,7 +4363,7 @@
             <span class="row-sub-inline">${esc(appKey)}/${esc(taskKey)}</span>
           </span>
         </div>
-        <button type="button" class="stats-icon-btn" data-action="stats-resubmit" title="${device.blocked ? "设备被结果未知作业封锁，请先处理" : "重新提交任务"}" aria-label="重新提交任务"${device.blocked ? " disabled" : ""}>${STATS_RESUBMIT_ICON}</button>
+        <button type="button" class="small" data-action="stats-resubmit" title="${device.blocked ? "设备被结果未知作业封锁，请先处理" : "重新提交任务"}"${device.blocked ? " disabled" : ""}>重新提交</button>
       </div>
       <div class="stats-mini">
         <div class="stats-mini-item"><div class="k">记录</div><div class="v">${records.length}</div></div>
@@ -3659,7 +4376,10 @@
 
   function renderStatsDetail() {
     const el = $("stats-detail");
-    if (el) el.innerHTML = statsDetailHtml();
+    if (!el) return;
+    const html = statsDetailHtml();
+    el.__statsHtml = html;
+    el.innerHTML = html;
   }
 
   function updateStatsMatrixSelection() {
@@ -3670,6 +4390,11 @@
       button.classList.toggle("selected", active);
       button.setAttribute("aria-pressed", active ? "true" : "false");
     });
+    // 同步缓存，避免下一次定时刷新把仅切换了选中态的矩阵当成变更重写。
+    const matrixEl = $("stats-matrix");
+    if (matrixEl && state.statsData) {
+      matrixEl.__statsHtml = statsMatrixHtml(state.statsData, state.statsIncome || {});
+    }
   }
 
   function statsMatrixHtml(data, income) {
@@ -3749,6 +4474,70 @@
     return html;
   }
 
+  function statsOverviewHtml(data, income) {
+    const summary = income.summary || {};
+    const incomeApps = income.apps || data.apps || [];
+    return `
+      <div class="stats-overview-main">
+        <span class="stats-overview-label">整体收益
+          <span class="stats-info" title="账户金币余额快照折算人民币；快手极速版 10000 金币 = 1 元，河马剧场 33000 金币 = 1 元；每日汇总取当日每设备每 APP 最新快照" aria-label="收益口径说明">${STATS_INFO_ICON}</span>
+        </span>
+        <strong class="stats-overview-value">¥${statsYuan(summary.total_yuan)}</strong>
+        <span class="stats-overview-date" title="当日所有设备最新快照中的最后统计时间（精确到秒）">最后统计 ${summary.latest_captured_at ? esc(fmtTime(summary.latest_captured_at)) : "—"}</span>
+      </div>
+      <div class="stats-overview-actions">
+        <div class="stats-overview-split">
+          ${incomeApps.map((app) => `
+            <span class="stats-overview-app">
+              <span class="stats-app-sw ${statsAppClass(app.key)}"></span>${esc(app.label)}
+              <b>¥${statsYuan((summary.by_app || {})[app.key])}</b>
+            </span>`).join("")}
+        </div>
+        <button type="button" class="small" data-action="stats-collect" title="${state.incomeCollecting ? "正在采集余额…" : "采集余额（读取各设备当前金币余额）"}"${state.incomeCollecting ? " disabled" : ""}>${state.incomeCollecting ? "采集中…" : "采集余额"}</button>
+      </div>`;
+  }
+
+  // 内容没变就不写 DOM，避免定时刷新打断文字选中与悬停。
+  function setStatsHtml(el, html) {
+    if (!el || el.__statsHtml === html) return false;
+    el.__statsHtml = html;
+    el.innerHTML = html;
+    return true;
+  }
+
+  // 局部刷新：只替换有变化的区域，并保留矩阵与记录列表的滚动位置。
+  function updateStatsView() {
+    const data = state.statsData;
+    if (!data) return;
+    const income = state.statsIncome || {};
+    const overviewEl = $("stats-overview");
+    const matrixEl = $("stats-matrix");
+    const detailEl = $("stats-detail");
+    if (!overviewEl || !matrixEl || !detailEl) return;
+    setStatsHtml(overviewEl, statsOverviewHtml(data, income));
+
+    const matrixHtml = statsMatrixHtml(data, income);
+    if (matrixEl.__statsHtml !== matrixHtml) {
+      const scroller = matrixEl.closest(".stats-matrix-scroll");
+      const top = scroller ? scroller.scrollTop : 0;
+      const left = scroller ? scroller.scrollLeft : 0;
+      setStatsHtml(matrixEl, matrixHtml);
+      if (scroller) {
+        scroller.scrollTop = top;
+        scroller.scrollLeft = left;
+      }
+    }
+
+    const detailHtml = statsDetailHtml();
+    if (detailEl.__statsHtml !== detailHtml) {
+      const records = detailEl.querySelector(".stats-records");
+      const top = records ? records.scrollTop : 0;
+      setStatsHtml(detailEl, detailHtml);
+      const nextRecords = detailEl.querySelector(".stats-records");
+      if (nextRecords) nextRecords.scrollTop = top;
+    }
+  }
+
   function renderStats() {
     if (state.view !== "stats") return;
     const main = $("main");
@@ -3764,29 +4553,17 @@
       return;
     }
     const income = state.statsIncome || {};
-    const summary = income.summary || {};
-    const incomeApps = income.apps || data.apps || [];
     const day = state.statsDay || data.day;
-    const overview = `
-      <section class="stats-overview" aria-label="整体收益">
-        <div class="stats-overview-main">
-          <span class="stats-overview-label">整体收益
-            <span class="stats-info" title="账户金币余额快照折算人民币；快手极速版 10000 金币 = 1 元，河马剧场 33000 金币 = 1 元；每日汇总取当日每设备每 APP 最新快照" aria-label="收益口径说明">${STATS_INFO_ICON}</span>
-          </span>
-          <strong class="stats-overview-value">¥${statsYuan(summary.total_yuan)}</strong>
-          <span class="stats-overview-date" title="当日所有设备最新快照中的最后统计时间（精确到秒）">最后统计 ${summary.latest_captured_at ? esc(fmtTime(summary.latest_captured_at)) : "—"}</span>
-        </div>
-        <div class="stats-overview-actions">
-          <div class="stats-overview-split">
-            ${incomeApps.map((app) => `
-              <span class="stats-overview-app">
-                <span class="stats-app-sw ${statsAppClass(app.key)}"></span>${esc(app.label)}
-                <b>¥${statsYuan((summary.by_app || {})[app.key])}</b>
-              </span>`).join("")}
-          </div>
-          <button type="button" class="stats-icon-btn" data-action="stats-collect" title="${state.incomeCollecting ? "正在采集余额…" : "采集余额（读取各设备当前金币余额）"}" aria-label="采集余额"${state.incomeCollecting ? " disabled" : ""}>${STATS_COLLECT_ICON}</button>
-        </div>
-      </section>`;
+    // 同一页面骨架（日期未变）走局部刷新，不重建整页。
+    const dateLabel = main.querySelector(".stats-date-label");
+    if (dateLabel && dateLabel.textContent === day &&
+        $("stats-overview") && $("stats-matrix") && $("stats-detail")) {
+      updateStatsView();
+      return;
+    }
+    const overview = statsOverviewHtml(data, income);
+    const matrixHtml = statsMatrixHtml(data, income);
+    const detailHtml = statsDetailHtml();
 
     main.innerHTML = `
       <div class="page-head">
@@ -3800,7 +4577,7 @@
         <button type="button" class="small" data-action="stats-today">今天</button>
         <button type="button" class="small" data-action="stats-refresh">刷新</button>
       </div>
-      ${overview}
+      <section class="stats-overview" id="stats-overview" aria-label="整体收益">${overview}</section>
       <div class="stats-layout">
         <section class="stats-card" aria-label="任务矩阵">
           <div class="stats-card-head">
@@ -3817,11 +4594,14 @@
             </div>
           </div>
           <div class="stats-matrix-scroll" tabindex="0" aria-label="任务状态矩阵，可横向与纵向滚动">
-            <table class="stats-matrix">${statsMatrixHtml(data, income)}</table>
+            <table class="stats-matrix" id="stats-matrix">${matrixHtml}</table>
           </div>
         </section>
-        <aside class="stats-card stats-detail" id="stats-detail" aria-label="任务详情">${statsDetailHtml()}</aside>
+        <aside class="stats-card stats-detail" id="stats-detail" aria-label="任务详情">${detailHtml}</aside>
       </div>`;
+    $("stats-overview").__statsHtml = overview;
+    $("stats-matrix").__statsHtml = matrixHtml;
+    $("stats-detail").__statsHtml = detailHtml;
   }
 
   const VIEW_META = {
@@ -3835,20 +4615,105 @@
     system: { group: "配置", label: "系统" },
   };
 
-  function updateNav() {
-    const meta = VIEW_META[state.view] || VIEW_META.devices;
-    document.querySelectorAll("[data-view]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.view === state.view);
-    });
-    const crumb = $("crumb");
-    if (crumb) {
-      crumb.innerHTML = `<span>${esc(meta.group)}</span><i>/</i><b>${esc(meta.label)}</b>`;
+  function activeNavView() {
+    if (state.view === "runs" && state.selectedJobId && state.jobOrigin) {
+      return state.jobOrigin;
     }
+    return state.view;
+  }
+
+  function breadcrumbTrail() {
+    const meta = VIEW_META[state.view] || VIEW_META.devices;
+    return [
+      { label: meta.group, group: true },
+      { label: meta.label, current: true },
+    ];
+  }
+
+  // 作业详情：标题、状态、设备与短编号都收进顶部路径，页头不再重复一份。
+  function breadcrumbJobHtml() {
+    const origin = state.jobOrigin || "runs";
+    const originMeta = VIEW_META[origin] || VIEW_META.runs;
+    const sep = `<i class="crumb-sep" aria-hidden="true">/</i>`;
+    const group = `<span class="crumb-group">${esc(originMeta.group)}</span>` +
+      `<i class="crumb-sep crumb-sep-group" aria-hidden="true">/</i>`;
+    const back = `<button type="button" class="crumb-link" ` +
+      `data-action="crumb-job-back" title="${esc(jobBackLabel())}">` +
+      `${esc(originMeta.label)}</button>`;
+    const job = state.currentJob && state.currentJob.id === state.selectedJobId
+      ? state.currentJob : null;
+    if (!job) {
+      return `${group}${back}${sep}` +
+        `<b class="crumb-current" aria-current="page">` +
+        `<span class="crumb-leaf">作业详情</span></b>`;
+    }
+    const title = jobTitle(job);
+    const deviceText = jobDeviceName(job);
+    const deviceFull = deviceLabel(job.device_id, job.device_name);
+    const meta = [];
+    if (deviceText) {
+      meta.push(`<span class="crumb-job-meta crumb-job-device" ` +
+        `title="${esc(deviceFull)}">${esc(deviceText)}</span>`);
+    }
+    if (job.task_count > 1) {
+      meta.push(`<span class="crumb-job-meta">${esc(job.task_count)} 个步骤</span>`);
+    }
+    if (job.id) {
+      meta.push(`<span class="crumb-job-meta crumb-job-id" ` +
+        `title="作业编号 ${esc(job.id)}">${esc(job.id.slice(0, 12))}</span>`);
+    }
+    const metaSep = `<i class="crumb-sep crumb-meta-sep" aria-hidden="true">·</i>`;
+    const metaHtml = meta.length ? metaSep + meta.join(metaSep) : "";
+    return `${group}${back}${sep}` +
+      `<span class="crumb-job" title="${esc(title)}" aria-current="page">` +
+      `<b class="crumb-job-title">${esc(title)}</b>` +
+      `${metaHtml}${badge(job.status)}</span>`;
+  }
+
+  function updateBreadcrumb() {
+    const crumb = $("crumb");
+    if (!crumb) return;
+    const jobDetail = state.view === "runs" && Boolean(state.selectedJobId);
+    let key;
+    let html;
+    if (jobDetail) {
+      html = breadcrumbJobHtml();
+      key = "job:" + html;
+    } else {
+      const trail = breadcrumbTrail();
+      key = JSON.stringify(trail);
+      html = trail.map((item, index) => {
+        const sep = index
+          ? `<i class="crumb-sep" aria-hidden="true">/</i>` : "";
+        if (item.current) {
+          return `${sep}<b class="crumb-current" aria-current="page">` +
+            `<span class="crumb-leaf">${esc(item.label)}</span></b>`;
+        }
+        if (item.action) {
+          return `${sep}<button type="button" class="crumb-link" ` +
+            `data-action="${esc(item.action)}" ` +
+            `title="${esc(item.title || item.label)}">${esc(item.label)}</button>`;
+        }
+        return `${sep}<span class="crumb-group">${esc(item.label)}</span>`;
+      }).join("");
+    }
+    crumb.classList.toggle("crumb-job-detail", jobDetail);
+    if (key === breadcrumbKey) return;
+    breadcrumbKey = key;
+    crumb.innerHTML = html;
+  }
+
+  function updateNav() {
+    const active = activeNavView();
+    document.querySelectorAll("[data-view]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.view === active);
+    });
+    updateBreadcrumb();
     // 「更多」在小屏替代三个配置页：当前页在其中时，它自己也亮起
     const more = document.querySelector(".nav-more");
     if (more) {
       const inside = Boolean(more.querySelector(
-        `[data-view="${state.view}"]`));
+        `[data-view="${active}"]`));
       more.classList.toggle("active", inside);
       more.open = false;
     }
@@ -3856,7 +4721,8 @@
 
   function setView(view) {
     state.view = view;
-    if (view !== "runs") state.selectedJobId = null;
+    state.selectedJobId = null;
+    state.jobOrigin = null;
     if (view !== "devices") clearScreen();
     saveUiState();
     updateNav();
@@ -3947,6 +4813,7 @@
       event.preventDefault();
       const errorEl = $("login-error");
       errorEl.textContent = "";
+      if (!validateForm(event.target)) return;
       const button = event.target.querySelector("button[type=submit]");
       button.disabled = true;
       try {
@@ -3981,6 +4848,7 @@
       state.user = null;
       state.csrf = null;
       state.selectedJobId = null;
+      state.jobOrigin = null;
       showLogin();
     });
     document.querySelectorAll("[data-view]").forEach((button) => {
@@ -3990,6 +4858,14 @@
         setView(button.dataset.view);
       });
     });
+    const crumb = $("crumb");
+    if (crumb) {
+      crumb.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-action]");
+        if (!button) return;
+        if (button.dataset.action === "crumb-job-back") closeJob();
+      });
+    }
     const sidebarToggle = $("sidebar-toggle");
     if (sidebarToggle) {
       sidebarToggle.addEventListener("click", () => {
@@ -4000,12 +4876,40 @@
         } catch (e) {}
       });
     }
+    // 附件预览弹窗：图片左右切换，文本按需拉取，Esc 关闭。
+    const attachmentModal = $("attachment-modal");
+    if (attachmentModal) {
+      const closeBtn = $("attachment-modal-close");
+      if (closeBtn) closeBtn.addEventListener("click", closeAttachmentPreview);
+      attachmentModal.addEventListener("mousedown", (event) => {
+        if (event.target === attachmentModal) closeAttachmentPreview();
+      });
+      const prevBtn = $("attachment-modal-prev");
+      const nextBtn = $("attachment-modal-next");
+      if (prevBtn) prevBtn.addEventListener("click", () => stepAttachmentPreview(-1));
+      if (nextBtn) nextBtn.addEventListener("click", () => stepAttachmentPreview(1));
+      document.addEventListener("keydown", (event) => {
+        if (!attachmentPreview) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeAttachmentPreview();
+        } else if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          stepAttachmentPreview(-1);
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          stepAttachmentPreview(1);
+        }
+      });
+    }
     // 点菜单外部时收起行尾菜单
     document.addEventListener("click", (event) => {
       document.querySelectorAll("details.menu[open]").forEach((menu) => {
         if (!menu.contains(event.target)) menu.open = false;
       });
     });
+    document.addEventListener("input", (event) => refreshFieldError(event.target));
+    document.addEventListener("change", (event) => refreshFieldError(event.target));
     const main = $("main");
     main.addEventListener("click", handleMainClick);
     main.addEventListener("change", handleMainChange);
@@ -4052,7 +4956,8 @@
         const view = ["devices", "tasks", "runs", "pending", "stats", "plans", "users", "system"]
           .includes(saved.view) ? saved.view : "devices";
         if (view === "runs" && saved.selectedJobId) {
-          openJob(saved.selectedJobId);
+          const origin = VIEW_META[saved.jobOrigin] ? saved.jobOrigin : "runs";
+          openJob(saved.selectedJobId, origin);
           return;
         }
         setView(view);

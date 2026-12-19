@@ -11,7 +11,7 @@
 </head>
 <body>
   <section id="login-view" class="login-view hidden">
-    <form id="login-form" class="login-card" autocomplete="on">
+    <form id="login-form" class="login-card" autocomplete="on" novalidate>
       <span class="logo logo-lg" aria-hidden="true">
         <svg viewBox="0 0 16 16" width="22" height="22"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 6.1a3.1 3.1 0 100 3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
       </span>
@@ -101,7 +101,7 @@
 
     <div class="shell">
       <header class="topbar">
-        <div id="crumb" class="crumb"><span>工作</span><i>/</i><b>设备</b></div>
+        <nav id="crumb" class="crumb" aria-label="面包屑导航"><span class="crumb-group">工作</span><i class="crumb-sep" aria-hidden="true">/</i><b class="crumb-current" aria-current="page"><span class="crumb-leaf">设备</span></b></nav>
       </header>
       <div id="update-banner" class="update-banner hidden" role="status">
         <span>控制台有新版本</span>
@@ -111,6 +111,35 @@
     </div>
     <div id="toast" class="toast hidden" role="status"></div>
   </div>
+
+  <div id="confirm-modal" class="modal-backdrop hidden">
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <h3 id="confirm-title" class="modal-title"></h3>
+      <p id="confirm-message" class="modal-message"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" type="button">取消</button>
+        <button id="confirm-ok" type="button" class="primary">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="attachment-modal" class="modal-backdrop hidden">
+    <div class="modal-card attachment-modal-card" role="dialog" aria-modal="true" aria-labelledby="attachment-modal-title">
+      <div class="attachment-modal-head">
+        <div class="attachment-modal-title-wrap">
+          <h3 id="attachment-modal-title" class="modal-title"></h3>
+          <div id="attachment-modal-meta" class="muted"></div>
+        </div>
+        <span class="spacer"></span>
+        <button id="attachment-modal-prev" type="button" class="small hidden" title="上一张（←）">上一张</button>
+        <button id="attachment-modal-next" type="button" class="small hidden" title="下一张（→）">下一张</button>
+        <a id="attachment-modal-download" class="small-link" href="#" download>下载</a>
+        <button id="attachment-modal-close" type="button" class="small">关闭</button>
+      </div>
+      <div id="attachment-modal-body" class="attachment-modal-body"></div>
+    </div>
+  </div>
+
   <script src="/app.js?v=__BUILD_ID__"></script>
 </body>
 </html>

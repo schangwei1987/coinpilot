@@ -349,7 +349,8 @@ TASK_DECLARATIONS = {
     "gold-challenge": TaskDeclaration(
         key="gold-challenge",
         label="金币大挑战",
-        description="进入金币大挑战，根据活动页识别报名、每日打卡或领奖阶段并执行对应操作。",
+        description="进入金币大挑战，根据活动页识别报名、每日任务子任务（看视频打卡/"
+                    "看1个广告/打卡任务）或领奖阶段并执行对应操作。",
         resume_policy="checkpoint",
         estimate_minutes=(1, 5),
         params=(),

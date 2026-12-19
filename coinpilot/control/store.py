@@ -205,6 +205,40 @@ def _pop_event_time(mapping, key):
     return None
 
 
+def _event_step_states(events):
+    """按 (app, task, item_id) 汇总 step_started / step_finished 事件。"""
+    states: dict[tuple, dict[str, Any]] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("event")
+        if kind not in ("step_started", "step_finished"):
+            continue
+        app = str(event.get("app") or "").strip()
+        task = str(event.get("task") or "").strip()
+        if not app or not task:
+            continue
+        item_id = str(event.get("item_id") or "")
+        state = states.setdefault((app, task, item_id), {
+            "started": False,
+            "finished": False,
+            "started_at": "",
+            "finished_at": "",
+            "fields": {},
+        })
+        stamp = event.get("ts")
+        if kind == "step_started":
+            state["started"] = True
+            if isinstance(stamp, str) and stamp and not state["started_at"]:
+                state["started_at"] = stamp
+        else:
+            state["finished"] = True
+            state["fields"] = event
+            if isinstance(stamp, str) and stamp:
+                state["finished_at"] = stamp
+    return states
+
+
 def _plan_tasks(snapshot: Any) -> list[dict[str, Any]]:
     if not isinstance(snapshot, dict):
         return []
@@ -1452,20 +1486,23 @@ class ControlStore:
                         attempt_id=attempt["id"], source=source, ts=ts)
             return
 
-        # 没有 steps：结果未知/结果缺失按计划快照合成 unknown 记录；
+        # 没有 steps：结果未知/结果缺失按计划快照合成记录；
         # 其他终态没有步骤时按作业状态合成对应结果，避免统计漏项。
-        if outcome == ATTEMPT_UNKNOWN or missing:
+        if not plan_tasks:
+            return
+        unknown_or_missing = outcome == ATTEMPT_UNKNOWN or missing
+        if unknown_or_missing:
             synth_outcome = "unknown"
             entered = False
-        elif plan_tasks:
+        else:
             synth_outcome = {
                 ATTEMPT_SUCCEEDED: "done",
                 ATTEMPT_FAILED: "failed",
                 ATTEMPT_CANCELLED: "interrupted",
             }.get(outcome, "unknown")
-            entered = outcome != ATTEMPT_UNKNOWN
-        else:
-            return
+            entered = True
+        event_states = (_event_step_states(events)
+                        if unknown_or_missing else {})
         reason = error or ("结果未知" if synth_outcome == "unknown" else "")
         for item in plan_tasks:
             app = str(item.get("app") or "").strip()
@@ -1473,15 +1510,81 @@ class ControlStore:
             if not app or not task:
                 continue
             item_id = str(item.get("id") or item.get("item_id") or "")
+            record = {
+                "outcome": synth_outcome,
+                "entered": entered,
+                "may_have_side_effects": False,
+                "reason": reason,
+                "error": error or "",
+                "evidence": {},
+                "recoveries": 0,
+                "started_at": default_start,
+                "finished_at": default_finish,
+            }
+            if event_states:
+                # 有执行事件时按事件还原每个计划任务的真实状态：已完成步骤用
+                # 事件里的结果，已开始未结束的才是 unknown，从未开始的不算失败。
+                record = self._event_plan_record(
+                    event_states, app, task, item_id, record, error)
             self._insert_task_record(
                 conn, device_id=device_id, app=app, task=task,
                 task_name=self._task_label(app, task),
                 job_id=job["id"], attempt_id=attempt["id"],
-                item_id=item_id, round_no=None, outcome=synth_outcome,
-                entered=entered, may_have_side_effects=False,
-                reason=reason, error=error or "", evidence={},
-                recoveries=0, source=source, started_at=default_start,
-                finished_at=default_finish, ts=ts)
+                item_id=item_id, round_no=None,
+                outcome=record["outcome"], entered=record["entered"],
+                may_have_side_effects=record["may_have_side_effects"],
+                reason=record["reason"], error=record["error"],
+                evidence=record["evidence"],
+                recoveries=record["recoveries"],
+                source=source, started_at=record["started_at"],
+                finished_at=record["finished_at"], ts=ts)
+
+    @staticmethod
+    def _event_plan_record(event_states, app, task, item_id, default,
+                           job_error):
+        """把计划任务映射到执行事件；无事件时沿用默认合成结果。"""
+        state = event_states.get((app, task, item_id))
+        if state is None:
+            matches = [value for (a, t, _), value in event_states.items()
+                       if a == app and t == task]
+            if len(matches) == 1:
+                state = matches[0]
+        if state is None:
+            return {
+                **default,
+                "outcome": "skipped",
+                "entered": False,
+                "reason": "结果文件缺失，未执行",
+                "error": "",
+            }
+        if state["finished"]:
+            fields = state["fields"]
+            outcome = str(fields.get("outcome") or "").strip() or "unknown"
+            return {
+                "outcome": outcome,
+                "entered": bool(fields.get("entered",
+                                           fields.get("attempted", False))),
+                "may_have_side_effects": bool(
+                    fields.get("may_have_side_effects", False)),
+                "reason": str(fields.get("reason") or ""),
+                "error": str(fields.get("error") or ""),
+                "evidence": fields.get("evidence") or {},
+                "recoveries": int(fields.get("recoveries") or 0),
+                "started_at": (state["started_at"]
+                               or default["started_at"]),
+                "finished_at": (state["finished_at"]
+                                or default["finished_at"]),
+            }
+        # 已开始但未结束：真正的中断点，按结果未知记录。
+        return {
+            **default,
+            "outcome": "unknown",
+            "entered": True,
+            "may_have_side_effects": True,
+            "reason": default["reason"] or "结果未知",
+            "error": job_error or "",
+            "started_at": state["started_at"] or default["started_at"],
+        }
 
     def list_task_records(self, *, day: str | None = None,
                           device_id: str | None = None,

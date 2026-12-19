@@ -37,6 +37,7 @@ TASK_TITLE_CENTER_WAIT = 1.0
 TASK_SCROLL_DRAG_DURATION = 0.35
 TASK_SCROLL_DRAG_HOLD = 0.18
 TASK_ACTION_MIN_X_RATIO = 0.75         # 行右侧按钮区起点（屏宽比例），排除标题旁奖励角标
+TASK_ACTION_ROW_PAD = 24               # 行内按钮允许超出标题上下界的像素（排除底栏等跨行容器）
 
 # ---- 公共：任务中心入口弹窗 ----
 # 进入任务中心可能盖着活动弹窗（自绘卡片 + 右上角圆形 X）。规则表见
@@ -352,15 +353,44 @@ GOLD_CHALLENGE_SIGNUP_DONE_HINTS = ("报名成功", "已报名", "已参与")
 GOLD_CHALLENGE_EVENT_HINT = "报名后，完成5日挑战任务，瓜分金币奖池"
 GOLD_CHALLENGE_DAILY_TASK_TITLE = "打卡任务"
 GOLD_CHALLENGE_DAILY_CLAIM_TEXT = "去签到"
+GOLD_CHALLENGE_DAILY_CLAIM_TEXTS = ("去签到", "去完成")
+# 2026-12 起「今日任务」拆为 3 个子任务：看视频打卡 / 看1个广告 / 打卡任务。
+# 已完成统一显示「已完成」；待完成按钮按子任务分别为「去完成」「去观看」
+# 「去签到」（打卡任务新版本也可能用「去完成」，按行标题精确区分）。
+GOLD_CHALLENGE_VIDEO_TASK_TITLE = "看视频打卡"
+GOLD_CHALLENGE_VIDEO_OPEN_TEXTS = ("去完成",)
+GOLD_CHALLENGE_VIDEO_PROGRESS_RE = \
+    r"已观看\s*(\d+)\s*分钟\s*/\s*(\d+)\s*分钟"
+GOLD_CHALLENGE_VIDEO_COUNTDOWN_RID = \
+    "com.kuaishou.nebula:id/pendant_task_status"
+GOLD_CHALLENGE_VIDEO_COUNTDOWN_RE = r"倒计时\s*(\d+):(\d+)"
+GOLD_CHALLENGE_VIDEO_DEFAULT_SECONDS = 120.0
+GOLD_CHALLENGE_VIDEO_ENTER_TIMEOUT = 15.0
+GOLD_CHALLENGE_VIDEO_POLL_INTERVAL = 1.0
+GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER = 30.0
+GOLD_CHALLENGE_VIDEO_MAX_WAIT = 360.0
+GOLD_CHALLENGE_VIDEO_RETURN_GRACE = 5.0
+GOLD_CHALLENGE_AD_TASK_TITLE = "看1个广告"
+GOLD_CHALLENGE_AD_OPEN_TEXTS = ("去观看",)
+GOLD_CHALLENGE_AD_ENTER_TIMEOUT = 15.0
+GOLD_CHALLENGE_AD_RETURN_TIMEOUT = 15.0
+GOLD_CHALLENGE_SUBTASK_DONE_TEXT = "已完成"
+GOLD_CHALLENGE_PROGRESS_POLL_TIMEOUT = 5.0
+GOLD_CHALLENGE_DAILY_SCROLLS = 2
+GOLD_CHALLENGE_SCROLL_WAIT = 1.0
 GOLD_CHALLENGE_DAILY_DONE_HINTS = (
     # 浮层标题可能丢掉「完」字，实测出现「成今日任务」
     "明日记得来瓜分", "完成今日任务", "成今日任务",
     "已完成全部任务", "今日任务已完成",
 )
 GOLD_CHALLENGE_DAILY_DONE_OK_TEXTS = ("我知道了", "知道了", "好的", "确定", "完成")
-# 领奖入口不能包含 3 天挑战（投币瓜分百亿金币）的「去瓜分 / 立即瓜分」文案。
+# 领奖入口：实测 12 月新版任务中心行标题为「金币大挑战」、描述
+# 「今日可以瓜分金币啦！」时按钮文案是「去瓜分」。虽然 3 天挑战（投币瓜分
+# 百亿金币）也可能用「去瓜分 / 立即瓜分」，但入口按行标题精确匹配
+# 「金币大挑战」，不会串到另一个活动行上。
 GOLD_CHALLENGE_CLAIM_ENTRY_TEXTS = (
     "领奖", "去领奖", "立即领奖", "领取奖励", "去领取", "立即领取", "领取",
+    "去瓜分", "立即瓜分",
 )
 # 领奖浮层：操作按钮「再来一轮」；第N期挑战成功用正则避免命中「挑战成功人数」。
 GOLD_CHALLENGE_CLAIM_POPUP_TEXTS = ("再来一轮",)
@@ -598,7 +628,9 @@ MEAL_SLOT_KEYWORDS = ("早饭", "午饭", "晚饭", "夜宵",
                       "早餐", "午餐", "晚餐", "宵夜")
 MEAL_PENDING_HINTS = ("待补签", "待领取", "领取", "去领", "领补贴")
 MEAL_DONE_HINTS = ("已补签", "已领取", "已领", "已完成", "已领完")
-MEAL_CLAIM_HINT = "补贴"
+# 到点可领的主按钮实测文案是「领取饭补48金币」（不含时段名），
+# 不能只认「补贴」。
+MEAL_CLAIM_HINTS = ("补贴", "饭补")
 MEAL_COUNTDOWN_RE = r"\d{1,2}:\d{2}"
 MEAL_COUNTDOWN_HINT = "后"
 MEAL_POPUP_OK_TEXTS = ("开心收下", "知道了", "好的", "确定", "完成")

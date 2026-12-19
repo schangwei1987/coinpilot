@@ -99,12 +99,21 @@ class DailyTaskEntryOverlay:
             (node.bounds[2] for node in screen.nodes if node.bounds),
             default=0)
         min_x = max(tx2, int(screen_width * config.TASK_ACTION_MIN_X_RATIO))
+        # 行内按钮与标题垂直方向基本对齐。行滚到屏幕底部被底部导航栏盖住时，
+        # 底栏 tab 的垂直范围会跨出标题行且与标题重叠更大（如「我」），
+        # 必须按行带过滤，不能只按重叠度配对。按钮容器常比标题矮或略高，
+        # 底部允许放宽到标题高度，顶部只留小余量，避免把跨出标题上界的
+        # 底栏大容器算进来。
+        band_top = ty1 - config.TASK_ACTION_ROW_PAD
+        band_bottom = ty2 + max(config.TASK_ACTION_ROW_PAD, ty2 - ty1)
         right_nodes = []
         for node in screen.nodes:
             if node is title_node or not node.bounds:
                 continue
             x1, y1, _, y2 = node.bounds
             if x1 < min_x:
+                continue
+            if y1 < band_top or y2 > band_bottom:
                 continue
             overlap = min(ty2, y2) - max(ty1, y1)
             if overlap <= 0:
@@ -126,6 +135,8 @@ class DailyTaskEntryOverlay:
             x1, y1, x2, y2 = node.bounds
             if x1 < tx2 or x1 > lx1 or y1 > ly1 or x2 < lx2 or y2 < ly2:
                 continue
+            if y1 < band_top or y2 > band_bottom:
+                continue
             overlap = min(ty2, y2) - max(ty1, y1)
             if overlap > 0:
                 clickables.append(node)
@@ -135,6 +146,19 @@ class DailyTaskEntryOverlay:
                             or (button_node.text or "").strip())
             return button_label or label, button_node.bounds, True
         return label, label_node.bounds, bool(label_node.clickable)
+
+    def find_row(self, title: str, screen: Screen = None,
+                 partial: bool = False):
+        """按标题解析整行（标题/描述/按钮），找不到返回 None。
+
+        ``partial=False`` 默认精确匹配标题，适合「标题是唯一确认点」的
+        场景（如活动页内的子任务行）。
+        """
+        screen = screen or Screen.capture(self.device)
+        node = self._title_node(title, screen, partial=partial)
+        if node is None or not node.bounds:
+            return None
+        return self._make_row(screen, node)
 
     def find_rows_by_rule(self, rule, task_key: str, display_name: str,
                           screen: Screen = None):

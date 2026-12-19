@@ -122,12 +122,12 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `GET /api/devices/{id}/screen/stream` | 实时屏幕 NDJSON 视频流（H.264 base64） |
 | `GET /api/jobs` | 作业列表，按创建时间倒序；支持 status（逗号分隔）、device_id、limit 与 `before_created_at`+`before_id` 游标；返回 `next_cursor`，每项带 `title`、`device_name`、`task_count` |
 | `POST /api/jobs` | 提交作业，必须带 `Idempotency-Key` |
-| `GET /api/jobs/{id}` | 作业、执行尝试、事件和结果 |
+| `GET /api/jobs/{id}` | 作业、执行尝试（含失败附件与事故摘要 `attempts[].incidents`）、事件和结果 |
 | `POST /api/jobs/{id}/cancel` | 取消排队或运行中作业 |
 | `POST /api/jobs/{id}/retry` | 失败或已取消作业重新排队 |
 | `POST /api/jobs/{id}/resolve` | 处理结果未知：complete / requeue / abandon |
 | `GET /api/attempts/{id}/log?after_seq=N` | 按序号增量读取日志和缺口 |
-| `GET /api/attempts/{id}/attachments` | 执行尝试的失败附件列表 |
+| `GET /api/attempts/{id}/attachments` | 执行尝试的失败附件列表和事故摘要 `incidents` |
 | `GET /api/attachments/{id}/content` | 读取失败附件内容，需要登录 |
 | `GET /api/events?after_id=N` | 按编号增量读取事件 |
 | `GET /api/stream?after_event=N&job_id=...` | 事件 SSE，断线后携带编号续传 |
@@ -169,12 +169,14 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 - **待处理**：集中展示结果未知作业，进入详情后必须明确选择处理方式；
 - **计划**：模板、设备组和定时三个子页，可创建多步骤计划模板、按设备组
   批量提交、编辑 Cron/时区/忙时与错过策略并预览后续触发时间；
-- **统计**：收益区（整体收益卡片）右侧图标按钮立即为可用设备投递一次金币余额
+- **统计**：收益区（整体收益卡片）右侧「采集余额」按钮立即为可用设备投递一次金币余额
   快照作业，返回提交数与跳过（设备忙/已有待执行快照等）；余额快照的周期采集在
   「计划 → 定时」中配置模板「余额快照」的目标与 Cron（内置规则不可删除，可编辑/停用）。
-- **作业详情**：状态、结果步骤、每次执行尝试、任务日志、失败附件（事故现场
-  截图、UI dump、日志尾部等，打开才下载）、事件时间线；日志每 1 秒按
-  `after_seq` 增量读取，断线重连不会依赖浏览器缓存；
+- **作业详情**：页头以任务名为标题并带状态徽标，返回按钮和面包屑都指向
+  进入详情前的页面；状态、结果步骤（多步骤带步骤编号）、每次执行尝试、
+  任务日志、失败附件（事故现场截图、UI dump、日志尾部等，打开才下载）、
+  事件时间线；日志每 1 秒按 `after_seq` 增量读取，断线重连不会依赖浏览器
+  缓存；
 - **系统**：控制面版本与构建号、数据库结构和迁移记录、代理连接与版本兼容、
   迁移前备份列表、日志与事件保留设置、数据库和日志卷占用。
 

@@ -224,6 +224,52 @@ class TitleClickTest(unittest.TestCase):
         self.assertEqual(rows[0].button_bounds, (852, 895, 1039, 988))
         self.assertTrue(rows[0].button_clickable)
 
+    def test_button_text_ignores_bottom_nav_overlapping_clipped_title(self):
+        # 2026-12-19 22:12 现场：金币大挑战行滚到屏幕底部被底栏盖住，
+        # 标题被裁成 33px 高，底栏「我」与标题重叠 33px 超过真正的「去查看」。
+        xml = (
+            '<hierarchy>'
+            '<node text="金币大挑战" content-desc="金币大挑战" '
+            'class="android.widget.TextView" clickable="false" '
+            'bounds="[165,2277][385,2310]"/>'
+            '<node text="" content-desc="去查看" class="android.view.ViewGroup" '
+            'clickable="true" bounds="[852,2290][1039,2310]"/>'
+            '<node text="" content-desc="我" class="android.view.ViewGroup" '
+            'clickable="true" bounds="[864,2178][1080,2310]"/>'
+            '</hierarchy>')
+        screen = Screen(PKG, HOME, xml, parse_nodes(xml))
+        rows = DailyTaskEntryOverlay(None).find_rows_by_rule(
+            task_title_rule("gold-challenge"), "gold-challenge", "金币大挑战",
+            screen=screen)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].button_text, "去查看")
+        self.assertEqual(rows[0].button_bounds, (852, 2290, 1039, 2310))
+
+    def test_settle_title_screen_scrolls_title_to_center(self):
+        device = FakeDevice(title_y=2022)
+        task_center = center(device)
+        screen = Screen.capture(device)
+
+        settled = task_center.settle_title_screen("看广告得金币", screen)
+
+        self.assertIsNot(settled, screen)
+        self.assertEqual(len(device.drags), 1)
+        bounds = DailyTaskEntryOverlay(None).title_bounds(
+            "看广告得金币", screen=settled)
+        cy = (bounds[1] + bounds[3]) / 2
+        self.assertGreaterEqual(cy, HEIGHT * config.TASK_TITLE_CENTER_MIN_RATIO)
+        self.assertLessEqual(cy, HEIGHT * config.TASK_TITLE_CENTER_MAX_RATIO)
+
+    def test_settle_title_screen_keeps_centered_screen(self):
+        device = FakeDevice(title_y=1100)
+        task_center = center(device)
+        screen = Screen.capture(device)
+
+        self.assertIs(task_center.settle_title_screen("看广告得金币", screen),
+                      screen)
+        self.assertEqual(device.drags, [])
+
     def test_button_clickability_is_taken_from_enclosing_container(self):
         xml = (
             '<hierarchy>'

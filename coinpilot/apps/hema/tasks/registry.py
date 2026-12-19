@@ -29,8 +29,8 @@ TASK_SPECS: dict[str, TaskSpec] = {
             aliases=("split_coin", "pingfen", "pingfen-coin",
                      "平分金币", "河马平分金币"),
             resume_policy="checkpoint",
-            # 扫描报告/已打卡证据需要随结果持久化；UNAVAILABLE 也采证。
-            capture_policy="always",
+            # 成功/已打卡证据已随作业输出持久化，仅在 blocked/failed 时采证。
+            capture_policy="on_blocked",
         ),
         TaskSpec(
             "watch-drama",

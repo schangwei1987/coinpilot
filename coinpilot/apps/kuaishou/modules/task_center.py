@@ -146,6 +146,20 @@ class TaskCenter:
         return bool(clear(visual=visual, timeout=timeout, settle=0.0))
 
     # ---------- 入口查找：标题居中 ----------
+    def settle_title_screen(self, title: str, screen: Screen = None) -> Screen:
+        """标题不在屏幕中部时滚动到中部，返回滚动后的最新快照。
+
+        供调用方自行命中任务行后使用：行停在屏幕底部时可能被底部导航栏
+        遮挡或被截断，直接解析按钮容易误命中底栏节点。
+        """
+        screen = screen or Screen.capture(self.device)
+        bounds = self.overlays.daily_task_entry.title_bounds(
+            title, screen=screen)
+        if bounds is None or self._title_in_center(bounds):
+            return screen
+        self._scroll_title_to_center(bounds)
+        return Screen.capture(self.device)
+
     def _title_in_center(self, bounds) -> bool:
         _, h = self.device.window_size()
         cy = (bounds[1] + bounds[3]) / 2.0

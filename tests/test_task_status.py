@@ -142,6 +142,58 @@ class TaskRecordStoreTest(TaskStatusTestBase):
         self.assertTrue(all(r["reason"] == "结果文件缺失"
                             for r in records))
 
+    def test_missing_result_uses_events_for_plan_task_outcomes(self):
+        snapshot = {"plan": {
+            "version": 2, "name": "日常", "default_app": "kuaishou",
+            "rounds": 1, "tasks": [
+                {"id": "ad", "app": "kuaishou", "task": "watch-ad"},
+                {"id": "novel", "app": "kuaishou", "task": "watch-novel"},
+                {"id": "gold", "app": "kuaishou", "task": "gold-challenge"},
+            ],
+        }}
+        job, attempt = self._start_attempt(
+            job_id="job-missing-events", snapshot=snapshot)
+        result = {
+            "result": None, "result_missing": True, "exit_code": 1,
+            "events": [
+                {"event": "step_started",
+                 "ts": "2026-12-18T12:00:05+08:00",
+                 "app": "kuaishou", "task": "watch-ad", "item_id": "ad",
+                 "round_no": 1},
+                {"event": "step_finished",
+                 "ts": "2026-12-18T12:00:10+08:00",
+                 "app": "kuaishou", "task": "watch-ad", "item_id": "ad",
+                 "round_no": 1, "outcome": "skipped", "entered": False,
+                 "attempted": False, "reason": "达到调试上限",
+                 "error": "", "evidence": {}, "recoveries": 0,
+                 "may_have_side_effects": False},
+                {"event": "step_started",
+                 "ts": "2026-12-18T12:00:11+08:00",
+                 "app": "kuaishou", "task": "watch-novel",
+                 "item_id": "novel", "round_no": 1},
+            ],
+        }
+        self.store.finish_attempt(
+            attempt["id"], attempt["lease_token"], "unknown",
+            result=result, error="结果文件缺失",
+            now=BASE + timedelta(minutes=5))
+        records = self.store.list_task_records(day="2026-12-18")
+        by_task = {r["task"]: r for r in records}
+
+        self.assertEqual(by_task["watch-ad"]["outcome"], "skipped")
+        self.assertFalse(by_task["watch-ad"]["entered"])
+        self.assertEqual(by_task["watch-ad"]["reason"], "达到调试上限")
+        # 已开始但未结束的才是 unknown
+        self.assertEqual(by_task["watch-novel"]["outcome"], "unknown")
+        self.assertTrue(by_task["watch-novel"]["entered"])
+        self.assertTrue(by_task["watch-novel"]["may_have_side_effects"])
+        self.assertEqual(by_task["watch-novel"]["reason"], "结果文件缺失")
+        # 从未开始的任务不计为失败
+        self.assertEqual(by_task["gold-challenge"]["outcome"], "skipped")
+        self.assertFalse(by_task["gold-challenge"]["entered"])
+        self.assertEqual(by_task["gold-challenge"]["reason"],
+                         "结果文件缺失，未执行")
+
     def test_day_boundary_uses_timezone_and_reset_hour(self):
         store = ControlStore(self.root / "tz.db", day_reset_hour=4)
         try:

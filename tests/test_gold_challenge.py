@@ -6,9 +6,11 @@ from unittest import mock
 from PIL import Image, ImageDraw
 
 from coinpilot.apps.kuaishou import spec
+from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.tasks.gold_challenge import (
     GoldChallengeStageError, GoldChallengeTask, _claim_button_bounds,
-    _daily_completed, _signup_button_bounds, _today_progress)
+    _daily_completed, _signup_button_bounds, _today_progress,
+    _video_countdown_seconds, _video_progress)
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
     DailyTaskEntryOverlay)
 from coinpilot.apps.kuaishou.task_matching import task_title_rule
@@ -36,12 +38,27 @@ class FakeCenter:
             task_title_rule(task_key), task_key, task_key, screen=screen)
 
 
+class SettlingCenter(FakeCenter):
+    """模拟 TaskCenter：命中入口后返回标题居中后的新快照。"""
+
+    def __init__(self, settled_screen):
+        super().__init__()
+        self.settled_screen = settled_screen
+        self.settle_calls = []
+
+    def settle_title_screen(self, title, screen=None):
+        self.settle_calls.append((title, screen))
+        return self.settled_screen
+
+
 class FakeDevice:
     def __init__(self, serial, *, image=None, fail_click=False):
         self.serial = serial
         self.image = image
         self.clicks = []
         self.fail_click = fail_click
+        self.backs = 0
+        self.swipes = 0
 
     def click_bounds(self, bounds):
         self.clicks.append(bounds)
@@ -50,6 +67,12 @@ class FakeDevice:
 
     def screenshot(self):
         return self.image
+
+    def press_back(self):
+        self.backs += 1
+
+    def swipe_up(self):
+        self.swipes += 1
 
 
 class FakeCloseButton:
@@ -66,11 +89,20 @@ class FakeCloseButton:
         self.clicks.append(candidate)
 
 
+class FakeAd:
+    def __init__(self, visible=True):
+        self.visible = visible
+
+    def is_visible(self):
+        return self.visible
+
+
 class FakeNav:
-    def __init__(self, screens, close_candidates=()):
+    def __init__(self, screens, close_candidates=(), ad=None):
         self.screens = list(screens)
         self.snapshots = 0
         self.ensures = []
+        self.ad = ad
         self.overlays = SimpleNamespace(
             close_button=FakeCloseButton(close_candidates))
 
@@ -83,6 +115,11 @@ class FakeNav:
     def ensure(self, module_id):
         self.ensures.append(module_id)
         return True
+
+    def view(self, module_id):
+        if module_id is ModuleId.AD_VIDEO:
+            return self.ad
+        return None
 
 
 def event_screen(nodes=(), *, activity="com.kwai.kds.krn.api.page.KwaiRnActivity",
@@ -109,12 +146,12 @@ def task_center_screen(action, title=spec.GOLD_CHALLENGE_TASK_TITLE):
 def make_context(task, *, action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
                  serial="192.168.43.250:5555",
                  screens=None, image=None, fail_click=False,
-                 close_candidates=(), in_center=True):
+                 close_candidates=(), in_center=True, ad=None):
     center_screen = task_center_screen(action)
     device = FakeDevice(serial, image=image, fail_click=fail_click)
     center = FakeCenter(in_center)
     nav = FakeNav(screens or [center_screen, center_screen, event_screen()],
-                  close_candidates)
+                  close_candidates, ad=ad)
     return SimpleNamespace(device=device, center=center, nav=nav)
 
 
@@ -169,6 +206,61 @@ def daily_screen(current, total):
         Node(text=spec.GOLD_CHALLENGE_DAILY_CLAIM_TEXT,
              bounds=(822, 1916, 930, 1965)),
     ))
+
+
+def _subtask_nodes(title, description, button, y):
+    return (
+        Node(text=title, bounds=(113, y, 333, y + 59)),
+        Node(text=description, bounds=(113, y + 66, 782, y + 128)),
+        Node(text=button, bounds=(822, y + 33, 930, y + 82)),
+    )
+
+
+def daily_multi_screen(progress, *, video=("已观看0分钟/2分钟", "去完成"),
+                       ad=("已观看0/1", "去观看"),
+                       checkin=("点击按钮完成打卡", "去签到")):
+    """新版本「今日任务」三子任务页：看视频打卡 / 看1个广告 / 打卡任务。"""
+    nodes = [
+        Node(text="今日任务", bounds=(113, 1734, 288, 1796)),
+        Node(text=f"{progress[0]}/{progress[1]}",
+             bounds=(288, 1734, 371, 1796)),
+    ]
+    if video is not None:
+        nodes.extend(_subtask_nodes(
+            spec.GOLD_CHALLENGE_VIDEO_TASK_TITLE, video[0], video[1], 1883))
+    if ad is not None:
+        nodes.extend(_subtask_nodes(
+            spec.GOLD_CHALLENGE_AD_TASK_TITLE, ad[0], ad[1], 2049))
+    if checkin is not None:
+        nodes.extend(_subtask_nodes(
+            spec.GOLD_CHALLENGE_DAILY_TASK_TITLE,
+            checkin[0], checkin[1], 2215))
+    return event_screen(tuple(nodes))
+
+
+def video_page_screen(countdown="01:00"):
+    nodes = ()
+    if countdown is not None:
+        nodes = (Node(
+            text=f"倒计时 {countdown}",
+            rid=spec.GOLD_CHALLENGE_VIDEO_COUNTDOWN_RID,
+            bounds=(840, 1062, 1080, 1143)),)
+    return Screen(
+        spec.APP_PACKAGE,
+        "com.yxcorp.gifshow.detail.PhotoDetailActivity",
+        "<hierarchy/>", nodes)
+
+
+def ad_page_screen():
+    return Screen(
+        spec.APP_PACKAGE,
+        "com.yxcorp.gifshow.ad.neo.video.award.AwardVideoPlayActivity",
+        "<hierarchy>video_countdown</hierarchy>", ())
+
+
+VIDEO_DONE = ("已观看2分钟/2分钟", "已完成")
+AD_DONE = ("已观看1/1", "已完成")
+CHECKIN_DONE = ("点击按钮完成打卡", "已完成")
 
 
 def signup_image(*, orange_button=True):
@@ -244,7 +336,7 @@ class GoldChallengeTaskTest(unittest.TestCase):
         result = task.run(ctx)
         task.finish(ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
         self.assertEqual(result.reason, "今日已完成")
         self.assertEqual(ctx.device.clicks, [])
         self.assertEqual(len(ctx.nav.ensures), 1)
@@ -512,8 +604,34 @@ class GoldChallengeTaskTest(unittest.TestCase):
 
         self.assertTrue(task.start(ctx))
         result = task.run(ctx)
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
         self.assertEqual(ctx.device.clicks, [])
+
+    def test_clipped_entry_at_bottom_is_centered_before_reading_button(self):
+        task = GoldChallengeTask()
+        clipped = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy>任务中心</hierarchy>",
+            (
+                Node(text=spec.GOLD_CHALLENGE_TASK_TITLE,
+                     bounds=(165, 2277, 385, 2310)),
+                Node(desc="去分享", clickable=True,
+                     bounds=(852, 2290, 1039, 2310)),
+                Node(desc="我", clickable=True,
+                     bounds=(864, 2178, 1080, 2310)),
+            ))
+        centered = task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)
+        device = FakeDevice("192.168.0.202:5555")
+        center = SettlingCenter(centered)
+        nav = FakeNav([clipped])
+        ctx = SimpleNamespace(device=device, center=center, nav=nav)
+
+        self.assertTrue(task.start(ctx))
+
+        self.assertEqual(len(center.settle_calls), 1)
+        self.assertEqual(center.settle_calls[0][0],
+                         spec.GOLD_CHALLENGE_TASK_TITLE)
+        self.assertEqual(device.clicks, [(165, 960, 253, 1019)])
 
     def test_foreign_activity_page_is_rejected_without_waiting(self):
         # 点进「投币瓜分百亿金币」的 3 天挑战 H5 页时立即报错，不等超时。
@@ -604,6 +722,36 @@ class GoldChallengeTaskTest(unittest.TestCase):
         with self.assertRaisesRegex(GoldChallengeStageError, "无法安全识别"):
             task.run(ctx)
         self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
+
+    def test_claim_stage_with_go_share_button_is_detected(self):
+        # 实测新版任务中心领奖阶段入口按钮是「去瓜分」，行标题仍是
+        # 「金币大挑战」，描述「今日可以瓜分金币啦！」。
+        task = GoldChallengeTask()
+        entry = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy>任务中心</hierarchy>",
+            (
+                Node(text="金币大挑战", desc="金币大挑战",
+                     bounds=(165, 1251, 385, 1310)),
+                Node(text="今日可以瓜分金币啦！", bounds=(165, 1317, 525, 1369)),
+                Node(text="去瓜分", desc="去瓜分",
+                     bounds=(896, 1289, 995, 1333)),
+                Node(clickable=True, bounds=(852, 1264, 1039, 1357)),
+            ))
+        ctx = make_context(
+            task, action="去瓜分",
+            screens=[entry, claim_popup_screen(),
+                     claim_signup_success_screen()])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks, [
+            (165, 1251, 253, 1310),
+            (346, 1550, 737, 1620),
+            (291, 1306, 791, 1478),
+        ])
 
     def test_claim_stage_entry_renews_once_and_dismisses_popup(self):
         task = GoldChallengeTask()
@@ -729,6 +877,163 @@ class GoldChallengeTaskTest(unittest.TestCase):
     def test_today_progress_uses_the_row_adjacent_to_its_title(self):
         self.assertEqual(_today_progress(daily_screen(0, 1)), (0, 1))
         self.assertIsNone(_today_progress(event_screen()))
+
+    def test_new_daily_subtasks_video_and_ad_complete_to_done(self):
+        task = GoldChallengeTask()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_multi_screen((1, 3), checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            video_page_screen("00:30"),
+            daily_multi_screen((2, 3), video=VIDEO_DONE,
+                               checkin=CHECKIN_DONE),
+            ad_page_screen(),
+            ad_page_screen(),
+            daily_multi_screen((3, 3), video=VIDEO_DONE, ad=AD_DONE,
+                               checkin=CHECKIN_DONE),
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens, ad=FakeAd())
+        session = mock.Mock()
+        session.watch_one.return_value = SimpleNamespace(
+            kind="claimed", text="已成功领取奖励")
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.AdSession",
+                return_value=session), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 253, 1019),
+            (822, 1916, 930, 1965),
+            (822, 2082, 930, 2131),
+        ])
+        self.assertEqual(ctx.device.backs, 1)
+        session.watch_one.assert_called_once()
+
+    def test_daily_checkin_continues_with_remaining_subtasks(self):
+        task = GoldChallengeTask()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_multi_screen(
+                (1, 3), video=VIDEO_DONE,
+                checkin=("点击按钮完成打卡", "去完成")),
+            daily_multi_screen(
+                (2, 3), video=VIDEO_DONE,
+                checkin=CHECKIN_DONE),
+            ad_page_screen(),
+            ad_page_screen(),
+            daily_multi_screen(
+                (3, 3), video=VIDEO_DONE, ad=AD_DONE,
+                checkin=CHECKIN_DONE),
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens, ad=FakeAd())
+        session = mock.Mock()
+        session.watch_one.return_value = SimpleNamespace(
+            kind="claimed", text="已成功领取奖励")
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.AdSession",
+                return_value=session), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 253, 1019),
+            (822, 2248, 930, 2297),
+            (822, 2082, 930, 2131),
+        ])
+        self.assertEqual(ctx.device.backs, 1)
+
+    def test_video_subtask_partial_progress_is_resumed(self):
+        task = GoldChallengeTask()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_multi_screen(
+                (2, 3), video=("已观看0分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("02:00"),
+            daily_multi_screen(
+                (2, 3), video=("已观看1分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            daily_multi_screen(
+                (3, 3), video=VIDEO_DONE, ad=AD_DONE,
+                checkin=CHECKIN_DONE),
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 253, 1019),
+            (822, 1916, 930, 1965),
+            (822, 1916, 930, 1965),
+        ])
+
+    def test_unknown_subtask_button_fails_closed(self):
+        task = GoldChallengeTask()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_multi_screen(
+                (1, 3), video=("已观看0分钟/2分钟", "去看看"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+
+        self.assertTrue(task.start(ctx))
+        with self.assertRaisesRegex(GoldChallengeStageError, "按钮未定义"):
+            task.run(ctx)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
+
+    def test_daily_subtasks_scroll_into_view_when_offscreen(self):
+        task = GoldChallengeTask()
+        offscreen = event_screen((
+            Node(text="今日任务", bounds=(113, 1734, 288, 1796)),
+            Node(text="1/3", bounds=(288, 1734, 371, 1796)),
+            Node(text=spec.GOLD_CHALLENGE_VIDEO_TASK_TITLE,
+                 bounds=(0, 0, 0, 0)),
+            Node(text="去完成", bounds=(0, 0, 0, 0)),
+        ))
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            offscreen,
+            daily_multi_screen(
+                (3, 3), video=VIDEO_DONE, ad=AD_DONE,
+                checkin=CHECKIN_DONE),
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.swipes, 1)
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
+
+    def test_video_subtask_progress_and_countdown_parsing(self):
+        self.assertEqual(_video_progress("已观看1分钟/2分钟"), (1, 2))
+        self.assertIsNone(_video_progress("已观看0/1"))
+        self.assertEqual(
+            _video_countdown_seconds(video_page_screen("01:26")), 86)
+        self.assertIsNone(_video_countdown_seconds(event_screen()))
 
     def test_single_task_config_covers_all_stages(self):
         plan = load_plan("configs/gold_challenge.toml")

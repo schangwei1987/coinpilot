@@ -12,8 +12,9 @@
     - 已处理：普通 TextView，文案「已补签」/「已领」；
     - 未到时段：普通 TextView 只显示时段名，底部主按钮是**可点击的倒计时**
       「mm:ss后领<时段>补贴」——不能提前签，必须排除；
-    - 当前时段到点后主按钮变为可领取文案（如「领夜宵补贴」），按可点击
-      且不含倒计时/「后」字识别；
+    - 当前时段到点后主按钮变为可领取文案（实测「领取饭补48金币」，
+      不含时段名；旧文案如「领夜宵补贴」），按可点击且含「领」、含时段名
+      或「补贴/饭补」且不含倒计时/「后」字识别；
     - 底部固定的「看广告 / 看视频」入口不是 ``Button`` 且文案不含「补贴」，
       不会误点。
 
@@ -73,12 +74,13 @@ def _is_actionable(node) -> bool:
         return (any(h in text for h in config.MEAL_PENDING_HINTS)
                 or "补签" in text or "领" in text)
 
-    # 底部主按钮（非 Button）：只有包含时段且含「领」的才考虑。
-    # 倒计时文案「mm:ss后领XX补贴」必须排除（不能早签）；
-    # 顶部标题「21:00领夜宵补贴」不可点击，已被 clickable 过滤。
+    # 底部主按钮（非 Button）：只有含「领」且含时段名或补贴/饭补文案的才考虑。
+    # 到点实测文案「领取饭补48金币」不含时段名，必须靠「饭补」识别；
+    # 倒计时文案「mm:ss后领夜宵补贴」必须排除（不能早签）；
+    # 顶部标题「领夜宵补贴啦!」不可点击，已被 clickable 过滤。
     if "领" not in text:
         return False
-    if not (has_slot or config.MEAL_CLAIM_HINT in text):
+    if not (has_slot or any(h in text for h in config.MEAL_CLAIM_HINTS)):
         return False
     if (config.MEAL_COUNTDOWN_HINT in text
             or re.search(config.MEAL_COUNTDOWN_RE, text)):
