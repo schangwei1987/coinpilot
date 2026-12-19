@@ -17,7 +17,7 @@ from .attachment_store import AttachmentStore
 from .db import (LATEST_SCHEMA_VERSION, backup_database, connect,
                  current_schema_version)
 from .dispatcher import ControlDispatcher
-from .income import IncomeCollector
+from .income import ensure_balance_defaults
 from .log_store import LogStore
 from .retention import RetentionManager
 from .scheduling import ScheduleScheduler
@@ -71,11 +71,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="任务统计自然日时区")
     parser.add_argument("--day-reset-hour", type=int, default=0,
                         help="自然日重置小时（0~23）")
-    parser.add_argument("--income-cron", default="50 * * * *",
-                        help="余额快照定时采集规则（cron，默认每小时第 50 分钟）；"
-                             "留空或 0 表示关闭")
-    parser.add_argument("--income-timezone", default="Asia/Shanghai",
-                        help="余额快照定时规则使用的时区")
     parser.add_argument("--verbose", action="store_true")
     return parser
 
@@ -147,6 +142,9 @@ def main(argv=None) -> int:
     store = ControlStore(args.db, day_timezone=args.day_timezone,
                          day_reset_hour=args.day_reset_hour)
     _bootstrap_admin(store)
+    seeded = ensure_balance_defaults(store)
+    if seeded.get("created_schedule"):
+        log.info("已创建默认余额快照定时规则（未启用），请在计划页配置目标和 Cron")
     log_store = LogStore(args.log_root)
     attachment_store = AttachmentStore(args.log_root, store)
     retention = RetentionManager(
@@ -171,9 +169,6 @@ def main(argv=None) -> int:
     scheduler = ScheduleScheduler(
         store, dispatcher=dispatcher,
         tick_interval=args.scheduler_interval).start()
-    income_collector = IncomeCollector(
-        store, cron=args.income_cron,
-        timezone_name=args.income_timezone).start()
     screen_hub = ScreenHub(store, agent_server)
     stop_event = threading.Event()
     app = WebApp(
@@ -214,7 +209,6 @@ def main(argv=None) -> int:
     finally:
         stop_event.set()
         retention.stop()
-        income_collector.stop()
         screen_hub.shutdown()
         scheduler.stop()
         dispatcher.stop()

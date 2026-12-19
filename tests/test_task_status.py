@@ -16,8 +16,10 @@ from coinpilot.apps.hema.tasks.coin_balance import (
     parse_coin_balance_image as parse_hema_balance_image)
 from coinpilot.apps.kuaishou.tasks.coin_balance import (
     parse_coin_balance as parse_kuaishou_balance)
-from coinpilot.control import ControlStore
-from coinpilot.control.income import (BALANCE_TASK_KEY, IncomeCollector,
+from coinpilot.control import ControlError, ControlStore
+from coinpilot.control.income import (BALANCE_SCHEDULE_ID, BALANCE_TASK_KEY,
+                                      BALANCE_TEMPLATE_ID,
+                                      ensure_balance_defaults,
                                       enqueue_balance_jobs, job_plan_apps)
 from coinpilot.control.log_store import LogStore
 from coinpilot.control.web_server import WebApp, create_http_server
@@ -214,42 +216,65 @@ class TaskRecordStoreTest(TaskStatusTestBase):
         self.assertEqual(snaps[0]["amount_yuan"], "19.9900")
 
 
-class IncomeCollectorTest(TaskStatusTestBase):
+class BalanceDefaultsTest(TaskStatusTestBase):
     def test_enqueue_balance_job_and_deduplicate(self):
+        skipped = []
         jobs = enqueue_balance_jobs(
-            self.store, ["d1"], apps=["kuaishou", "hema"], now=BASE)
+            self.store, ["d1"], apps=["kuaishou", "hema"], now=BASE,
+            source="manual", skipped=skipped)
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["title"], "余额快照")
+        self.assertEqual(jobs[0]["source"], "manual")
         self.assertEqual(job_plan_apps(jobs[0]["plan_snapshot"]), [])
         # 快照作业关闭断点续跑，避免同日后续作业整轮被跳过
         self.assertEqual(
             jobs[0]["plan_snapshot"]["plan"]["resume"], {"enabled": False})
         # 已有待执行的余额快照作业时不重复投递
+        skipped2 = []
         self.assertEqual(
             enqueue_balance_jobs(
-                self.store, ["d1"], apps=["kuaishou"], now=BASE), [])
+                self.store, ["d1"], apps=["kuaishou"], now=BASE,
+                skipped=skipped2), [])
+        self.assertEqual(skipped2, [{"device_id": "d1",
+                                     "reason": "pending_balance"}])
 
-    def test_collector_default_runs_at_minute_50_every_hour(self):
-        collector = IncomeCollector(self.store)
-        self.assertTrue(collector.enabled)
-        tz = timezone(timedelta(hours=8))
-        self.assertEqual(
-            collector.next_run(datetime(2026, 12, 18, 23, 0, tzinfo=tz)),
-            datetime(2026, 12, 18, 23, 50, tzinfo=tz))
-        self.assertEqual(
-            collector.next_run(datetime(2026, 12, 18, 23, 50, 1, tzinfo=tz)),
-            datetime(2026, 12, 19, 0, 50, tzinfo=tz))
-        self.assertEqual(
-            collector.next_run(datetime(2026, 12, 19, 0, 49, tzinfo=tz)),
-            datetime(2026, 12, 19, 0, 50, tzinfo=tz))
+    def test_default_template_and_disabled_schedule_seeded_once(self):
+        result = ensure_balance_defaults(self.store, now=BASE)
+        self.assertTrue(result["created_schedule"])
+        template = self.store.get_template(BALANCE_TEMPLATE_ID)
+        plan = template["definition"]["plan"]
+        self.assertEqual(plan["resume"], {"enabled": False})
+        schedule = self.store.get_schedule(BALANCE_SCHEDULE_ID)
+        self.assertFalse(schedule["enabled"])
+        self.assertEqual(schedule["template_id"], BALANCE_TEMPLATE_ID)
+        self.assertEqual(schedule["priority"], -1)
+        self.assertIn(schedule["target_id"], ("", "d1"))
+        self.assertEqual(schedule["cron"], "50 * * * *")
+        # 幂等：重复调用不会重复创建
+        again = ensure_balance_defaults(self.store, now=BASE)
+        self.assertFalse(again["created_schedule"])
+        self.assertEqual(len(self.store.list_schedules()), 1)
+        self.assertEqual(len(self.store.list_templates()), 1)
+        # 内置规则不可删除，只能修改/停用
+        with self.assertRaises(ControlError):
+            self.store.delete_schedule(BALANCE_SCHEDULE_ID)
+        self.assertIsNotNone(
+            self.store.get_schedule(BALANCE_SCHEDULE_ID))
 
-    def test_collector_can_be_disabled(self):
-        for cron in ("", "0", "off", "none"):
-            collector = IncomeCollector(self.store, cron=cron)
-            self.assertFalse(collector.enabled, cron)
-            self.assertIsNone(collector.next_run(BASE))
-            collector.start()
-            self.assertIsNone(collector._thread)
+    def test_default_schedule_target_empty_without_devices(self):
+        other_tmp = tempfile.TemporaryDirectory()
+        try:
+            other = ControlStore(Path(other_tmp.name) / "control.db")
+            try:
+                result = ensure_balance_defaults(other, now=BASE)
+                self.assertTrue(result["created_schedule"])
+                schedule = other.get_schedule(BALANCE_SCHEDULE_ID)
+                self.assertEqual(schedule["target_id"], "")
+                self.assertFalse(schedule["enabled"])
+            finally:
+                other.close()
+        finally:
+            other_tmp.cleanup()
 
 
 class TaskStatusApiTest(unittest.TestCase):
@@ -393,12 +418,66 @@ class TaskStatusApiTest(unittest.TestCase):
         self.assertIsNotNone(income["summary"]["latest_captured_at"])
 
     def test_income_collect_endpoint(self):
+        ensure_balance_defaults(self.store, now=BASE)
         self.login()
         status, data, _ = self.client.request(
             "POST", "/api/income/collect", {"device_id": "d1"})
         self.assertEqual(status, 200)
         self.assertEqual(data["count"], 1)
+        self.assertEqual(data["skipped"], [])
         self.assertEqual(data["jobs"][0]["title"], "余额快照")
+        self.assertEqual(data["jobs"][0]["source"], "manual")
+        # 手动采集使用与定时规则相同的系统模板计划快照
+        template = self.store.get_template(BALANCE_TEMPLATE_ID)
+        job = self.store.get_job(data["jobs"][0]["id"])
+        self.assertEqual(job["plan_snapshot"], template["definition"])
+        self.assertEqual(job["template_id"], BALANCE_TEMPLATE_ID)
+        # 已有待执行快照时再次触发会返回跳过原因
+        status, data, _ = self.client.request(
+            "POST", "/api/income/collect", {"device_id": "d1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["count"], 0)
+        self.assertEqual(data["skipped"],
+                         [{"device_id": "d1", "reason": "pending_balance"}])
+        # 内置规则不可删除，修改/停用仍可
+        status, _, _ = self.client.request(
+            "POST", "/api/schedules/" + BALANCE_SCHEDULE_ID + "/delete", {})
+        self.assertEqual(status, 400)
+        status, data, _ = self.client.request(
+            "POST", "/api/schedules/" + BALANCE_SCHEDULE_ID,
+            {"name": "余额快照", "cron": "0 * * * *", "timezone": "UTC",
+             "target_type": "device", "target_id": "", "enabled": False})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["schedule"]["cron"], "0 * * * *")
+        self.assertEqual(data["schedule"]["target_id"], "")
+
+    def test_balance_template_is_normal_editable_template(self):
+        ensure_balance_defaults(self.store, now=BASE)
+        self.login()
+        status, data, _ = self.client.request("GET", "/api/templates")
+        self.assertEqual(status, 200)
+        template = next(item for item in data["templates"]
+                        if item["id"] == BALANCE_TEMPLATE_ID)
+        self.assertNotIn("system", template)
+        # 可编辑任务列表；保存时保留表单不管理的 resume/state_key 设置
+        tasks = [{"app": "kuaishou", "task": "coin-balance", "params": {}}]
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/" + BALANCE_TEMPLATE_ID,
+            {"name": "余额快照", "rounds": 1, "task_interval": 0,
+             "tasks": tasks})
+        self.assertEqual(status, 200)
+        plan = data["template"]["definition"]["plan"]
+        self.assertEqual(plan["resume"], {"enabled": False})
+        self.assertEqual(plan["state_key"], "coin-balance")
+        self.assertEqual(len(plan["tasks"]), 1)
+        # 可复制（普通模板行为）
+        status, _, _ = self.client.request(
+            "POST", "/api/templates/" + BALANCE_TEMPLATE_ID + "/copy", {})
+        self.assertEqual(status, 201)
+        # 被内置定时规则引用时按普通模板规则拒绝删除
+        status, _, _ = self.client.request(
+            "POST", "/api/templates/" + BALANCE_TEMPLATE_ID + "/delete", {})
+        self.assertEqual(status, 400)
 
 
 class CoinBalanceParseTest(unittest.TestCase):

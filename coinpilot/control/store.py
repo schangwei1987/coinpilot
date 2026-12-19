@@ -45,6 +45,9 @@ FINISH_OUTCOMES = (ATTEMPT_SUCCEEDED, ATTEMPT_FAILED, ATTEMPT_CANCELLED,
 UNKNOWN_DECISIONS = ("complete", "requeue", "abandon")
 # 内部任务：写入 task_records 供审计，但不出现在统计矩阵/任务记录查询中。
 INTERNAL_TASK_KEYS = ("coin-balance",)
+# 内置余额快照模板与默认定时规则（默认停用；规则不可删除，只能修改/停用）。
+BALANCE_TEMPLATE_ID = "system-balance-snapshot"
+BALANCE_SCHEDULE_ID = "system-balance-snapshot"
 DEFAULT_COINS_PER_YUAN = {"kuaishou": 10000, "hema": 33000}
 FAILED_STEP_OUTCOMES = ("failed", "blocked", "interrupted", "unknown")
 
@@ -2090,6 +2093,8 @@ class ControlStore:
     def delete_schedule(self, schedule_id: str, *, actor: str = "",
                         now=None) -> dict[str, Any]:
         """软删除定时规则：停用并保留历史触发记录。"""
+        if schedule_id == BALANCE_SCHEDULE_ID:
+            raise ControlError("内置余额快照定时规则不可删除，只能修改或停用")
         ts = _stamp(now)
         with self._write() as conn:
             row = conn.execute(

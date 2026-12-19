@@ -187,19 +187,25 @@ def _utc_text(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _validate_target(store, target_type: str, target_id: str) -> None:
+def _validate_target(store, target_type: str, target_id: str, *,
+                     enabled: bool = True) -> None:
     if target_type == "device":
-        store.get_device(target_id)
+        if target_id:
+            store.get_device(target_id)
     elif target_type == "group":
-        store.get_device_group(target_id)
+        if target_id:
+            store.get_device_group(target_id)
     else:
         raise ControlError("target_type 只能是 device 或 group")
+    if not target_id and enabled:
+        raise ControlError("启用定时规则前请先选择目标设备或设备组")
 
 
 def create_schedule(store, name: str, cron: str, timezone_name: str,
                     target_type: str, target_id: str, plan_snapshot,
                     *, now=None, **kwargs) -> dict:
-    _validate_target(store, target_type, target_id)
+    _validate_target(store, target_type, target_id,
+                     enabled=bool(kwargs.get("enabled", True)))
     following = validate_rule(cron, timezone_name, now)
     return store.create_schedule(
         name, cron, timezone_name, target_type, target_id, plan_snapshot,
@@ -210,11 +216,10 @@ def update_schedule(store, schedule_id: str, *, now=None, **changes) -> dict:
     current = store.get_schedule(schedule_id)
     target_type = changes.get("target_type", current["target_type"])
     target_id = changes.get("target_id", current["target_id"])
-    if ("target_type" in changes or "target_id" in changes):
-        _validate_target(store, target_type, target_id)
+    enabled = bool(changes.get("enabled", bool(current["enabled"])))
+    _validate_target(store, target_type, target_id, enabled=enabled)
     cron = changes.get("cron", current["cron"])
     timezone_name = changes.get("timezone_name", current["timezone"])
-    enabled = changes.get("enabled", bool(current["enabled"]))
     rule_changed = (
         cron != current["cron"]
         or timezone_name != current["timezone"]
@@ -276,6 +281,8 @@ class ScheduleScheduler:
             self._wake.clear()
 
     def _target_devices(self, schedule: dict) -> list[str]:
+        if not schedule.get("target_id"):
+            return []
         if schedule["target_type"] == "device":
             try:
                 self.store.get_device(schedule["target_id"])

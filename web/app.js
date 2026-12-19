@@ -70,6 +70,7 @@
     statsSelected: null,
     statsRecords: [],
     statsLastFetch: 0,
+    incomeCollecting: false,
   };
 
   let liveDecoder = null;
@@ -201,7 +202,7 @@
     done: "完成", unavailable: "未执行", limit: "达到上限",
     blocked: "卡住", failed: "失败", skipped: "跳过", interrupted: "中断",
   };
-  const STATS_INTERNAL_TASKS = ["coin-balance"];
+  const SYSTEM_BALANCE_SCHEDULE_ID = "system-balance-snapshot";
   const STATS_FAILED_OUTCOMES = ["failed", "blocked", "interrupted", "unknown"];
   const STATS_STATE_LABELS = {
     done: "完成", failed: "失败", invalid: "无效", notrun: "未执行",
@@ -211,9 +212,6 @@
     unknown: "未知", skipped: "跳过", unavailable: "不可用", limit: "达到上限",
   };
 
-  function isInternalTask(taskKey) {
-    return STATS_INTERNAL_TASKS.includes(taskKey);
-  }
   const SIDE_EFFECT_TIP =
     "该步骤已进入任务执行，可能已在手机完成领取/签到；重跑前请先核对";
 
@@ -1100,7 +1098,6 @@
     if (!state.catalog) return list;
     state.catalog.apps.forEach((app) => {
       app.tasks.forEach((task) => {
-        if (isInternalTask(task.key)) return;
         list.push({ app, task, key: app.key + "|" + task.key });
       });
     });
@@ -1123,7 +1120,6 @@
     state.catalog.apps.forEach((app) => {
       options += `<optgroup label="${esc(app.label)}">`;
       app.tasks.forEach((task) => {
-        if (isInternalTask(task.key)) return;
         const key = app.key + "|" + task.key;
         options += `<option value="${esc(key)}" ${key === state.selectedTaskKey ? "selected" : ""}>${esc(task.label)}</option>`;
       });
@@ -2232,12 +2228,11 @@
   }
 
   function scheduleTargetOptions(type, selected) {
-    if (type === "group") {
-      return state.groups.map((group) =>
-        `<option value="${esc(group.id)}" ${group.id === selected ? "selected" : ""}>${esc(group.name)} (${group.device_ids.length} 台)</option>`).join("");
-    }
-    return state.devices.map((device) =>
-      `<option value="${esc(device.id)}" ${device.id === selected ? "selected" : ""}>${esc(deviceLabel(device.id, device.name))} · ${esc(STATUS_LABELS[device.connection_status] || device.connection_status || "")}</option>`).join("");
+    const items = type === "group" ? state.groups : state.devices;
+    const options = items.map((item) =>
+      `<option value="${esc(item.id)}" ${item.id === selected ? "selected" : ""}>${type === "group" ? esc(item.name) + ` (${item.device_ids.length} 台)` : esc(deviceLabel(item.id, item.name)) + " · " + esc(STATUS_LABELS[item.connection_status] || item.connection_status || "")}</option>`).join("");
+    const placeholder = `<option value="" ${!selected ? "selected" : ""}>未选择${type === "group" ? "设备组" : "设备"}</option>`;
+    return placeholder + options;
   }
 
   function renderScheduleList() {
@@ -2270,10 +2265,12 @@
         ${occRows ? `<div class="list">${occRows}</div>` : `<div class="card empty">暂无触发记录</div>`}`;
     }
     const rows = state.schedules.map((schedule) => {
-      const target = schedule.target_type === "group"
-        ? "设备组 " + (state.groups.find((g) => g.id === schedule.target_id) || { name: schedule.target_id }).name
-        : "设备 " + deviceLabel(schedule.target_id,
-          (state.devices.find((d) => d.id === schedule.target_id) || {}).name);
+      const target = !schedule.target_id
+        ? "未选择目标"
+        : (schedule.target_type === "group"
+          ? "设备组 " + (state.groups.find((g) => g.id === schedule.target_id) || { name: schedule.target_id }).name
+          : "设备 " + deviceLabel(schedule.target_id,
+            (state.devices.find((d) => d.id === schedule.target_id) || {}).name));
       const policies = [
         schedule.resume === "fresh" ? "忽略已完成记录重新执行" : "继续原断点",
         "忙时" + (schedule.busy_policy === "queue" ? "排队" : "跳过"),
@@ -2286,6 +2283,7 @@
           <div class="row-title">
             <span class="row-name">${esc(schedule.name)}</span>
             <span class="badge ${schedule.enabled ? "status-online" : "status-offline"}">${schedule.enabled ? "已启用" : "已停用"}</span>
+            ${schedule.id === SYSTEM_BALANCE_SCHEDULE_ID ? `<span class="badge status-online">内置</span>` : ""}
           </div>
           <div class="row-sub">
             <span class="job-id">${esc(schedule.cron)}</span>
@@ -2307,7 +2305,7 @@
               <button type="button" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">编辑</button>
               <button type="button" data-action="schedule-toggle" data-schedule-id="${esc(schedule.id)}">${schedule.enabled ? "停用" : "启用"}</button>
               <div class="sep"></div>
-              <button type="button" class="danger" data-action="schedule-delete" data-schedule-id="${esc(schedule.id)}" data-name="${esc(schedule.name)}">删除规则</button>
+              <button type="button" class="danger" data-action="schedule-delete" data-schedule-id="${esc(schedule.id)}" data-name="${esc(schedule.name)}" ${schedule.id === SYSTEM_BALANCE_SCHEDULE_ID ? `disabled title="内置规则不可删除"` : ""}>删除规则</button>
             </div>
           </details>
         </div>
@@ -3027,6 +3025,32 @@
       try { await refreshStats(); } catch (e) { toast(e.message); }
       return;
     }
+    if (action === "stats-collect") {
+      if (state.incomeCollecting) return;
+      state.incomeCollecting = true;
+      renderStats();
+      try {
+        const data = await api("/api/income/collect", {
+          method: "POST", body: {},
+        });
+        const count = data.count || 0;
+        const skipped = (data.skipped || []).length;
+        if (count) {
+          toast(`已提交 ${count} 台设备的余额采集` +
+            (skipped ? `，${skipped} 台跳过` : ""));
+          waitForIncomeJobs((data.jobs || []).map((job) => job.id));
+        } else {
+          toast(skipped
+            ? `没有可采集的设备（${skipped} 台跳过：设备忙或已有待执行快照）`
+            : "没有可采集的设备");
+        }
+      } catch (e) { toast(e.message); }
+      finally {
+        state.incomeCollecting = false;
+        if (state.view === "stats") renderStats();
+      }
+      return;
+    }
     if (action === "stats-refresh") {
       // 统计页刷新始终拉取当天数据，不沿用之前选择的日期。
       state.statsDay = null;
@@ -3410,6 +3434,7 @@
   const STATS_RESUBMIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.9 8a4.9 4.9 0 11-1.55-3.57" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M13.1 2.6v3.1H10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 5.9l3.1 2.1L7 10.1z" fill="currentColor"/></svg>';
   const STATS_EXTERNAL_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8h6v6M12.2 3.8L4.2 11.8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const STATS_INFO_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 7.2v3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="5.2" r=".8" fill="currentColor"/></svg>';
+  const STATS_COLLECT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.55" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M13.2 2.7v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
 
   function statsShiftDay(day, delta) {
     const parts = String(day || "").split("-").map(Number);
@@ -3511,6 +3536,26 @@
     });
     const data = await api("/api/task-records?" + params.toString());
     state.statsRecords = data.records || [];
+  }
+
+  async function waitForIncomeJobs(jobIds) {
+    const pending = new Set((jobIds || []).filter(Boolean));
+    const terminal = ["succeeded", "failed", "cancelled"];
+    const deadline = Date.now() + 120000;
+    while (pending.size && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      for (const id of Array.from(pending)) {
+        try {
+          const data = await api("/api/jobs/" + encodeURIComponent(id));
+          const status = data.job && data.job.status;
+          if (terminal.includes(status)) pending.delete(id);
+        } catch (e) { pending.delete(id); }
+      }
+    }
+    if (state.view === "stats") {
+      state.statsLastFetch = 0;
+      try { await refreshStats(); } catch (e) {}
+    }
   }
 
   async function refreshStats() {
@@ -3731,12 +3776,15 @@
           <strong class="stats-overview-value">¥${statsYuan(summary.total_yuan)}</strong>
           <span class="stats-overview-date" title="当日所有设备最新快照中的最后统计时间（精确到秒）">最后统计 ${summary.latest_captured_at ? esc(fmtTime(summary.latest_captured_at)) : "—"}</span>
         </div>
-        <div class="stats-overview-split">
-          ${incomeApps.map((app) => `
-            <span class="stats-overview-app">
-              <span class="stats-app-sw ${statsAppClass(app.key)}"></span>${esc(app.label)}
-              <b>¥${statsYuan((summary.by_app || {})[app.key])}</b>
-            </span>`).join("")}
+        <div class="stats-overview-actions">
+          <div class="stats-overview-split">
+            ${incomeApps.map((app) => `
+              <span class="stats-overview-app">
+                <span class="stats-app-sw ${statsAppClass(app.key)}"></span>${esc(app.label)}
+                <b>¥${statsYuan((summary.by_app || {})[app.key])}</b>
+              </span>`).join("")}
+          </div>
+          <button type="button" class="stats-icon-btn" data-action="stats-collect" title="${state.incomeCollecting ? "正在采集余额…" : "采集余额（读取各设备当前金币余额）"}" aria-label="采集余额"${state.incomeCollecting ? " disabled" : ""}>${STATS_COLLECT_ICON}</button>
         </div>
       </section>`;
 

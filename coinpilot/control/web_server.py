@@ -225,7 +225,8 @@ def _is_plan_expression(value) -> bool:
     return False
 
 
-def _build_template_snapshot(body: dict, name: str) -> dict:
+def _build_template_snapshot(body: dict, name: str,
+                             base_plan: dict | None = None) -> dict:
     raw_tasks = body.get("tasks")
     if not isinstance(raw_tasks, list) or not raw_tasks:
         raise ApiError(400, "bad_request", "模板至少需要一个任务")
@@ -281,6 +282,14 @@ def _build_template_snapshot(body: dict, name: str) -> dict:
         "task_interval": interval,
         "tasks": tasks,
     }
+    # 编辑已有模板时保留表单不管理的计划字段（resume/state_key/日志/恢复等），
+    # 避免普通保存把内置模板的 resume.enabled=false 等设置重置掉。
+    if isinstance(base_plan, dict):
+        managed = {"version", "name", "default_app", "rounds",
+                   "task_interval", "tasks"}
+        for key, value in base_plan.items():
+            if key not in managed:
+                plan[key] = value
     try:
         plan_from_dict(plan, source=f"<template:{name}>")
     except PlanError as e:
@@ -1349,15 +1358,18 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(device_id, str) or not device_id.strip():
                 raise ApiError(400, "bad_request", "device_id 无效")
             device_ids = self._validate_devices([device_id])
+        skipped: list[dict] = []
         jobs = enqueue_balance_jobs(
             self.app.store, device_ids, apps=None,
-            created_by=session["username"])
+            created_by=session["username"], source="manual",
+            skipped=skipped)
         names = _device_name_map(self.app.store)
         schedules = _schedule_name_map(self.app.store)
         self._send_json(200, {
             "jobs": [_job_summary(job, names.get(job["device_id"], ""),
                                   schedules) for job in jobs],
             "count": len(jobs),
+            "skipped": skipped,
         })
 
     def _api_jobs(self, query):
@@ -1631,7 +1643,10 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         name = name.strip()
         snapshot = None
         if "tasks" in body:
-            snapshot = _build_template_snapshot(body, name)
+            definition = existing.get("definition")
+            base_plan = (definition.get("plan")
+                         if isinstance(definition, dict) else None)
+            snapshot = _build_template_snapshot(body, name, base_plan)
         template = self.app.store.update_template(
             template_id, name=name, definition=snapshot)
         self.app.store.record_event(
@@ -1761,7 +1776,12 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         if "timezone" in body or defaults:
             take_text("timezone", "Asia/Shanghai")
         take_text("target_type")
-        take_text("target_id")
+        if "target_id" in body:
+            target_id = body.get("target_id")
+            # 允许空目标：默认规则可先建为停用、由用户之后选择设备/设备组。
+            if not isinstance(target_id, str):
+                raise ApiError(400, "bad_request", "target_id 必须是字符串")
+            fields["target_id"] = target_id.strip()
         if "target_type" in fields and fields["target_type"] not in (
                 "device", "group"):
             raise ApiError(400, "bad_request",

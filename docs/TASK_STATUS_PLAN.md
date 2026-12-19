@@ -5,7 +5,7 @@
 > 相关路线图见 [WEB_ROADMAP.md](WEB_ROADMAP.md) §3.3。
 >
 > 实施落点：`db.py` migration 9（`task_records` / `coin_snapshots`）；
-> `store.py` 结果拆分落库与查询；`income.py` 余额快照作业与周期采集；
+> `store.py` 结果拆分落库与查询；`income.py` 余额快照作业、内置模板与默认停用规则；
 > 双应用内部任务 `coin-balance`；`web_server.py` 统计/记录/收益接口；
 > `web/index.html`、`web/app.js`、`web/style.css` 统计页。
 
@@ -228,14 +228,22 @@ CREATE INDEX idx_coin_snapshots_day
   - 河马：从福利中心读取当前金币余额；
   - 成功时返回 `TaskResult.done(reason, evidence={"coins": N})`，入口不存在
     `unavailable`，页面异常 `blocked`。读取锚点需真机 `--dump-ui` 标定。
-- 采集触发：
-  - **主路径（作业结束自动补采）**：每个作业（单任务或任务组）终态后，控制面
-    自动为该设备、该作业涉及的应用投递一次 `coin-balance` 内部作业，作业完成后
-    写入快照。余额不执行任务不会变化，因此无需固定频率反复读屏。
-  - **周期兜底**：`--income-cron` 默认 `50 * * * *`（每小时第 50 分钟，时区
-    由 `--income-timezone` 指定，默认 `Asia/Shanghai`）；留空或 `0` 关闭。
-    仅对未归档、未暂停且空闲的设备投递，设备忙则跳过，不抢占正常任务。
-  - 可选 `POST /api/income/collect` 手动触发一次采集。
+- 采集触发（全部由 Web 定时规则或手动触发，控制面不再内置周期调度，也不再在
+  普通作业结束后自动补采）：
+  - **定时规则**：启动时幂等补建普通模板「余额快照」（`resume.enabled=false`，
+    只含 `coin-balance`；可像普通模板一样编辑/复制/删除，编辑保存保留
+    `resume`/`state_key` 等非表单字段）和一条**默认停用**的内置定时规则
+    「余额快照」（cron `50 * * * *`、`Asia/Shanghai`、优先级 -1、忙时跳过；
+    目标随机放一台现有设备，没有设备时为空，由用户在「计划 → 定时」中配置目标
+    和启用）。内置规则**不可删除**（只能编辑/停用），网页删除项置灰；其余模板
+    与规则均为普通对象。规则仍只支持单台设备或设备组，不提供“全部设备”类型。
+    `coin-balance` 同时出现在任务列表和模板步骤选择中，便于新增 APP 后维护模板。
+  - **手动触发**：统计页收益区（整体收益卡片）的图标按钮调用
+    `POST /api/income/collect`，复用「余额快照」模板的计划快照（与定时规则同一
+    份计划，行为一致），为指定或全部未归档、未暂停、空闲且无待执行快照的设备
+    投递一次采集作业；接口同时返回被跳过的设备及原因（`archived` /
+    `dispatch_paused` / `pending_balance` / `device_busy` 等）。手动采集的作业
+    来源记为 `manual`。
 - `finish_attempt` 遇到 `coin-balance` 且 `outcome = done`、`evidence.coins` 为
   整数时写入 `coin_snapshots`，人民币按 `coins / coins_per_yuan` 用 `Decimal`
   计算并保留合适小数位。
@@ -256,7 +264,7 @@ CREATE INDEX idx_coin_snapshots_day
 | `GET /api/task-status?day=YYYY-MM-DD` | 日期、应用/任务行定义、设备列、单元格综合状态、设备统计汇总 |
 | `GET /api/task-records?day=&device_id=&app=&task=` | 该设备该任务**所选日期**的记录，按 `finished_at DESC` |
 | `GET /api/income?day=YYYY-MM-DD` | 按设备 × APP 的最新快照（金币、人民币、统计时间）与整体每日汇总 |
-| `POST /api/income/collect`（可选） | 手动触发一次余额采集 |
+| `POST /api/income/collect` | 统计页「采集余额」手动触发一次采集，返回作业与被跳过设备及原因 |
 | `POST /api/jobs`（复用） | 详情面板重新提交单任务作业 |
 
 `/api/task-status` 响应示意：

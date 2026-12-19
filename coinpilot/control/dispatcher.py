@@ -11,7 +11,6 @@ from typing import Any
 
 from .agent_server import AgentOffline, AgentRemoteError
 from .compat import agent_compatible
-from .income import enqueue_balance_jobs, job_plan_apps
 from .store import (ATTEMPT_ACCEPTED, ATTEMPT_OFFERED, ATTEMPT_RUNNING,
                     ControlError, ControlStore, InvalidTransition,
                     LeaseMismatch, NotFoundError)
@@ -477,23 +476,7 @@ class ControlDispatcher:
         self.store.finish_attempt(
             attempt_id, lease_token, outcome, result=result,
             error=str(payload.get("error") or ""), now=self._now())
-        self._maybe_enqueue_balance_refresh(attempt["job_id"])
         self._wake.set()
-
-    def _maybe_enqueue_balance_refresh(self, job_id: str) -> None:
-        """普通作业终态后，为该设备涉及的应用补一次余额快照作业。"""
-        try:
-            job = self.store.get_job(job_id)
-            if job.get("status") not in ("succeeded", "failed", "cancelled"):
-                return
-            apps = job_plan_apps(job.get("plan_snapshot"))
-            if not apps:
-                return
-            enqueue_balance_jobs(
-                self.store, [job["device_id"]], apps=apps,
-                created_by="system", now=self._now())
-        except Exception:
-            log.warning("触发余额快照作业失败: %s", job_id, exc_info=True)
 
     # ------------------------------------------------------------ 设备截图
     def capture_screenshot(self, device_id: str, *,

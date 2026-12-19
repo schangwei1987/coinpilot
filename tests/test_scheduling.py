@@ -190,6 +190,29 @@ class SchedulerTest(unittest.TestCase):
             [("queued", ""), ("queued", ""),
              ("skipped", "misfire"), ("skipped", "misfire")])
 
+    def test_empty_target_allowed_only_when_disabled(self):
+        from coinpilot.control import ControlError
+        from coinpilot.control.scheduling import update_schedule
+        schedule = create_schedule(
+            self.store, "余额快照", "50 * * * *", "Asia/Shanghai",
+            "device", "", SNAPSHOT, schedule_id="s-empty",
+            enabled=False, now=BASE)
+        self.assertEqual(schedule["target_id"], "")
+        self.assertFalse(schedule["enabled"])
+        # 空目标规则即使被 tick 也不会创建作业
+        self.store.update_schedule(
+            "s-empty", enabled=True,
+            next_fire_at=self.due.isoformat(), update_next_fire=True, now=BASE)
+        self.scheduler.tick(self.due.replace(second=1))
+        self.assertEqual(self.store.list_jobs(), [])
+        with self.assertRaises(ControlError):
+            update_schedule(self.store, "s-empty", enabled=True, now=BASE)
+        with self.assertRaises(ControlError):
+            create_schedule(
+                self.store, "新规则", "50 * * * *", "Asia/Shanghai",
+                "device", "", SNAPSHOT, schedule_id="s-bad",
+                enabled=True, now=BASE)
+
     def test_update_rule_recalculates_future_only(self):
         schedule = self._schedule()
         updated = create_schedule(
