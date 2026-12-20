@@ -1,0 +1,35 @@
+name: coinpilot
+
+# 离线部署包使用的 Compose 文件：镜像已由 package_deploy.py 构建并导出，
+# 首次启动请运行 ./install.sh（加载镜像、准备本地数据目录、生成 .env 和
+# agent.toml 并启动）。
+services:
+  server:
+    image: coinpilot-server:__COINPILOT_VERSION__
+    environment:
+      COINPILOT_ADMIN_USER: ${COINPILOT_ADMIN_USER:-admin}
+      COINPILOT_ADMIN_PASSWORD: ${COINPILOT_ADMIN_PASSWORD:-}
+      COINPILOT_VERSION: __COINPILOT_VERSION__
+      TZ: ${TZ:-Asia/Shanghai}
+    # 默认只绑定本机回环地址；局域网访问可在 .env 设置 COINPILOT_WEB_BIND=0.0.0.0，
+    # 对外访问请叠加 docker-compose.tls.yml 使用 HTTPS 反向代理。
+    ports:
+      - "${COINPILOT_WEB_BIND:-127.0.0.1}:${COINPILOT_WEB_PORT:-8080}:8080"
+    volumes:
+      # 本地目录持久化：control.db、日志和备份保存在 ${COINPILOT_DATA_DIR}/server。
+      - ${COINPILOT_DATA_DIR:-./data}/server:/data
+    restart: unless-stopped
+
+  agent:
+    image: coinpilot-agent:__COINPILOT_VERSION__
+    depends_on:
+      - server
+    environment:
+      COINPILOT_AGENT_TOKEN: ${COINPILOT_AGENT_TOKEN:-}
+      COINPILOT_VERSION: __COINPILOT_VERSION__
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      # 本地目录持久化：adb 密钥、设备断点、作业运行目录和事故现场。
+      - ${COINPILOT_DATA_DIR:-./data}/agent:/var/lib/coinpilot
+      - ./agent.toml:/etc/coinpilot/agent.toml:ro
+    restart: unless-stopped

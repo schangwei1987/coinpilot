@@ -12,8 +12,8 @@ Pillow==13.0.0
 # IANA 时区数据库（Windows 和精简 Linux 镜像需要）
 tzdata
 
-# --- 可选: 河马福利中心 OCR 兜底（未安装时自动关闭）---
-# rapidocr_onnxruntime
+# --- 河马福利中心 OCR 兜底（部署包与镜像默认包含）---
+rapidocr_onnxruntime==1.2.3
 
 # --- 可选: weditor UI 查看器 ---
 weditor==0.7.3

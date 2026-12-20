@@ -22,12 +22,12 @@ services:
       - --agent-tls-key
       - /etc/coinpilot/tls/agent.key
     volumes:
-      - coinpilot-data:/data
+      - ${COINPILOT_DATA_DIR:-./data}/server:/data
       - ./tls:/etc/coinpilot/tls:ro
 
   agent:
     volumes:
-      - agent-data:/var/lib/coinpilot
+      - ${COINPILOT_DATA_DIR:-./data}/agent:/var/lib/coinpilot
       - ./agent.toml:/etc/coinpilot/agent.toml:ro
       - ./tls:/etc/coinpilot/tls:ro
 

@@ -146,7 +146,7 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
 | --- | --- | --- |
 | 启动 | `python scripts/dev.py all` | `docker compose up -d --build` |
 | 配置 | 根目录 `.env` + `data/agent.toml` | `deploy/.env` + `deploy/agent.toml` |
-| 数据 | 仓库内 `data/` | `coinpilot-data` / `agent-data` 卷 |
+| 数据 | 仓库内 `data/` | `COINPILOT_DATA_DIR` 下 `server` / `agent` 本地目录（默认 `deploy/data/`） |
 | adb | `.venv` 内 adbutils 自带 | 镜像内 Debian `adb` 包 |
 | 代码生效 | 重启脚本 | 重建镜像 |
 | TLS / 反向代理 | 不需要（回环地址明文） | `docker-compose.tls.yml` |
@@ -160,13 +160,22 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
 - 服务端镜像包含接口、调度、迁移入口和前端，使用非 root 用户
   `coinpilot` 运行；`/data` 保存数据库、日志和备份。
 - 代理镜像包含 adb、scrcpy 和任务执行依赖；镜像将 `HOME` 指向
-  `/var/lib/coinpilot`，因此 adb 密钥保存在持久卷
+  `/var/lib/coinpilot`，因此 adb 密钥保存在持久目录
   `/var/lib/coinpilot/.android`，与设备断点、运行目录、日志暂存和事故现场
-  一起随卷保留。
-- 镜像不包含运行数据和密钥；重建容器沿用卷，因此 adb 授权不因重建失效。
+  一起随本地目录保留。
+- 镜像不包含运行数据和密钥；重建容器沿用同一本地目录，因此 adb 授权不因重建失效。
 - 代理使用 USB 时按宿主机条件传入设备权限；通过无线 adb 时不需要 USB。
-- Compose 中服务端和代理使用独立卷；基础 Compose 只把 Web 绑定到
-  `127.0.0.1:8080`，代理连接端口 8765 只在容器网络内使用，不映射到宿主机。
+- Compose 中服务端和代理使用绑定挂载的本地目录：`${COINPILOT_DATA_DIR}/server`
+  （服务端 `/data`：数据库、日志、迁移前备份）和 `${COINPILOT_DATA_DIR}/agent`
+  （代理 `/var/lib/coinpilot`：adb 密钥、设备断点、运行目录、事故现场）。
+  `COINPILOT_DATA_DIR` 在 `.env` 中配置，默认部署目录下的 `data/`，可改为
+  绝对路径（如独立数据盘）；升级镜像或重建容器都沿用同一份数据，备份时直接
+  复制该目录。`server` 子目录属主需为容器内 uid 10001；
+- 代理镜像默认安装 `rapidocr_onnxruntime`（河马福利中心 OCR 兜底）；服务端镜像
+  不需要 OCR，使用 `deploy/server/requirements.txt`；
+- 离线交付用 `python scripts/package_deploy.py` 生成带版本号镜像标签的
+  `dist/coinpilot-deploy-<版本>.tar.gz`，目标机解压后执行 `sh install.sh`；
+- 基础 Compose 只把 Web 绑定到 `127.0.0.1:8080`，代理连接端口 8765 只在容器网络内使用，不映射到宿主机。
 - 对外部署叠加 `deploy/docker-compose.tls.yml`：nginx 终止浏览器 HTTPS，
   控制面使用 `--agent-tls-cert/--agent-tls-key` 和 `--secure-cookies`，
   代理通过 `control.ca_file` 校验控制面证书。

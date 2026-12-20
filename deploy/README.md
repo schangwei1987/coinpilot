@@ -7,6 +7,28 @@
 
 ## 1. 首次初始化
 
+### 离线部署包（推荐交付方式）
+
+在开发机仓库根目录执行：
+
+```text
+python scripts/package_deploy.py
+```
+
+脚本会按当前 git 版本构建并导出带版本号标签的镜像
+（`coinpilot-server:<版本>`、`coinpilot-agent:<版本>`），生成
+`dist/coinpilot-deploy-<版本>/` 目录及同名 `.tar.gz` 归档。把归档拷到目标
+机器解压后执行 `sh install.sh`：自动加载镜像、准备本地数据目录、生成 `.env`
+（随机管理员密码）、创建代理并生成 `agent.toml`、启动 Compose。数据保存在
+`COINPILOT_DATA_DIR`（默认部署目录下的 `data/`）里的 `server`（容器 `/data`）
+和 `agent`（容器 `/var/lib/coinpilot`）本地目录，可在 `.env` 中改为绝对路径
+（如独立数据盘）后再执行 `install.sh`；升级或重建容器时保留；旧版命名卷
+（`coinpilot-data` / `agent-data`、`deploy_*`）会在本地目录为空时自动迁移，
+详见部署包内 `README.md`。代理镜像默认包含河马福利中心 OCR 兜底依赖
+`rapidocr_onnxruntime`。
+
+### 源码目录构建
+
 在 `deploy/` 目录执行（先在仓库根目录运行 `python scripts/version.py stamp`，
 把当前版本号写入 `coinpilot/_build_info.py` 供镜像使用；也可以在
 `deploy/.env` 里设置 `COINPILOT_VERSION=...`）：
@@ -83,14 +105,18 @@ docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d
 `scrcpy_server_path` 和 `scrcpy_version` 覆盖。找不到或版本不匹配时设备
 截图仍然可用，网页实时画面退回截图并说明原因。
 
-`/var/lib/coinpilot` 持久卷保存 adb 密钥（`/var/lib/coinpilot/.android`，
-镜像设置 `HOME=/var/lib/coinpilot`）、设备断点、作业运行目录、日志暂存和
-事故现场；重建或升级容器必须继续挂载同一个卷，避免手机重新授权。
+`/var/lib/coinpilot` 持久目录（`deploy/data/agent`）保存 adb 密钥
+（`/var/lib/coinpilot/.android`，镜像设置 `HOME=/var/lib/coinpilot`）、设备
+断点、作业运行目录、日志暂存和事故现场；重建或升级容器必须继续挂载同一个
+目录，避免手机重新授权。
 
 ## 5. 升级与备份
 
 升级前先备份数据库，然后替换镜像并启动新版本；详见
-`docs/DEPLOYMENT_UPGRADE.md`。在线备份命令（Git Bash 同样先设置 `MSYS_NO_PATHCONV=1`）：
+`docs/DEPLOYMENT_UPGRADE.md`。运行数据在 `COINPILOT_DATA_DIR`（默认
+`deploy/data/`）的 `server` / `agent` 子目录；旧版命名卷
+（`deploy_coinpilot-data` / `deploy_agent-data`）中的数据需复制到对应本地目录，
+部署包会由 `install.sh` 自动处理。在线备份命令（Git Bash 同样先设置 `MSYS_NO_PATHCONV=1`）：
 
 ```text
 docker compose run --rm --entrypoint python server \

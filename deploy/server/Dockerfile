@@ -6,7 +6,7 @@ ARG COINPILOT_VERSION=
 ENV COINPILOT_VERSION=${COINPILOT_VERSION}
 
 WORKDIR /app
-COPY deploy/agent/requirements.txt /app/requirements-core.txt
+COPY deploy/server/requirements.txt /app/requirements-core.txt
 RUN pip install --no-cache-dir -r /app/requirements-core.txt
 
 COPY coinpilot /app/coinpilot
@@ -24,6 +24,9 @@ USER coinpilot
 
 EXPOSE 8080 8765
 VOLUME ["/data"]
+
+LABEL org.opencontainers.image.title="coinpilot-server" \
+      org.opencontainers.image.version="${COINPILOT_VERSION}"
 
 ENTRYPOINT ["python", "-m", "coinpilot.control.server"]
 CMD ["--db", "/data/control.db", "--log-root", "/data/logs", \
