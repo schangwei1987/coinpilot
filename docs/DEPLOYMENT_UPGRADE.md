@@ -8,11 +8,27 @@
 
 ## 1. 版本和构建标识
 
-`coinpilot/version.py` 保存：
+版本号格式为 `YYYYMMDD.NN-<短提交号>`（例如 `20261220.01-7f326cc`）：
 
-- `APP_VERSION`：当前程序版本，默认 `0.12.0`；
-- `BUILD_ID`：程序构建标识，可用环境变量 `COINPILOT_BUILD_ID` 在构建/启动时注入；
-- `API_VERSION`：HTTP 接口主版本。
+- `YYYYMMDD`：提交日期（Asia/Shanghai）；
+- `NN`：当天第几次发布，从 `01` 开始，按当天提交数递增；
+- 短提交号：7 位 git commit 号，用于追溯来源；
+- 本地有未提交改动时附加 `-dirty`。
+
+`coinpilot/version.py` 按以下优先级解析当前版本：环境变量
+`COINPILOT_VERSION` → 构建时生成的 `coinpilot/_build_info.py`（由
+`python scripts/version.py stamp` 写入，文件不入库）→ 运行时 git 信息 →
+兜底 `00000000.00-unknown`。`API_VERSION` 是 HTTP 接口主版本，与产品版本
+独立。`python main.py --version` 和 `python -m coinpilot.agent --version`
+输出当前版本号；自动更新比较只看日期和当日序号（`version_key`），提交号
+不参与比较。
+
+Docker 构建前先执行 `python scripts/version.py stamp`（或通过
+`--build-arg COINPILOT_VERSION=...` 注入），镜像内会带上版本号。
+`CHANGELOG.md` 位于仓库根目录，按天记录面向用户的更新，控制面通过
+`GET /api/about` 提供给 Web 控制台「关于本站」页面；提交时用
+`python scripts/changelog.py add "描述"` 追加条目，有新能力提升时才需要
+更新。
 
 控制面每个响应都带 `X-Coinpilot-Build` 和 `X-Coinpilot-API`。首页模板中
 的 `__BUILD_ID__` 在服务端替换为当前构建号，`app.js`、`style.css` 使用

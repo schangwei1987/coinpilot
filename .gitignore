@@ -92,3 +92,6 @@ htmlcov/
 # Docker 部署本地配置与 TLS 证书
 /deploy/agent.toml
 /deploy/tls/
+
+# 构建时生成的版本信息（scripts/version.py stamp）
+/coinpilot/_build_info.py

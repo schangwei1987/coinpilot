@@ -20,6 +20,8 @@
     userPasswordEdit: null,
     systemInfo: null,
     systemError: "",
+    aboutInfo: null,
+    aboutError: "",
     jobAttachments: [],
     attachmentsAttemptId: null,
     jobs: [],
@@ -1242,8 +1244,9 @@
         <section class="card">
           <h3>控制面版本</h3>
           <dl class="kv">
-            <dt>程序版本</dt><dd>${esc(version.app_version || "-")}</dd>
-            <dt>构建标识</dt><dd>${esc(version.build_id || "-")}</dd>
+            <dt>版本号</dt><dd>${esc(version.version || version.app_version || "-")}</dd>
+            <dt>发布日期</dt><dd>${esc(version.date || "-")}</dd>
+            <dt>提交号</dt><dd>${esc(version.commit || version.build_id || "-")}</dd>
             <dt>接口版本</dt><dd>${esc(version.api_version || "-")}</dd>
             <dt>代理协议</dt><dd>${esc(version.protocol_version || "-")}</dd>
             <dt>数据库结构</dt><dd>v${esc(version.schema_version || 0)} / 最新 v${esc(version.schema_latest || 0)}</dd>
@@ -1279,6 +1282,64 @@
       <section class="card">
         <h3>迁移前备份</h3>
         ${backups || `<div class="muted">暂无备份</div>`}
+      </section>`;
+  }
+
+  async function loadAbout() {
+    try {
+      state.aboutInfo = await api("/api/about");
+      state.aboutError = "";
+    } catch (e) {
+      state.aboutError = e.message;
+    }
+    if (state.view === "about") renderAbout();
+  }
+
+  function renderAbout() {
+    const main = $("main");
+    const info = state.aboutInfo;
+    if (!info) {
+      main.innerHTML = `
+        <div class="page-head"><h2>关于本站</h2><span class="spacer"></span>
+          <button type="button" class="small" data-action="about-refresh">刷新</button></div>
+        <div class="card ${state.aboutError ? "" : "empty"}">${esc(state.aboutError || "加载中…")}</div>`;
+      return;
+    }
+    const version = info.version || {};
+    const seq = version.seq != null
+      ? String(version.seq).padStart(2, "0") : "-";
+    const days = (info.changelog || []).map((day) => `
+      <section class="changelog-day">
+        <h3>${esc(day.date)}</h3>
+        <ul class="changelog-list">${(day.items || []).map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
+      </section>`).join("");
+    main.innerHTML = `
+      <div class="page-head">
+        <h2>关于本站</h2>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="about-refresh">刷新</button>
+      </div>
+      ${state.aboutError ? `<div class="card error">${esc(state.aboutError)}</div>` : ""}
+      <section class="card about-intro">
+        <h3>CoinPilot 控制台</h3>
+        <p class="muted">多设备任务调度与运行管理平台。</p>
+      </section>
+      <section class="card about-version">
+        <h3>当前版本</h3>
+        <div class="about-version-line">
+          <span class="about-version-no">v${esc(version.version || "-")}</span>
+          ${version.dirty ? `<span class="badge status-unknown">本地修改</span>` : ""}
+        </div>
+        <dl class="kv">
+          <dt>发布日期</dt><dd>${esc(version.date || "-")}</dd>
+          <dt>当日序号</dt><dd>${esc(seq)}</dd>
+          <dt>提交号</dt><dd>${esc(version.commit || "-")}</dd>
+          <dt>接口版本</dt><dd>${esc(version.api_version || "-")}</dd>
+        </dl>
+      </section>
+      <section class="card about-changelog">
+        <h3>更新日志</h3>
+        ${days || `<div class="muted">暂无更新记录</div>`}
       </section>`;
   }
 
@@ -3297,6 +3358,10 @@
       await loadSystem();
       return;
     }
+    if (action === "about-refresh") {
+      await loadAbout();
+      return;
+    }
     if (action === "system-backup") {
       const confirmed = await confirmDialog({
         title: "数据库备份",
@@ -4610,6 +4675,7 @@
     plans: { group: "管理", label: "计划调度" },
     users: { group: "管理", label: "用户管理" },
     system: { group: "管理", label: "系统管理" },
+    about: { group: "管理", label: "关于本站" },
   };
 
   function activeNavView() {
@@ -4748,6 +4814,9 @@
     } else if (view === "system") {
       renderSystem();
       loadSystem();
+    } else if (view === "about") {
+      renderAbout();
+      loadAbout();
     }
   }
 
@@ -4950,7 +5019,7 @@
         if (saved.statsSelected && typeof saved.statsSelected === "object") {
           state.statsSelected = saved.statsSelected;
         }
-        const view = ["devices", "tasks", "runs", "pending", "stats", "plans", "users", "system"]
+        const view = ["devices", "tasks", "runs", "pending", "stats", "plans", "users", "system", "about"]
           .includes(saved.view) ? saved.view : "devices";
         if (view === "runs" && saved.selectedJobId) {
           const origin = VIEW_META[saved.jobOrigin] ? saved.jobOrigin : "runs";

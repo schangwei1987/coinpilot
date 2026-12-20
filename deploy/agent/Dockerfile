@@ -1,6 +1,10 @@
 FROM python:3.13-slim
 
 ARG SCRCPY_VERSION=3.1
+# 版本号由 `python scripts/version.py stamp` 写入 coinpilot/_build_info.py，
+# 或在构建时通过 --build-arg COINPILOT_VERSION=... 注入。
+ARG COINPILOT_VERSION=
+ENV COINPILOT_VERSION=${COINPILOT_VERSION}
 
 # Debian 提供 adb；scrcpy-server 按固定版本从官方发布下载，只用于实时屏幕视频编码。
 RUN apt-get update \

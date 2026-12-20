@@ -20,7 +20,8 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ..apps.registry import UnknownAppError, get_app
 from ..plan import PlanError, plan_from_dict
-from ..version import API_VERSION, APP_VERSION, BUILD_ID
+from ..version import API_VERSION, APP_VERSION, BUILD_ID, version_payload
+from ..changelog import load_changelog
 from ..tasks.catalog import (build_catalog, get_declaration,
                              validate_task_params)
 from ..tasks.declaration import TaskCatalogError
@@ -657,6 +658,10 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._session(required=True)
             self._api_system()
             return
+        if path == "/api/about":
+            self._session(required=True)
+            self._api_about()
+            return
         if path == "/api/agents":
             self._session(required=True)
             agents = []
@@ -1006,6 +1011,23 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             device_id, paused, reason=reason, actor=session["username"])
         self._send_json(200, {"device": _device_dto(device, None, 0)})
 
+    def _version_info(self) -> dict:
+        info = version_payload()
+        info.update({
+            "app_version": APP_VERSION,
+            "build_id": BUILD_ID,
+            "api_version": API_VERSION,
+            "protocol_version": agent_proto.PROTOCOL_VERSION,
+        })
+        return info
+
+    def _api_about(self):
+        self._send_json(200, {
+            "name": "CoinPilot",
+            "version": self._version_info(),
+            "changelog": load_changelog(),
+        })
+
     def _api_system(self):
         migrations = self.app.store.list_migrations()
         schema_version = migrations[-1]["version"] if migrations else 0
@@ -1057,10 +1079,7 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         retention = self.app.retention_config
         self._send_json(200, {
             "version": {
-                "app_version": APP_VERSION,
-                "build_id": BUILD_ID,
-                "api_version": API_VERSION,
-                "protocol_version": agent_proto.PROTOCOL_VERSION,
+                **self._version_info(),
                 "schema_version": schema_version,
                 "schema_latest": LATEST_SCHEMA_VERSION,
             },

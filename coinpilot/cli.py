@@ -15,6 +15,7 @@ from .plan import PlanError, format_plan, load_plan
 from .runtime.recovery import RecoverySettings
 from .runtime.state import StateStore, safe_name, state_date
 from .tasks.registry import parse_task_list
+from .version import VERSION
 
 log = logging.getLogger(__name__)
 
@@ -234,6 +235,8 @@ def build_parser(app=None) -> argparse.ArgumentParser:
     p.add_argument("--dump-ui", metavar="DIR",
                    help="把当前界面的截图和控件树保存到 DIR 后退出（调试定位用）")
     p.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
+    p.add_argument("-V", "--version", action="store_true",
+                   help="显示版本号后退出")
     return p
 
 
@@ -331,6 +334,10 @@ def main(argv=None) -> int:
         return 2
     parser = build_parser(parser_app)
     args = parser.parse_args(arguments)
+
+    if args.version:
+        print(f"CoinPilot {VERSION}")
+        return 0
 
     if args.job_file:
         conflict = _job_file_conflict(args)

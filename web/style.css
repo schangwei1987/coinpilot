@@ -691,6 +691,26 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 28px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; word-break: break-all; }
 
+/* ---------------------------------------------------------------- 关于本站 */
+.about-version-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.about-version-no {
+  font-family: var(--code);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: .2px;
+}
+.about-changelog h3 { margin-bottom: 4px; }
+.changelog-day { padding: 10px 0; }
+.changelog-day + .changelog-day { border-top: 1px solid var(--line-2); }
+.changelog-day h3 { margin: 0 0 6px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.changelog-list { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.75; }
+.changelog-list li + li { margin-top: 2px; }
+
 .pending-device {
   display: flex;
   align-items: center;

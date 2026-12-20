@@ -7,7 +7,9 @@
 
 ## 1. 首次初始化
 
-在 `deploy/` 目录执行：
+在 `deploy/` 目录执行（先在仓库根目录运行 `python scripts/version.py stamp`，
+把当前版本号写入 `coinpilot/_build_info.py` 供镜像使用；也可以在
+`deploy/.env` 里设置 `COINPILOT_VERSION=...`）：
 
 ```text
 docker compose build

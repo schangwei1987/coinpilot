@@ -1366,6 +1366,25 @@ python -m weditor --quit     # 停止
 python main.py --dump-ui debug/
 ```
 
+## 版本号与更新日志
+
+版本号格式 `YYYYMMDD.NN-<短提交号>`，例如 `20261220.01-7f326cc`：
+日期按北京时间、`NN` 为当天第几次提交（从 01 起）、末尾是 7 位 git 提交号；
+本地有未提交改动时附加 `-dirty`。
+
+```bash
+python main.py --version                  # 命令行查看版本
+python -m coinpilot.agent --version       # 代理版本
+python scripts/version.py stamp           # 构建镜像/发布包前写入构建信息
+python scripts/changelog.py add "新增某某功能"  # 追加更新日志（今天的段落）
+python scripts/changelog.py check         # 校验 CHANGELOG.md 格式
+```
+
+`CHANGELOG.md` 按天聚合，只记录用户能感知到的能力新增或改进（一条一句话、
+面向使用者描述效果，不写内部重构/测试/依赖升级）。有新能力提升时用
+`scripts/changelog.py add` 追加即可，不要求每次提交都更新。Web 控制台
+「管理 → 关于本站」展示当前版本号和更新日志。
+
 ## 常见问题
 
 | 现象 | 排查 |

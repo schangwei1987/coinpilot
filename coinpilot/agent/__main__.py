@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 
+from ..version import VERSION
 from .adb import AdbutilsBackend
 from .client import (AgentAuthError, AgentClient, AgentClientError,
                      AgentServerMismatch)
@@ -22,6 +23,8 @@ def main(argv=None) -> int:
         prog="python -m coinpilot.agent",
         description="coinpilot 设备代理（仅连接、设备清单和配对）")
     parser.add_argument("--config", required=True, help="代理 TOML 配置文件")
+    parser.add_argument("-V", "--version", action="version",
+                        version=f"CoinPilot Agent {VERSION}")
     parser.add_argument("--drain-timeout", type=float, default=300.0,
                         help="停止前等待当前作业完成的最长秒数")
     parser.add_argument("--verbose", action="store_true")

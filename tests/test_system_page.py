@@ -109,6 +109,26 @@ class SystemPageTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('data-view="system"', body)
         self.assertIn("系统", body)
+        self.assertIn('data-view="about"', body)
+        self.assertIn("关于本站", body)
+
+    def test_about_requires_login_and_returns_version_and_changelog(self):
+        status, _ = self.web.request("GET", "/api/about")
+        self.assertEqual(status, 401)
+        self.login()
+        status, data = self.web.request("GET", "/api/about")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["name"], "CoinPilot")
+        self.assertEqual(data["version"]["version"], APP_VERSION)
+        self.assertEqual(data["version"]["app_version"], APP_VERSION)
+        self.assertIn("date", data["version"])
+        self.assertIn("seq", data["version"])
+        self.assertIn("commit", data["version"])
+        self.assertIn("api_version", data["version"])
+        self.assertTrue(data["changelog"])
+        for day in data["changelog"]:
+            self.assertRegex(day["date"], r"^\d{4}-\d{2}-\d{2}$")
+            self.assertTrue(day["items"])
 
     def _get_text(self, path):
         import http.client

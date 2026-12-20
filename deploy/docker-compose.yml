@@ -3,10 +3,12 @@ services:
     build:
       context: ..
       dockerfile: deploy/server/Dockerfile
+      args:
+        COINPILOT_VERSION: ${COINPILOT_VERSION:-}
     environment:
       COINPILOT_ADMIN_USER: ${COINPILOT_ADMIN_USER:-admin}
       COINPILOT_ADMIN_PASSWORD: ${COINPILOT_ADMIN_PASSWORD:-}
-      COINPILOT_BUILD_ID: ${COINPILOT_BUILD_ID:-0.12.0}
+      COINPILOT_VERSION: ${COINPILOT_VERSION:-}
     # 只绑定本机回环地址；对外访问请叠加 docker-compose.tls.yml 使用 HTTPS 反向代理。
     ports:
       - "127.0.0.1:${COINPILOT_WEB_PORT:-8080}:8080"
@@ -18,10 +20,13 @@ services:
     build:
       context: ..
       dockerfile: deploy/agent/Dockerfile
+      args:
+        COINPILOT_VERSION: ${COINPILOT_VERSION:-}
     depends_on:
       - server
     environment:
       COINPILOT_AGENT_TOKEN: ${COINPILOT_AGENT_TOKEN:-}
+      COINPILOT_VERSION: ${COINPILOT_VERSION:-}
     volumes:
       - agent-data:/var/lib/coinpilot
       - ./agent.toml:/etc/coinpilot/agent.toml:ro
