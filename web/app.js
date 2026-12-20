@@ -1784,6 +1784,77 @@
     return { ok: true, params: collected.params };
   }
 
+  // 右侧参数面板与计划篮步骤列表的 HTML；整页渲染与点选任务后的局部刷新共用。
+  function taskCenterPanelHtml(selected, basket) {
+    const P = window.CoinpilotPlan;
+    if (!P || !selected) return '<div class="plan-empty-more">没有可提交的任务</div>';
+    const est = P.estimateOf(selected.task);
+    return `
+      <div class="plan-params-head">
+        <div class="plan-params-title">
+          <h3>${esc(selected.task.label)}</h3>
+          <code class="task-key-chip">${esc(selected.task.key)}</code>
+          <span class="plan-app-badge${selected.app.key === "hema" ? " hema" : ""}">${esc(selected.app.label)}</span>
+          <span class="badge">${esc(est ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1]) : "预计耗时未知")}</span>
+          ${basket.editingUid ? '<span class="badge accent">正在编辑计划篮步骤</span>' : ""}
+        </div>
+        <div class="muted small">${esc(selected.task.description || "")}</div>
+      </div>
+      ${P.renderParamPanel({
+        task: selected.task, taskKey: selected.key,
+        params: state.taskCenterParams, view: state.taskCenterView,
+        prefix: "task-center", advOpen: false,
+      })}
+      <p class="error" id="task-center-error" role="alert"></p>
+      <div class="form-actions end">
+        <button type="button" class="small" data-action="task-direct-submit">直接提交</button>
+        ${basket.editingUid
+          ? `<button type="button" class="primary small" data-action="task-add-to-basket">更新步骤</button>
+             <button type="button" class="small" data-action="task-cancel-edit">取消编辑</button>`
+          : `<button type="button" class="primary small" data-action="task-add-to-basket">加入计划</button>`}
+      </div>`;
+  }
+
+  function basketStepsHtml(basket) {
+    const P = window.CoinpilotPlan;
+    if (!P || !basket.steps.length) {
+      return '<div class="plan-empty-more">计划篮为空：在上方选好任务和参数后点「加入计划」，或从模板载入。</div>';
+    }
+    return P.renderStepList({
+      steps: basket.steps, selectedUid: basket.selectedUid,
+      lookup: (key) => taskByKey(key),
+    });
+  }
+
+  // 点选任务后只刷新选中态、参数面板和计划篮步骤列表，
+  // 不整页重绘，保留左侧任务列表的滚动位置。
+  function updateTaskCenterPick() {
+    const main = $("main");
+    const panelCard = $("task-center-params");
+    const P = window.CoinpilotPlan;
+    const found = taskByKey(state.taskCenterSelected);
+    if (!main || !panelCard || !P || !found) return false;
+    const basket = state.taskBasket;
+    main.querySelectorAll(".task-pick").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.taskKey === state.taskCenterSelected);
+    });
+    main.querySelectorAll(".task-group").forEach((group) => {
+      group.classList.toggle("active", Boolean(group.querySelector(".task-pick.active")));
+    });
+    panelCard.innerHTML = taskCenterPanelHtml(found, basket);
+    panelCard.scrollTop = 0;
+    const stepsEl = $("task-basket-steps");
+    if (stepsEl) stepsEl.innerHTML = basketStepsHtml(basket);
+    // 单列布局（≤1100px）参数面板在列表下方，点选后滚到面板，
+    // 免得用户还要越过整份任务列表自己往下找。
+    if (window.matchMedia && window.matchMedia("(max-width: 1100px)").matches &&
+        typeof panelCard.scrollIntoView === "function") {
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      panelCard.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+    }
+    return true;
+  }
+
   async function renderTasks() {
     const main = $("main");
     try {
@@ -1819,34 +1890,7 @@
         : (state.groups.length ? "group:" + state.groups[0].id : "");
     }
     const targetOptions = taskTargetOptions(basket.target);
-    let panelHtml = '<div class="plan-empty-more">没有可提交的任务</div>';
-    if (selected) {
-      const est = P.estimateOf(selected.task);
-      panelHtml = `
-        <div class="plan-params-head">
-          <div class="plan-params-title">
-            <h3>${esc(selected.task.label)}</h3>
-            <code class="task-key-chip">${esc(selected.task.key)}</code>
-            <span class="plan-app-badge${selected.app.key === "hema" ? " hema" : ""}">${esc(selected.app.label)}</span>
-            <span class="badge">${esc(est ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1]) : "预计耗时未知")}</span>
-            ${basket.editingUid ? '<span class="badge accent">正在编辑计划篮步骤</span>' : ""}
-          </div>
-          <div class="muted small">${esc(selected.task.description || "")}</div>
-        </div>
-        ${P.renderParamPanel({
-          task: selected.task, taskKey: selected.key,
-          params: state.taskCenterParams, view: state.taskCenterView,
-          prefix: "task-center", advOpen: false,
-        })}
-        <p class="error" id="task-center-error" role="alert"></p>
-        <div class="form-actions end">
-          <button type="button" class="small" data-action="task-direct-submit">直接提交</button>
-          ${basket.editingUid
-            ? `<button type="button" class="primary small" data-action="task-add-to-basket">更新步骤</button>
-               <button type="button" class="small" data-action="task-cancel-edit">取消编辑</button>`
-            : `<button type="button" class="primary small" data-action="task-add-to-basket">加入计划</button>`}
-        </div>`;
-    }
+    const panelHtml = taskCenterPanelHtml(selected, basket);
     // 任务按 APP 分组展示，可整组收起；默认只展开第一组，
     // 若当前选中的任务在其他组，那一组也默认展开，避免选中项被藏起来。
     const taskGroups = [];
@@ -1885,9 +1929,6 @@
         `<option value="${esc(template.id)}">${esc(template.name)} · r${esc(template.revision)}</option>`)
     ).join("");
     const lookup = (key) => taskByKey(key);
-    const basketSteps = P.renderStepList({
-      steps: basket.steps, selectedUid: basket.selectedUid, lookup,
-    });
     const enabledSteps = basket.steps.filter((step) => step.enabled !== false).length;
     const roundsNum = Number(basket.rounds);
     const estimate = P.planEstimate(basket.steps, lookup,
@@ -1915,7 +1956,7 @@
           <button type="button" class="small" data-action="basket-load-template">从模板载入</button>
           <button type="button" class="link" data-action="basket-clear">清空</button>
         </div>
-        ${basket.steps.length ? basketSteps : '<div class="plan-empty-more">计划篮为空：在上方选好任务和参数后点「加入计划」，或从模板载入。</div>'}
+        <div id="task-basket-steps">${basketStepsHtml(basket)}</div>
         <div class="basket-bar">
           <label class="field">计划名称<input id="basket-name" type="text" value="${esc(basket.name)}"></label>
           <label class="field">轮数<input id="basket-rounds" type="text" inputmode="numeric" value="${esc(basket.rounds)}"></label>
@@ -4142,7 +4183,7 @@
       state.taskCenterView = "all";
       state.taskBasket.editingUid = "";
       state.taskBasket.selectedUid = "";
-      renderTasks();
+      if (!updateTaskCenterPick()) renderTasks();
       return;
     }
     if (action === "task-cancel-edit") {
@@ -5783,8 +5824,9 @@
           const panel = $("task-center-params");
           if (panel && typeof panel.scrollIntoView === "function" &&
               window.matchMedia &&
-              window.matchMedia("(max-width: 720px)").matches) {
-            panel.scrollIntoView({ block: "start", behavior: "smooth" });
+              window.matchMedia("(max-width: 1100px)").matches) {
+            const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            panel.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
           }
         });
       }

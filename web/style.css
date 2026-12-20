@@ -1835,7 +1835,7 @@ table.stats-matrix {
 
 /* 任务中心计划篮 */
 .task-center-grid { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 10px; align-items: start; }
-.task-pick-list { display: flex; flex-direction: column; gap: 2px; }
+.task-pick-list { display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 170px); overflow-y: auto; overscroll-behavior: contain; }
 .task-group + .task-group { margin-top: 2px; }
 .task-group-head { display: flex; align-items: center; gap: 6px; width: 100%; justify-content: flex-start; padding: 6px 8px; border-radius: 8px; font-size: 12px; font-weight: 500; color: var(--fg-2); }
 .task-group-head:hover { background: var(--pill); }
@@ -1870,6 +1870,8 @@ table.stats-matrix {
   .plan-editor-grid { grid-template-columns: minmax(0, 1fr); }
   .plan-settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .task-center-grid { grid-template-columns: minmax(0, 1fr); }
+  /* 单列布局下参数面板在列表下方，列表限制得更矮些，点选后滚到面板 */
+  .task-pick-list { max-height: 46vh; }
 }
 @media (max-width: 720px) {
   .plan-editor-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1906,4 +1908,6 @@ table.stats-matrix {
 
 @media (min-width: 1101px) {
   .plan-params-card { position: sticky; top: 8px; max-height: calc(100vh - 24px); overflow-y: auto; }
+  /* 任务中心右侧参数面板跟随滚动，面板过高时内部滚动 */
+  #task-center-params { position: sticky; top: 8px; max-height: calc(100vh - 120px); overflow-y: auto; scroll-margin-top: 8px; }
 }
