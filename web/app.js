@@ -3192,11 +3192,14 @@
           </div>
           <div class="row-side">
             <button type="button" class="primary small" data-action="template-submit-open" data-template-id="${esc(template.id)}">提交</button>
+            <button type="button" class="small only-desktop" data-action="template-edit" data-template-id="${esc(template.id)}">编辑</button>
+            <button type="button" class="small only-desktop" data-action="template-copy" data-template-id="${esc(template.id)}">复制</button>
             <details class="menu">
               <summary aria-label="更多操作" title="更多操作">⋯</summary>
               <div class="menu-pop">
-                <button type="button" data-action="template-edit" data-template-id="${esc(template.id)}">编辑</button>
-                <button type="button" data-action="template-copy" data-template-id="${esc(template.id)}">复制</button>
+                <button type="button" class="menu-mobile" data-action="template-edit" data-template-id="${esc(template.id)}">编辑</button>
+                <button type="button" class="menu-mobile" data-action="template-copy" data-template-id="${esc(template.id)}">复制</button>
+                <div class="sep menu-mobile"></div>
                 <button type="button" data-action="export-open" data-template-id="${esc(template.id)}" data-format="toml">导出 TOML</button>
                 <button type="button" data-action="export-open" data-template-id="${esc(template.id)}" data-format="json">导出 JSON</button>
                 <div class="sep"></div>
@@ -3347,11 +3350,10 @@
           </div>
         </div>
         <div class="row-side">
+          <button type="button" class="small" data-action="group-edit" data-group-id="${esc(group.id)}">编辑</button>
           <details class="menu">
             <summary aria-label="更多操作" title="更多操作">⋯</summary>
             <div class="menu-pop">
-              <button type="button" data-action="group-edit" data-group-id="${esc(group.id)}">编辑</button>
-              <div class="sep"></div>
               <button type="button" class="danger" data-action="group-delete" data-group-id="${esc(group.id)}" data-name="${esc(group.name)}" ${used ? "disabled" : ""}>删除设备组</button>
             </div>
           </details>
@@ -3492,12 +3494,14 @@
           </div>
         </div>
         <div class="row-side">
-          <button type="button" class="small" data-action="schedule-occurrences" data-schedule-id="${esc(schedule.id)}">触发记录</button>
+          <button type="button" class="small only-desktop" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">编辑</button>
+          <button type="button" class="small" data-action="schedule-toggle" data-schedule-id="${esc(schedule.id)}">${schedule.enabled ? "停用" : "启用"}</button>
+          <button type="button" class="small only-desktop" data-action="schedule-occurrences" data-schedule-id="${esc(schedule.id)}">触发记录</button>
           <details class="menu">
             <summary aria-label="更多操作" title="更多操作">⋯</summary>
             <div class="menu-pop">
-              <button type="button" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">编辑</button>
-              <button type="button" data-action="schedule-toggle" data-schedule-id="${esc(schedule.id)}">${schedule.enabled ? "停用" : "启用"}</button>
+              <button type="button" class="menu-mobile" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">编辑</button>
+              <button type="button" class="menu-mobile" data-action="schedule-occurrences" data-schedule-id="${esc(schedule.id)}">触发记录</button>
               <div class="sep"></div>
               <button type="button" class="danger" data-action="schedule-delete" data-schedule-id="${esc(schedule.id)}" data-name="${esc(schedule.name)}" ${schedule.id === SYSTEM_BALANCE_SCHEDULE_ID ? `disabled title="内置规则不可删除"` : ""}>删除规则</button>
             </div>

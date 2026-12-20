@@ -494,6 +494,8 @@ button.icon-button { width: 26px; height: 26px; min-height: 0; padding: 0; borde
 }
 .menu-pop button.danger:hover { background: var(--red-soft); color: var(--red); }
 .menu-pop .sep { height: 1px; margin: 3px 6px; background: var(--line-2); }
+/* 手机上从行内收进「更多」的菜单项：桌面隐藏，手机显示 */
+.menu-pop .menu-mobile { display: none; }
 
 /* ---------------------------------------------------------------- 输入 */
 input[type="text"], input[type="password"], input[type="number"],
@@ -1447,6 +1449,8 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 28px; }
   .row { padding: 8px 10px 8px 12px; gap: 8px; }
   .row-side { gap: 4px; }
   .row-acts .primary { display: none; }
+  .menu-pop .menu-mobile { display: inline-flex; }
+  .menu-pop .sep.menu-mobile { display: block; }
   .job-list-head { display: none; }
   .job-row {
     display: flex;
