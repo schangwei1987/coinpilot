@@ -1163,13 +1163,15 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
     优先 `book_name`、跳过排行榜标签）、`enter_from_intro()`（介绍页左滑）、
     `turn_page()`（正文左滑）、`coin_state()`（金币进度）、
     `reading_progress()`（频道福利卡片服务端阅读进度：`已看N分钟`/`再看N分钟`）、
-    `finished()`；
+    `settle_reading_progress()`（读不到时回顶/回滚轮播重试）、`finished()`；
 - `tasks/watch_novel.py`（任务键 `watch-novel`）：
   - `can_start`：已在小说页时若频道进度已完成则跳过；任务中心交给 `start()`
     深滚动找入口；`is_done` 在频道页读到进度完成时返回 True；
   - `run`：频道页先读服务端阅读进度并领取可达阶段；有 `再看N分钟` 时本次
     只读 `N + goal_buffer_minutes` 分钟，读完回频道核对并继续领取，无待领取
-    阶段和下一阶段即 `DONE`；读不到进度按 `fallback_minutes` 兜底一次；
+    阶段和下一阶段即 `DONE`；读不到进度先回顶/回滚轮播重试，连续
+    `NOVEL_PROGRESS_MISS_CYCLES` 轮仍读不到才按 `fallback_minutes` 兜底，
+    兜底期间读到进度就恢复按服务端进度走；
     连续多轮进度无变化结束；阅读页每 5~10 秒翻页并比较金币进度，连续
     `NOVEL_NO_PROGRESS_PAGES` 页无变化时退出当前书换一本；
   - 阅读页广告覆盖：识别 `pageAdPageView`/`fl_ad_container` 广告卡片、

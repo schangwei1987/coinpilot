@@ -1222,6 +1222,7 @@ finish:
     `enter_from_intro()`（介绍页左滑进正文）、`turn_page()`（正文左滑；
     仅「下一页」按钮可兜底）、`coin_state()`、`reading_progress()`
     （频道福利卡片的服务端阅读进度：`已看N分钟` / `再看N分钟`）、
+    `settle_reading_progress()`（读不到时先回顶频道/回滚福利轮播重试）、
     `finished()`、`wait_visible()/wait_reader()`。
 - `tasks/watch_novel.py`（任务键 `watch-novel`）：
   - `can_start`：已在小说页时若频道进度已完成则跳过；任务中心返回 True，
@@ -1229,8 +1230,11 @@ finish:
     读到服务端进度完成时返回 True；
   - `run`：频道页先读服务端阅读进度并领取可达阶段（`已看N分钟…`），
     有 `再看N分钟…` 时本次只读 `N + goal_buffer_minutes` 分钟，读完回频道
-    核对并继续领取，没有待领取阶段和下一阶段即 `DONE`；读不到进度时按
-    `fallback_minutes` 兜底一次；连续多轮进度未变化结束；阅读页每 5~10 秒
+    核对并继续领取，没有待领取阶段和下一阶段即 `DONE`；读不到进度时先
+    `settle_reading_progress()` 回顶/回滚轮播重试，连续
+    `NOVEL_PROGRESS_MISS_CYCLES` 轮仍读不到才按 `fallback_minutes` 兜底，
+    兜底期间读到进度就恢复按服务端进度走，兜底时长读完后仍读不到才结束；
+    连续多轮进度未变化结束；阅读页每 5~10 秒
     随机翻页并比较金币进度，连续 `NOVEL_NO_PROGRESS_PAGES` 页不变则退出
     当前书、回频道换一本；
   - `finish`：阅读任务完成或本次阅读结束后回到小说频道，只匹配任务标题

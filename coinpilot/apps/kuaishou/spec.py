@@ -449,11 +449,30 @@ NOVEL_READING_PROGRESS_TITLE_RID = \
 NOVEL_READING_GOAL_BUFFER_MINUTES = 1.0   # 剩余分钟之外的缓冲
 NOVEL_FALLBACK_MINUTES = 60.0             # 读不到进度时的兜底阅读分钟数（0 = 不限）
 NOVEL_PROGRESS_MAX_STALLED_CYCLES = 3     # 连续 N 轮阅读后进度没变化 → 结束
+# 福利卡片在频道顶部横向轮播里：频道被下滑、轮播被横滑、或刚从阅读页返回的
+# 转场帧都会让进度文案消失（``seen=False``）。读不到时先回顶+回滚轮播重试，
+# 连续多轮都读不到才走兜底；兜底期间读到进度就恢复按服务端进度走。
+NOVEL_PROGRESS_RETRY_ATTEMPTS = 4         # 单轮读进度最多尝试次数
+NOVEL_PROGRESS_RETRY_INTERVAL = 1.0       # 每次尝试之间等待（秒）
+NOVEL_PROGRESS_MISS_CYCLES = 3            # 连续 N 轮读不到才按兜底处理
+NOVEL_PROGRESS_PROBE_MINUTES = 1.0        # 兜底前的短探测阅读分钟数
+NOVEL_CHANNEL_PULL_TOP = (0.30, 0.85)     # 手指下拉回顶的起止 y 比例
+NOVEL_CARD_REWIND_X = (0.15, 0.85)        # 卡片区手指右滑（回滚轮播）的起止 x 比例
+NOVEL_CARD_REWIND_Y_RATIO = 0.31          # 卡片节点缺失时的轮播行 y 比例
+# 阅读页/转场残影的 activity：这些帧里也会出现 book_name（推荐列表），
+# 只凭 rid 不能判成频道页，否则会把「读不到进度」误判成频道无卡片。
+NOVEL_READER_ACTIVITY_HINTS = ("ReaderActivity", "NovelReaderActivity",
+                               "NovelActivity", "BookActivity")
 # 频道页锚点（必须够具体，避免把任务中心入口行当成小说页）
 NOVEL_CHANNEL_HINTS = ("最近阅读", "推荐小说", "小说书城", "猜你喜欢")
 NOVEL_CHANNEL_RIDS = (
     "com.kuaishou.nebula.growth_novel_plugin:id/book_name",
     "com.kuaishou.nebula.growth_novel_plugin:id/book_module_title",
+)
+# 福利卡片容器/标题（用于判断卡片区在屏幕上，及取轮播行位置）
+NOVEL_REWARD_CARD_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_root",
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title",
 )
 NOVEL_RECENT_SECTIONS = ("最近阅读",)
 NOVEL_RECOMMEND_SECTIONS = ("推荐小说", "猜你喜欢")

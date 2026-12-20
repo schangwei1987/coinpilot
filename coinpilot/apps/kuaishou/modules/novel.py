@@ -29,7 +29,9 @@
     「再看N分钟可领X金币」，已达阶段显示「已看N分钟可领X金币」。
     ``find_reading_progress()`` / ``NovelView.reading_progress()`` 解析成
     ``ReadingProgress``，任务据此只补剩余分钟并领取阶段奖励，重跑时天然
-    幂等；读不到进度时由任务回退到本地兜底时长。
+    幂等；福利卡片在频道顶部横向轮播里，频道被下滑、轮播被横滑或刚从阅读页
+    返回的转场帧都会读不到进度，``NovelView.settle_reading_progress()`` 会先
+    回顶/回滚轮播再重试，仍读不到才交给任务回退到本地兜底时长。
 
     阅读中途可能出现盖住正文中间区域的大面积广告，左滑会被广告吞掉。
     ``NovelView.ad_visible()`` 通过「跳过/关闭」文案、广告标记和大面积
@@ -99,6 +101,11 @@ def is_novel_channel(screen: Screen) -> bool:
         return False
     if _contains_any(screen, config.NOVEL_CHANNEL_HINTS):
         return True
+    # 阅读页转场/残影里也会出现 book_name（推荐列表），activity 还是阅读页
+    # 时不能只凭 rid 判成频道，否则会把转场帧当成「频道但没有进度卡片」。
+    if any(hint in (screen.activity or "")
+           for hint in config.NOVEL_READER_ACTIVITY_HINTS):
+        return False
     return any(rid in screen.xml for rid in config.NOVEL_CHANNEL_RIDS)
 
 
@@ -301,6 +308,16 @@ def find_reading_progress(screen: Screen) -> ReadingProgress:
         claimable=tuple(claimable),
         seen=seen,
     )
+
+
+def find_reward_cards(screen: Screen) -> list:
+    """频道页顶部福利卡片节点（用于判断卡片区是否在屏幕上/取轮播行位置）。
+
+    只凭卡片容器判断，不要求读到进度文案：容器在但进度卡不在，说明是
+    横向轮播被滑走了；容器本身不在，说明频道被下滑滚出了顶部。
+    """
+    return [node for node in screen.nodes
+            if node.rid in config.NOVEL_REWARD_CARD_RIDS and node.bounds]
 
 
 def find_reward_claim_button(screen: Screen, title_hints):
@@ -745,6 +762,76 @@ class NovelView:
     def reading_progress(self, screen: Screen = None) -> ReadingProgress:
         """频道页服务端阅读进度（已看/再看 N 分钟）。"""
         return find_reading_progress(screen or self.snapshot())
+
+    def scroll_to_top(self, screen: Screen = None) -> None:
+        """手指下拉把频道滚回顶部（福利卡片在顶部，滚出屏幕会读不到进度）。"""
+        w, h = self._screen_size()
+        y1_ratio, y2_ratio = config.NOVEL_CHANNEL_PULL_TOP
+        self.device.swipe(w // 2, int(h * y1_ratio),
+                          w // 2, int(h * y2_ratio), duration=0.3)
+        time.sleep(0.8)
+
+    def rewind_reward_cards(self, screen: Screen = None) -> bool:
+        """把频道顶部福利卡片轮播往右滚回（进度卡可能被横滑出屏幕）。
+
+        只有看到卡片节点时才动手，避免在频道其它位置乱横滑；
+        找不到卡片行时返回 False。
+        """
+        screen = screen or self.snapshot()
+        cards = find_reward_cards(screen)
+        if cards:
+            _, y1, _, y2 = max(cards, key=lambda n: n.area).bounds
+            y = (y1 + y2) // 2
+        else:
+            _, h = self._screen_size()
+            y = int(h * config.NOVEL_CARD_REWIND_Y_RATIO)
+        w, _ = self._screen_size()
+        x1_ratio, x2_ratio = config.NOVEL_CARD_REWIND_X
+        self.device.swipe(int(w * x1_ratio), y,
+                          int(w * x2_ratio), y, duration=0.3)
+        time.sleep(0.6)
+        return bool(cards)
+
+    def settle_reading_progress(self, screen: Screen = None,
+                                attempts: int = None,
+                                interval: float = None) -> ReadingProgress:
+        """读频道页服务端进度；读不到时先恢复视图再多试几次。
+
+        福利卡片在频道顶部横向轮播里，实测三种情况都会让 ``seen=False``：
+        频道被下滑、轮播被横滑、刚从阅读页返回的转场帧。先尝试读一次；
+        读不到时每轮按当前状态恢复（卡片区不在 → 回顶；卡片区在但进度卡
+        不在 → 回滚轮播；其它 → 等待转场），等一会儿再读，直到读到或
+        尝试次数用完。
+        """
+        attempts = (config.NOVEL_PROGRESS_RETRY_ATTEMPTS
+                    if attempts is None else attempts)
+        interval = (config.NOVEL_PROGRESS_RETRY_INTERVAL
+                    if interval is None else interval)
+        screen = screen or self.snapshot()
+        progress = find_reading_progress(screen)
+        if progress.seen:
+            return progress
+        for attempt in range(1, attempts + 1):
+            if is_novel_channel(screen):
+                if find_reward_cards(screen):
+                    log.info("  进度卡片不在可见位置，回滚福利轮播（%d/%d）",
+                             attempt, attempts)
+                    self.rewind_reward_cards(screen)
+                else:
+                    log.info("  福利卡片区不在屏幕上，回顶频道（%d/%d）",
+                             attempt, attempts)
+                    self.scroll_to_top(screen)
+            time.sleep(interval)
+            screen = self.snapshot()
+            progress = find_reading_progress(screen)
+            if progress.seen:
+                return progress
+        cards = [(node.text or node.desc or "").strip()
+                 for node in find_reward_cards(screen)]
+        log.warning("  多次尝试仍未读到阅读进度（频道=%s，卡片=%s）",
+                    is_novel_channel(screen),
+                    "、".join(t for t in cards if t) or "无")
+        return progress
 
     def finished(self, screen: Screen = None) -> bool:
         screen = screen or self.snapshot()

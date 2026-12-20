@@ -21,7 +21,9 @@
        N分钟…」），也没有下一阶段（「再看N分钟…」）→ 任务完成；
        有「再看N分钟」时，本次只读剩余分钟（加缓冲），读完回频道领奖并
        重新读取进度，重跑时天然只补剩余部分；
-    3. 读不到服务端进度时，按 ``fallback_minutes`` 兜底阅读一次后结束；
+    3. 读不到服务端进度时先回顶频道 / 回滚福利轮播重试，连续多轮仍读不到
+       才按 ``fallback_minutes`` 兜底；兜底期间读到进度会恢复按服务端进度走，
+       兜底时长读完后仍读不到才结束；
     4. 总安全上限 ``max_minutes``（默认 0 = 不限）；
     5. 连续多轮阅读后服务端进度没有变化 → 结束；
     6. 调试参数 ``max_pages`` / ``max_books`` 达到上限；
@@ -107,7 +109,7 @@ class WatchNovelTask(BaseTask):
         if page.is_novel_page():
             screen = page.snapshot()
             if page.is_channel(screen):
-                progress = page.reading_progress(screen)
+                progress = page.settle_reading_progress(screen)
                 if progress.done:
                     log.info("小说频道已无待领取阶段和下一阶段，"
                              "今日阅读里程碑已完成，跳过")
@@ -127,7 +129,7 @@ class WatchNovelTask(BaseTask):
         if page.is_novel_page():
             screen = page.snapshot()
             if page.is_channel(screen):
-                progress = page.reading_progress(screen)
+                progress = page.settle_reading_progress(screen)
                 if progress.seen:
                     return progress.done
             return page.finished(screen)
@@ -183,6 +185,7 @@ class WatchNovelTask(BaseTask):
         session_started = None
         session_completed = False
         fallback_used = False
+        miss_cycles = 0
         stalled_cycles = 0
         last_progress = None
         ever_seen_progress = False
@@ -301,7 +304,7 @@ class WatchNovelTask(BaseTask):
 
             # ---- 频道页：读服务端进度 → 领奖 → 计算本次目标 → 开书 ----
             if not page.is_reader(screen):
-                progress = page.reading_progress(screen)
+                progress = page.settle_reading_progress(screen)
                 for _ in range(3):
                     if not progress.claimable:
                         break
@@ -311,7 +314,7 @@ class WatchNovelTask(BaseTask):
                     screen = page.snapshot()
                     if not page.is_channel(screen):
                         break
-                    progress = page.reading_progress(screen)
+                    progress = page.settle_reading_progress(screen)
                 if not page.is_channel(screen):
                     continue
                 if progress.claimable:
@@ -322,6 +325,8 @@ class WatchNovelTask(BaseTask):
 
                 if progress.seen:
                     ever_seen_progress = True
+                    miss_cycles = 0
+                    fallback_used = False
                     if session_completed:
                         if self._same_progress(last_progress, progress):
                             stalled_cycles += 1
@@ -374,17 +379,33 @@ class WatchNovelTask(BaseTask):
                         return TaskResult.done(
                             "今日阅读里程碑已完成（福利卡片已消失）",
                             pages=pages, books=books)
-                    if fallback_used:
+                    miss_cycles += 1
+                    if fallback_used and session_completed:
                         log.warning("仍读不到服务端阅读进度，按兜底时长结束"
                                     "「%s」", self.name)
                         return TaskResult.limited(
                             "读不到阅读进度，按兜底时长结束",
                             pages=pages, books=books)
-                    fallback_used = True
-                    goal_seconds = (self.fallback_minutes * 60.0
-                                    if self.fallback_minutes else None)
-                    log.info("未读到服务端阅读进度，按兜底 %.1f 分钟阅读",
-                             self.fallback_minutes)
+                    if miss_cycles >= config.NOVEL_PROGRESS_MISS_CYCLES:
+                        if not fallback_used:
+                            fallback_used = True
+                            log.info("连续 %d 轮未读到服务端阅读进度，"
+                                     "按兜底 %.1f 分钟阅读",
+                                     miss_cycles, self.fallback_minutes)
+                        else:
+                            log.info("兜底阅读期间仍读不到服务端阅读进度，"
+                                     "继续按兜底 %.1f 分钟阅读",
+                                     self.fallback_minutes)
+                        goal_seconds = (self.fallback_minutes * 60.0
+                                        if self.fallback_minutes else None)
+                    else:
+                        goal_seconds = (
+                            config.NOVEL_PROGRESS_PROBE_MINUTES * 60.0)
+                        log.info("未读到服务端阅读进度（连续 %d/%d 轮），"
+                                 "先读 %.1f 分钟后再核对",
+                                 miss_cycles,
+                                 config.NOVEL_PROGRESS_MISS_CYCLES,
+                                 config.NOVEL_PROGRESS_PROBE_MINUTES)
 
                 if not self._open_book(page, screen):
                     dead_books += 1
@@ -403,6 +424,7 @@ class WatchNovelTask(BaseTask):
                 missing_coin = 0
                 last_sig = None
                 stall = 0
+                session_completed = False
                 session_started = time.monotonic()
                 log.info("▶ 第 %d 本小说（已阅读 %.1f 分钟）",
                          books, elapsed / 60.0)
@@ -531,8 +553,8 @@ class WatchNovelTask(BaseTask):
     # ---------- 选书 / 换书 ----------
     @staticmethod
     def _open_book(page, screen=None) -> bool:
-        if screen is None or not page.is_channel(screen):
-            screen = page.snapshot()
+        # 读进度时可能回顶/回滚过轮播，旧快照的坐标已不可信，这里重新抓一帧
+        screen = page.snapshot()
         log.info("小说频道：从「最近阅读」或「推荐小说」选一本")
         return page.open_book(screen)
 
