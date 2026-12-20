@@ -358,6 +358,13 @@ _TASK_STATUS = (
     """,
 )
 
+# 10：设备自动重连状态（重连中、尝试次数、下次重试时间、最近错误）。
+_DEVICE_RECONNECT = (
+    "ALTER TABLE devices ADD COLUMN reconnect_info TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE pending_devices ADD COLUMN reconnect_info "
+    "TEXT NOT NULL DEFAULT '{}'",
+)
+
 # (版本, 名称, 语句序列)。新增结构只能追加条目。
 MIGRATIONS = (
     (1, "initial", _INITIAL),
@@ -369,6 +376,7 @@ MIGRATIONS = (
     (7, "job_title", _JOB_TITLE),
     (8, "archive_soft_delete", _ARCHIVE_SOFT_DELETE),
     (9, "task_status", _TASK_STATUS),
+    (10, "device_reconnect", _DEVICE_RECONNECT),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 

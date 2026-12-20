@@ -2,6 +2,7 @@
 """设备登记、配对、改地址、暂停派发和网页接口测试。"""
 import http.client
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -23,6 +24,9 @@ class FakeBackend:
         self.infos = {}
         self.connect_calls = []
         self.pair_calls = []
+        self.shell_calls = []
+        self.connect_fails = False
+        self.volume = 6
         self.pair_result = type(
             "Pair", (), {"ok": True, "code": proto.PAIR_OK,
                          "message": "Successfully paired"})()
@@ -32,7 +36,21 @@ class FakeBackend:
 
     def connect(self, address, timeout=10.0):
         self.connect_calls.append((address, timeout))
+        if self.connect_fails:
+            return "failed to connect to " + address
+        # 真机上未授权设备 adb connect 不会自动变成 device，这里保持原状态。
+        if self.states.get(address) == "unauthorized":
+            return "connected to " + address
+        self.states[address] = "device"
         return "connected to " + address
+
+    def disconnect(self, address):
+        # 与真机一致：断开传输层；未授权设备重新 connect 后仍是 unauthorized。
+        if self.states.get(address) == "device":
+            self.states.pop(address, None)
+
+    def reconnect(self, mode="offline", timeout=5.0):
+        return "reconnecting"
 
     def read_identity(self, serial):
         return self.identities.get(serial)
@@ -43,6 +61,30 @@ class FakeBackend:
     def pair(self, address, pairing_port, pairing_code, timeout=20.0):
         self.pair_calls.append((address, pairing_port, pairing_code, timeout))
         return self.pair_result
+
+    def shell(self, serial, command, timeout=None):
+        key = command if isinstance(command, str) else " ".join(command)
+        self.shell_calls.append((serial, key))
+        if "dumpsys power" in key:
+            return "mWakefulness=Awake"
+        if "dumpsys window" in key:
+            return "mCurrentFocus=Window{1 u0 com.app/.Main}"
+        if "dumpsys battery" in key:
+            return "level: 66\nstatus: 3"
+        if "screen_brightness_mode" in key:
+            return "1"
+        if "screen_brightness" in key:
+            return "90"
+        if "volume" in key:
+            match = re.search(r"--set (\d+)", key)
+            if match:
+                self.volume = max(0, min(15, int(match.group(1))))
+                return ""
+            if "--get" in key:
+                return f"volume is {self.volume} in range [0..15]"
+        if "stay_on_while_plugged_in" in key:
+            return "0"
+        return ""
 
 
 class WebClient:
@@ -253,6 +295,86 @@ class DeviceManagementTest(unittest.TestCase):
         self.assertEqual(len(self.backend.connect_calls), before + 1)
         self.assertIn("device_reconnect_requested",
                       [e["kind"] for e in self.store.list_events()])
+
+    def test_reconnect_failure_does_not_mark_online(self):
+        address = "192.0.2.40:5555"
+        self.backend.states[address] = "device"
+        self.backend.identities[address] = "serial:RECON1"
+        self.web.request("POST", "/api/devices/register",
+                         {"agent_id": "a1", "address": address})
+        self.client.sync_inventory()
+        device_id = "serial:RECON1"
+        self.backend.states[address] = "offline"
+        self.backend.connect_fails = True
+        status, data = self.web.request(
+            "POST", f"/api/devices/{device_id}/reconnect", {})
+        self.assertEqual(status, 200, data)
+        self.assertFalse(data["ok"])
+        self.assertIn("failed to connect", data["message"])
+        self.assertNotEqual(
+            self.store.get_device(device_id)["connection_status"], "online")
+        detail = next(e["detail"] for e in self.store.list_events(
+            device_id=device_id)
+            if e["kind"] == "device_reconnect_requested")
+        self.assertFalse(detail["ok"])
+        self.assertTrue(detail["message"])
+
+    def test_control_status_and_action(self):
+        address = "192.0.2.50:5555"
+        self.backend.states[address] = "device"
+        self.backend.identities[address] = "serial:CTRL1"
+        self.web.request("POST", "/api/devices/register",
+                         {"agent_id": "a1", "address": address})
+        self.client.sync_inventory()
+        device_id = "serial:CTRL1"
+
+        status, data = self.web.request(
+            "GET", f"/api/devices/{device_id}/status")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["state"]["screen_on"])
+        self.assertEqual(data["state"]["battery"], 66)
+
+        status, data = self.web.request(
+            "POST", f"/api/devices/{device_id}/control",
+            {"action": "mute"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertTrue(any("--set 0" in cmd
+                            for _serial, cmd in self.backend.shell_calls))
+        self.assertIn("device_control_requested",
+                      [e["kind"] for e in self.store.list_events()])
+
+        status, data = self.web.request(
+            "POST", f"/api/devices/{device_id}/control",
+            {"action": "status"})
+        self.assertEqual(status, 400)
+        status, data = self.web.request(
+            "POST", f"/api/devices/{device_id}/control",
+            {"action": "rm -rf /"})
+        self.assertEqual(status, 400)
+
+    def test_control_requires_csrf_and_known_device(self):
+        status, _ = self.web.request(
+            "POST", "/api/devices/serial:NONE/control",
+            {"action": "wake"}, csrf=False)
+        self.assertEqual(status, 403)
+        status, _ = self.web.request(
+            "POST", "/api/devices/serial:NONE/control", {"action": "wake"})
+        self.assertEqual(status, 404)
+
+    def test_devices_api_exposes_control_support(self):
+        address = "192.0.2.60:5555"
+        self.backend.states[address] = "device"
+        self.backend.identities[address] = "serial:CAP1"
+        self.web.request("POST", "/api/devices/register",
+                         {"agent_id": "a1", "address": address})
+        self.client.sync_inventory()
+        status, data = self.web.request("GET", "/api/devices")
+        self.assertEqual(status, 200)
+        device = next(item for item in data["devices"]
+                      if item["id"] == "serial:CAP1")
+        self.assertTrue(device["control_supported"])
+        self.assertIsInstance(device["reconnect"], dict)
 
     def test_pending_and_offline_agent_errors(self):
         address = "192.0.2.20:5555"

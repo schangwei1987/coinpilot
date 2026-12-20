@@ -853,6 +853,28 @@ class ControlStore:
             raise ControlError(f"{key} 必须是字符串")
         return value.strip()
 
+    @staticmethod
+    def _entry_reconnect(entry: Mapping[str, Any]) -> dict[str, Any]:
+        value = entry.get("reconnect")
+        if not isinstance(value, Mapping):
+            return {}
+        result: dict[str, Any] = {}
+        state = value.get("state")
+        if isinstance(state, str):
+            result["state"] = state[:32]
+        result["active"] = bool(value.get("active"))
+        attempt = value.get("attempt")
+        if isinstance(attempt, int) and not isinstance(attempt, bool):
+            result["attempt"] = max(0, attempt)
+        next_retry = value.get("next_retry_at")
+        if isinstance(next_retry, (int, float)) and not isinstance(
+                next_retry, bool):
+            result["next_retry_at"] = float(next_retry)
+        last_error = value.get("last_error")
+        if isinstance(last_error, str) and last_error.strip():
+            result["last_error"] = last_error.strip()[:300]
+        return result
+
     def _apply_inventory_entry(self, conn, agent_id: str,
                                entry: Mapping[str, Any], ts: str
                                ) -> dict[str, Any]:
@@ -868,6 +890,8 @@ class ControlStore:
                 raise ControlError("transport 只能是 wireless 或 usb")
             status = self._entry_text(entry, "connection_status", "unknown")
             error = self._entry_text(entry, "error")
+            reconnect = self._entry_reconnect(entry)
+            reconnect_json = _json(reconnect)
             existing = conn.execute(
                 "SELECT * FROM devices WHERE agent_id = ? AND address = ?",
                 (agent_id, address)).fetchone()
@@ -877,8 +901,9 @@ class ControlStore:
                               == "identity_conflict" else status)
                 conn.execute(
                     "UPDATE devices SET connection_status = ?, "
-                    "last_seen_at = ?, updated_at = ? WHERE id = ?",
-                    (new_status, ts, ts, existing["id"]))
+                    "reconnect_info = ?, last_seen_at = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (new_status, reconnect_json, ts, ts, existing["id"]))
                 return {"outcome": "pending", "pending": False,
                         "device_id": existing["id"], "status": new_status}
             name = self._entry_text(entry, "name")
@@ -888,17 +913,17 @@ class ControlStore:
             if pending is None:
                 conn.execute(
                     "INSERT INTO pending_devices(agent_id, address, name, "
-                    "transport, connection_status, error, first_seen_at, "
-                    "last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "transport, connection_status, error, reconnect_info, "
+                    "first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (agent_id, address, name, transport, status, error,
-                     ts, ts))
+                     reconnect_json, ts, ts))
             else:
                 conn.execute(
                     "UPDATE pending_devices SET name = ?, transport = ?, "
-                    "connection_status = ?, error = ?, last_seen_at = ? "
-                    "WHERE agent_id = ? AND address = ?",
-                    (pending["name"] or name, transport, status, error, ts,
-                     agent_id, address))
+                    "connection_status = ?, error = ?, reconnect_info = ?, "
+                    "last_seen_at = ? WHERE agent_id = ? AND address = ?",
+                    (pending["name"] or name, transport, status, error,
+                     reconnect_json, ts, agent_id, address))
             return {"outcome": "pending", "pending": True,
                     "address": address, "status": status}
         if kind != "device":
@@ -968,8 +993,8 @@ class ControlStore:
             conn.execute(
                 "INSERT INTO devices(id, agent_id, name, transport, address, "
                 "port, model, android_version, connection_status, "
-                "last_seen_at, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "reconnect_info, last_seen_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)",
                 (identity, agent_id, reported_name, transport, address, port,
                  model, android_version, status, ts, ts, ts))
             self._event(conn, "device_registered", ts, device_id=identity,
@@ -981,7 +1006,8 @@ class ControlStore:
         conn.execute(
             "UPDATE devices SET name = ?, transport = ?, address = ?, port = ?, "
             "model = ?, android_version = ?, connection_status = ?, "
-            "last_seen_at = ?, updated_at = ? WHERE id = ?",
+            "reconnect_info = '{}', last_seen_at = ?, updated_at = ? "
+            "WHERE id = ?",
             (name, transport, address, port,
              model or device["model"], android_version or device["android_version"],
              status, ts, ts, identity))

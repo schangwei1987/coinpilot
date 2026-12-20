@@ -6,6 +6,7 @@ import logging
 import socket
 import ssl
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -42,6 +43,7 @@ class _AgentConnection:
     def __init__(self, wire: JsonLineSocket, agent_id: str):
         self.wire = wire
         self.agent_id = agent_id
+        self.last_received = time.monotonic()
         self._pending: dict[str, _Pending] = {}
         self._lock = threading.Lock()
         self._closed = False
@@ -138,6 +140,8 @@ class AgentServer:
         self._connections: dict[str, _AgentConnection] = {}
         self._threads: set[threading.Thread] = set()
         self._accept_thread: threading.Thread | None = None
+        self._monitor_thread: threading.Thread | None = None
+        self.heartbeat_timeout = max(float(heartbeat_interval) * 3.0, 5.0)
         self.server_id = store.get_or_create_server_id()
 
     def start(self) -> "AgentServer":
@@ -153,7 +157,22 @@ class AgentServer:
         self._accept_thread = threading.Thread(
             target=self._accept_loop, name="agent-accept", daemon=True)
         self._accept_thread.start()
+        self._monitor_thread = threading.Thread(
+            target=self._monitor_loop, name="agent-monitor", daemon=True)
+        self._monitor_thread.start()
         return self
+
+    def _monitor_loop(self) -> None:
+        while not self._stop.wait(1.0):
+            now = time.monotonic()
+            with self._lock:
+                conns = list(self._connections.values())
+            for conn in conns:
+                if now - conn.last_received <= self.heartbeat_timeout:
+                    continue
+                log.warning("代理 %s 心跳超时（%.0f 秒无消息），关闭连接",
+                            conn.agent_id, now - conn.last_received)
+                conn.close(ConnectionError("代理心跳超时"))
 
     def stop(self) -> None:
         self._stop.set()
@@ -171,6 +190,9 @@ class AgentServer:
             conn.close(ConnectionError("代理服务已停止"))
         if self._accept_thread is not None:
             self._accept_thread.join(timeout=2.0)
+        if self._monitor_thread is not None:
+            self._monitor_thread.join(timeout=2.0)
+        self._monitor_thread = None
         with self._lock:
             threads = list(self._threads)
         for thread in threads:
@@ -309,6 +331,7 @@ class AgentServer:
                     break
                 if message is None:
                     break
+                conn.last_received = time.monotonic()
                 kind = message.get("type")
                 request_id = message.get("request_id")
                 payload = message.get("payload") or {}
@@ -541,6 +564,13 @@ class AgentServer:
         return conn.request("device_reconnect", {
             "address": address.strip(),
         }, timeout=timeout)
+
+    def control_device(self, agent_id: str, payload: dict, *,
+                       timeout: float = 15.0) -> dict:
+        if not isinstance(payload, dict):
+            raise ControlError("控制请求必须是对象")
+        conn = self._connection(agent_id)
+        return conn.request("device_control", payload, timeout=timeout)
 
     def start_job(self, agent_id: str, payload: dict,
                   *, timeout: float = 15.0) -> dict:

@@ -20,6 +20,8 @@ from ..contracts.wire import JsonLineSocket, make_message
 from . import AGENT_VERSION
 from .adb import AdbutilsBackend, InventoryCollector, PairResult
 from .config import AgentConfig
+from .device_control import DeviceController
+from .device_link import DeviceLinkSupervisor
 from .jobs import AgentJobManager, JobStartError
 from .screen import AgentScreenManager, ScreenError
 
@@ -61,6 +63,8 @@ class AgentClient:
         self.backend = backend or AdbutilsBackend(config.adb_path)
         self.jobs = AgentJobManager(self, config, self.backend)
         self.screens = AgentScreenManager(self, config, self.backend)
+        self.device_controls = DeviceController(self.backend)
+        self.device_links = DeviceLinkSupervisor(self, self.backend, config)
         self._capabilities_cache: dict | None = None
         self._socket_factory = socket_factory or socket.create_connection
         self._ssl_context = ssl_context
@@ -76,6 +80,7 @@ class AgentClient:
         self.last_inventory_results: list[dict] = []
         self._last_inventory = float("-inf")
         self._last_heartbeat = float("-inf")
+        self._last_inbound = float("-inf")
         self._device_registry_lock = threading.Lock()
         (self._registered_devices, self._disabled_devices) = (
             self._load_device_registry())
@@ -95,6 +100,7 @@ class AgentClient:
                 "screenshot": True,
                 "screen": True,
                 "device_management": True,
+                "device_control": True,
                 "attachments": True,
                 "catalog_version": catalog_version,
             }
@@ -181,6 +187,7 @@ class AgentClient:
         self._reader.start()
         self._last_inventory = float("-inf")
         self._last_heartbeat = float("-inf")
+        self._last_inbound = self._monotonic()
         log.info("已连接控制面 %s:%d（代理 %s）", self.config.server_host,
                  self.config.server_port, self.config.agent_id)
         return payload
@@ -202,6 +209,7 @@ class AgentClient:
                 message = wire.recv()
                 if message is None:
                     break
+                self._last_inbound = self._monotonic()
                 kind = message.get("type")
                 if kind == "pair_request":
                     threading.Thread(
@@ -214,6 +222,10 @@ class AgentClient:
                 elif kind == "device_reconnect":
                     threading.Thread(
                         target=self._handle_device_reconnect,
+                        args=(wire, message), daemon=True).start()
+                elif kind == "device_control":
+                    threading.Thread(
+                        target=self._handle_device_control,
                         args=(wire, message), daemon=True).start()
                 elif kind == "job_start":
                     threading.Thread(
@@ -390,17 +402,11 @@ class AgentClient:
             return {address: name for address, name in
                     self._registered_devices.items() if name}
 
-    def _connect_address(self, address: str) -> tuple[bool, str]:
-        if ":" not in address:
-            return True, "USB 设备由 adb 自动发现"
-        connect = getattr(self.backend, "connect", None)
-        if connect is None:
-            return False, "代理后端不支持主动连接"
-        try:
-            result = connect(address, timeout=self.config.connect_timeout)
-            return True, str(result or "")
-        except Exception as e:
-            return False, f"{type(e).__name__}: {e}"
+    def _connect_address(self, address: str) -> dict:
+        """同步尝试连接并核对身份，返回结构化结果。"""
+        result = self.device_links.reconnect_now(address)
+        self._last_inventory = float("-inf")
+        return result
 
     def _handle_device_add(self, wire: JsonLineSocket,
                            message: dict) -> None:
@@ -437,11 +443,13 @@ class AgentClient:
                 "message": f"无法保存设备登记: {e}",
             }, request_id)
             return
-        connected, detail = self._connect_address(address)
-        self._last_inventory = float("-inf")
+        self.device_links.reset(address)
+        result = self._connect_address(address)
         self._send_reply(wire, "device_added", {
             "ok": True, "address": address, "name": name,
-            "connected": connected, "message": detail,
+            "connected": bool(result.get("ok")),
+            "state": result.get("state", ""),
+            "message": result.get("message", ""),
         }, request_id)
 
     def _handle_device_reconnect(self, wire: JsonLineSocket,
@@ -455,18 +463,69 @@ class AgentClient:
             }, request_id)
             return
         address = address.strip()
-        connected, detail = self._connect_address(address)
-        self._last_inventory = float("-inf")
+        result = self._connect_address(address)
         self._send_reply(wire, "device_reconnected", {
-            "ok": connected, "address": address, "message": detail,
+            "ok": bool(result.get("ok")),
+            "address": address,
+            "state": result.get("state", ""),
+            "identity": result.get("identity", ""),
+            "message": result.get("message", ""),
         }, request_id)
+
+    def _handle_device_control(self, wire: JsonLineSocket,
+                               message: dict) -> None:
+        request_id = message.get("request_id")
+        payload = message.get("payload") or {}
+        device_id = payload.get("device_id")
+        address = payload.get("address")
+        action = payload.get("action")
+        params = payload.get("params")
+        if (not isinstance(device_id, str) or not device_id
+                or not isinstance(address, str) or not address
+                or not isinstance(action, str) or not action):
+            self._send_reply(wire, "error", {
+                "code": "invalid_request",
+                "message": "控制请求缺少 device_id、address 或 action",
+            }, request_id)
+            return
+        if params is not None and not isinstance(params, dict):
+            self._send_reply(wire, "error", {
+                "code": "invalid_request", "message": "params 必须是对象",
+            }, request_id)
+            return
+        try:
+            states = self.backend.list_devices()
+            if states.get(address) != "device":
+                self._send_reply(wire, "error", {
+                    "code": "device_unavailable", "message": "设备当前不可达",
+                }, request_id)
+                return
+            identity = self.backend.read_identity(address)
+            if identity != device_id:
+                self._send_reply(wire, "error", {
+                    "code": "device_identity_mismatch",
+                    "message": "地址上的设备身份与请求不一致",
+                }, request_id)
+                return
+            result = self.device_controls.control(address, action, params or {})
+        except Exception as e:
+            log.exception("执行设备控制失败")
+            self._send_reply(wire, "error", {
+                "code": "device_control_failed",
+                "message": f"{type(e).__name__}: {e}",
+            }, request_id)
+        else:
+            self._send_reply(wire, "device_control_result", result,
+                             request_id)
 
     def sync_inventory(self) -> list[dict]:
         collector = InventoryCollector(
             self.backend, self.device_addresses(),
             self.config.discover_usb, self.config.connect_timeout,
-            names=self.device_names())
+            names=self.device_names(),
+            reconnect_snapshot=self.device_links.snapshot())
         entries = collector.collect()
+        self.device_links.note_entries(entries)
         payload = self._request("inventory", {"devices": entries})
         results = payload.get("results")
         if not isinstance(results, list):
@@ -664,11 +723,31 @@ class AgentClient:
         else:
             self._send_reply(wire, "job_cancel_ack", result, request_id)
 
+    def _force_disconnect(self, error: Exception) -> None:
+        with self._lock:
+            wire = self._wire
+            self._wire = None
+        self._fail_pending(error)
+        if wire is not None:
+            try:
+                wire.close()
+            except Exception:
+                pass
+
+    def shutdown(self) -> None:
+        self.device_links.stop()
+
     # ------------------------------------------------------------ 周期
     def poll_once(self) -> list[dict]:
         if not self.connected:
             self.connect()
         now = self._monotonic()
+        heartbeat_timeout = max(self.heartbeat_interval * 2.5, 5.0)
+        if self.connected and now - self._last_inbound > heartbeat_timeout:
+            log.warning("超过 %.0f 秒未收到控制面消息，重新建立连接",
+                        heartbeat_timeout)
+            self._force_disconnect(ConnectionError("控制面心跳超时"))
+            raise ConnectionError("控制面心跳超时")
         if now - self._last_inventory >= self.inventory_interval:
             results = self.sync_inventory()
             self._last_inventory = now
@@ -682,18 +761,22 @@ class AgentClient:
     def run(self, stop_event: threading.Event | None = None,
             reconnect_interval: float = 1.0) -> None:
         stop = stop_event or threading.Event()
+        self.device_links.start()
+        failures = 0
         while not stop.is_set():
             try:
                 self.poll_once()
-            except (AgentServerMismatch, AgentAuthError,
-                    AgentRemoteError):
+                failures = 0
+            except (AgentServerMismatch, AgentAuthError):
                 self.close()
                 raise
             except (OSError, ConnectionError, TimeoutError,
                     AgentClientError) as e:
                 log.warning("代理连接暂时不可用: %s", e)
                 self.close()
-                if stop.wait(reconnect_interval):
+                failures += 1
+                delay = min(reconnect_interval * (2 ** (failures - 1)), 10.0)
+                if stop.wait(delay):
                     break
                 continue
             stop.wait(min(0.2, self.inventory_interval))

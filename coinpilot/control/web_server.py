@@ -360,6 +360,18 @@ def _build_template_snapshot(body: dict, name: str,
     return {"plan": plan}
 
 
+def _decode_reconnect_info(value) -> dict:
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
 def _device_dto(device: dict, active_job: dict | None, queued: int,
                 *, device_name: str | None = None) -> dict:
     keys = ("id", "agent_id", "name", "transport", "address", "port",
@@ -367,6 +379,7 @@ def _device_dto(device: dict, active_job: dict | None, queued: int,
             "dispatch_paused", "paused_reason", "blocked_by_job_id",
             "blocked_reason", "last_seen_at", "archived_at")
     data = {key: device.get(key) for key in keys}
+    data["reconnect"] = _decode_reconnect_info(device.get("reconnect_info"))
     name = device.get("name") or (device_name or "")
     data["active_job"] = (_job_summary(active_job, name)
                           if active_job else None)
@@ -695,6 +708,13 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._session(required=True)
             self._api_device_screenshot(device_id)
             return
+        if path.startswith("/api/devices/") and path.endswith("/status"):
+            device_id = path[len("/api/devices/"):-len("/status")]
+            if not device_id or "/" in device_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_device_status(device_id)
+            return
         if (path.startswith("/api/devices/")
                 and path.endswith("/screen/stream")):
             device_id = path[len("/api/devices/"):-len("/screen/stream")]
@@ -952,7 +972,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         server = self._require_agent_channel()
         result = self._agent_call(
             lambda: server.reconnect_device(device["agent_id"], address))
-        if result.get("ok"):
+        ok = bool(result.get("ok"))
+        if ok:
             # 重连成功后清掉派发器对该设备的失败退避并恢复在线，
             # 让排队作业立即重新尝试（失败会重新进入退避）。
             if self.app.dispatcher is not None:
@@ -962,13 +983,74 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                     device_id, "online")
             except ControlError:
                 pass
+        else:
+            # 重连失败要立刻反映到列表，不能让界面继续显示在线。
+            state = str(result.get("state") or "")
+            status = ("identity_conflict" if state == "identity_conflict"
+                      else "offline")
+            try:
+                self.app.store.set_device_connection(device_id, status)
+            except ControlError:
+                pass
         self.app.store.record_event(
             "device_reconnect_requested", actor=session["username"],
             device_id=device_id, agent_id=device["agent_id"],
-            detail={"address": address, "ok": bool(result.get("ok"))})
+            detail={"address": address, "ok": ok,
+                    "state": result.get("state", ""),
+                    "message": result.get("message", "")})
         self._send_json(200, {
-            "ok": bool(result.get("ok")), "device_id": device_id,
-            "result": result,
+            "ok": ok, "device_id": device_id, "result": result,
+            "message": result.get("message", ""),
+        })
+
+    def _device_control_call(self, device_id: str, action: str,
+                             params: dict | None = None) -> dict:
+        device = self.app.store.get_device(device_id)
+        address = device.get("address") or ""
+        if not address:
+            raise ApiError(400, "bad_request", "设备没有登记的连接地址")
+        if device.get("archived_at"):
+            raise ApiError(400, "bad_request", "设备已删除")
+        server = self._require_agent_channel()
+        payload = {"device_id": device_id, "address": address,
+                   "action": action}
+        if params:
+            payload["params"] = params
+        return self._agent_call(
+            lambda: server.control_device(device["agent_id"], payload))
+
+    def _api_device_status(self, device_id: str):
+        self._session(required=True)
+        result = self._device_control_call(device_id, "status")
+        self._send_json(200, {
+            "ok": True, "device_id": device_id,
+            "state": result.get("state") or {},
+        })
+
+    def _api_device_control(self, device_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        action = body.get("action")
+        if (not isinstance(action, str)
+                or action not in agent_proto.DEVICE_CONTROL_ACTIONS):
+            raise ApiError(400, "bad_request", "不支持的设备控制动作")
+        if action == "status":
+            raise ApiError(400, "bad_request", "状态读取请使用 GET 接口")
+        params = body.get("params")
+        if params is not None and not isinstance(params, dict):
+            raise ApiError(400, "bad_request", "params 必须是对象")
+        result = self._device_control_call(device_id, action, params)
+        ok = bool(result.get("ok"))
+        device = self.app.store.get_device(device_id)
+        self.app.store.record_event(
+            "device_control_requested", actor=session["username"],
+            device_id=device_id, agent_id=device["agent_id"],
+            detail={"action": action, "ok": ok,
+                    "message": str(result.get("message") or "")[:200]})
+        self._send_json(200, {
+            "ok": ok, "device_id": device_id, "action": action,
+            "message": result.get("message", ""),
+            "state": result.get("state") or {},
         })
 
     def _api_device_name(self, device_id: str):
@@ -1143,6 +1225,10 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                               device_name=active_name)
             agent = agents.get(device["agent_id"])
             dto["agent_version"] = agent["version"] if agent else ""
+            capabilities = (agent.get("capabilities") or {}) if agent else {}
+            dto["control_supported"] = bool(
+                isinstance(capabilities, dict)
+                and capabilities.get("device_control"))
             dto["agent_upgrade_required"] = bool(
                 agent and not agent_compatibility_detail(agent)["compatible"])
             devices.append(dto)
@@ -1155,6 +1241,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 "transport": item.get("transport", ""),
                 "connection_status": item.get("connection_status", ""),
                 "error": item.get("error", ""),
+                "reconnect": _decode_reconnect_info(
+                    item.get("reconnect_info")),
                 "first_seen_at": item.get("first_seen_at"),
                 "last_seen_at": item.get("last_seen_at"),
             })
@@ -1599,6 +1687,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                     return
                 if action == "reconnect":
                     self._api_device_reconnect(device_id)
+                    return
+                if action == "control":
+                    self._api_device_control(device_id)
                     return
                 if action == "pause":
                     self._api_device_pause(device_id)

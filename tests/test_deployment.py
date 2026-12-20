@@ -152,7 +152,7 @@ class MigrationBackupTest(unittest.TestCase):
                 pass
             self.assertIsNone(
                 _backup_before_migration(latest_db, root / "backups"))
-            self.assertEqual(LATEST_SCHEMA_VERSION, 9)
+            self.assertEqual(LATEST_SCHEMA_VERSION, 10)
 
 
 class AgentCompatibilityTest(unittest.TestCase):

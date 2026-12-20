@@ -12,7 +12,7 @@ from coinpilot.control import (ControlError, ControlStore,
                                backup_database, connect,
                                current_schema_version, restore_database)
 from coinpilot.control.auth import verify_token
-from coinpilot.control.db import apply_migrations
+from coinpilot.control.db import LATEST_SCHEMA_VERSION, apply_migrations
 
 BASE = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
 PLAN = {"version": 2, "name": "日常", "tasks": [
@@ -55,7 +55,8 @@ class ControlStoreTest(unittest.TestCase):
     def test_schema_migrations_and_backup_restore(self):
         check = connect(self.db)
         try:
-            self.assertEqual(current_schema_version(check), 9)
+            self.assertEqual(current_schema_version(check),
+                             LATEST_SCHEMA_VERSION)
         finally:
             check.close()
         self.store.create_job("d2", PLAN, job_id="job-b")

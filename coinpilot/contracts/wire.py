@@ -57,11 +57,38 @@ def validate_message(message: Any) -> dict[str, Any]:
     return message
 
 
+def enable_keepalive(sock: socket.socket, *, idle: int = 30,
+                     interval: int = 10, count: int = 3) -> None:
+    """开启 TCP keepalive，让半开连接（对端已消失但没有 FIN/RST）能被发现。"""
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    except OSError:
+        return
+    if hasattr(socket, "SIO_KEEPALIVE_VALS") and hasattr(sock, "ioctl"):
+        try:
+            sock.ioctl(socket.SIO_KEEPALIVE_VALS,
+                       (1, int(idle * 1000), int(interval * 1000)))
+            return
+        except OSError:
+            pass
+    for name, value in (("TCP_KEEPIDLE", idle),
+                        ("TCP_KEEPINTVL", interval),
+                        ("TCP_KEEPCNT", count)):
+        option = getattr(socket, name, None)
+        if option is None:
+            continue
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, option, int(value))
+        except OSError:
+            pass
+
+
 class JsonLineSocket:
     """在已连接的 socket 上收发 JSON 行消息，发送线程安全。"""
 
     def __init__(self, sock: socket.socket):
         self.sock = sock
+        enable_keepalive(sock)
         self._reader = sock.makefile("rb")
         self._send_lock = threading.Lock()
         self._closed = False

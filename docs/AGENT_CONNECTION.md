@@ -76,8 +76,18 @@ python -m coinpilot.control.agent_admin --db control.db \
 5. **设备登记与连接**：控制面通过 `device_add` 向代理登记或修改连接地址与
    名称（`address`、`name`、可选 `replace_address`），代理把控制面登记的
    地址持久化到 `state_root/control-devices.json`，随配置地址一起参与清单
-   上报，并立即尝试连接无线地址；`device_reconnect` 只重新连接当前地址。
+   上报；`device_reconnect` 重新连接当前地址。两者都会返回 `ok`、`state`、
+   `identity` 和 `message`：只有设备回到 `device` 状态且身份与登记一致才算
+   成功，USB 设备离线时返回明确原因，不再默认成功。
    修改地址不会改变稳定设备编号，地址被另一身份占用时仍由清单核对阻止。
+6. **设备控制**：控制面向代理发送 `device_control`，负载为
+   `{device_id, address, action, params}`；代理核对 `address` 在 adb 列表中
+   为 `device`、`read_identity(address) == device_id` 后执行白名单动作，
+   回复 `device_control_result`（`ok`、`action`、`message`、`state`）。
+   动作包括 `status`、`wake`、`unlock`、`screen_off`、`dim`、
+   `restore_brightness`、`mute`、`unmute`、`stay_awake_on`、
+   `stay_awake_off`，不接受任意 shell 命令。`dim` / `mute` 会保存原始
+   亮度与音量，供 `restore_brightness` / `unmute` 恢复。
 
 协议常量在 `coinpilot/contracts/agent.py`，未知消息类型返回 `bad_message`
 并保持连接，JSON 损坏或消息过大时关闭连接。
@@ -152,8 +162,23 @@ python -m coinpilot.agent --config /etc/coinpilot/agent.toml
 ```
 
 配置结构见 `deploy/agent/agent.example.toml`。代理周期发送心跳和清单；
-连接中断会按间隔重连。认证失败、令牌撤销、控制面标识变化属于停止条件，
-代理记录错误后退出，不无限重试。
+连接中断会按指数退避重连（1→2→5→10 秒上限），连接建立后开启 TCP
+keepalive，超过 `2.5 × heartbeat_interval` 未收到控制面消息会主动断开重连。
+认证失败、令牌撤销、控制面标识变化属于停止条件，代理记录错误后退出，
+不无限重试。控制面侧同样在心跳超时后关闭连接并标记代理离线。
+
+## 6.1 设备自动重连
+
+代理内的 `DeviceLinkSupervisor` 负责设备层重连，清单上报不再同步执行
+`adb connect`（离线设备不再拖慢清单或拖断代理连接）：
+
+- 无线设备：`adb disconnect` → `adb connect` → 等待回到 `device`，再核对
+  设备身份；身份变化标记 `identity_conflict` 并停止自动重试；
+- USB 设备：只在 adb 报告 `offline` 时尝试 `adb reconnect offline`，
+  不在列表时返回“检查数据线或调试授权”；
+- 单设备指数退避 5→10→20→40→80→120 秒，同一设备不并发重连；
+- 重连状态随清单条目 `reconnect` 字段上报（`state`、`active`、`attempt`、
+  `next_retry_at`、`last_error`），控制面保存后在设备列表显示。
 
 最小代理镜像只包含 adb、Python 和 adbutils，用于连接与控制面核对设备；
 任务执行依赖在后续代理进程步骤加入。

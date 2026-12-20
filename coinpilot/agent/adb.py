@@ -86,9 +86,28 @@ class AdbutilsBackend:
         adbutils = self._adbutils()
         return str(adbutils.adb.connect(address, timeout=timeout))
 
-    def shell(self, serial: str, command: str) -> str:
+    def disconnect(self, address: str) -> None:
         adbutils = self._adbutils()
-        output = adbutils.adb.device(serial).shell(command)
+        adbutils.adb.disconnect(address)
+
+    def reconnect(self, mode: str = "offline", timeout: float = 5.0) -> str:
+        """让 adb server 重新连接指定状态的设备（主要用于 USB 传输层恢复）。"""
+        try:
+            completed = subprocess.run(
+                [self.adb_path, "reconnect", str(mode)],
+                capture_output=True, text=True, timeout=timeout)
+            return "\n".join(
+                part for part in (completed.stdout, completed.stderr) if part
+            ).strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise RuntimeError(f"adb reconnect 失败: {e}") from e
+
+    def shell(self, serial: str, command, timeout: float | None = None) -> str:
+        adbutils = self._adbutils()
+        if timeout is None:
+            output = adbutils.adb.device(serial).shell(command)
+        else:
+            output = adbutils.adb.device(serial).shell(command, timeout=timeout)
         if isinstance(output, bytes):
             output = output.decode("utf-8", errors="replace")
         return str(output or "").strip()
@@ -150,7 +169,8 @@ class InventoryCollector:
     """把配置地址和 adb 可见设备整理成上报条目。"""
 
     def __init__(self, backend, addresses=(), discover_usb: bool = True,
-                 connect_timeout: float = 10.0, names=None):
+                 connect_timeout: float = 10.0, names=None,
+                 reconnect_snapshot=None):
         self.backend = backend
         self.addresses = tuple(dict.fromkeys(
             item.strip() for item in addresses if item.strip()))
@@ -159,6 +179,16 @@ class InventoryCollector:
         self.names = {str(k).strip(): str(v).strip()
                       for k, v in (names or {}).items()
                       if str(k).strip() and str(v).strip()}
+        # 提供快照时表示重连由代理侧监督器异步负责，清单收集不再同步 connect，
+        # 避免离线设备拖慢清单上报甚至拖断代理连接。
+        self.reconnect_snapshot = (dict(reconnect_snapshot)
+                                   if reconnect_snapshot is not None else None)
+
+    def _reconnect_info(self, address: str):
+        if self.reconnect_snapshot is None:
+            return None
+        info = self.reconnect_snapshot.get(address)
+        return dict(info) if isinstance(info, dict) else None
 
     def collect(self) -> list[dict]:
         states: dict[str, str] = {}
@@ -170,15 +200,16 @@ class InventoryCollector:
 
         connect_errors: dict[str, str] = {}
         attempted = False
-        for address in self.addresses:
-            if ":" in address and states.get(address) != "device":
-                attempted = True
-                try:
-                    result = self.backend.connect(
-                        address, timeout=self.connect_timeout)
-                    connect_errors[address] = str(result or "")
-                except Exception as e:
-                    connect_errors[address] = f"{type(e).__name__}: {e}"
+        if self.reconnect_snapshot is None:
+            for address in self.addresses:
+                if ":" in address and states.get(address) != "device":
+                    attempted = True
+                    try:
+                        result = self.backend.connect(
+                            address, timeout=self.connect_timeout)
+                        connect_errors[address] = str(result or "")
+                    except Exception as e:
+                        connect_errors[address] = f"{type(e).__name__}: {e}"
         if attempted:
             try:
                 states = dict(self.backend.list_devices())
@@ -258,4 +289,9 @@ class InventoryCollector:
                 if self.names.get(serial):
                     entry["name"] = self.names[serial]
                 entries.append(entry)
+        for entry in entries:
+            if entry.get("kind") == "pending":
+                info = self._reconnect_info(entry.get("address", ""))
+                if info:
+                    entry["reconnect"] = info
         return entries

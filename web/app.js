@@ -66,6 +66,10 @@
     screenLiveAbort: null,
     screenLiveStatus: "",
     screenLiveFallback: "",
+    screenPreviewOpen: false,
+    deviceStatus: {},
+    deviceStatusAt: 0,
+    controlBusy: "",
     buildId: "",
     updateAvailable: null,
     updateTimer: null,
@@ -101,7 +105,24 @@
   }
 
   function devicesDataKey() {
-    return JSON.stringify([state.devices, state.pendingDevices]);
+    // 排除每秒都会变化的时间字段，避免轮询导致整页重写（输入焦点、菜单、
+    // 截图画面都会被打断）；重连状态只取对界面有意义的字段。
+    const project = (device) => {
+      const info = device.reconnect || {};
+      return [device.id, device.name, device.address, device.transport,
+        device.model, device.android_version, device.connection_status,
+        device.dispatch_paused, device.paused_reason, device.archived_at,
+        device.agent_upgrade_required, device.control_supported,
+        device.active_job ? device.active_job.id + ":" + device.active_job.status : "",
+        device.queued_jobs || 0,
+        info.active ? 1 : 0, info.attempt || 0, info.last_error || "",
+        info.conflict ? 1 : 0];
+    };
+    return JSON.stringify([
+      state.devices.map(project),
+      state.pendingDevices.map((item) => [item.address, item.connection_status,
+        item.error, item.reconnect && item.reconnect.last_error]),
+    ]);
   }
 
   function canAutoRenderDevices() {
@@ -561,7 +582,8 @@
     state.devices = data.devices || [];
     state.pendingDevices = data.pending_devices || [];
     if (state.view !== "devices" || !render) return;
-    if (isEditingMain()) return;
+    // 实时画面和全屏期间不重建页面，否则 canvas/解码器会被换掉。
+    if (!canAutoRenderDevices()) return;
     if (devicesDataKey() === devicesRenderKey) return;
     renderDevices();
   }
@@ -679,6 +701,19 @@
   }
 
   // ------------------------------------------------------------ 设备
+  const CONTROL_LABELS = {
+    status: "刷新状态",
+    wake: "点亮屏幕",
+    unlock: "解锁",
+    screen_off: "熄屏",
+    dim: "最暗省电",
+    restore_brightness: "恢复亮度",
+    mute: "静音",
+    unmute: "恢复音量",
+    stay_awake_on: "开启常亮",
+    stay_awake_off: "关闭常亮",
+  };
+
   function deviceMeta(device) {
     const parts = [];
     if (device.address) parts.push(device.address);
@@ -692,107 +727,231 @@
     return parts;
   }
 
+  function reconnectInfo(device) {
+    const info = device.reconnect;
+    if (!info || typeof info !== "object") return null;
+    if (!info.active && !info.attempt && !info.last_error) return null;
+    return info;
+  }
+
+  function deviceStatusOf(deviceId) {
+    return state.deviceStatus[deviceId] || null;
+  }
+
+  function controlSupported(device) {
+    return Boolean(device.control_supported) && !device.archived_at;
+  }
+
+  function renderSummary() {
+    const list = state.devices.filter((device) => !device.archived_at);
+    const online = list.filter((d) => d.connection_status === "online").length;
+    const running = list.filter((d) => d.active_job).length;
+    const offline = list.filter((d) => d.connection_status === "offline").length;
+    const unauthorized = state.pendingDevices.filter(
+      (item) => item.connection_status === "unauthorized").length;
+    const conflict = list.filter(
+      (d) => d.connection_status === "identity_conflict").length;
+    const paused = list.filter((d) => d.dispatch_paused).length;
+    const items = [
+      ["green", "在线", online], ["blue", "运行中", running],
+      ["amber", "离线", offline], ["amber", "等待授权", unauthorized],
+      ["red", "身份冲突", conflict], ["gray", "已暂停", paused],
+    ];
+    return `<div class="summary-bar">${items.map(([color, label, count]) =>
+      `<span class="stat"><i class="${color}"></i>${label} <b>${count}</b></span>`
+    ).join("")}</div>`;
+  }
+
+  function renderPendingDevices() {
+    if (!state.pendingDevices.length || state.deviceWizard) return "";
+    const items = state.pendingDevices.map((item) => {
+      const info = reconnectInfo(item);
+      const note = info && info.last_error ? info.last_error : (item.error || "");
+      return `<div class="notice">
+        <div class="notice-main">
+          <strong>待确认设备 · ${esc(item.address)}</strong>
+          <span class="muted">代理 ${esc(item.agent_id)} · ${esc(note || "等待设备确认")} · 最后确认 ${esc(fmtTime(item.last_seen_at))}</span>
+        </div>
+        ${badge(item.connection_status || "unknown")}
+        <button type="button" class="small" data-action="refresh-devices">重新检测</button>
+      </div>`;
+    }).join("");
+    return `<div class="card pending-card">${items}</div>`;
+  }
+
+  function deviceDot(device) {
+    if (device.archived_at) return "offline";
+    const status = device.connection_status || "offline";
+    if (status === "identity_conflict") return "bad";
+    if (status === "offline") {
+      const info = reconnectInfo(device);
+      return info && info.active ? "warn pulse" : "offline";
+    }
+    return device.active_job ? "busy" : "online";
+  }
+
+  function deviceFlags(device, selected) {
+    const flags = [];
+    if (device.archived_at) flags.push(`<span class="badge status-cancelled">已删除</span>`);
+    if (device.dispatch_paused) flags.push(`<span class="badge status-paused">已暂停</span>`);
+    if (device.active_job) flags.push(`<span class="badge status-${esc(device.active_job.status)}">运行中</span>`);
+    if (device.blocked_by_job_id) flags.push(`<span class="badge status-unknown">结果未知封锁</span>`);
+    if (device.agent_upgrade_required) flags.push(`<span class="badge status-unknown">代理需升级</span>`);
+    if (selected) flags.push(`<span class="badge status-online">控制中</span>`);
+    return flags.join("");
+  }
+
+  function renderDeviceSub(device) {
+    const parts = [];
+    if (device.archived_at) {
+      parts.push(`删除于 ${fmtTime(device.archived_at)}`);
+    } else if (device.active_job) {
+      parts.push(`<button type="button" class="job-link" data-action="open-job" data-job-id="${esc(device.active_job.id)}">${badge(device.active_job.status)} ${esc(device.active_job.id.slice(0, 8))}</button>`);
+    } else if (device.queued_jobs) {
+      parts.push(`排队 ${device.queued_jobs}`);
+    } else {
+      parts.push("空闲");
+    }
+    if (device.last_seen_at) parts.push(`最后联系 ${fmtTime(device.last_seen_at)}`);
+    if (device.paused_reason) parts.push(`暂停：${device.paused_reason}`);
+    if (device.blocked_reason) parts.push(`封锁：${device.blocked_reason}`);
+    return parts.map((item) => String(item).startsWith("<button")
+      ? item : `<span>${esc(item)}</span>`).join('<span class="sep">·</span>');
+  }
+
+  function renderDeviceBanner(device) {
+    const info = reconnectInfo(device);
+    if (info && info.active) {
+      const attempt = info.attempt ? ` · 第 ${info.attempt} 次` : "";
+      return `<div class="dev-banner warn">
+        <span class="reconnect-line"><span class="spinner" aria-hidden="true"></span>
+        自动重连中${attempt}${info.last_error ? " · " + esc(info.last_error) : ""}</span>
+      </div>`;
+    }
+    if (device.connection_status === "offline" && info && info.last_error) {
+      return `<div class="dev-banner bad">重连失败：${esc(info.last_error)}</div>`;
+    }
+    if (device.connection_status === "identity_conflict") {
+      return `<div class="dev-banner bad">当前地址上是另一台设备，已阻止执行。请核对两台设备信息后再修改地址。</div>`;
+    }
+    return "";
+  }
+
+  function renderDeviceActions(device, selected) {
+    if (device.archived_at) {
+      return `<button type="button" class="primary small" data-action="restore-device" data-device-id="${esc(device.id)}">恢复设备</button>`;
+    }
+    const screenLabel = selected ? "收起控制" : "屏幕与控制";
+    const screenButton = `<button type="button" class="small" data-action="view-screen" data-device-id="${esc(device.id)}">${screenLabel}</button>`;
+    if (device.connection_status === "identity_conflict") {
+      return `
+        <button type="button" class="primary small" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
+        <details class="menu">
+          <summary aria-label="更多操作" title="更多操作">⋯</summary>
+          <div class="menu-pop">
+            <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
+          </div>
+        </details>`;
+    }
+    if (device.connection_status === "offline") {
+      const info = reconnectInfo(device);
+      const busy = Boolean(info && info.active);
+      return `
+        <button type="button" class="primary small" data-action="reconnect-device" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>${busy ? "重连中…" : "重新连接"}</button>
+        ${screenButton}
+        <details class="menu">
+          <summary aria-label="更多操作" title="更多操作">⋯</summary>
+          <div class="menu-pop">
+            <button type="button" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
+            <div class="sep"></div>
+            <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
+          </div>
+        </details>`;
+    }
+    return `
+      ${screenButton}
+      <button type="button" class="primary small" data-action="submit-device" data-device-id="${esc(device.id)}">提交任务</button>
+      <details class="menu">
+        <summary aria-label="更多操作" title="更多操作">⋯</summary>
+        <div class="menu-pop">
+          <button type="button" data-action="toggle-device-pause" data-device-id="${esc(device.id)}" data-paused="${device.dispatch_paused ? "0" : "1"}">${device.dispatch_paused ? "恢复派发" : "暂停派发"}</button>
+          <button type="button" data-action="reconnect-device" data-device-id="${esc(device.id)}">重新连接</button>
+          <button type="button" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
+          <div class="sep"></div>
+          <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
+        </div>
+      </details>`;
+  }
+
+  function renderDeviceRow(device, selected) {
+    const editingAddress = state.deviceAddressEdit &&
+      state.deviceAddressEdit.deviceId === device.id;
+    const renaming = state.deviceNameEdit &&
+      state.deviceNameEdit.deviceId === device.id;
+    if (editingAddress || renaming) {
+      const form = editingAddress ? `
+        <form id="device-address-form" class="inline-form" data-device-id="${esc(device.id)}" novalidate>
+          <input name="address" type="text" required aria-label="设备连接地址" value="${esc(state.deviceAddressEdit.address || "")}" placeholder="192.168.1.10:5555">
+          <button type="submit" class="primary small">保存地址</button>
+          <button type="button" class="small" data-action="cancel-device-address">取消</button>
+        </form>` : `
+        <form id="device-name-form" class="inline-form" data-device-id="${esc(device.id)}" novalidate>
+          <input name="name" type="text" maxlength="100" aria-label="设备名称" value="${esc(state.deviceNameEdit.name || "")}" placeholder="设备显示名（留空恢复上报名）">
+          <button type="submit" class="primary small">保存名称</button>
+          <button type="button" class="small" data-action="cancel-device-name">取消</button>
+        </form>`;
+      return `
+        <div class="dev-row editing">
+          <div class="dev-main">
+            <div class="dev-top"><span class="dev-name">${esc(device.name || device.id)}</span></div>
+            <div class="dev-sub">${editingAddress ? "修改连接地址" : "重命名设备"}</div>
+          </div>
+          <div class="dev-side">${form}</div>
+        </div>`;
+    }
+    const connection = device.connection_status || "offline";
+    const meta = deviceMeta(device);
+    return `
+      <article class="dev-row ${selected ? "selected" : ""} ${device.archived_at ? "archived" : ""}" data-device-id="${esc(device.id)}">
+        <div class="dev-main">
+          <div class="dev-top">
+            <span class="dot ${deviceDot(device)}" aria-hidden="true"></span>
+            <button type="button" class="dev-name name-button" data-action="edit-device-name" data-device-id="${esc(device.id)}" title="重命名设备">${esc(device.name || device.id)}</button>
+            ${badge(connection)}
+            ${deviceFlags(device, selected)}
+            ${device.name && device.name !== device.id ? `<span class="dev-id">${esc(device.id)}</span>` : ""}
+          </div>
+          <div class="dev-meta">${meta.map((item) => `<span>${esc(item)}</span>`).join("")}</div>
+          <div class="dev-sub">${renderDeviceSub(device)}</div>
+          ${renderDeviceBanner(device)}
+        </div>
+        <div class="dev-side">${renderDeviceActions(device, selected)}</div>
+      </article>`;
+  }
+
   function renderDevices() {
     const main = $("main");
-    const rows = state.devices.map((device) => {
-      const connection = device.connection_status || "offline";
-      const archived = Boolean(device.archived_at);
-      const flags = [];
-      if (archived) flags.push(`<span class="badge status-cancelled">已删除</span>`);
-      if (device.dispatch_paused) flags.push(`<span class="badge status-paused">已暂停</span>`);
-      if (device.blocked_by_job_id) flags.push(`<span class="badge status-unknown">结果未知封锁</span>`);
-      if (device.agent_upgrade_required) flags.push(`<span class="badge status-unknown">代理需升级</span>`);
-      const active = device.active_job
-        ? `<button type="button" class="small" data-action="open-job" data-job-id="${esc(device.active_job.id)}">${badge(device.active_job.status)} ${esc(device.active_job.id.slice(0, 8))}</button>`
-        : (device.queued_jobs ? `<span>排队 ${device.queued_jobs}</span>` : `<span>空闲</span>`);
-
-      const editingAddress = state.deviceAddressEdit &&
-        state.deviceAddressEdit.deviceId === device.id;
-      const renaming = state.deviceNameEdit &&
-        state.deviceNameEdit.deviceId === device.id;
-      if (editingAddress || renaming) {
-        const form = editingAddress ? `
-          <form id="device-address-form" class="inline-form" data-device-id="${esc(device.id)}" novalidate>
-            <input name="address" type="text" required aria-label="设备连接地址" value="${esc(state.deviceAddressEdit.address || "")}" placeholder="192.168.1.10:5555">
-            <button type="submit" class="primary small">保存地址</button>
-            <button type="button" class="small" data-action="cancel-device-address">取消</button>
-          </form>` : `
-          <form id="device-name-form" class="inline-form" data-device-id="${esc(device.id)}" novalidate>
-            <input name="name" type="text" maxlength="100" aria-label="设备名称" value="${esc(state.deviceNameEdit.name || "")}" placeholder="设备显示名（留空恢复上报名）">
-            <button type="submit" class="primary small">保存名称</button>
-            <button type="button" class="small" data-action="cancel-device-name">取消</button>
-          </form>`;
-        return `
-          <div class="row">
-            <div class="row-main">
-              <div class="row-title"><span class="row-name">${esc(device.name || device.id)}</span></div>
-              <div class="row-sub">${editingAddress ? "修改连接地址" : "重命名设备"}</div>
-            </div>
-            <div class="row-side">${form}</div>
-          </div>`;
-      }
-
-      const actions = archived ? `
-          <button type="button" class="primary small" data-action="restore-device" data-device-id="${esc(device.id)}">恢复设备</button>` : `
-          <button type="button" class="primary small" data-action="submit-device" data-device-id="${esc(device.id)}">提交任务</button>
-          <details class="menu">
-            <summary aria-label="更多操作" title="更多操作">⋯</summary>
-            <div class="menu-pop">
-              <button type="button" data-action="view-screen" data-device-id="${esc(device.id)}">查看屏幕</button>
-              <button type="button" data-action="toggle-device-pause" data-device-id="${esc(device.id)}" data-paused="${device.dispatch_paused ? "0" : "1"}">${device.dispatch_paused ? "恢复派发" : "暂停派发"}</button>
-              <button type="button" data-action="reconnect-device" data-device-id="${esc(device.id)}">重新连接</button>
-              <button type="button" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
-              <div class="sep"></div>
-              <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
-            </div>
-          </details>`;
-
-      const meta = deviceMeta(device);
-      const extra = [];
-      if (device.archived_at) extra.push("删除于 " + fmtTime(device.archived_at));
-      if (device.last_seen_at) extra.push("最后联系 " + fmtTime(device.last_seen_at));
-      if (device.blocked_reason) extra.push("封锁：" + device.blocked_reason);
-      if (device.paused_reason) extra.push("暂停：" + device.paused_reason);
-      return `
-        <div class="row">
-          <div class="row-main">
-            <div class="row-title">
-              <button type="button" class="row-name name-button" data-action="edit-device-name" data-device-id="${esc(device.id)}" title="重命名设备">${esc(device.name || device.id)}</button>
-              ${badge(connection)}
-              ${flags.join(" ")}
-              ${device.name && device.name !== device.id ? `<span class="row-sub-inline">${esc(device.id)}</span>` : ""}
-            </div>
-            <div class="row-sub">
-              ${meta.map((item) => `<span>${esc(item)}</span>`).join("<span>·</span>")}
-              ${meta.length ? "<span>·</span>" : ""}
-              ${active}
-              ${extra.map((item) => `<span>· ${esc(item)}</span>`).join("")}
-            </div>
-            ${connection === "identity_conflict" ? `<div class="row-sub row-sub-warn">当前地址上是另一台设备，已阻止执行。请核对两台设备信息后再修改地址。</div>` : ""}
-          </div>
-          <div class="row-side">${actions}</div>
-        </div>`;
+    if (!main) return;
+    const list = state.devices.filter(
+      (device) => state.showArchivedDevices || !device.archived_at);
+    const rows = list.map((device) => {
+      const selected = state.screenDeviceId === device.id;
+      const panel = selected ? renderDevicePanel(device) : "";
+      return `<div class="dev-block">${renderDeviceRow(device, selected)}${panel}</div>`;
     }).join("");
-
-    const pendingBanner = state.pendingDevices.length && !state.deviceWizard
-      ? `<div class="card">
-          <div class="device-head"><h3>待确认设备</h3><span class="muted">${state.pendingDevices.length} 台等待授权、配对或连接</span></div>
-          ${state.pendingDevices.map((item) => `<div class="pending-device"><span class="device-name">${esc(item.name ? item.name + " · " + item.address : item.address)}</span> ${badge(item.connection_status || "unknown")} <span class="muted">${esc(item.agent_id)} · ${esc(item.error || "")}</span></div>`).join("")}
-        </div>`
-      : "";
     main.innerHTML = `
-      ${renderScreenPanel()}
       <div class="page-head">
         <h2>设备管理</h2>
-        <span class="muted">共 ${state.devices.length} 台</span>
+        <span class="muted">共 ${state.devices.filter((d) => !d.archived_at).length} 台</span>
         <label class="field checkbox"><input id="show-archived-devices" type="checkbox" ${state.showArchivedDevices ? "checked" : ""}><span>显示已删除</span></label>
         <span class="spacer"></span>
         <button type="button" class="small primary" data-action="open-device-wizard">添加设备</button>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
+      ${renderSummary()}
       ${renderDeviceWizard()}
-      ${pendingBanner}
-      ${rows ? `<div class="list device-list">${rows}</div>` : `<div class="card empty-state"><b>还没有登记设备</b>在手机上启动代理后，这里会出现待确认设备。</div>`}`;
+      ${renderPendingDevices()}
+      ${rows ? `<div class="dev-list">${rows}</div>` : `<div class="card empty-state"><b>还没有登记设备</b>在手机上启动代理后，这里会出现待确认设备。</div>`}`;
     devicesRenderKey = devicesDataKey();
   }
 
@@ -861,18 +1020,76 @@
   function openScreen(deviceId) {
     clearScreen();
     state.screenDeviceId = deviceId;
+    state.screenPreviewOpen = false;
     if (state.view === "devices") renderDevices();
     fetchScreenshot(deviceId);
+    refreshDeviceStatus(deviceId, false).catch(() => {});
   }
 
-  function createLiveDecoder(meta, generation, canvas) {
-    const context = canvas ? canvas.getContext("2d") : null;
+  function scrollPanelIntoView() {
+    const panel = document.querySelector(".inline-panel");
+    if (!panel) return;
+    const rect = panel.getBoundingClientRect();
+    if (rect.top < 0 || rect.top > window.innerHeight * 0.6) {
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      panel.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    }
+  }
+
+  async function refreshDeviceStatus(deviceId, force) {
+    if (!deviceId) return;
+    const now = Date.now();
+    if (!force && now - state.deviceStatusAt < 5000 &&
+        state.deviceStatus[deviceId]) {
+      return;
+    }
+    try {
+      const data = await api("/api/devices/" + encodeURIComponent(deviceId) + "/status");
+      state.deviceStatus[deviceId] = data.state || {};
+      state.deviceStatusAt = Date.now();
+    } catch (e) {
+      if (force) toast(e.message);
+      return;
+    }
+    if (state.view === "devices" && state.screenDeviceId === deviceId &&
+        canAutoRenderDevices()) {
+      renderDevices();
+    }
+  }
+
+  async function runDeviceControl(deviceId, control) {
+    if (!deviceId || !control || state.controlBusy) return;
+    state.controlBusy = deviceId;
+    renderDevices();
+    try {
+      const data = await api(
+        "/api/devices/" + encodeURIComponent(deviceId) + "/control",
+        { method: "POST", body: { action: control } });
+      if (data.state && Object.keys(data.state).length) {
+        state.deviceStatus[deviceId] = data.state;
+        state.deviceStatusAt = Date.now();
+      }
+      toast(data.ok ? (data.message || CONTROL_LABELS[control] || "已执行")
+        : (data.message || "控制失败"));
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      state.controlBusy = "";
+      if (state.view === "devices" && canAutoRenderDevices()) renderDevices();
+    }
+  }
+
+  function createLiveDecoder(meta, generation) {
     const decoder = new VideoDecoder({
       output(frame) {
         try {
           if (generation !== liveGeneration || !state.screenLive) return;
+          // 面板会随状态刷新重建，canvas 可能已换成新节点；每次绘制时
+          // 重新取当前 canvas 和 context，避免画到已脱离文档的旧节点。
           const target = $("screen-live-canvas");
-          if (!target || !context) return;
+          if (!target) return;
+          const context = target.getContext("2d");
+          if (!context) return;
           const width = frame.displayWidth || target.width ||
             Number(meta.width) || 640;
           const height = frame.displayHeight || target.height ||
@@ -944,8 +1161,7 @@
           let message;
           try { message = JSON.parse(line); } catch (e) { continue; }
           if (message.type === "meta") {
-            const canvas = $("screen-live-canvas");
-            decoder = createLiveDecoder(message, generation, canvas);
+            decoder = createLiveDecoder(message, generation);
             if (!decoder) {
               throw new Error("当前浏览器不支持该视频格式");
             }
@@ -1049,71 +1265,201 @@
     state.screenError = "";
     state.screenLoading = false;
     state.screenLastFetch = Date.now();
+    if (state.screenDeviceId !== deviceId) return;
+    if (patchScreenshotImage(deviceId, url)) return;
     if (canAutoRenderDevices()) renderDevices();
   }
 
-  function renderScreenPanel() {
-    if (!state.screenDeviceId) return "";
-    const device = state.devices.find((item) => item.id === state.screenDeviceId);
-    const name = device ? (device.name || device.id) : state.screenDeviceId;
+  // 轮询截图时只替换画面节点，避免整页重写打断输入、菜单和滚动位置。
+  function patchScreenshotImage(deviceId, url) {
+    if (state.screenLive) return false;
+    const panel = document.querySelector(
+      '.inline-panel[data-device-id="' + (window.CSS && CSS.escape
+        ? CSS.escape(deviceId) : deviceId) + '"]');
+    if (!panel) return false;
+    const frame = panel.querySelector(".screen-frame");
+    if (!frame) return false;
+    const img = frame.querySelector("img.screen-image");
+    if (!img) return false;
+    img.src = url;
+    const note = panel.querySelector(".phone-note");
+    if (note) {
+      note.textContent = state.screenCached
+        ? "当前显示上次截图（设备可能离线或取图失败） · " + fmtTime(state.screenCapturedAt)
+        : "截图时间：" + fmtTime(state.screenCapturedAt);
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------ 设备控制
+  function renderDevicePanel(device) {
+    const status = deviceStatusOf(device.id);
+    const online = device.connection_status === "online";
+    const supported = controlSupported(device);
+    const busy = state.controlBusy === device.id;
+    const screen = renderScreenPanelInfo(device);
+    const subParts = [device.address];
+    if (device.last_seen_at) subParts.push("最后联系 " + fmtTime(device.last_seen_at));
+    if (state.screenLive) subParts.push("实时画面");
+
+    let controls = "";
+    if (online && supported) {
+      controls = `
+        <div class="state-chips">${renderStateChips(status)}</div>
+        <div class="ctrl-btns preview-toggle-row">
+          <button type="button" class="small" data-action="toggle-preview" data-device-id="${esc(device.id)}">${state.screenPreviewOpen ? "收起画面" : "查看画面"}</button>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-label">电源</div>
+          <div class="ctrl-btns">
+            <button type="button" class="small" data-action="device-control" data-control="wake" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>点亮屏幕</button>
+            <button type="button" class="small" data-action="device-control" data-control="unlock" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>解锁</button>
+            <button type="button" class="small" data-action="device-control" data-control="screen_off" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>熄屏</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-label">显示</div>
+          <div class="ctrl-btns">
+            <button type="button" class="small ${status && status.brightness === 0 ? "active" : ""}" data-action="device-control" data-control="dim" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>最暗省电</button>
+            <button type="button" class="small" data-action="device-control" data-control="restore_brightness" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>恢复亮度</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-label">声音</div>
+          <div class="ctrl-btns">
+            <button type="button" class="small ${status && status.muted ? "active" : ""}" data-action="device-control" data-control="mute" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>静音</button>
+            <button type="button" class="small" data-action="device-control" data-control="unmute" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>恢复音量</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-label">更多</div>
+          <div class="ctrl-btns">
+            <button type="button" class="small ${status && status.stay_awake ? "active" : ""}" data-action="device-control" data-control="${status && status.stay_awake ? "stay_awake_off" : "stay_awake_on"}" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>保持常亮：${status && status.stay_awake ? "开" : "关"}</button>
+            <button type="button" class="small" data-action="device-status" data-device-id="${esc(device.id)}" ${busy ? "disabled" : ""}>刷新状态</button>
+          </div>
+        </div>
+        <div class="ctrl-tip">控制指令由代理核对设备身份后执行；任务执行期间会启用「插电常亮」，可能覆盖这里的常亮开关。</div>`;
+    } else if (device.connection_status === "offline") {
+      const info = reconnectInfo(device);
+      const reconnecting = Boolean(info && info.active);
+      controls = `<div class="ctrl-tip warn">${reconnecting
+        ? `设备离线，代理正在自动重连${info.attempt ? "（第 " + info.attempt + " 次）" : ""}。恢复后可查看画面并控制。`
+        : "设备离线，画面与控制不可用。可点击「重新连接」立即重试。"}</div>
+        <div class="ctrl-btns"><button type="button" class="small" data-action="reconnect-device" data-device-id="${esc(device.id)}" ${reconnecting ? "disabled" : ""}>${reconnecting ? "重连中…" : "重新连接"}</button></div>`;
+    } else if (device.connection_status === "identity_conflict") {
+      controls = `<div class="ctrl-tip bad">当前地址上是另一台设备，已阻止执行与控制。请核对后修改地址。</div>`;
+    } else if (!supported) {
+      controls = `<div class="ctrl-tip">当前代理版本不支持设备控制，请升级代理后再使用。</div>`;
+    } else {
+      controls = `<div class="ctrl-tip">设备尚未就绪，暂时无法控制。</div>`;
+    }
+
+    const collapsed = state.screenPreviewOpen ? "" : " preview-collapsed";
+    return `
+      <section class="inline-panel${collapsed}" data-device-id="${esc(device.id)}" aria-label="屏幕与控制">
+        <div class="panel-head">
+          <div class="panel-title">
+            <h3><span class="title-prefix">屏幕与控制 · </span>${esc(device.name || device.id)}</h3>
+            <span class="sub">${esc(subParts.join(" · "))}</span>
+          </div>
+          <span class="spacer"></span>
+          ${state.screenLive ? `<span class="badge status-online">实时</span>` : ""}
+          <div class="panel-actions">
+            <span class="only-desktop">
+              ${state.screenLive
+                ? `<button type="button" class="small danger" data-action="stop-live-screen">停止实时</button>`
+                : `<button type="button" class="small" data-action="start-live-screen" ${online && screen.supportsLive ? "" : "disabled"}>开启实时画面</button>`}
+              <button type="button" class="small" data-action="refresh-screen" ${(state.screenLoading || state.screenLive || !online) ? "disabled" : ""}>刷新</button>
+              <button type="button" class="small" data-action="save-screen" ${(screen.hasImage && !state.screenLive) ? "" : "disabled"}>保存截图</button>
+              <button type="button" class="small" data-action="fullscreen-screen" ${screen.canFullscreen ? "" : "disabled"}>全屏</button>
+            </span>
+            <details class="menu panel-more only-mobile">
+              <summary aria-label="更多画面操作" title="更多画面操作">⋯</summary>
+              <div class="menu-pop">
+                ${state.screenLive
+                  ? `<button type="button" data-action="stop-live-screen">停止实时</button>`
+                  : `<button type="button" data-action="start-live-screen" ${online && screen.supportsLive ? "" : "disabled"}>开启实时画面</button>`}
+                <button type="button" data-action="refresh-screen" ${(state.screenLoading || state.screenLive || !online) ? "disabled" : ""}>刷新画面</button>
+                <button type="button" data-action="save-screen" ${(screen.hasImage && !state.screenLive) ? "" : "disabled"}>保存截图</button>
+                <button type="button" data-action="fullscreen-screen" ${screen.canFullscreen ? "" : "disabled"}>全屏</button>
+              </div>
+            </details>
+            <button type="button" class="small" data-action="close-screen">收起</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="phone-wrap">
+            ${screen.body}
+            ${screen.status ? `<span class="phone-note">${esc(screen.status)}</span>` : ""}
+            ${screen.note ? `<span class="phone-note">${esc(screen.note.replace(/<[^>]+>/g, ""))}</span>` : ""}
+          </div>
+          <div class="controls">${controls}</div>
+        </div>
+      </section>`;
+  }
+
+  function renderStateChips(status) {
+    if (!status) {
+      return `<span class="chip off">状态读取中…</span>`;
+    }
+    const chips = [];
+    if (status.battery != null) {
+      chips.push(`<span class="chip info">电量 <b>${esc(status.battery)}%</b>${status.charging ? " · 充电中" : ""}</span>`);
+    }
+    chips.push(`<span class="chip ${status.screen_on ? "good" : "off"}">屏幕 <b>${status.screen_on ? "亮" : "熄灭"}</b></span>`);
+    if (status.screen_on) {
+      chips.push(`<span class="chip ${status.locked ? "warn" : "good"}">${status.locked ? "锁屏中" : "已解锁"}</span>`);
+    }
+    if (status.brightness_percent != null) {
+      const dim = status.brightness === 0;
+      chips.push(`<span class="chip ${dim ? "warn" : ""}">亮度 <b>${dim ? "最暗" : status.brightness_percent + "%"}</b>${dim ? "" : " · " + esc(status.brightness_mode || "")}</span>`);
+    }
+    if (status.volume_percent != null) {
+      chips.push(`<span class="chip ${status.muted ? "warn" : ""}">${status.muted ? "已静音" : "音量 <b>" + status.volume_percent + "%</b>"}</span>`);
+    }
+    if (status.stay_awake != null) {
+      chips.push(`<span class="chip ${status.stay_awake ? "info" : "off"}">常亮 <b>${status.stay_awake ? "开" : "关"}</b></span>`);
+    }
+    return chips.join("");
+  }
+
+  function renderScreenPanelInfo(device) {
     const supportsLive = liveSupported();
     const hasImage = Boolean(state.screenUrl);
+    const name = device.name || device.id;
     let body = "";
     let status = "";
     if (state.screenLive) {
-      status = `<span class="muted" id="screen-live-status">${esc(state.screenLiveStatus || "连接中")}</span>`;
       const overlayHidden = state.screenLiveStatus === "实时" ? "hidden" : "";
       body = `<div class="screen-frame" id="screen-frame">
         <canvas id="screen-live-canvas" class="screen-image live-canvas"></canvas>
         <div id="screen-live-overlay" class="screen-placeholder live-overlay ${overlayHidden}">${esc(state.screenLiveStatus || "连接中")}</div>
       </div>`;
+      status = state.screenLiveStatus || "连接中";
+    } else if (state.screenUrl) {
+      body = `<div class="screen-frame" id="screen-frame">
+        <img class="screen-image" src="${state.screenUrl}" alt="设备 ${esc(name)} 的截图">
+      </div>`;
+      status = state.screenCached
+        ? "当前显示上次截图（设备可能离线或取图失败） · " + fmtTime(state.screenCapturedAt)
+        : "截图时间：" + fmtTime(state.screenCapturedAt);
+    } else if (state.screenLoading) {
+      body = `<div class="screen-placeholder">正在获取截图…</div>`;
+      status = "按需获取中";
+    } else if (state.screenError) {
+      body = `<div class="screen-placeholder error">${esc(state.screenError)}</div>`;
     } else {
-      if (state.screenUrl) {
-        body = `<div class="screen-frame" id="screen-frame">
-          <img class="screen-image" src="${state.screenUrl}" alt="设备 ${esc(name)} 的截图">
-        </div>`;
-      } else if (state.screenLoading) {
-        body = `<div class="screen-placeholder">正在获取截图…</div>`;
-      } else if (state.screenError) {
-        body = `<div class="screen-placeholder error">${esc(state.screenError)}</div>`;
-      } else {
-        body = `<div class="screen-placeholder">等待截图</div>`;
-      }
-      if (state.screenUrl) {
-        status = state.screenCached
-          ? `当前显示上次截图（设备可能离线或取图失败） · ${esc(fmtTime(state.screenCapturedAt))}`
-          : `截图时间：${esc(fmtTime(state.screenCapturedAt))}`;
-      } else if (state.screenLoading) {
-        status = "按需获取中";
-      }
+      body = `<div class="screen-placeholder">等待截图</div>`;
     }
-    const canFullscreen = state.screenLive || hasImage;
     let note = "";
     if (!state.screenLive) {
       if (!supportsLive) {
-        note = `<div class="muted">当前浏览器不支持实时视频（WebCodecs），继续使用截图模式。</div>`;
+        note = "当前浏览器不支持实时视频（WebCodecs），继续使用截图模式。";
       } else if (state.screenLiveFallback) {
-        note = `<div class="muted">${esc(state.screenLiveFallback)}</div>`;
+        note = state.screenLiveFallback;
       }
     }
-    const liveButton = state.screenLive
-      ? `<button type="button" class="small danger" data-action="stop-live-screen">停止实时</button>`
-      : `<button type="button" class="small" data-action="start-live-screen" ${supportsLive ? "" : "disabled"}>开启实时画面</button>`;
-    return `
-      <div class="card screen-panel">
-        <div class="device-head">
-          <h3>设备屏幕 · ${esc(name)}</h3>
-          ${status}
-          <span class="spacer"></span>
-          ${liveButton}
-          <button type="button" class="small" data-action="refresh-screen" ${(state.screenLoading || state.screenLive) ? "disabled" : ""}>刷新</button>
-          <button type="button" class="small" data-action="fullscreen-screen" ${canFullscreen ? "" : "disabled"}>全屏</button>
-          <button type="button" class="small" data-action="save-screen" ${(hasImage && !state.screenLive) ? "" : "disabled"}>保存截图</button>
-          <button type="button" class="small" data-action="close-screen">关闭</button>
-        </div>
-        ${body}
-        ${note}
-      </div>`;
+    return { body, status, note, canFullscreen: state.screenLive || hasImage, hasImage, supportsLive };
   }
 
   // ------------------------------------------------------------ 用户
@@ -3165,12 +3511,32 @@
     if (!target) return;
     const action = target.dataset.action;
     if (action === "view-screen") {
-      openScreen(target.dataset.deviceId);
+      const deviceId = target.dataset.deviceId;
+      if (state.screenDeviceId === deviceId) {
+        clearScreen();
+        renderDevices();
+        return;
+      }
+      openScreen(deviceId);
+      requestAnimationFrame(scrollPanelIntoView);
       return;
     }
     if (action === "close-screen") {
       clearScreen();
       renderDevices();
+      return;
+    }
+    if (action === "toggle-preview") {
+      state.screenPreviewOpen = !state.screenPreviewOpen;
+      renderDevices();
+      return;
+    }
+    if (action === "device-status") {
+      await refreshDeviceStatus(target.dataset.deviceId, true);
+      return;
+    }
+    if (action === "device-control") {
+      await runDeviceControl(target.dataset.deviceId, target.dataset.control);
       return;
     }
     if (action === "start-live-screen") {
@@ -4827,13 +5193,17 @@
       await refreshJobs();
       if (state.view === "devices") {
         await refreshDevices(
-          !state.screenDeviceId && !state.fullscreenPending &&
+          !state.screenLive && !state.fullscreenPending &&
           !document.fullscreenElement);
       }
       if (state.view === "devices" && state.screenDeviceId &&
           !state.screenLive && !state.screenLoading &&
           Date.now() - state.screenLastFetch >= 2000) {
         await fetchScreenshot(state.screenDeviceId);
+      }
+      if (state.view === "devices" && state.screenDeviceId &&
+          Date.now() - state.deviceStatusAt >= 10000) {
+        await refreshDeviceStatus(state.screenDeviceId, false).catch(() => {});
       }
       if (state.view === "runs" && state.selectedJobId) {
         await refreshJobDetail();

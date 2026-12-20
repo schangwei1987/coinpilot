@@ -75,6 +75,7 @@ def main(argv=None) -> int:
                 log.warning("排空超时，取消剩余作业后退出")
         client.screens.shutdown()
         client.jobs.shutdown()
+        client.shutdown()
         client.close()
     return exit_code
 

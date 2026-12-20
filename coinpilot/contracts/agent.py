@@ -24,6 +24,20 @@ PAIR_TIMEOUT = "pairing_timeout"
 PAIR_FAILED = "pairing_failed"
 PAIR_ADB_UNAVAILABLE = "adb_unavailable"
 
+# 设备控制动作白名单（控制面与代理共用）
+DEVICE_CONTROL_ACTIONS = (
+    "status",
+    "wake",
+    "unlock",
+    "screen_off",
+    "dim",
+    "restore_brightness",
+    "mute",
+    "unmute",
+    "stay_awake_on",
+    "stay_awake_off",
+)
+
 # 设备清单处理结果
 INVENTORY_ACCEPTED = "accepted"
 INVENTORY_ADDRESS_CHANGED = "address_changed"
