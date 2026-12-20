@@ -52,9 +52,11 @@
     importDialog: null,
     exportDialog: null,
     resubmit: null,
+    directSubmit: null,
     taskCenterSelected: "",
     taskCenterParams: {},
     taskCenterView: "all",
+    taskGroupOpen: {},
     taskBasket: {
       steps: [], selectedUid: "", name: "手动计划", rounds: "1",
       taskInterval: "0", target: "", editingUid: "",
@@ -173,8 +175,8 @@
     }
     if (state.screenLive) return false;
     if (confirmState || attachmentPreview) return false;
-    if (state.resubmit || state.importDialog || state.exportDialog ||
-        state.stepPicker) return false;
+    if (state.resubmit || state.directSubmit || state.importDialog ||
+        state.exportDialog || state.stepPicker) return false;
     return true;
   }
 
@@ -1799,7 +1801,19 @@
     }
     const selected = taskByKey(state.taskCenterSelected);
     const basket = state.taskBasket;
-    if (!basket.target) {
+    // 目标可能指向已删除/归档的设备或已删除的设备组，先校正再渲染，
+    // 避免下拉框静默落到第一项而状态里还留着旧目标。
+    const targetAlive = (value) => {
+      const text = String(value || "");
+      if (text.indexOf("device:") === 0) {
+        return state.devices.some((item) => item.id === text.slice(7));
+      }
+      if (text.indexOf("group:") === 0) {
+        return state.groups.some((item) => item.id === text.slice(6));
+      }
+      return false;
+    };
+    if (!targetAlive(basket.target)) {
       basket.target = state.devices.length
         ? "device:" + state.devices[0].id
         : (state.groups.length ? "group:" + state.groups[0].id : "");
@@ -1812,6 +1826,7 @@
         <div class="plan-params-head">
           <div class="plan-params-title">
             <h3>${esc(selected.task.label)}</h3>
+            <code class="task-key-chip">${esc(selected.task.key)}</code>
             <span class="plan-app-badge${selected.app.key === "hema" ? " hema" : ""}">${esc(selected.app.label)}</span>
             <span class="badge">${esc(est ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1]) : "预计耗时未知")}</span>
             ${basket.editingUid ? '<span class="badge accent">正在编辑计划篮步骤</span>' : ""}
@@ -1824,7 +1839,7 @@
           prefix: "task-center", advOpen: false,
         })}
         <p class="error" id="task-center-error" role="alert"></p>
-        <div class="form-actions">
+        <div class="form-actions end">
           <button type="button" class="small" data-action="task-direct-submit">直接提交</button>
           ${basket.editingUid
             ? `<button type="button" class="primary small" data-action="task-add-to-basket">更新步骤</button>
@@ -1832,10 +1847,39 @@
             : `<button type="button" class="primary small" data-action="task-add-to-basket">加入计划</button>`}
         </div>`;
     }
-    const taskList = tasks.map((item) => `
-      <button type="button" class="task-pick${item.key === state.taskCenterSelected ? " active" : ""}" data-action="task-center-pick" data-task-key="${esc(item.key)}">
-        <span>${esc(item.task.label)}</span><span class="muted small">${esc(item.app.label)}</span>
-      </button>`).join("");
+    // 任务按 APP 分组展示，可整组收起；默认只展开第一组，
+    // 若当前选中的任务在其他组，那一组也默认展开，避免选中项被藏起来。
+    const taskGroups = [];
+    tasks.forEach((item) => {
+      const last = taskGroups[taskGroups.length - 1];
+      if (last && last.app.key === item.app.key) last.items.push(item);
+      else taskGroups.push({ app: item.app, items: [item] });
+    });
+    const groupOpen = (group, index) => {
+      const explicit = state.taskGroupOpen[group.app.key];
+      if (typeof explicit === "boolean") return explicit;
+      if (index === 0) return true;
+      return Boolean(selected && selected.app.key === group.app.key);
+    };
+    const taskList = taskGroups.map((group, index) => {
+      const open = groupOpen(group, index);
+      const activeInside = group.items.some(
+        (item) => item.key === state.taskCenterSelected);
+      const items = group.items.map((item) => `
+        <button type="button" class="task-pick${item.key === state.taskCenterSelected ? " active" : ""}" data-action="task-center-pick" data-task-key="${esc(item.key)}" title="${esc(item.app.label)} · ${esc(item.task.label)} (${esc(item.task.key)})">
+          <span class="task-pick-name">${esc(item.task.label)}</span>
+          <span class="task-pick-key">${esc(item.task.key)}</span>
+        </button>`).join("");
+      return `
+        <div class="task-group${open ? " open" : ""}${activeInside ? " active" : ""}">
+          <button type="button" class="task-group-head" data-action="task-group-toggle" data-app-key="${esc(group.app.key)}" aria-expanded="${open ? "true" : "false"}">
+            <span class="task-group-label">${esc(group.app.label)}</span>
+            <span class="task-group-caret" aria-hidden="true">▸</span>
+            <span class="task-group-count">${group.items.length}</span>
+          </button>
+          <div class="task-group-items">${items}</div>
+        </div>`;
+    }).join("");
     const templateOptions = ['<option value="">选择模板…</option>'].concat(
       state.templates.map((template) =>
         `<option value="${esc(template.id)}">${esc(template.name)} · r${esc(template.revision)}</option>`)
@@ -1855,7 +1899,7 @@
       </div>
       <div class="task-center-grid">
         <div class="card">
-          <div class="card-head"><h3>选择任务</h3><span class="muted small">${tasks.length}</span></div>
+          <div class="card-head task-pick-head"><h3>选择任务</h3><span class="task-total-count">${tasks.length}</span></div>
           <div class="task-pick-list">${taskList || '<div class="muted">没有可提交的任务</div>'}</div>
         </div>
         <div class="card" id="task-center-params">
@@ -4075,6 +4119,19 @@
       renderPlansContent();
       return;
     }
+    if (action === "task-group-toggle") {
+      const appKey = target.dataset.appKey;
+      if (!appKey) return;
+      const group = target.closest(".task-group");
+      const open = !(group && group.classList.contains("open"));
+      state.taskGroupOpen[appKey] = open;
+      // 只切换这一组的展开状态，不整页重绘，避免参数面板丢失输入焦点。
+      if (group) {
+        group.classList.toggle("open", open);
+        target.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+      return;
+    }
     if (action === "task-center-pick") {
       const key = target.dataset.taskKey;
       if (!key) return;
@@ -4130,40 +4187,28 @@
       if (!collected.ok) return;
       const targetValue = readBasketTarget();
       if (!targetValue) { toast("请选择目标设备"); return; }
-      const plan = {
-        version: 2,
-        name: ("手动 · " + found.task.label).slice(0, 40),
-        default_app: found.app.key,
-        state_key: manualStateKey(),
-        rounds: 1,
-        task_interval: 0,
-        tasks: [{
-          id: nextStepId(), app: found.app.key, task: found.task.key,
-          params: collected.params,
-        }],
+      state.directSubmit = {
+        taskKey: found.key,
+        params: collected.params,
+        target: targetValue,
+        priority: "0",
+        plan: {
+          version: 2,
+          name: ("手动 · " + found.task.label).slice(0, 40),
+          default_app: found.app.key,
+          state_key: manualStateKey(),
+          rounds: 1,
+          task_interval: 0,
+          tasks: [{
+            id: nextStepId(), app: found.app.key, task: found.task.key,
+            params: collected.params,
+          }],
+        },
+        busy: false,
+        error: "",
+        key: newKey(),
       };
-      target.disabled = true;
-      try {
-        const data = await api("/api/jobs", {
-          method: "POST",
-          idempotencyKey: newKey(),
-          body: Object.assign(targetBodyFromValue(targetValue), { plan }),
-        });
-        if (data.job) {
-          toast("已提交到队列");
-          openJob(data.job.id);
-        } else {
-          toast(`已生成 ${(data.jobs || []).length} 个作业`);
-          state.view = "runs";
-          state.selectedJobId = null;
-          updateNav();
-          await refreshJobs();
-          renderRuns();
-        }
-      } catch (e) {
-        toast(e.message);
-        target.disabled = false;
-      }
+      renderDialog();
       return;
     }
     if (action === "basket-load-template") {
@@ -5730,6 +5775,10 @@
         state.taskCenterSelected = step.taskKey;
         state.taskCenterParams = JSON.parse(JSON.stringify(step.params || {}));
         state.taskCenterView = defaultParamView(step);
+        // 从计划篮回填的参数在右侧面板编辑，左侧对应的 APP 组要展开，
+        // 否则用户看不到当前选中的是哪一项。
+        const found = taskByKey(step.taskKey);
+        if (found) state.taskGroupOpen[found.app.key] = true;
         renderTasks().then(() => {
           const panel = $("task-center-params");
           if (panel && typeof panel.scrollIntoView === "function" &&
@@ -6045,6 +6094,52 @@
       </div>`;
   }
 
+  function directSubmitDialogHtml() {
+    const d = state.directSubmit;
+    const P = window.CoinpilotPlan;
+    const found = taskByKey(d.taskKey);
+    if (!found) return "";
+    const est = P.estimateOf(found.task);
+    const estText = est
+      ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1])
+      : "预计耗时未知";
+    const specs = found.task.params || [];
+    const modified = specs.filter(
+      (spec) => Object.prototype.hasOwnProperty.call(d.params || {}, spec.name));
+    const paramsHtml = modified.map((spec) => `
+          <div class="plan-kv"><span class="k">${esc(P.paramLabel(spec))}</span><span>${esc(P.displayValue(d.params[spec.name]))}</span></div>`).join("");
+    const targetOptions = taskTargetOptions(d.target);
+    return `
+      <div class="modal-backdrop open" data-dialog="direct-submit">
+        <form class="modal-card plan-dialog" id="direct-submit-form" novalidate>
+          <div class="plan-dialog-head">
+            <div>
+              <div class="modal-title">直接提交 · ${esc(found.task.label)}</div>
+              <div class="plan-dialog-sub">${esc(found.app.label)} · ${esc(found.task.key)} · ${esc(estText)}</div>
+            </div>
+            <button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭">✕</button>
+          </div>
+          ${found.task.description ? `<div class="muted small">${esc(found.task.description)}</div>` : ""}
+          <div class="plan-preview-box">
+            <div class="plan-kv"><span class="k">任务</span><span>${esc(found.app.label)} · ${esc(found.task.label)}（${esc(found.task.key)}）</span></div>
+            <div class="plan-kv"><span class="k">参数</span><span>${modified.length ? "已修改 " + modified.length + " 项" : "全部使用默认参数"}</span></div>
+            ${paramsHtml}
+          </div>
+          <div class="plan-notice blue">将创建一个单步手动作业（1 轮、无间隔），提交后立即进入队列。</div>
+          <div class="plan-extra-grid">
+            <label class="field">目标设备<select id="direct-submit-target">${targetOptions || '<option value="">暂无设备</option>'}</select></label>
+            <label class="field">优先级<input id="direct-submit-priority" type="text" inputmode="numeric" value="${esc(d.priority)}"></label>
+          </div>
+          <p class="error" id="direct-submit-error" role="alert">${esc(d.error || "")}</p>
+          <div class="modal-actions">
+            <span class="spacer"></span>
+            <button type="button" class="small" data-action="dialog-close">取消</button>
+            <button type="submit" class="primary small" ${d.busy ? "disabled" : ""}>提交到队列</button>
+          </div>
+        </form>
+      </div>`;
+  }
+
   function renderDialog() {
     const root = $("dialog-root");
     if (!root) return;
@@ -6053,6 +6148,7 @@
     if (state.importDialog) html += importDialogHtml();
     if (state.exportDialog) html += exportDialogHtml();
     if (state.resubmit) html += resubmitDialogHtml();
+    if (state.directSubmit) html += directSubmitDialogHtml();
     root.innerHTML = html;
   }
 
@@ -6061,6 +6157,7 @@
     state.importDialog = null;
     state.exportDialog = null;
     state.resubmit = null;
+    state.directSubmit = null;
     renderDialog();
   }
 
@@ -6263,6 +6360,64 @@
     }
   }
 
+  function setDirectSubmitError(message) {
+    if (!state.directSubmit) return;
+    state.directSubmit.error = message;
+    const el = $("direct-submit-error");
+    if (el) el.textContent = message;
+  }
+
+  async function submitDirectSubmit() {
+    const d = state.directSubmit;
+    if (!d) return;
+    const targetEl = $("direct-submit-target");
+    if (targetEl) d.target = targetEl.value;
+    const priorityEl = $("direct-submit-priority");
+    if (priorityEl) d.priority = priorityEl.value;
+    const priorityText = String(d.priority || "0").trim();
+    const priority = priorityText === "" ? 0 : Number(priorityText);
+    if (!Number.isInteger(priority)) {
+      setDirectSubmitError("优先级必须是整数");
+      return;
+    }
+    if (!d.target) {
+      setDirectSubmitError("请选择目标设备");
+      return;
+    }
+    if (!d.key) d.key = newKey();
+    d.busy = true;
+    d.error = "";
+    renderDialog();
+    try {
+      const data = await api("/api/jobs", {
+        method: "POST",
+        idempotencyKey: d.key,
+        body: Object.assign(targetBodyFromValue(d.target),
+          { plan: d.plan, priority }),
+      });
+      // 直接提交的目标同步回计划篮，下次打开页面目标保持一致。
+      state.taskBasket.target = d.target;
+      state.directSubmit = null;
+      renderDialog();
+      if (data.job) {
+        toast("已提交到队列");
+        openJob(data.job.id);
+      } else {
+        toast(`已生成 ${(data.jobs || []).length} 个作业`);
+        state.view = "runs";
+        state.selectedJobId = null;
+        updateNav();
+        await refreshJobs();
+        renderRuns();
+      }
+    } catch (e) {
+      d.busy = false;
+      d.error = e.message;
+      if (e.status) d.key = newKey();
+      renderDialog();
+    }
+  }
+
   async function handleDialogClick(event) {
     const target = event.target.closest("[data-action]");
     if (!target) return;
@@ -6411,6 +6566,13 @@
       state.importDialog.overwrite = target.value === "overwrite";
       renderDialog();
     }
+    if (state.directSubmit) {
+      if (target.id === "direct-submit-target") {
+        state.directSubmit.target = target.value;
+      } else if (target.id === "direct-submit-priority") {
+        state.directSubmit.priority = target.value;
+      }
+    }
   }
 
   async function handleDialogSubmit(event) {
@@ -6418,6 +6580,10 @@
     event.preventDefault();
     if (form.id === "resubmit-form") {
       await submitResubmit();
+      return;
+    }
+    if (form.id === "direct-submit-form") {
+      await submitDirectSubmit();
       return;
     }
     if (form.id === "import-form") {
@@ -6590,7 +6756,7 @@
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       if (state.stepPicker || state.importDialog || state.exportDialog ||
-          state.resubmit) {
+          state.resubmit || state.directSubmit) {
         event.preventDefault();
         closeDialogs();
       }
