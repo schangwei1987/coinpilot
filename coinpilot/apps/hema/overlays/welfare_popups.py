@@ -419,11 +419,8 @@ class WelfarePopupGuard:
             screen = Screen.capture(self.device)
         except Exception:
             return False
-        if screen.pkg != config.APP_PACKAGE:
-            return False
-        activity = screen.activity or ""
-        return (config.WELFARE_ACTIVITY in activity
-                or config.WEB_ACTIVITY in activity)
+        from ..modules.welfare import in_welfare_screen
+        return in_welfare_screen(screen)
 
     # ---------- 事故现场 ----------
     def _capture_unresolved(self, match: PopupMatch, reason: str,

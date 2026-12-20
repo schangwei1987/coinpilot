@@ -13,6 +13,7 @@ import time
 from .. import spec as config
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
+from . import welfare
 from .ids import ModuleId
 
 
@@ -37,7 +38,14 @@ class OtherModule(BaseModule):
             return False
 
         if config.HOME_ACTIVITY in activity:
-            if screen.contains_text(*config.WELFARE_CENTER_HINTS):
+            if welfare.is_main_activity_welfare(screen):
+                # 3.17+ 福利中心内嵌在 MainActivity 的「赚钱」tab，按返回
+                # 不会离开；点底部「首页」tab 回到看剧页。
+                bounds = welfare.home_tab_bounds(screen)
+                if bounds is not None:
+                    nav.device.click_bounds(bounds)
+                    time.sleep(1.5)
+                    return True
                 nav.device.press_back()
                 time.sleep(1.5)
                 return True

@@ -34,6 +34,25 @@ def make_screen(xml: str, activity: str = config.WELFARE_ACTIVITY,
     return Screen(pkg, activity, xml, parse_nodes(xml))
 
 
+def bottom_nav_xml() -> str:
+    """新版 MainActivity 底部导航（首页/剧场/赚钱/商城/我的）。"""
+    tabs = (
+        ("首页", "[0,2173][216,2340]", "[62,2231][154,2285]"),
+        ("剧场", "[216,2173][432,2340]", "[278,2231][370,2285]"),
+        ("商城", "[648,2173][864,2340]", "[710,2231][802,2285]"),
+        ("我的", "[864,2173][1080,2340]", "[926,2231][1018,2285]"),
+    )
+    parts = []
+    for text, container, label in tabs:
+        parts.append(node("", bounds=container, clickable=True,
+                          cls="android.widget.LinearLayout"))
+        parts.append(node(text, bounds=label, rid=config.BOTTOM_TAB_RID))
+    parts.append(node("", bounds="[460,2173][621,2330]",
+                      rid="com.dz.hmjc:id/lv_welfare_bottom",
+                      cls="android.widget.ImageView"))
+    return "".join(parts)
+
+
 def welfare_xml(signin: bool = True, button: bool = True,
                 header: bool = True) -> str:
     parts = []
@@ -152,7 +171,24 @@ class WelfareModuleTest(unittest.TestCase):
         self.assertIn(f"text:{config.DAILY_TASKS_HEADER}", match.signals)
 
     def test_other_activity_is_not_welfare(self):
-        screen = make_screen(welfare_xml(), activity=config.HOME_ACTIVITY)
+        xml = node("剧名", rid=config.DRAMA_NAME_NEW_RID)
+        screen = make_screen(xml, activity=config.HOME_ACTIVITY)
+        self.assertIsNone(self.module.detect(screen))
+
+    def test_main_activity_welfare_tab_is_welfare(self):
+        # 3.17+：福利中心内嵌在 MainActivity 的「赚钱」tab，Activity 不变。
+        xml = welfare_xml() + bottom_nav_xml()
+        screen = make_screen(xml, activity=config.HOME_ACTIVITY)
+        match = self.module.detect(screen)
+        self.assertIsNotNone(match)
+        self.assertIs(match.module, ModuleId.WELFARE)
+        self.assertGreaterEqual(match.score, 66)
+        self.assertIn("tab:welfare", match.signals)
+
+    def test_hidden_welfare_text_on_main_activity_is_not_welfare(self):
+        xml = node("福利中心", bounds="[0,0][0,0]") + node(
+            "日常任务", bounds="[0,0][0,0]")
+        screen = make_screen(xml, activity=config.HOME_ACTIVITY)
         self.assertIsNone(self.module.detect(screen))
 
     def test_other_package_is_not_welfare(self):
@@ -165,6 +201,17 @@ class WelfareModuleTest(unittest.TestCase):
         with mock.patch("coinpilot.apps.hema.modules.welfare.time.sleep"):
             self.assertTrue(self.module.leave_step(nav))
         nav.device.press_back.assert_called_once()
+
+    def test_leave_step_clicks_home_tab_on_main_activity(self):
+        nav = type("N", (), {})()
+        nav.device = mock.Mock()
+        screen = make_screen(welfare_xml() + bottom_nav_xml(),
+                             activity=config.HOME_ACTIVITY)
+        nav.snapshot = lambda: screen
+        with mock.patch("coinpilot.apps.hema.modules.welfare.time.sleep"):
+            self.assertTrue(self.module.leave_step(nav))
+        nav.device.click_bounds.assert_called_once_with((0, 2173, 216, 2340))
+        nav.device.press_back.assert_not_called()
 
     def test_views_registered(self):
         view = WelfareView(mock.Mock(), mock.Mock())
@@ -539,6 +586,9 @@ class FakeViewDevice:
     def app_current(self):
         return self.screen.pkg, self.activity
 
+    def dump(self):
+        return self.screen.xml
+
     def window_size(self):
         return 1080, 2310
 
@@ -584,6 +634,34 @@ class WelfareViewTest(unittest.TestCase):
                                       welfare_xml())
         self.assertTrue(view.enter(timeout=1))
         self.assertEqual(device.clicks, [])
+
+    def test_enter_main_activity_welfare_tab_by_bottom_tab(self):
+        # 3.17+：首页没有金币控件，点底部「赚钱」tab 切到同一 Activity 的福利中心。
+        home_xml = node("", bounds="[460,2173][621,2330]",
+                        rid="com.dz.hmjc:id/lv_welfare_bottom")
+        view, device = self.make_view(config.HOME_ACTIVITY, home_xml)
+        welfare_screen = make_screen(welfare_xml() + bottom_nav_xml(),
+                                     activity=config.HOME_ACTIVITY)
+        device.on_click = lambda: setattr(device, "screen", welfare_screen)
+
+        self.assertTrue(view.enter(timeout=1))
+        self.assertEqual(device.clicks, [(460, 2173, 621, 2330)])
+
+    def test_wait_welfare_detects_main_activity_tab(self):
+        device = FakeViewDevice(
+            config.HOME_ACTIVITY,
+            make_screen(welfare_xml() + bottom_nav_xml(),
+                        activity=config.HOME_ACTIVITY))
+        self.assertTrue(welfare.in_welfare_device(device))
+        self.assertTrue(welfare.in_welfare_center_screen(device.screen))
+
+        home = FakeViewDevice(
+            config.HOME_ACTIVITY,
+            make_screen(node("剧名", rid=config.DRAMA_NAME_NEW_RID)
+                        + bottom_nav_xml(),
+                        activity=config.HOME_ACTIVITY))
+        self.assertFalse(welfare.in_welfare_device(home))
+        self.assertFalse(welfare.in_welfare_center_screen(home.screen))
 
     def test_wait_modal_and_done(self):
         view, _ = self.make_view(config.WELFARE_ACTIVITY, modal_xml())

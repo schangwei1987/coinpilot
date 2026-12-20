@@ -80,8 +80,9 @@ class DramaModule(BaseModule):
         return ModuleMatch(self.id, score, signals)
 
     def _detect_home(self, screen: Screen) -> ModuleMatch | None:
-        # MainActivity 同时承载首页信息流和福利中心；福利中心有底栏但
-        # 文案是「福利中心 / 日常任务」，必须排除，交给 OtherModule 退出。
+        # MainActivity 同时承载首页信息流和福利中心（3.17+ 福利中心是
+        # MainActivity 的「赚钱」tab）；带「福利中心 / 日常任务」文案时
+        # 交给 WelfareModule 识别。
         if screen.contains_text(*config.WELFARE_CENTER_HINTS):
             return None
 

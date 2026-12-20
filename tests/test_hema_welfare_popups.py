@@ -315,14 +315,29 @@ class DetectAndDismissTest(GuardTestBase, unittest.TestCase):
         self.assertEqual(safe.backs, 1)
 
         unsafe = FakeDevice(popup)
-        unsafe.on_back = lambda: setattr(unsafe, "activity",
-                                         config.HOME_ACTIVITY)
+        unsafe.on_back = lambda: (
+            setattr(unsafe, "activity", config.HOME_ACTIVITY),
+            setattr(unsafe, "xml", hierarchy(
+                node(text="剧名", rid=config.DRAMA_NAME_NEW_RID))))
         incident = mock.Mock()
         guard2 = WelfarePopupGuard(unsafe, rules=(rule,), incident=incident)
         self.assertFalse(guard2.clear(settle=0.0, visual=False))
         self.assertEqual(unsafe.backs, 1)
         self.assertIn(rule.key, guard2._back_disabled)
         incident.capture.assert_called_once()
+
+    def test_back_safe_on_main_activity_welfare_tab(self):
+        # 3.17+：福利中心在 MainActivity 的「赚钱」tab，按返回后仍在福利中心
+        # 文案页面（Activity 一直是 MainActivity），应视为未离开。
+        popup = hierarchy(node(text="福利中心"), node(text="日常任务"),
+                          node(text="弹窗一"))
+        rule = PopupRule(key="p1", xml_anchors=("弹窗一",),
+                         close=("back",), back_safe=True)
+        device = FakeDevice(popup, activity=config.HOME_ACTIVITY)
+        device.on_back = lambda: setattr(device, "xml", WELFARE_CLEAN)
+        guard = WelfarePopupGuard(device, rules=(rule,))
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.backs, 1)
 
     def test_leaving_welfare_after_close_is_detected(self):
         popup = hierarchy(

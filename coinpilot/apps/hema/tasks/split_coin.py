@@ -317,7 +317,7 @@ class SplitCoinTask(BaseTask):
         """从活动页按返回回到福利中心本体（供重试/幂等收尾用）。"""
         try:
             screen = view.snapshot()
-            if not welfare.in_welfare_activity(screen.activity or ""):
+            if not welfare.in_welfare_screen(screen):
                 return
             if welfare.in_welfare_center_screen(screen):
                 return

@@ -32,7 +32,7 @@ from .. import spec as config
 from ..rids import find_rid
 from ..task_matching import task_title_rule
 from .... import timing
-from ....screen import Node, Screen
+from ....screen import Node, Screen, parse_nodes
 from ....modules.base import BaseModule, ModuleMatch
 from ....tasks.entry import TaskEntry
 from .ids import ModuleId
@@ -47,32 +47,80 @@ log = logging.getLogger(__name__)
 
 # ---------- 页面/活动判断 ----------
 def in_welfare_activity(activity: str) -> bool:
-    """福利中心及其 H5 页面（看剧任务的领取也走 WebActivity）。"""
+    """旧版福利中心及其 H5 页面（看剧任务的领取也走 WebActivity）。"""
     activity = activity or ""
     return (config.WELFARE_ACTIVITY in activity
             or config.WEB_ACTIVITY in activity)
 
 
-def in_welfare_device(device) -> bool:
+def _has_visible_text(screen: Screen, *hints: str) -> bool:
+    """当前屏是否有可见节点包含任一文案（忽略 bounds 为 0 的隐藏节点）。"""
+    for node in getattr(screen, "nodes", ()) or ():
+        if not node.text or not node.bounds or node.area <= 0:
+            continue
+        if any(hint and hint in node.text for hint in hints):
+            return True
+    return False
+
+
+def is_main_activity_welfare(screen: Screen) -> bool:
+    """3.17+ 福利中心内嵌在 MainActivity 的底部「赚钱」tab 里。
+
+    页面仍显示「福利中心 / 日常任务」文案，但 Activity 不再切换为
+    ``WelfareActivity``；用 MainActivity + 可见页面文案识别。
+    """
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return False
+    if config.HOME_ACTIVITY not in (screen.activity or ""):
+        return False
+    return _has_visible_text(screen, *config.WELFARE_CENTER_HINTS)
+
+
+def _capture_screen(device) -> Screen | None:
+    """从设备抓一份快照；测试桩/无 dump 能力的 device 返回 None。"""
+    dump = getattr(device, "dump", None)
+    if not callable(dump):
+        return None
+    try:
+        pkg, activity = device.app_current()
+        xml = dump()
+    except Exception:
+        return None
+    if not xml:
+        return None
+    return Screen(pkg, activity, xml, parse_nodes(xml))
+
+
+def in_welfare_device(device, screen: Screen | None = None) -> bool:
+    """设备当前是否停在福利中心（旧版 Activity 或新版 MainActivity tab）。"""
     _, activity = device.app_current()
-    return in_welfare_activity(activity)
+    if in_welfare_activity(activity):
+        return True
+    if config.HOME_ACTIVITY not in (activity or ""):
+        return False
+    if screen is None:
+        screen = _capture_screen(device)
+    return screen is not None and is_main_activity_welfare(screen)
 
 
 def in_welfare(ctx) -> bool:
     return in_welfare_device(ctx.device)
 
 
+def in_welfare_center_screen(screen: Screen) -> bool:
+    """严格判断是否停在福利中心本体（日常任务列表所在页面）。"""
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return False
+    if config.WELFARE_ACTIVITY in (screen.activity or ""):
+        return True
+    return is_main_activity_welfare(screen)
+
+
 def in_welfare_screen(screen: Screen) -> bool:
     return (screen is not None
             and screen.pkg == config.APP_PACKAGE
-            and in_welfare_activity(screen.activity))
-
-
-def in_welfare_center_screen(screen: Screen) -> bool:
-    """严格判断是否停在福利中心本体（日常任务列表所在页面）。"""
-    return (screen is not None
-            and screen.pkg == config.APP_PACKAGE
-            and config.WELFARE_ACTIVITY in (screen.activity or ""))
+            and (in_welfare_activity(screen.activity)
+                 or in_welfare_center_screen(screen)))
 
 
 # ---------- 进入/退出 ----------
@@ -106,8 +154,72 @@ def welfare_tab_bounds(screen: Screen):
     return node.bounds
 
 
+HOME_TAB_TEXT = "首页"
+
+
+def _is_bottom_tab_text_rid(rid: str) -> bool:
+    if not rid:
+        return False
+    return (rid == config.BOTTOM_TAB_RID
+            or rid.endswith(":id/" + config.BOTTOM_TAB_RID.rsplit("/", 1)[-1]))
+
+
+def bottom_tab_bounds(screen: Screen, label: str):
+    """底部文本 tab（首页/剧场/商城/我的）的可点击容器 bounds。
+
+    新版底栏的文字节点 ``textView_only`` 有正常 bounds，真正响应点击的是
+    包含它的 LinearLayout；取包含文字中心的最小可点击节点。
+    adb dump 回退时文字节点 bounds 可能为 0，此时退回「底栏最左侧可点击
+    容器」（即首页 tab）。
+    """
+    if screen is None or not label:
+        return None
+    nodes = getattr(screen, "nodes", ()) or ()
+    for node in nodes:
+        if (node.text.strip() == label
+                and _is_bottom_tab_text_rid(node.rid)
+                and node.bounds and node.area > 0):
+            cx = (node.bounds[0] + node.bounds[2]) / 2.0
+            cy = (node.bounds[1] + node.bounds[3]) / 2.0
+            containers = [
+                n for n in nodes
+                if n.clickable and n.bounds and n.area > 0
+                and n.bounds[0] <= cx <= n.bounds[2]
+                and n.bounds[1] <= cy <= n.bounds[3]
+            ]
+            if containers:
+                return min(containers, key=lambda n: n.area).bounds
+            break
+    return _bottom_left_tab_bounds(screen)
+
+
+def _bottom_left_tab_bounds(screen: Screen):
+    """兜底：底栏最左侧的可点击 tab 容器（首页）。"""
+    nodes = [n for n in (getattr(screen, "nodes", ()) or ())
+             if n.bounds and n.area > 0]
+    if not nodes:
+        return None
+    max_x = max(n.bounds[2] for n in nodes)
+    max_y = max(n.bounds[3] for n in nodes)
+    if max_x <= 0 or max_y <= 0:
+        return None
+    candidates = [
+        n for n in nodes
+        if n.clickable
+        and n.bounds[1] >= max_y * 0.85
+        and (n.bounds[2] - n.bounds[0]) <= max_x * 0.5
+    ]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda n: (n.bounds[0], n.area)).bounds
+
+
+def home_tab_bounds(screen: Screen):
+    return bottom_tab_bounds(screen, HOME_TAB_TEXT)
+
+
 def wait_welfare(device, timeout: float = None) -> bool:
-    """等待当前 Activity 切到福利中心/其 H5 页面。"""
+    """等待进入福利中心（旧版切换 Activity；新版切到 MainActivity 赚钱 tab）。"""
     return bool(timing.wait_until(
         lambda: in_welfare_device(device),
         config.WELFARE_ENTER_WAIT if timeout is None else timeout,
@@ -410,9 +522,19 @@ def signin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
 
 
 def leave_welfare(ctx) -> None:
-    """退出福利中心：最多按 ``WELFARE_LEAVE_BACKS`` 次返回。"""
+    """退出福利中心：旧版按返回；新版点底部「首页」tab 回到看剧页。"""
     for _ in range(config.WELFARE_LEAVE_BACKS):
-        if not in_welfare(ctx):
+        screen = _capture_screen(ctx.device)
+        if screen is not None:
+            if not in_welfare_screen(screen):
+                return
+            if is_main_activity_welfare(screen):
+                bounds = home_tab_bounds(screen)
+                if bounds is not None:
+                    ctx.device.click_bounds(bounds)
+                    time.sleep(1.0)
+                    continue
+        elif not in_welfare(ctx):
             return
         ctx.device.press_back()
         time.sleep(1.0)
@@ -647,13 +769,35 @@ class WelfareModule(BaseModule):
             return None
         score = 66
         signals = [f"activity:{screen.activity}"]
+        if is_main_activity_welfare(screen):
+            signals.append("tab:welfare")
         if _has_daily_tasks_header(screen):
             signals.append(f"text:{config.DAILY_TASKS_HEADER}")
             score = 70
         return ModuleMatch(self.id, score, signals)
 
     def leave_step(self, nav) -> bool:
-        """福利中心按一次返回即可回到首页/看剧页。"""
+        """离开福利中心：旧版按一次返回；新版点底部「首页」tab。
+
+        3.17+ 福利中心是 MainActivity 的一个 tab，按返回键不会切页
+        （实测无反应），必须点底部「首页」回到看剧页。
+        """
+        snapshot = getattr(nav, "snapshot", None)
+        screen = None
+        if callable(snapshot):
+            try:
+                screen = snapshot()
+            except Exception:
+                screen = None
+        if screen is not None and is_main_activity_welfare(screen):
+            bounds = home_tab_bounds(screen)
+            if bounds is None:
+                log.warning("未找到底部「首页」tab，无法离开福利中心")
+                return False
+            log.info("点击底部首页 tab 离开福利中心 @ %s", bounds)
+            nav.device.click_bounds(bounds)
+            time.sleep(1.0)
+            return True
         nav.device.press_back()
         time.sleep(1.0)
         return True

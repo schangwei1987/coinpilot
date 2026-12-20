@@ -40,6 +40,15 @@ def node(text: str = "", rid: str = "", bounds: str = "[0,0][10,10]",
             f'bounds="{bounds}" clickable="{str(clickable).lower()}" />')
 
 
+def bottom_nav_xml() -> str:
+    """3.17+ MainActivity 底部导航：首页 tab 可点击容器 + 赚钱图标。"""
+    return (
+        node("", "", "[0,2173][216,2340]", clickable=True)
+        + node("首页", config.BOTTOM_TAB_RID, "[62,2231][154,2285]")
+        + node("", "com.dz.hmjc:id/lv_welfare_bottom", "[460,2173][621,2330]")
+    )
+
+
 class HemaProfileTest(unittest.TestCase):
     def test_registered_and_aliases(self):
         self.assertIs(get_app("hema"), HEMA)
@@ -161,6 +170,9 @@ class _ModuleDevice:
     def app_current(self):
         return self.pkg, self.activity
 
+    def dump(self):
+        return self.xml
+
     def click_bounds(self, bounds):
         self.clicks.append(bounds)
         if self.on_click is not None:
@@ -238,6 +250,27 @@ class DramaLeaveStepTest(unittest.TestCase):
         nav = _ModuleNav(foreign, ModuleId.DRAMA)
         self.assertFalse(module.leave_step(nav))
         self.assertEqual(foreign.clicks, [])
+
+    def test_clicks_welfare_tab_into_main_activity_welfare(self):
+        # 3.17+：点底部「赚钱」tab 后 Activity 不变，仍是 MainActivity，
+        # 靠页面文案判断已进入福利中心。
+        tab = node("", "com.dz.hmjc:id/lv_welfare_bottom",
+                   "[460,2173][621,2330]")
+        device = _ModuleDevice(config.HOME_ACTIVITY, tab)
+
+        def clicked(_bounds):
+            device.xml = (node("福利中心") + node("日常任务")
+                          + node("看剧领金币 3422") + tab)
+
+        device.on_click = clicked
+        module = DramaModule()
+        nav = _ModuleNav(device, ModuleId.DRAMA)
+
+        with mock.patch.object(config, "WELFARE_ENTER_WAIT", 0.5), \
+                mock.patch("coinpilot.apps.hema.modules.welfare.time.sleep"):
+            self.assertTrue(module.leave_step(nav))
+        self.assertEqual(device.clicks, [(460, 2173, 621, 2330)])
+        self.assertEqual(device.backs, 0)
 
 
 class _NavDevice:
@@ -339,6 +372,32 @@ class HemaBidirectionalNavigationTest(unittest.TestCase):
             self.assertTrue(nav.ensure(timeout=2.0, restarts=0))
         self.assertIs(nav.home_module, ModuleId.WELFARE)
 
+    def test_main_activity_welfare_tab_bidirectional(self):
+        # 3.17+：首页与福利中心都是 MainActivity，靠底栏 tab 切换。
+        home_xml = (node("剧名", config.DRAMA_NAME_NEW_RID)
+                    + bottom_nav_xml())
+        welfare_xml = (node("福利中心") + node("日常任务")
+                       + node("看剧领金币 3422") + bottom_nav_xml())
+        device = _NavDevice(config.HOME_ACTIVITY, home_xml)
+
+        def clicked(bounds):
+            if bounds == (460, 2173, 621, 2330):
+                device.xml = welfare_xml
+            elif bounds == (0, 2173, 216, 2340):
+                device.xml = home_xml
+
+        device.on_click = clicked
+        nav = Navigator(device, app=HEMA)
+        with mock.patch("coinpilot.navigator.time.sleep"), \
+                mock.patch("coinpilot.apps.hema.modules.welfare.time.sleep"):
+            self.assertTrue(nav.ensure(ModuleId.WELFARE, timeout=2.0,
+                                       restarts=0))
+            self.assertTrue(nav.ensure(ModuleId.DRAMA, timeout=2.0,
+                                       restarts=0))
+        self.assertEqual(device.clicks, [(460, 2173, 621, 2330),
+                                         (0, 2173, 216, 2340)])
+        self.assertEqual(device.backs, 0)
+
 
 class OtherModuleTest(unittest.TestCase):
     def setUp(self):
@@ -366,10 +425,17 @@ class OtherModuleTest(unittest.TestCase):
         screen = make_screen("<hierarchy/>", config.HOME_ACTIVITY)
         self.assertEqual(self._leave(screen), (False, 0))
 
-    def test_welfare_center_on_main_activity_presses_back(self):
-        xml = node("福利中心") + node("日常任务")
+    def test_welfare_center_on_main_activity_clicks_home_tab(self):
+        # 3.17+ 福利中心是 MainActivity 的 tab，按返回无效，要点首页 tab。
+        xml = node("福利中心") + node("日常任务") + bottom_nav_xml()
         screen = make_screen(xml, config.HOME_ACTIVITY)
-        self.assertEqual(self._leave(screen), (True, 1))
+        nav = type("N", (), {})()
+        nav.snapshot = lambda: screen
+        nav.device = FakeDevice()
+        with mock.patch("coinpilot.apps.hema.modules.other.time.sleep"):
+            self.assertTrue(self.module.leave_step(nav))
+        self.assertEqual(nav.device.clicks, [(0, 2173, 216, 2340)])
+        self.assertEqual(nav.device.backs, 0)
 
     def test_welfare_activity_presses_back(self):
         screen = make_screen("<hierarchy/>", config.WELFARE_ACTIVITY)
@@ -557,6 +623,14 @@ class AdModuleTest(unittest.TestCase):
         web_screen = make_screen(xml, config.WEB_ACTIVITY)
         self.assertIsNone(self.module.detect(web_screen))
         self.assertFalse(looks_like_ad_screen(web_screen))
+
+        # 3.17+：同一福利中心内嵌在 MainActivity 的「赚钱」tab 里。
+        main_screen = make_screen(xml + bottom_nav_xml(),
+                                  config.HOME_ACTIVITY)
+        self.assertIsNone(self.module.detect(main_screen))
+        self.assertFalse(looks_like_ad_screen(main_screen))
+        self.assertIs(WelfareModule().detect(main_screen).module,
+                      ModuleId.WELFARE)
 
     def test_leave_step_presses_back(self):
         nav = type("N", (), {})()
@@ -800,6 +874,7 @@ class FakeDevice:
     def __init__(self):
         self.swipes = 0
         self.backs = 0
+        self.clicks = []
         self.swipe_kwargs = []
         self.launches = 0
         self.nav = None
@@ -814,6 +889,9 @@ class FakeDevice:
         if self.nav is not None:
             self.nav.pkg = package
         return True
+
+    def click_bounds(self, bounds):
+        self.clicks.append(bounds)
 
     def press_back(self):
         self.backs += 1

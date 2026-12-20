@@ -48,12 +48,12 @@ def ad_text_signal(screen: Screen) -> str | None:
     return None
 
 
-def _is_welfare_activity(screen: Screen) -> bool:
+def _is_welfare_page(screen: Screen) -> bool:
     """福利中心及其 H5 页面：任务列表里嵌有带「广告」标签的任务行，
-    不能按全屏广告页识别（否则会把福利中心当广告页按返回退出）。"""
-    activity = screen.activity or ""
-    return (config.WELFARE_ACTIVITY in activity
-            or config.WEB_ACTIVITY in activity)
+    不能按全屏广告页识别（否则会把福利中心当广告页按返回退出）。
+    3.17+ 福利中心内嵌在 MainActivity 里，需要结合页面文案判断。"""
+    from .welfare import in_welfare_screen
+    return in_welfare_screen(screen)
 
 
 def looks_like_ad_screen(screen: Screen) -> bool:
@@ -66,7 +66,7 @@ def looks_like_ad_screen(screen: Screen) -> bool:
         return False
     if not hasattr(screen, "nodes"):
         return False
-    if _is_welfare_activity(screen):
+    if _is_welfare_page(screen):
         return False
     if _has_ring(screen):
         return False
@@ -86,7 +86,7 @@ class AdModule(BaseModule):
             return None
         # 福利中心 / H5 页面由 WelfareModule / OtherModule 处理；页面里的
         # 任务行自带「广告」标签与 tv_sky_text，不能误判成全屏广告。
-        if _is_welfare_activity(screen):
+        if _is_welfare_page(screen):
             return None
 
         activity = (screen.activity or "").lower()
