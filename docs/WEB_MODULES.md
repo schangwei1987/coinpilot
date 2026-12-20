@@ -107,16 +107,16 @@ Android 版本 · 所属代理及版本 · 当前作业（可点进详情）或�
   解码失败/流结束自动降级并提示原因。
 - 支持全屏、保存截图；切页、标签页隐藏、全屏切换时暂停轮询/停止实时流。
 
-### 3.3 任务页（`renderTasks` / `renderTaskForm` / `submitTask`）
+### 3.3 任务页（`renderTasks` + `web/plan.js`）
 
-- 应用与任务下拉来自 `/api/catalog`（服务端按任务声明生成，前端不硬编码）；
-- 目标设备下拉带连接状态与「需人工处理」提示；
-- 参数表单按声明生成：类型（bool/int/float/string/枚举）、默认值、范围、
-  单位、说明；`advanced` 参数收进「高级设置」折叠区；
-- 展示任务描述、预计耗时区间、声明修订号；
-- 支持填写提交优先级 `priority`（数字越大越先派发，默认 0）；
-- 提交 `POST /api/jobs`，带 `Idempotency-Key`（同一表单复用同一键，失败
-  重试用新键），成功后直接打开作业详情。
+- 左侧任务列表来自 `/api/catalog`（服务端按任务声明生成，前端不硬编码）；
+- 右侧参数面板与模板编辑、收益统计「重新提交」共用 `web/plan.js`：
+  「已修改 / 全部」两视图、高级参数折叠、单字段恢复默认、随机表达式输入；
+- 「加入计划」把当前任务与参数作为一步放入计划篮；「直接提交」走单步计划；
+- 计划篮：排序（拖动或 ↑↓）、停用、复制、删除、点行回填参数编辑、
+  从模板载入、清空、多设备/设备组目标、保存为模板、提交计划；
+- 提交 `POST /api/jobs` 的 `plan` 形态（`state_key` 自动生成，避免与模板共用断点），
+  带 `Idempotency-Key`，成功后打开作业详情或运行列表。
 
 ### 3.4 运行页（`renderRunsList` / `renderJobDetail`）
 
@@ -170,11 +170,29 @@ Android 版本 · 所属代理及版本 · 当前作业（可点进详情）或�
 三个子页都用「一张卡 + 发丝线分行」列表（`.list > .row`），页头用分段
 标签切换子页；行尾保留主操作 + `⋯` 菜单收纳次要操作。
 
-**模板**：新建/编辑多步骤计划（名称、执行轮数 1~100、任务间隔秒），每步
-选择任务并填参数；行副行显示修订号、步骤数、轮数、被定时规则引用数、
-步骤链；行尾 `提交` + `⋯`（编辑 / 复制 / 删除模板）。「提交」面板可
-选目标（单设备或设备组）与断点方式（继续原断点 / 忽略已完成记录），
-一次提交生成 1 个或 N 个作业。
+**模板**：列表行副行显示修订号、步骤数、轮数、被定时规则引用数、中文
+步骤链；行尾 `提交` + `⋯`（编辑 / 复制 / 导出 TOML / 导出 JSON / 删除），
+页头有 `导入模板` 与 `新建模板`。
+
+编辑器是「步骤优先」两栏布局：
+
+- 左栏执行步骤（也是任务预览）：从上到下即执行顺序；拖动 ⠿ 或 ↑↓ 排序，
+  行内可停用、复制、删除；显示任务名、应用徽标、已改参数摘要与「已停用」；
+  底部汇总启用步数、轮数、间隔与预计总耗时；`+ 添加步骤` 打开可搜索的
+  任务选择器；
+- 右栏步骤参数：复用 `web/plan.js` 的「已修改 / 全部」视图、高级参数折叠、
+  单字段与整步恢复默认、随机表达式输入（`ƒ` 徽标），顶部可换任务；
+- 计划设置：轮数、任务间隔、应用分组、断点续跑、`state_key`、日切小时、
+  应用切换间隔、轮次间隔；导入配置里的其它字段（logging/recovery 等）
+  显示为保留字段并在保存时原样保留；
+- 保存只写与任务默认值不同的参数，步骤写入稳定 `id` 与 `enabled`；
+  新建模板固定 `state_key = 模板名`，之后改名不重置当天断点；
+- 手机（≤720px）单列，点步骤从底部弹出参数抽屉。
+
+**导入/导出**：导出下载与 `configs/*.toml` 同构的 TOML 或 JSON，可直接
+`python main.py --config`；导入支持选择文件或粘贴文本，先 `dry_run` 解析
+预览（名称、步骤数、轮数、state_key），可改名称；同名时另存为副本或
+覆盖现有模板（定义变化才递增修订号）。
 
 **设备组**：新建/编辑，勾选成员设备；行副行显示成员数、被引用数、成员
 名称；行尾 `⋯`（编辑 / 删除设备组）。
@@ -219,6 +237,7 @@ Android 版本 · 所属代理及版本 · 当前作业（可点进详情）或�
 | ✔ `/api/devices/{id}/screenshot` | 按需截图，失败回落缓存 |
 | ✔ `/api/devices/{id}/screen/stream` | 实时屏幕 NDJSON |
 | ✔ `/api/templates`、`/api/templates/{id}` | 模板列表/详情 |
+| ✔ `/api/templates/{id}/export?format=toml\|json` | 导出模板为命令行配置（附件下载） |
 | ✔ `/api/groups`、`/api/groups/{id}` | 设备组 |
 | ✔ `/api/schedules`、`/api/schedules/{id}` | 定时规则 |
 | ✔ `/api/schedules/{id}/occurrences` | 触发记录（含跳过原因） |
@@ -236,11 +255,12 @@ Android 版本 · 所属代理及版本 · 当前作业（可点进详情）或�
 | ✔ `/api/devices/{id}/address` | 修改地址 |
 | ✔ `/api/devices/{id}/reconnect` | 重新连接 |
 | ✔ `/api/devices/{id}/pause` | 暂停/恢复派发 |
-| ✔ `/api/templates`、`/api/templates/{id}` | 模板创建/更新（服务端校验参数并生成计划快照） |
+| ✔ `/api/templates`、`/api/templates/{id}` | 模板创建/更新（服务端校验参数并生成计划快照；支持 `id`/`enabled`/表达式与计划设置字段） |
+| ✔ `/api/templates/import` | 导入 TOML/JSON 配置；`dry_run` 只预览，`overwrite` + `template_id` 覆盖 |
 | ✔ `/api/groups`、`/api/groups/{id}` | 设备组创建/更新 |
 | ✔ `/api/schedules`、`/api/schedules/{id}` | 定时规则创建/更新 |
 | ✔ `/api/schedules/preview` | 提交前预览触发时间 |
-| ✔ `/api/jobs` | 提交作业，支持 `device_id` / `device_ids` / `group_id` 三选一，`template_id` 或 `tasks` 二选一，`resume`、`priority`、`Idempotency-Key` |
+| ✔ `/api/jobs` | 提交作业，支持 `device_id` / `device_ids` / `group_id` 三选一，`template_id` / `tasks` / `plan` 三选一，`resume`、`priority`、`Idempotency-Key`；`tasks` 的随机表达式在提交时抽样一次 |
 | ✔ `/api/jobs/{id}/cancel` | 请求取消 |
 | ✔ `/api/jobs/{id}/retry` | 失败/已取消重新排队 |
 | ✔ `/api/jobs/{id}/resolve` | 结果未知处理：`complete` / `requeue` / `abandon` |

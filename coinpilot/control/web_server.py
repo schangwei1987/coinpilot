@@ -19,7 +19,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ..apps.registry import UnknownAppError, get_app
-from ..plan import PlanError, plan_from_dict
+from ..plan import PlanError, plan_from_dict, resolve_value
+from ..plan_export import dump_plan_toml
 from ..version import API_VERSION, APP_VERSION, BUILD_ID, version_payload
 from ..changelog import load_changelog
 from ..tasks.catalog import (build_catalog, get_declaration,
@@ -31,6 +32,7 @@ from .agent_server import AgentOffline, AgentRemoteError
 from .compat import agent_compatibility_detail
 from .db import LATEST_SCHEMA_VERSION, backup_database
 from .income import enqueue_balance_jobs
+from .templates import plan_definition_from_text
 from .scheduling import (ScheduleRuleError, create_schedule as create_rule,
                          preview_rule,
                          update_schedule as update_rule)
@@ -46,6 +48,7 @@ _STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/plan.js": ("plan.js", "application/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 _SECURITY_HEADERS = (
@@ -288,21 +291,32 @@ def _is_plan_expression(value) -> bool:
     return False
 
 
+_MANAGED_PLAN_BODY_KEYS = ("tasks", "rounds", "task_interval",
+                           "round_interval", "app_grouping",
+                           "app_switch_interval", "state_key",
+                           "day_reset_hour", "resume")
+
+
 def _build_template_snapshot(body: dict, name: str,
                              base_plan: dict | None = None) -> dict:
     raw_tasks = body.get("tasks")
     if not isinstance(raw_tasks, list) or not raw_tasks:
         raise ApiError(400, "bad_request", "模板至少需要一个任务")
     rounds = body.get("rounds", 1)
-    if (isinstance(rounds, bool) or not isinstance(rounds, int)
+    if not _is_plan_expression(rounds) and (
+            isinstance(rounds, bool) or not isinstance(rounds, int)
             or not (1 <= rounds <= 100)):
-        raise ApiError(400, "bad_request", "rounds 必须是 1~100 的整数")
+        raise ApiError(400, "bad_request",
+                       "rounds 必须是 1~100 的整数或随机表达式")
     interval = body.get("task_interval", 0)
-    if (isinstance(interval, bool)
+    if not _is_plan_expression(interval) and (
+            isinstance(interval, bool)
             or not isinstance(interval, (int, float)) or interval < 0):
-        raise ApiError(400, "bad_request", "task_interval 必须是非负数字")
+        raise ApiError(400, "bad_request",
+                       "task_interval 必须是非负数字或随机表达式")
     tasks = []
     apps = []
+    seen_ids: set[str] = set()
     for index, item in enumerate(raw_tasks):
         if not isinstance(item, dict):
             raise ApiError(400, "bad_request", f"tasks[{index}] 必须是对象")
@@ -315,6 +329,25 @@ def _build_template_snapshot(body: dict, name: str,
             raise ApiError(400, "bad_request", "任务缺少任务键")
         if not isinstance(params, dict):
             raise ApiError(400, "bad_request", "参数必须是对象")
+        item_id = item.get("id", "")
+        if item_id is None:
+            item_id = ""
+        if not isinstance(item_id, str):
+            raise ApiError(400, "bad_request",
+                           f"tasks[{index}].id 必须是字符串")
+        item_id = item_id.strip()
+        if len(item_id) > 64:
+            raise ApiError(400, "bad_request",
+                           f"tasks[{index}].id 过长（最多 64 字符）")
+        if item_id:
+            if item_id in seen_ids:
+                raise ApiError(400, "invalid_params",
+                               f"tasks 中 id 重复: {item_id}")
+            seen_ids.add(item_id)
+        enabled = item.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ApiError(400, "bad_request",
+                           f"tasks[{index}].enabled 必须是 true/false")
         try:
             profile = get_app(app_name)
         except UnknownAppError as e:
@@ -335,8 +368,13 @@ def _build_template_snapshot(body: dict, name: str,
                 continue
             declaration.param(param_name).validate(value)
         apps.append(profile.key)
-        tasks.append({"app": profile.key, "task": key_name,
-                      "params": dict(params)})
+        entry = {"app": profile.key, "task": key_name,
+                 "params": dict(params)}
+        if item_id:
+            entry["id"] = item_id
+        if not enabled:
+            entry["enabled"] = False
+        tasks.append(entry)
     plan = {
         "version": 2,
         "name": name,
@@ -345,14 +383,23 @@ def _build_template_snapshot(body: dict, name: str,
         "task_interval": interval,
         "tasks": tasks,
     }
-    # 编辑已有模板时保留表单不管理的计划字段（resume/state_key/日志/恢复等），
+    for key in ("round_interval", "app_grouping", "app_switch_interval",
+                "state_key", "day_reset_hour", "resume"):
+        if key in body:
+            plan[key] = body[key]
+    # 编辑已有模板时保留表单不管理的计划字段（logging/recovery/description 等），
     # 避免普通保存把内置模板的 resume.enabled=false 等设置重置掉。
     if isinstance(base_plan, dict):
-        managed = {"version", "name", "default_app", "rounds",
-                   "task_interval", "tasks"}
+        managed = {"version", "name", "default_app", *_MANAGED_PLAN_BODY_KEYS}
         for key, value in base_plan.items():
             if key not in managed:
                 plan[key] = value
+    # 固定断点状态键：创建时写入当前模板名，之后改名不再改变断点身份。
+    state_key = plan.get("state_key")
+    if not isinstance(state_key, str) or not state_key.strip():
+        plan["state_key"] = name
+    else:
+        plan["state_key"] = state_key.strip()
     try:
         plan_from_dict(plan, source=f"<template:{name}>")
     except PlanError as e:
@@ -726,6 +773,13 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/templates":
             self._session(required=True)
             self._send_json(200, {"templates": self.app.store.list_templates()})
+            return
+        if path.startswith("/api/templates/") and path.endswith("/export"):
+            template_id = path[len("/api/templates/"):-len("/export")]
+            if not template_id or "/" in template_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_template_export(template_id, query)
             return
         if path.startswith("/api/templates/"):
             template_id = path[len("/api/templates/"):]
@@ -1706,6 +1760,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/templates":
             self._api_template_create()
             return
+        if path == "/api/templates/import":
+            self._api_template_import()
+            return
         if path.startswith("/api/templates/"):
             parts = [part for part in path[len("/api/templates/"):].split("/")
                      if part]
@@ -1818,11 +1875,16 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_request", "模板名称不能为空")
         name = name.strip()
         snapshot = None
-        if "tasks" in body:
+        if any(key in body for key in _MANAGED_PLAN_BODY_KEYS):
             definition = existing.get("definition")
             base_plan = (definition.get("plan")
                          if isinstance(definition, dict) else None)
-            snapshot = _build_template_snapshot(body, name, base_plan)
+            merged = dict(body)
+            if isinstance(base_plan, dict):
+                for key in _MANAGED_PLAN_BODY_KEYS:
+                    if key not in merged and key in base_plan:
+                        merged[key] = base_plan[key]
+            snapshot = _build_template_snapshot(merged, name, base_plan)
         template = self.app.store.update_template(
             template_id, name=name, definition=snapshot)
         self.app.store.record_event(
@@ -1846,6 +1908,113 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_request", "模板名称必须是 100 字以内字符串")
         template = self.app.store.copy_template(
             template_id, name=name, actor=session["username"])
+        self._send_json(201, {"template": template})
+
+    def _api_template_export(self, template_id: str, query):
+        fmt = (self._query_one(query, "format", "toml") or "toml").strip().lower()
+        if fmt not in ("toml", "json"):
+            raise ApiError(400, "bad_request", "format 只能是 toml 或 json")
+        template = self.app.store.get_template(template_id)
+        definition = template.get("definition")
+        plan = definition.get("plan") if isinstance(definition, dict) else None
+        if not isinstance(plan, dict):
+            raise ApiError(400, "bad_request", "模板定义无效")
+        export_plan = dict(plan)
+        export_plan["name"] = template["name"]
+        try:
+            if fmt == "json":
+                content = json.dumps(export_plan, ensure_ascii=False,
+                                     indent=2) + "\n"
+                content_type = "application/json; charset=utf-8"
+            else:
+                content = dump_plan_toml(export_plan)
+                content_type = "text/plain; charset=utf-8"
+        except ValueError as e:
+            raise ApiError(400, "bad_request", str(e))
+        filename = f"{template['name']}.{fmt}"
+        ascii_name = "".join(
+            ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_"
+            for ch in filename)[:100]
+        if not ascii_name:
+            ascii_name = f"template.{fmt}"
+        disposition = (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(filename, safe='')}")
+        self._send_bytes(200, content.encode("utf-8"), content_type,
+                         headers=[("Content-Disposition", disposition)])
+
+    def _api_template_import(self):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        content = body.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ApiError(400, "bad_request", "请提供配置文件内容")
+        if len(content.encode("utf-8")) > 256 * 1024:
+            raise ApiError(413, "payload_too_large",
+                           "配置文件过大（最多 256 KiB）")
+        fmt = body.get("format", "auto")
+        if not isinstance(fmt, str):
+            raise ApiError(400, "bad_request",
+                           "format 只能是 toml、json 或 auto")
+        filename = body.get("filename", "")
+        if not isinstance(filename, str):
+            filename = ""
+        source = filename.strip() or "<import>"
+        try:
+            default_name, snapshot = plan_definition_from_text(
+                content, fmt, source=source)
+        except ControlError as e:
+            raise ApiError(400, "invalid_params", str(e))
+        raw_name = body.get("name")
+        if raw_name is not None and (not isinstance(raw_name, str)
+                                     or len(raw_name.strip()) > 100):
+            raise ApiError(400, "bad_request",
+                           "模板名称必须是 100 字以内字符串")
+        name = (raw_name.strip()
+                if isinstance(raw_name, str) and raw_name.strip()
+                else (default_name.strip()[:100] or "导入模板"))
+        plan = snapshot["plan"]
+        # 既没有 name 也没有 state_key 的配置写入模板名，避免作业运行时
+        # 落到默认状态键导致不同模板共用断点。
+        if (not str(plan.get("state_key") or "").strip()
+                and not str(plan.get("name") or "").strip()):
+            plan["name"] = name
+        dry_run = body.get("dry_run", False)
+        if not isinstance(dry_run, bool):
+            raise ApiError(400, "bad_request", "dry_run 必须是 true/false")
+        if dry_run:
+            self._send_json(200, {"preview": {"name": name, "plan": plan}})
+            return
+        overwrite = body.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise ApiError(400, "bad_request", "overwrite 必须是 true/false")
+        if overwrite:
+            template_id = body.get("template_id")
+            if not isinstance(template_id, str) or not template_id.strip():
+                raise ApiError(400, "bad_request", "覆盖导入需要 template_id")
+            template_id = template_id.strip()
+            self.app.store.get_template(template_id)
+            for item in self.app.store.list_templates():
+                if item["id"] != template_id and item["name"] == name:
+                    raise ApiError(409, "template_exists",
+                                   f"模板名称已存在: {name}")
+            template = self.app.store.update_template(
+                template_id, name=name, definition=snapshot)
+            self.app.store.record_event(
+                "template_imported", actor=session["username"],
+                detail={"template_id": template["id"],
+                        "revision": template["revision"],
+                        "overwrite": True})
+            self._send_json(200, {"template": template})
+            return
+        try:
+            template = self.app.store.create_template(name, snapshot)
+        except ControlError as e:
+            raise ApiError(409, "template_exists", str(e))
+        self.app.store.record_event(
+            "template_imported", actor=session["username"],
+            detail={"template_id": template["id"],
+                    "revision": template["revision"]})
         self._send_json(201, {"template": template})
 
     def _validate_devices(self, device_ids) -> list[str]:
@@ -2125,10 +2294,11 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_request", "priority 必须是整数")
 
         template_id = None
+        plan_name = ""
         if "template_id" in body:
-            if "tasks" in body:
+            if "tasks" in body or "plan" in body:
                 raise ApiError(400, "bad_request",
-                               "template_id 与 tasks 只能二选一")
+                               "template_id 与 tasks/plan 只能二选一")
             template_id = body.get("template_id")
             if not isinstance(template_id, str) or not template_id:
                 raise ApiError(400, "bad_request", "template_id 无效")
@@ -2137,6 +2307,24 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(snapshot, dict) or not (
                     "tasks" in snapshot or "plan" in snapshot):
                 raise ApiError(400, "bad_request", "模板定义无效")
+            source = "manual"
+        elif "plan" in body:
+            if "tasks" in body:
+                raise ApiError(400, "bad_request",
+                               "tasks 与 plan 只能二选一")
+            raw_plan = body.get("plan")
+            if not isinstance(raw_plan, dict):
+                raise ApiError(400, "bad_request", "plan 必须是对象")
+            if (not str(raw_plan.get("state_key") or "").strip()
+                    and not str(raw_plan.get("name") or "").strip()):
+                raise ApiError(400, "bad_request",
+                               "计划必须提供 name 或 state_key")
+            try:
+                plan_from_dict(raw_plan, source="<manual>")
+            except PlanError as e:
+                raise ApiError(400, "invalid_params", str(e))
+            snapshot = {"plan": raw_plan}
+            plan_name = str(raw_plan.get("name") or "").strip()
             source = "manual"
         else:
             raw_tasks = body.get("tasks")
@@ -2169,8 +2357,19 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                     raise ApiError(
                         400, "invalid_params",
                         f"应用 {profile.key} 未知任务 {task_name!r}")
+                # 单任务作业只执行一次：随机表达式在提交时抽样一次并写入快照。
+                resolved = {}
+                for param_name, value in params.items():
+                    if _is_plan_expression(value):
+                        try:
+                            value = resolve_value(value)
+                        except PlanError as e:
+                            raise ApiError(
+                                400, "invalid_params",
+                                f"tasks[{index}] 参数 {param_name} 错误: {e}")
+                    resolved[param_name] = value
                 clean_params = validate_task_params(
-                    profile, key_name, params)
+                    profile, key_name, resolved)
                 apps.add(profile.key)
                 tasks.append({"app": profile.key, "task": key_name,
                               "params": clean_params})
@@ -2183,6 +2382,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         title = ""
         if template_id is not None:
             title = self.app.store.get_template(template_id)["name"]
+        elif plan_name:
+            title = plan_name[:_JOB_TITLE_MAX]
         else:
             title = _job_title_from_snapshot(snapshot)
         jobs = []

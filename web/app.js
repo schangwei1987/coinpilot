@@ -27,7 +27,6 @@
     jobs: [],
     runFilter: "all",
     prefDevice: "",
-    selectedTaskKey: "",
     formKey: null,
     selectedJobId: null,
     // 从哪个页面进入作业详情，用于面包屑与返回按钮回到原位置。
@@ -48,6 +47,19 @@
     groups: [],
     schedules: [],
     templateEditor: null,
+    planSheetOpen: false,
+    stepPicker: null,
+    importDialog: null,
+    exportDialog: null,
+    resubmit: null,
+    taskCenterSelected: "",
+    taskCenterParams: {},
+    taskCenterView: "all",
+    taskBasket: {
+      steps: [], selectedUid: "", name: "手动计划", rounds: "1",
+      taskInterval: "0", target: "", editingUid: "",
+    },
+    dragStepUid: null,
     templateSubmitId: null,
     templateSubmitKey: null,
     groupEditor: null,
@@ -91,6 +103,7 @@
   let breadcrumbKey = "";
   let confirmState = null;
   let attachmentPreview = null;
+  let uidSeq = 0;
 
   const $ = (id) => document.getElementById(id);
 
@@ -160,6 +173,8 @@
     }
     if (state.screenLive) return false;
     if (confirmState || attachmentPreview) return false;
+    if (state.resubmit || state.importDialog || state.exportDialog ||
+        state.stepPicker) return false;
     return true;
   }
 
@@ -182,7 +197,7 @@
         jobOrigin: state.jobOrigin,
         runFilter: state.runFilter,
         plansTab: state.plansTab,
-        selectedTaskKey: state.selectedTaskKey,
+        selectedTaskKey: state.taskCenterSelected,
         prefDevice: state.prefDevice,
         statsSelected: state.statsSelected,
       }));
@@ -1701,194 +1716,173 @@
     return list;
   }
 
+  function taskTargetOptions(selected) {
+    const options = [];
+    state.devices.forEach((device) => {
+      const value = "device:" + device.id;
+      const status = STATUS_LABELS[device.connection_status] || device.connection_status || "离线";
+      options.push(`<option value="${esc(value)}" ${value === selected ? "selected" : ""}>设备 · ${esc(device.name || device.id)}（${esc(status)}）</option>`);
+    });
+    state.groups.forEach((group) => {
+      const value = "group:" + group.id;
+      options.push(`<option value="${esc(value)}" ${value === selected ? "selected" : ""}>设备组 · ${esc(group.name)} (${group.device_ids.length} 台)</option>`);
+    });
+    return options.join("");
+  }
+
+  function targetBodyFromValue(value) {
+    const text = String(value || "");
+    if (text.indexOf("group:") === 0) return { group_id: text.slice(6) };
+    if (text.indexOf("device:") === 0) return { device_id: text.slice(7) };
+    return {};
+  }
+
+  function manualStateKey() {
+    return "manual-" + Date.now().toString(36) + "-" +
+      Math.random().toString(36).slice(2, 6);
+  }
+
+  function readBasketTarget() {
+    const el = $("basket-target");
+    if (el) return el.value;
+    return state.taskBasket.target || "";
+  }
+
+  function collectBasketFromDom() {
+    const P = window.CoinpilotPlan;
+    const basket = state.taskBasket;
+    const read = (id, fallback) => $(id) ? $(id).value : fallback;
+    basket.name = read("basket-name", basket.name);
+    basket.rounds = read("basket-rounds", basket.rounds);
+    basket.taskInterval = read("basket-interval", basket.taskInterval);
+    basket.target = read("basket-target", basket.target);
+    const name = String(basket.name || "").trim();
+    if (!name) return { ok: false, error: "请填写计划名称" };
+    const rounds = P.parsePlanNumber(basket.rounds, { integer: true, min: 1, max: 100 });
+    if (rounds.error) return { ok: false, error: "轮数：" + rounds.error };
+    const interval = P.parsePlanNumber(basket.taskInterval, { min: 0 });
+    if (interval.error) return { ok: false, error: "任务间隔：" + interval.error };
+    return { ok: true, name, rounds: rounds.value, taskInterval: interval.value };
+  }
+
+  function collectTaskCenterPanel() {
+    const found = taskByKey(state.taskCenterSelected);
+    const panel = document.querySelector("#task-center-params [data-param-panel]");
+    if (!found || !panel) return { ok: true, params: state.taskCenterParams || {} };
+    const collected = window.CoinpilotPlan.collectParams(panel, found.task);
+    if (collected.firstError) {
+      showParamErrors(panel, collected.errors);
+      const errorEl = $("task-center-error");
+      if (errorEl) errorEl.textContent = "有参数填写不正确，请先修正标红的字段";
+      return { ok: false, errors: collected.errors };
+    }
+    const errorEl = $("task-center-error");
+    if (errorEl) errorEl.textContent = "";
+    state.taskCenterParams = collected.params;
+    return { ok: true, params: collected.params };
+  }
+
   async function renderTasks() {
     const main = $("main");
     try {
-      await Promise.all([loadCatalog(), refreshDevices()]);
+      await loadPlanData();
     } catch (e) {
       main.innerHTML = `<div class="card">加载任务目录失败：${esc(e.message)}</div>`;
       return;
     }
+    const P = window.CoinpilotPlan;
     const tasks = catalogTasks();
-    if (!state.selectedTaskKey || !tasks.some((t) => t.key === state.selectedTaskKey)) {
-      state.selectedTaskKey = tasks.length ? tasks[0].key : "";
+    if (!state.taskCenterSelected || !taskByKey(state.taskCenterSelected)) {
+      state.taskCenterSelected = tasks.length ? tasks[0].key : "";
+      state.taskCenterParams = {};
+      state.taskCenterView = "all";
     }
-    let options = "";
-    state.catalog.apps.forEach((app) => {
-      options += `<optgroup label="${esc(app.label)}">`;
-      app.tasks.forEach((task) => {
-        const key = app.key + "|" + task.key;
-        options += `<option value="${esc(key)}" ${key === state.selectedTaskKey ? "selected" : ""}>${esc(task.label)}</option>`;
-      });
-      options += "</optgroup>";
+    const selected = taskByKey(state.taskCenterSelected);
+    const basket = state.taskBasket;
+    if (!basket.target) {
+      basket.target = state.devices.length
+        ? "device:" + state.devices[0].id
+        : (state.groups.length ? "group:" + state.groups[0].id : "");
+    }
+    const targetOptions = taskTargetOptions(basket.target);
+    let panelHtml = '<div class="plan-empty-more">没有可提交的任务</div>';
+    if (selected) {
+      const est = P.estimateOf(selected.task);
+      panelHtml = `
+        <div class="plan-params-head">
+          <div class="plan-params-title">
+            <h3>${esc(selected.task.label)}</h3>
+            <span class="plan-app-badge${selected.app.key === "hema" ? " hema" : ""}">${esc(selected.app.label)}</span>
+            <span class="badge">${esc(est ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1]) : "预计耗时未知")}</span>
+            ${basket.editingUid ? '<span class="badge accent">正在编辑计划篮步骤</span>' : ""}
+          </div>
+          <div class="muted small">${esc(selected.task.description || "")}</div>
+        </div>
+        ${P.renderParamPanel({
+          task: selected.task, taskKey: selected.key,
+          params: state.taskCenterParams, view: state.taskCenterView,
+          prefix: "task-center", advOpen: false,
+        })}
+        <p class="error" id="task-center-error" role="alert"></p>
+        <div class="form-actions">
+          <button type="button" class="small" data-action="task-direct-submit">直接提交</button>
+          ${basket.editingUid
+            ? `<button type="button" class="primary small" data-action="task-add-to-basket">更新步骤</button>
+               <button type="button" class="small" data-action="task-cancel-edit">取消编辑</button>`
+            : `<button type="button" class="primary small" data-action="task-add-to-basket">加入计划</button>`}
+        </div>`;
+    }
+    const taskList = tasks.map((item) => `
+      <button type="button" class="task-pick${item.key === state.taskCenterSelected ? " active" : ""}" data-action="task-center-pick" data-task-key="${esc(item.key)}">
+        <span>${esc(item.task.label)}</span><span class="muted small">${esc(item.app.label)}</span>
+      </button>`).join("");
+    const templateOptions = ['<option value="">选择模板…</option>'].concat(
+      state.templates.map((template) =>
+        `<option value="${esc(template.id)}">${esc(template.name)} · r${esc(template.revision)}</option>`)
+    ).join("");
+    const lookup = (key) => taskByKey(key);
+    const basketSteps = P.renderStepList({
+      steps: basket.steps, selectedUid: basket.selectedUid, lookup,
     });
-    let deviceOptions = "";
-    state.devices.forEach((device) => {
-      const label = (device.name || device.id) + " · " +
-        (STATUS_LABELS[device.connection_status] || device.connection_status || "离线") +
-        (device.blocked_by_job_id ? " · 需人工处理" : "");
-      deviceOptions += `<option value="${esc(device.id)}" ${device.id === state.prefDevice ? "selected" : ""}>${esc(label)}</option>`;
-    });
+    const enabledSteps = basket.steps.filter((step) => step.enabled !== false).length;
+    const roundsNum = Number(basket.rounds);
+    const estimate = P.planEstimate(basket.steps, lookup,
+      Number.isFinite(roundsNum) && roundsNum > 0 ? roundsNum : 1);
     main.innerHTML = `
       <div class="page-head">
         <h2>任务中心</h2>
-        <span class="muted">表单由任务声明生成</span>
+        <span class="muted small">选择任务 → 调整参数 → 加入计划 → 提交</span>
       </div>
-      <div class="card">
-        <div class="form-grid">
-          <label class="field">任务
-            <select id="task-select">${options}</select>
-          </label>
-          <label class="field">目标设备
-            <select id="task-device">${deviceOptions || "<option value=''>暂无设备</option>"}</select>
-          </label>
+      <div class="task-center-grid">
+        <div class="card">
+          <div class="card-head"><h3>选择任务</h3><span class="muted small">${tasks.length}</span></div>
+          <div class="task-pick-list">${taskList || '<div class="muted">没有可提交的任务</div>'}</div>
+        </div>
+        <div class="card" id="task-center-params">
+          ${panelHtml}
         </div>
       </div>
-      <div id="task-form-area"></div>`;
-    renderTaskForm();
-  }
-
-  function renderParamField(param, prefix) {
-    const id = prefix + "-" + param.name;
-    const label = `${esc(param.label)}${param.unit ? "（" + esc(param.unit) + "）" : ""}`;
-    let input = "";
-    const attrs = `id="${esc(id)}" data-param="${esc(param.name)}" data-kind="${esc(param.type)}"`;
-    if (param.type === "bool") {
-      return `
-        <label class="field checkbox full">
-          <input type="checkbox" ${attrs} ${param.default ? "checked" : ""}>
-          <span>${label}<br><small>${esc(param.description)}</small></span>
-        </label>`;
-    }
-    if (param.type === "string" && param.choices && param.choices.length) {
-      const options = param.choices.map((choice) =>
-        `<option value="${esc(choice)}" ${choice === param.default ? "selected" : ""}>${esc(choice)}</option>`).join("");
-      input = `<select ${attrs}>${options}</select>`;
-    } else if (param.type === "int" || param.type === "float") {
-      const min = param.minimum != null ? `min="${esc(param.minimum)}"` : "";
-      const max = param.maximum != null ? `max="${esc(param.maximum)}"` : "";
-      const step = param.type === "int" ? "1" : "any";
-      input = `<input type="number" ${attrs} value="${esc(param.default)}" ${min} ${max} step="${step}">`;
-    } else {
-      input = `<input type="text" ${attrs} value="${esc(param.default)}">`;
-    }
-    return `
-      <label class="field" for="${esc(id)}">
-        ${label}
-        ${input}
-        <small>${esc(param.description)}</small>
-      </label>`;
-  }
-
-  function renderTaskForm() {
-    const area = $("task-form-area");
-    if (!area) return;
-    const found = catalogTasks().find((t) => t.key === state.selectedTaskKey);
-    if (!found) {
-      area.innerHTML = `<div class="card empty">没有可提交的任务</div>`;
-      return;
-    }
-    const task = found.task;
-    const basic = task.params.filter((p) => !p.advanced);
-    const advanced = task.params.filter((p) => p.advanced);
-    let estimate = task.estimated_minutes
-      ? `预计 ${esc(task.estimated_minutes[0])}~${esc(task.estimated_minutes[1])} 分钟`
-      : "耗时视任务执行情况而定";
-    let html = `
       <div class="card">
-        <h3>${esc(found.app.label)} · ${esc(task.label)}</h3>
-        <p>${esc(task.description)}</p>
-        <p class="muted">${estimate}${task.revision > 1 ? " · 声明修订 " + esc(task.revision) : ""}</p>
-        <form id="task-form" novalidate>
-          <div class="form-grid">
-            ${basic.map((p) => renderParamField(p, "task")).join("")}
-            <label class="field">优先级
-              <input id="task-priority" type="number" step="1" value="0">
-              <small>数字越大越先派发，默认 0</small>
-            </label>
-          </div>
-          ${advanced.length ? `
-            <details class="card">
-              <summary>高级设置（${advanced.length} 项）</summary>
-              <div class="form-grid">${advanced.map((p) => renderParamField(p, "adv")).join("")}</div>
-            </details>` : ""}
-          <p id="task-form-error" class="error" role="alert"></p>
-          <div class="form-actions">
-            <button type="submit" class="primary" id="task-submit">提交到队列</button>
-          </div>
-        </form>
+        <div class="card-head">
+          <h3>计划篮</h3><span class="badge accent">${basket.steps.length} 步</span>
+          <span class="muted small">与模板编辑共用同一个步骤列表${estimate ? " · 预计 " + esc(P.formatRange(estimate)) : ""}</span>
+          <span class="spacer"></span>
+          <select id="basket-template" class="basket-template-select">${templateOptions}</select>
+          <button type="button" class="small" data-action="basket-load-template">从模板载入</button>
+          <button type="button" class="link" data-action="basket-clear">清空</button>
+        </div>
+        ${basket.steps.length ? basketSteps : '<div class="plan-empty-more">计划篮为空：在上方选好任务和参数后点「加入计划」，或从模板载入。</div>'}
+        <div class="basket-bar">
+          <label class="field">计划名称<input id="basket-name" type="text" value="${esc(basket.name)}"></label>
+          <label class="field">轮数<input id="basket-rounds" type="text" inputmode="numeric" value="${esc(basket.rounds)}"></label>
+          <label class="field">任务间隔（秒）<input id="basket-interval" type="text" value="${esc(basket.taskInterval)}"></label>
+          <label class="field">目标<select id="basket-target">${targetOptions || '<option value="">暂无设备</option>'}</select></label>
+          <span class="spacer"></span>
+          <button type="button" class="small" data-action="basket-save-template" ${basket.steps.length ? "" : "disabled"}>保存为模板</button>
+          <button type="button" class="primary small" data-action="basket-submit" ${basket.steps.length && enabledSteps ? "" : "disabled"}>提交计划</button>
+        </div>
+        <p class="error" id="basket-error" role="alert"></p>
       </div>`;
-    area.innerHTML = html;
-    state.formKey = newKey();
-  }
-
-  function collectParams() {
-    const params = {};
-    document.querySelectorAll("#task-form [data-param]").forEach((input) => {
-      const name = input.dataset.param;
-      const kind = input.dataset.kind;
-      if (kind === "bool") {
-        params[name] = input.checked;
-      } else if (input.value === "") {
-        // 空值不提交，由任务程序使用默认值
-      } else if (kind === "int") {
-        params[name] = parseInt(input.value, 10);
-      } else if (kind === "float") {
-        params[name] = Number(input.value);
-      } else {
-        params[name] = input.value;
-      }
-    });
-    return params;
-  }
-
-  async function submitTask(form) {
-    const found = catalogTasks().find((t) => t.key === state.selectedTaskKey);
-    const deviceId = $("task-device").value;
-    const errorEl = $("task-form-error");
-    const button = $("task-submit");
-    errorEl.textContent = "";
-    if (!found) return;
-    if (!deviceId) {
-      errorEl.textContent = "请选择目标设备";
-      return;
-    }
-    if (!form.checkValidity()) {
-      errorEl.textContent = "请检查参数格式和范围";
-      return;
-    }
-    const priorityEl = $("task-priority");
-    const priority = priorityEl && priorityEl.value !== ""
-      ? parseInt(priorityEl.value, 10) : 0;
-    if (!Number.isInteger(priority)) {
-      errorEl.textContent = "优先级必须是整数";
-      return;
-    }
-    if (!state.formKey) state.formKey = newKey();
-    button.disabled = true;
-    try {
-      const data = await api("/api/jobs", {
-        method: "POST",
-        idempotencyKey: state.formKey,
-        body: {
-          device_id: deviceId,
-          priority,
-          tasks: [{
-            app: found.app.key,
-            task: found.task.key,
-            params: collectParams(),
-          }],
-        },
-      });
-      toast("已提交到队列");
-      state.formKey = null;
-      openJob(data.job.id);
-    } catch (e) {
-      errorEl.textContent = e.message;
-      if (e.status) state.formKey = newKey();
-    } finally {
-      if (button) button.disabled = false;
-    }
   }
 
   // ------------------------------------------------------------ 运行与详情
@@ -2859,96 +2853,284 @@
   }
 
   function taskByKey(key) {
-    return catalogTasks().find((item) => item.key === key) || null;
+    const list = catalogTasks();
+    const direct = list.find((item) => item.key === key);
+    if (direct) return direct;
+    const text = String(key || "");
+    const sep = text.indexOf("|");
+    if (sep < 0) return null;
+    const appKey = text.slice(0, sep);
+    const name = text.slice(sep + 1).trim().toLowerCase();
+    if (!name) return null;
+    return list.find((item) => item.app.key === appKey && (
+      item.task.key.toLowerCase() === name ||
+      item.task.label.toLowerCase() === name ||
+      (item.task.aliases || []).some((alias) => String(alias).toLowerCase() === name)
+    )) || null;
   }
 
-  function readFieldValue(input) {
-    const kind = input.dataset.kind;
-    if (kind === "bool") return input.checked;
-    if (input.value === "") return undefined;
-    if (kind === "int") return parseInt(input.value, 10);
-    if (kind === "float") return Number(input.value);
-    return input.value;
+  function nextUid() {
+    uidSeq += 1;
+    return "u" + uidSeq;
   }
 
-  function renderTemplateField(param, prefix, value) {
-    const id = prefix + "-" + param.name;
-    const attrs = `id="${esc(id)}" data-param="${esc(param.name)}"`;
-    const label = `${esc(param.label)}${param.unit ? "（" + esc(param.unit) + "）" : ""}`;
-    const description = `<small>${esc(param.description)}</small>`;
-    if (param.type === "bool") {
-      return `<label class="field checkbox full"><input type="checkbox" ${attrs} data-kind="bool" ${value ? "checked" : ""}><span>${label}<br>${description}</span></label>`;
-    }
-    let input;
-    if (param.type === "string" && param.choices && param.choices.length &&
-        param.choices.includes(value)) {
-      input = `<select ${attrs} data-kind="string">${param.choices.map((choice) =>
-        `<option value="${esc(choice)}" ${choice === value ? "selected" : ""}>${esc(choice)}</option>`).join("")}</select>`;
-    } else if ((param.type === "int" || param.type === "float") &&
-               !(typeof value === "string" && value.trim() !== "" &&
-                 Number.isNaN(Number(value)))) {
-      const min = param.minimum != null ? `min="${esc(param.minimum)}"` : "";
-      const max = param.maximum != null ? `max="${esc(param.maximum)}"` : "";
-      const step = param.type === "int" ? "1" : "any";
-      input = `<input type="number" ${attrs} data-kind="${param.type}" value="${esc(value)}" ${min} ${max} step="${step}">`;
-    } else {
-      input = `<input type="text" ${attrs} data-kind="string" value="${esc(value)}">`;
-    }
-    return `<label class="field" for="${esc(id)}">${label}${input}${description}</label>`;
+  function nextStepId() {
+    return window.CoinpilotPlan.nextId("s");
   }
 
-  function templateStepHtml(step, index) {
-    const options = catalogTasks().map((item) =>
-      `<option value="${esc(item.key)}" ${item.key === step.taskKey ? "selected" : ""}>${esc(item.app.label)} · ${esc(item.task.label)}</option>`).join("");
-    const found = taskByKey(step.taskKey) || catalogTasks()[0] || null;
-    let fields = "";
-    if (found) {
-      fields = found.task.params.map((param) => {
-        const hasValue = Object.prototype.hasOwnProperty.call(step.params || {}, param.name);
-        const value = hasValue ? step.params[param.name] : param.default;
-        return renderTemplateField(param, `tpl-${index}`, value);
-      }).join("");
+  function defaultParamView(step) {
+    if (!step) return "all";
+    const found = taskByKey(step.taskKey);
+    if (!found) return "all";
+    const P = window.CoinpilotPlan;
+    const modified = (found.task.params || []).some((spec) =>
+      P.isModified(spec, step.params[spec.name]));
+    return modified ? "modified" : "all";
+  }
+
+  function planTaskSummary(plan) {
+    const items = Array.isArray(plan.tasks) ? plan.tasks : [];
+    const labels = items.map((item) => {
+      const appKey = item.app || plan.default_app || "";
+      const found = taskByKey(appKey + "|" + item.task);
+      return found ? found.task.label : String(item.task || "");
+    }).filter(Boolean);
+    if (!labels.length) return "";
+    if (labels.length <= 3) return labels.join(" → ");
+    return labels.slice(0, 3).join(" → ") + " 等 " + labels.length + " 步";
+  }
+
+  function editorFromTemplate(template) {
+    const P = window.CoinpilotPlan;
+    const plan = template.definition && template.definition.plan
+      ? template.definition.plan : {};
+    const steps = [];
+    (plan.tasks || []).forEach((item, index) => {
+      const appKey = item.app || plan.default_app || "";
+      const found = taskByKey(appKey + "|" + item.task);
+      if (!found) return;
+      const rawId = typeof item.id === "string" ? item.id.trim() : "";
+      steps.push({
+        uid: nextUid(),
+        id: rawId || (found.app.key + ":" + found.task.key + ":" + (index + 1)),
+        taskKey: found.key,
+        enabled: item.enabled !== false,
+        params: P.normalizeParams(found.task, item.params || {}),
+      });
+    });
+    if (!steps.length && catalogTasks().length) {
+      const first = catalogTasks()[0];
+      steps.push({
+        uid: nextUid(), id: nextStepId(), taskKey: first.key,
+        enabled: true, params: {},
+      });
     }
-    return `
-      <div class="card" data-template-step="${index}">
-        <div class="device-head">
-          <strong>步骤 ${index + 1}</strong>
-          <span class="spacer"></span>
-          <button type="button" class="small danger" data-action="template-remove-step" data-index="${index}" ${state.templateEditor.steps.length <= 1 ? "disabled" : ""}>移除</button>
-        </div>
-        <label class="field">任务
-          <select data-template-task>${options}</select>
-        </label>
-        ${fields ? `<div class="form-grid">${fields}</div>` : ""}
-      </div>`;
+    const resume = Object.assign(
+      { enabled: true, verify_done: true, max_attempts: 2 },
+      (plan.resume && typeof plan.resume === "object") ? plan.resume : {});
+    const managed = new Set(["version", "name", "default_app", "rounds",
+      "task_interval", "round_interval", "app_grouping",
+      "app_switch_interval", "state_key", "day_reset_hour", "resume",
+      "tasks"]);
+    const preservedKeys = Object.keys(plan).filter((key) => !managed.has(key));
+    return {
+      id: template.id,
+      revision: template.revision,
+      name: template.name,
+      rounds: plan.rounds === undefined ? "1" : String(plan.rounds),
+      taskInterval: plan.task_interval === undefined ? "0" : String(plan.task_interval),
+      roundInterval: plan.round_interval === undefined ? "0" : String(plan.round_interval),
+      appGrouping: plan.app_grouping || "consecutive",
+      appSwitchInterval: plan.app_switch_interval === undefined
+        ? "0" : String(plan.app_switch_interval),
+      stateKey: typeof plan.state_key === "string" ? plan.state_key : "",
+      dayResetHour: plan.day_reset_hour === undefined
+        ? "0" : String(plan.day_reset_hour),
+      resume,
+      steps,
+      selectedUid: steps[0] ? steps[0].uid : "",
+      paramView: defaultParamView(steps[0]),
+      advOpen: true,
+      preservedKeys,
+      error: "",
+    };
+  }
+
+  function newTemplateEditor() {
+    const first = catalogTasks()[0] || null;
+    const steps = first ? [{
+      uid: nextUid(), id: nextStepId(), taskKey: first.key,
+      enabled: true, params: {},
+    }] : [];
+    return {
+      id: null, revision: null, name: "", rounds: "1", taskInterval: "0",
+      roundInterval: "0", appGrouping: "consecutive",
+      appSwitchInterval: "0", stateKey: "", dayResetHour: "0",
+      resume: { enabled: true, verify_done: true, max_attempts: 2 },
+      steps, selectedUid: steps[0] ? steps[0].uid : "",
+      paramView: "all", advOpen: true, preservedKeys: [], error: "",
+    };
+  }
+
+  function selectedEditorStep(editor) {
+    return editor.steps.find((step) => step.uid === editor.selectedUid) || null;
+  }
+
+  function showParamErrors(panel, errors) {
+    if (!panel) return;
+    panel.querySelectorAll("[data-param-row]").forEach((row) => {
+      const name = row.dataset.paramRow;
+      const errEl = row.querySelector("[data-param-error]");
+      if (errEl) errEl.textContent = errors[name] || "";
+    });
+  }
+
+  // 把编辑器 DOM 读回草稿；参数有误时返回 ok=false 并显示错误，调用方应中止重绘。
+  function collectTemplateEditorFromDom() {
+    const editor = state.templateEditor;
+    if (!editor) return { ok: true, errors: {} };
+    const P = window.CoinpilotPlan;
+    const read = (id, fallback) => $(id) ? $(id).value : fallback;
+    editor.name = read("template-name", editor.name);
+    editor.rounds = read("plan-rounds", editor.rounds);
+    editor.taskInterval = read("plan-task-interval", editor.taskInterval);
+    editor.roundInterval = read("plan-round-interval", editor.roundInterval);
+    editor.appGrouping = read("plan-app-grouping", editor.appGrouping);
+    editor.appSwitchInterval = read("plan-switch-interval", editor.appSwitchInterval);
+    editor.stateKey = read("plan-state-key", editor.stateKey);
+    editor.dayResetHour = read("plan-day-reset-hour", editor.dayResetHour);
+    const resumeEl = $("plan-resume-enabled");
+    if (resumeEl) {
+      editor.resume = Object.assign({}, editor.resume, {
+        enabled: resumeEl.value === "1",
+      });
+    }
+    const panel = document.querySelector("#template-form [data-param-panel]");
+    const selected = selectedEditorStep(editor);
+    if (!panel || !selected) return { ok: true, errors: {} };
+    const found = taskByKey(selected.taskKey);
+    if (!found) return { ok: true, errors: {} };
+    const collected = P.collectParams(panel, found.task);
+    if (collected.firstError) {
+      showParamErrors(panel, collected.errors);
+      return { ok: false, errors: collected.errors };
+    }
+    selected.params = collected.params;
+    return { ok: true, errors: {} };
   }
 
   function renderTemplateEditor() {
+    const P = window.CoinpilotPlan;
     const editor = state.templateEditor;
-    const steps = editor.steps.map(templateStepHtml).join("");
+    const lookup = (key) => taskByKey(key);
+    const selected = selectedEditorStep(editor);
+    const enabledCount = editor.steps.filter((step) => step.enabled !== false).length;
+    const roundsNum = Number(editor.rounds);
+    const estimate = P.planEstimate(editor.steps, lookup,
+      Number.isFinite(roundsNum) && roundsNum > 0 ? roundsNum : 1);
+    const estimateText = estimate ? P.formatRange(estimate) : "预计耗时未知";
+    const stepsHtml = P.renderStepList({
+      steps: editor.steps, selectedUid: editor.selectedUid, lookup,
+    });
+    let paramsHtml = `<div class="plan-empty-more">从左侧选择步骤查看和修改参数。</div>`;
+    if (selected) {
+      const found = lookup(selected.taskKey);
+      if (found) {
+        const est = P.estimateOf(found.task);
+        const options = catalogTasks().map((item) =>
+          `<option value="${esc(item.key)}" ${item.key === selected.taskKey ? "selected" : ""}>${esc(item.app.label)} · ${esc(item.task.label)}</option>`).join("");
+        const estText = est
+          ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1])
+          : "预计耗时未知";
+        paramsHtml = `
+          <div class="plan-params-head">
+            <div class="plan-params-title">
+              <h3>步骤 ${editor.steps.indexOf(selected) + 1} · ${esc(found.task.label)}</h3>
+              <span class="plan-app-badge${found.app.key === "hema" ? " hema" : ""}">${esc(found.app.label)}</span>
+              <span class="badge">${esc(estText)}</span>
+              <span class="badge">断点 ${esc(found.task.resume_policy || "auto")}</span>
+              <button type="button" class="small plan-sheet-close" data-action="plan-sheet-close">收起</button>
+            </div>
+            <div class="muted small">${esc(found.task.description || "")}</div>
+          </div>
+          <label class="field plan-step-task-field">任务
+            <select id="template-step-task">${options}</select>
+          </label>
+          ${P.renderParamPanel({
+            task: found.task, taskKey: found.key, params: selected.params,
+            view: editor.paramView, prefix: "tpl-" + selected.uid,
+            advOpen: editor.advOpen,
+          })}`;
+      } else {
+        paramsHtml = `<div class="plan-empty-more">任务 ${esc(selected.taskKey)} 不在当前任务目录中，无法编辑参数。</div>`;
+      }
+    }
+    const preservedNote = editor.preservedKeys && editor.preservedKeys.length
+      ? `<div class="plan-field-note">导入配置保留字段：${esc(editor.preservedKeys.join("、"))}（保存时原样保留）</div>`
+      : "";
+    const grouping = editor.appGrouping || "consecutive";
     return `
-      <form id="template-form" class="card" novalidate>
-        <div class="page-head"><h3>${editor.id ? "编辑模板" : "新建模板"}</h3></div>
-        <div class="form-grid">
-          <label class="field">模板名称
-            <input id="template-name" type="text" value="${esc(editor.name)}" required>
-          </label>
-          <label class="field">执行轮数
-            <input id="template-rounds" type="number" min="1" max="100" step="1" value="${esc(editor.rounds)}">
-          </label>
-          <label class="field">任务间隔（秒）
-            <input id="template-interval" type="number" min="0" step="any" value="${esc(editor.taskInterval)}">
-          </label>
-        </div>
-        <p class="muted">整份计划作为一个作业占用设备，步骤按顺序执行；多个同应用任务作为一个计划执行。</p>
-        <div id="template-steps">${steps}</div>
-        <div class="form-actions">
-          <button type="button" class="small" data-action="template-add-step">添加步骤</button>
+      <form id="template-form" novalidate>
+        <div class="page-head">
+          <button type="button" class="small only-desktop" data-action="template-back">← 模板列表</button>
+          <h2>${editor.id ? "编辑模板" : "新建模板"}</h2>
+          <input id="template-name" class="plan-name-input" type="text" value="${esc(editor.name)}" placeholder="模板名称" required aria-label="模板名称">
+          ${editor.id ? `<span class="badge">修订 ${esc(editor.revision)}</span>` : ""}
+          <span class="muted small only-desktop">${editor.steps.length} 个步骤 · ${esc(estimateText)}</span>
           <span class="spacer"></span>
+          <button type="button" class="small only-desktop" data-action="import-open">导入</button>
+          <button type="button" class="small only-desktop" data-action="export-open" data-template-id="${esc(editor.id || "")}">导出</button>
+          <button type="button" class="small danger only-desktop" data-action="template-reset-all" title="清空所有步骤的参数覆盖">恢复全部默认</button>
+          <button type="button" class="small only-desktop" data-action="template-cancel">取消</button>
           <button type="submit" class="primary">保存模板</button>
-          <button type="button" data-action="template-cancel">取消</button>
         </div>
-        <p id="template-form-error" class="error"></p>
+        <div class="plan-editor-grid">
+          <div class="card">
+            <div class="card-head">
+              <h3>执行步骤</h3>
+              <span class="muted small">${editor.steps.length} 步 · 启用 ${enabledCount}</span>
+              <span class="spacer"></span>
+              <button type="button" class="small" data-action="step-picker-open">+ 添加步骤</button>
+            </div>
+            <p class="plan-hint">拖动 ⠿ 或使用 ↑↓ 调整顺序；执行时从上到下依次运行，停用的步骤会跳过。</p>
+            ${stepsHtml}
+            <div class="plan-steps-foot">
+              <span>启用 ${enabledCount} 步 · 轮数 ${esc(editor.rounds)} · 任务间隔 ${esc(editor.taskInterval)} 秒</span>
+              <span class="spacer"></span>
+              <span>${esc(estimateText)}</span>
+            </div>
+          </div>
+          <div class="card plan-params-card${state.planSheetOpen ? " sheet-open" : ""}">
+            ${paramsHtml}
+          </div>
+        </div>
+        <div class="plan-sheet-backdrop${state.planSheetOpen ? " open" : ""}" data-action="plan-sheet-close"></div>
+        <div class="card">
+          <div class="card-head"><h3>计划设置</h3><span class="muted small">与命令行配置的顶层键对应；导出时原样写入</span></div>
+          <div class="plan-settings-grid">
+            <label class="field">轮数<input id="plan-rounds" type="text" inputmode="numeric" value="${esc(editor.rounds)}"></label>
+            <label class="field">任务间隔（秒）<input id="plan-task-interval" type="text" value="${esc(editor.taskInterval)}"></label>
+            <label class="field">应用分组
+              <select id="plan-app-grouping">
+                <option value="consecutive" ${grouping === "consecutive" ? "selected" : ""}>相邻同应用合并</option>
+                <option value="by_app" ${grouping === "by_app" ? "selected" : ""}>同应用聚在一起</option>
+                <option value="none" ${grouping === "none" ? "selected" : ""}>不合并</option>
+              </select>
+            </label>
+            <label class="field">断点续跑
+              <select id="plan-resume-enabled">
+                <option value="1" ${editor.resume && editor.resume.enabled !== false ? "selected" : ""}>开启</option>
+                <option value="0" ${editor.resume && editor.resume.enabled === false ? "selected" : ""}>关闭</option>
+              </select>
+            </label>
+            <label class="field">状态键 state_key<input id="plan-state-key" type="text" class="mono" value="${esc(editor.stateKey)}" placeholder="留空使用模板名称"></label>
+            <label class="field">日切小时<input id="plan-day-reset-hour" type="text" inputmode="numeric" value="${esc(editor.dayResetHour)}"></label>
+            <label class="field">应用切换间隔（秒）<input id="plan-switch-interval" type="text" value="${esc(editor.appSwitchInterval)}"></label>
+            <label class="field">轮次间隔（秒）<input id="plan-round-interval" type="text" value="${esc(editor.roundInterval)}"></label>
+            ${preservedNote}
+          </div>
+        </div>
+        <p id="template-form-error" class="error plan-error-line" role="alert">${esc(editor.error || "")}</p>
       </form>`;
   }
 
@@ -2993,7 +3175,7 @@
         ? template.definition.plan : {};
       const count = Array.isArray(plan.tasks) ? plan.tasks.length : 0;
       const used = state.schedules.filter((item) => item.template_id === template.id).length;
-      const steps = (plan.tasks || []).map((task) => task.app + "/" + task.task).join(" → ");
+      const steps = planTaskSummary(plan);
       return `
         <div class="row">
           <div class="row-main">
@@ -3015,6 +3197,8 @@
               <div class="menu-pop">
                 <button type="button" data-action="template-edit" data-template-id="${esc(template.id)}">编辑</button>
                 <button type="button" data-action="template-copy" data-template-id="${esc(template.id)}">复制</button>
+                <button type="button" data-action="export-open" data-template-id="${esc(template.id)}" data-format="toml">导出 TOML</button>
+                <button type="button" data-action="export-open" data-template-id="${esc(template.id)}" data-format="json">导出 JSON</button>
                 <div class="sep"></div>
                 <button type="button" class="danger" data-action="template-delete" data-template-id="${esc(template.id)}" data-name="${esc(template.name)}" ${used ? "disabled" : ""}>删除模板</button>
               </div>
@@ -3027,57 +3211,56 @@
       <div class="page-head">
         <span class="muted">共 ${state.templates.length} 个模板</span>
         <span class="spacer"></span>
+        <button type="button" class="small" data-action="import-open">导入模板</button>
         <button type="button" class="primary small" data-action="template-new">新建模板</button>
       </div>
       ${rows ? `<div class="list">${rows}</div>` : `<div class="card empty-state"><b>还没有模板</b>模板是可复用的多步骤计划，可手动提交或交给定时规则执行。</div>`}`;
   }
 
-  function collectTemplateStepsFromDom() {
-    const editor = state.templateEditor;
-    if (!editor) return;
-    const nameEl = $("template-name");
-    const roundsEl = $("template-rounds");
-    const intervalEl = $("template-interval");
-    if (nameEl) editor.name = nameEl.value;
-    if (roundsEl) editor.rounds = Number(roundsEl.value);
-    if (intervalEl) editor.taskInterval = Number(intervalEl.value);
-    const containers = Array.from(
-      document.querySelectorAll("#template-steps [data-template-step]"));
-    if (!containers.length) return;
-    editor.steps = containers.map((container) => {
-      const select = container.querySelector("[data-template-task]");
-      const params = {};
-      container.querySelectorAll("[data-param]").forEach((input) => {
-        const value = readFieldValue(input);
-        if (value !== undefined) params[input.dataset.param] = value;
-      });
-      return { taskKey: select ? select.value : "", params };
-    });
-  }
-
   async function submitTemplateForm() {
-    collectTemplateStepsFromDom();
+    const P = window.CoinpilotPlan;
     const editor = state.templateEditor;
     const errorEl = $("template-form-error");
-    errorEl.textContent = "";
-    if (!editor.name || !editor.name.trim()) {
-      errorEl.textContent = "请填写模板名称";
+    if (errorEl) errorEl.textContent = "";
+    const collected = collectTemplateEditorFromDom();
+    if (!collected.ok) {
+      if (errorEl) errorEl.textContent = "有参数填写不正确，请先修正标红的字段";
       return;
     }
-    if (!editor.steps.length) {
-      errorEl.textContent = "至少需要一个步骤";
-      return;
-    }
+    const fail = (message) => { if (errorEl) errorEl.textContent = message; };
+    const name = String(editor.name || "").trim();
+    if (!name) { fail("请填写模板名称"); return; }
+    if (!editor.steps.length) { fail("至少需要一个步骤"); return; }
+    const rounds = P.parsePlanNumber(editor.rounds, { integer: true, min: 1, max: 100 });
+    if (rounds.error) { fail("轮数：" + rounds.error); return; }
+    const interval = P.parsePlanNumber(editor.taskInterval, { min: 0 });
+    if (interval.error) { fail("任务间隔：" + interval.error); return; }
+    const roundInterval = P.parsePlanNumber(editor.roundInterval, { min: 0 });
+    if (roundInterval.error) { fail("轮次间隔：" + roundInterval.error); return; }
+    const switchInterval = P.parsePlanNumber(editor.appSwitchInterval, { min: 0 });
+    if (switchInterval.error) { fail("应用切换间隔：" + switchInterval.error); return; }
+    const dayReset = P.parsePlanNumber(editor.dayResetHour, { integer: true, min: 0, max: 23 });
+    if (dayReset.error) { fail("日切小时：" + dayReset.error); return; }
+    const tasks = editor.steps.map((step) => {
+      const found = taskByKey(step.taskKey);
+      const item = {
+        id: step.id, app: found.app.key, task: found.task.key,
+        params: step.params || {},
+      };
+      if (step.enabled === false) item.enabled = false;
+      return item;
+    });
     const body = {
-      name: editor.name.trim(),
-      rounds: editor.rounds,
-      task_interval: editor.taskInterval,
-      tasks: editor.steps.map((step) => {
-        const found = taskByKey(step.taskKey);
-        return found ? {
-          app: found.app.key, task: found.task.key, params: step.params,
-        } : null;
-      }).filter(Boolean),
+      name,
+      rounds: rounds.value,
+      task_interval: interval.value,
+      round_interval: roundInterval.value,
+      app_grouping: editor.appGrouping || "consecutive",
+      app_switch_interval: switchInterval.value,
+      state_key: String(editor.stateKey || "").trim(),
+      day_reset_hour: dayReset.value,
+      resume: editor.resume || { enabled: true, verify_done: true, max_attempts: 2 },
+      tasks,
     };
     try {
       if (editor.id) {
@@ -3089,10 +3272,11 @@
       }
       toast("模板已保存");
       state.templateEditor = null;
+      state.planSheetOpen = false;
       await loadPlanData();
       renderPlansContent();
     } catch (e) {
-      errorEl.textContent = e.message;
+      fail(e.message);
     }
   }
 
@@ -3483,28 +3667,6 @@
     }
   }
 
-  function editorFromTemplate(template) {
-    const plan = template.definition && template.definition.plan
-      ? template.definition.plan : {};
-    let steps = (plan.tasks || []).map((item) => {
-      const appKey = item.app || plan.default_app || "";
-      return {
-        taskKey: appKey + "|" + item.task,
-        params: Object.assign({}, item.params || {}),
-      };
-    }).filter((step) => taskByKey(step.taskKey));
-    if (!steps.length && catalogTasks().length) {
-      steps = [{ taskKey: catalogTasks()[0].key, params: {} }];
-    }
-    return {
-      id: template.id,
-      name: template.name,
-      rounds: plan.rounds || 1,
-      taskInterval: Number(plan.task_interval || 0),
-      steps,
-    };
-  }
-
   // ------------------------------------------------------------ 事件
   async function handleMainClick(event) {
     const target = event.target.closest("[data-action]");
@@ -3766,12 +3928,9 @@
       return;
     }
     if (action === "template-new") {
-      const first = catalogTasks()[0];
-      state.templateEditor = {
-        id: null, name: "", rounds: 1, taskInterval: 0,
-        steps: [{ taskKey: first ? first.key : "", params: {} }],
-      };
+      state.templateEditor = newTemplateEditor();
       state.templateSubmitId = null;
+      state.planSheetOpen = false;
       renderPlansContent();
       return;
     }
@@ -3781,12 +3940,14 @@
       if (template) {
         state.templateEditor = editorFromTemplate(template);
         state.templateSubmitId = null;
+        state.planSheetOpen = false;
         renderPlansContent();
       }
       return;
     }
-    if (action === "template-cancel") {
+    if (action === "template-back" || action === "template-cancel") {
       state.templateEditor = null;
+      state.planSheetOpen = false;
       renderPlansContent();
       return;
     }
@@ -3828,28 +3989,11 @@
       } catch (e) { toast(e.message); target.disabled = false; }
       return;
     }
-    if (action === "template-add-step") {
-      collectTemplateStepsFromDom();
-      const first = catalogTasks()[0];
-      state.templateEditor.steps.push({
-        taskKey: first ? first.key : "", params: {},
-      });
-      renderPlansContent();
-      return;
-    }
-    if (action === "template-remove-step") {
-      collectTemplateStepsFromDom();
-      const index = Number(target.dataset.index);
-      if (state.templateEditor.steps.length > 1 && index >= 0) {
-        state.templateEditor.steps.splice(index, 1);
-        renderPlansContent();
-      }
-      return;
-    }
     if (action === "template-submit-open") {
       state.templateSubmitId = target.dataset.templateId;
       state.templateSubmitKey = newKey();
       state.templateEditor = null;
+      state.planSheetOpen = false;
       renderPlansContent();
       return;
     }
@@ -3857,6 +4001,304 @@
       state.templateSubmitId = null;
       state.templateSubmitKey = null;
       renderPlansContent();
+      return;
+    }
+    if (action === "template-reset-all") {
+      const editor = state.templateEditor;
+      if (!editor) return;
+      const collected = collectTemplateEditorFromDom();
+      if (!collected.ok) return;
+      if (!editor.steps.some((step) => Object.keys(step.params || {}).length)) {
+        toast("没有需要恢复的参数");
+        return;
+      }
+      const confirmed = await confirmDialog({
+        title: "恢复全部默认参数",
+        message: "清空所有步骤的参数设置，全部恢复为任务默认值？步骤顺序与启用状态保留。",
+        confirmLabel: "恢复默认",
+        danger: true,
+      });
+      if (!confirmed) return;
+      editor.steps.forEach((step) => { step.params = {}; });
+      editor.paramView = "all";
+      renderPlansContent();
+      return;
+    }
+    if (action === "step-picker-open") {
+      if (state.templateEditor) {
+        const collected = collectTemplateEditorFromDom();
+        if (!collected.ok) return;
+      }
+      state.stepPicker = { query: "" };
+      renderDialog();
+      return;
+    }
+    if (action === "import-open") {
+      if (state.templateEditor) {
+        const collected = collectTemplateEditorFromDom();
+        if (!collected.ok) return;
+      }
+      state.importDialog = {
+        content: "", filename: "", format: "auto", name: "",
+        preview: null, error: "", overwrite: false, templateId: "",
+        conflictName: "", copyName: "", busy: false, parsedContent: "",
+      };
+      renderDialog();
+      return;
+    }
+    if (action === "export-open") {
+      const templateId = target.dataset.templateId || "";
+      if (!templateId) { toast("请先保存模板再导出"); return; }
+      const format = target.dataset.format === "json" ? "json" : "toml";
+      const template = state.templates.find((item) => item.id === templateId);
+      state.exportDialog = {
+        templateId, name: template ? template.name : "", format,
+        content: "", loading: true, error: "",
+      };
+      renderDialog();
+      loadExportContent(templateId, format);
+      return;
+    }
+    if (action === "plan-step-select" || action === "plan-step-move" ||
+        action === "plan-step-toggle" || action === "plan-step-duplicate" ||
+        action === "plan-step-remove" || action === "param-view" ||
+        action === "param-reset" || action === "param-reset-step") {
+      await handlePlanStepAction(action, target);
+      return;
+    }
+    if (action === "plan-sheet-close") {
+      state.planSheetOpen = false;
+      renderPlansContent();
+      return;
+    }
+    if (action === "task-center-pick") {
+      const key = target.dataset.taskKey;
+      if (!key) return;
+      const collected = collectTaskCenterPanel();
+      if (!collected.ok) return;
+      state.taskCenterSelected = key;
+      state.taskCenterParams = {};
+      state.taskCenterView = "all";
+      state.taskBasket.editingUid = "";
+      state.taskBasket.selectedUid = "";
+      renderTasks();
+      return;
+    }
+    if (action === "task-cancel-edit") {
+      state.taskBasket.editingUid = "";
+      state.taskBasket.selectedUid = "";
+      state.taskCenterParams = {};
+      state.taskCenterView = "all";
+      renderTasks();
+      return;
+    }
+    if (action === "task-add-to-basket") {
+      const found = taskByKey(state.taskCenterSelected);
+      if (!found) return;
+      const collected = collectTaskCenterPanel();
+      if (!collected.ok) return;
+      const basket = state.taskBasket;
+      if (basket.editingUid) {
+        const step = basket.steps.find((item) => item.uid === basket.editingUid);
+        if (step) {
+          step.taskKey = found.key;
+          step.params = collected.params;
+          toast("已更新步骤");
+        }
+        basket.editingUid = "";
+        basket.selectedUid = "";
+      } else {
+        basket.steps.push({
+          uid: nextUid(), id: nextStepId(), taskKey: found.key,
+          enabled: true, params: collected.params,
+        });
+        toast("已加入计划");
+      }
+      state.taskCenterParams = {};
+      state.taskCenterView = "all";
+      renderTasks();
+      return;
+    }
+    if (action === "task-direct-submit") {
+      const found = taskByKey(state.taskCenterSelected);
+      if (!found) return;
+      const collected = collectTaskCenterPanel();
+      if (!collected.ok) return;
+      const targetValue = readBasketTarget();
+      if (!targetValue) { toast("请选择目标设备"); return; }
+      const plan = {
+        version: 2,
+        name: ("手动 · " + found.task.label).slice(0, 40),
+        default_app: found.app.key,
+        state_key: manualStateKey(),
+        rounds: 1,
+        task_interval: 0,
+        tasks: [{
+          id: nextStepId(), app: found.app.key, task: found.task.key,
+          params: collected.params,
+        }],
+      };
+      target.disabled = true;
+      try {
+        const data = await api("/api/jobs", {
+          method: "POST",
+          idempotencyKey: newKey(),
+          body: Object.assign(targetBodyFromValue(targetValue), { plan }),
+        });
+        if (data.job) {
+          toast("已提交到队列");
+          openJob(data.job.id);
+        } else {
+          toast(`已生成 ${(data.jobs || []).length} 个作业`);
+          state.view = "runs";
+          state.selectedJobId = null;
+          updateNav();
+          await refreshJobs();
+          renderRuns();
+        }
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
+      return;
+    }
+    if (action === "basket-load-template") {
+      const select = $("basket-template");
+      const templateId = select ? select.value : "";
+      if (!templateId) { toast("请选择模板"); return; }
+      const template = state.templates.find((item) => item.id === templateId);
+      if (!template) return;
+      const P = window.CoinpilotPlan;
+      const plan = template.definition && template.definition.plan
+        ? template.definition.plan : {};
+      const steps = [];
+      (plan.tasks || []).forEach((item, index) => {
+        const found = taskByKey((item.app || plan.default_app || "") + "|" + item.task);
+        if (!found) return;
+        const rawId = typeof item.id === "string" ? item.id.trim() : "";
+        steps.push({
+          uid: nextUid(),
+          id: rawId || (found.app.key + ":" + found.task.key + ":" + (index + 1)),
+          taskKey: found.key,
+          enabled: item.enabled !== false,
+          params: P.normalizeParams(found.task, item.params || {}),
+        });
+      });
+      if (!steps.length) { toast("模板没有可用步骤"); return; }
+      const basket = state.taskBasket;
+      basket.steps = steps;
+      basket.selectedUid = "";
+      basket.editingUid = "";
+      basket.name = template.name;
+      basket.rounds = plan.rounds === undefined ? "1" : String(plan.rounds);
+      basket.taskInterval = plan.task_interval === undefined
+        ? "0" : String(plan.task_interval);
+      state.taskCenterParams = {};
+      state.taskCenterView = "all";
+      toast(`已载入模板「${template.name}」`);
+      renderTasks();
+      return;
+    }
+    if (action === "basket-clear") {
+      const basket = state.taskBasket;
+      if (basket.steps.length) {
+        const confirmed = await confirmDialog({
+          title: "清空计划篮",
+          message: "确认清空计划篮里的全部步骤？",
+          confirmLabel: "清空",
+          danger: true,
+        });
+        if (!confirmed) return;
+      }
+      basket.steps = [];
+      basket.selectedUid = "";
+      basket.editingUid = "";
+      renderTasks();
+      return;
+    }
+    if (action === "basket-save-template") {
+      const errorEl = $("basket-error");
+      if (errorEl) errorEl.textContent = "";
+      const settings = collectBasketFromDom();
+      if (!settings.ok) { if (errorEl) errorEl.textContent = settings.error; return; }
+      const basket = state.taskBasket;
+      if (!basket.steps.length) { if (errorEl) errorEl.textContent = "计划篮为空"; return; }
+      const body = {
+        name: settings.name,
+        rounds: settings.rounds,
+        task_interval: settings.taskInterval,
+        tasks: basket.steps.map((step) => {
+          const found = taskByKey(step.taskKey);
+          const item = {
+            id: step.id, app: found.app.key, task: found.task.key,
+            params: step.params || {},
+          };
+          if (step.enabled === false) item.enabled = false;
+          return item;
+        }),
+      };
+      target.disabled = true;
+      try {
+        const data = await api("/api/templates", { method: "POST", body });
+        toast(`已保存为模板「${data.template.name}」`);
+        await loadPlanData();
+        renderTasks();
+      } catch (e) {
+        if (errorEl) errorEl.textContent = e.message;
+        target.disabled = false;
+      }
+      return;
+    }
+    if (action === "basket-submit") {
+      const errorEl = $("basket-error");
+      if (errorEl) errorEl.textContent = "";
+      const settings = collectBasketFromDom();
+      if (!settings.ok) { if (errorEl) errorEl.textContent = settings.error; return; }
+      const basket = state.taskBasket;
+      const enabledSteps = basket.steps.filter((step) => step.enabled !== false);
+      if (!enabledSteps.length) { if (errorEl) errorEl.textContent = "计划篮没有启用的步骤"; return; }
+      const targetValue = readBasketTarget();
+      if (!targetValue) { if (errorEl) errorEl.textContent = "请选择目标设备"; return; }
+      const tasks = basket.steps.map((step) => {
+        const found = taskByKey(step.taskKey);
+        const item = {
+          id: step.id, app: found.app.key, task: found.task.key,
+          params: step.params || {},
+        };
+        if (step.enabled === false) item.enabled = false;
+        return item;
+      });
+      const plan = {
+        version: 2,
+        name: settings.name,
+        default_app: tasks[0].app,
+        state_key: manualStateKey(),
+        rounds: settings.rounds,
+        task_interval: settings.taskInterval,
+        tasks,
+      };
+      target.disabled = true;
+      try {
+        const data = await api("/api/jobs", {
+          method: "POST",
+          idempotencyKey: newKey(),
+          body: Object.assign(targetBodyFromValue(targetValue), { plan }),
+        });
+        if (data.job) {
+          toast("已提交到队列");
+          openJob(data.job.id);
+        } else {
+          toast(`已生成 ${(data.jobs || []).length} 个作业`);
+          state.view = "runs";
+          state.selectedJobId = null;
+          updateNav();
+          await refreshJobs();
+          renderRuns();
+        }
+      } catch (e) {
+        if (errorEl) errorEl.textContent = e.message;
+        target.disabled = false;
+      }
       return;
     }
     if (action === "group-new") {
@@ -4155,46 +4597,34 @@
       const app = (data.apps || []).find((a) => a.key === sel.app);
       const task = app && (app.tasks || []).find((t) => t.key === sel.task);
       if (!device || !app || !task) return;
-      const latest = (state.statsRecords || [])[0];
-      const params = latest && latest.params && typeof latest.params === "object"
-        ? latest.params : {};
-      const paramText = Object.keys(params).length
-        ? JSON.stringify(params) : "任务默认参数";
-      const confirmed = await confirmDialog({
-        title: "重新提交任务",
-        message: `确认在设备「${device.name}」重新提交任务「${app.label} / ${task.label}」？\n参数：${paramText}`,
-        confirmLabel: "重新提交",
-      });
-      if (!confirmed) return;
-      target.disabled = true;
-      try {
-        const submit = (bodyParams) => api("/api/jobs", {
-          method: "POST",
-          idempotencyKey: newKey(),
-          body: {
-            device_id: sel.deviceId,
-            tasks: [{ app: sel.app, task: sel.task, params: bodyParams }],
-          },
-        });
-        try {
-          await submit(params);
-        } catch (e) {
-          if (Object.keys(params).length && e.code === "invalid_params") {
-            await submit({});
-          } else {
-            throw e;
-          }
-        }
-        toast("已提交到队列");
-        refreshJobs().catch(() => {});
-      } catch (e) {
-        toast(e.message);
-        target.disabled = false;
-      }
+      if (device.blocked) { toast("设备被结果未知作业封锁，请先处理"); return; }
+      const found = taskByKey(sel.app + "|" + sel.task);
+      if (!found) { toast("当前任务目录中找不到该任务"); return; }
+      const P = window.CoinpilotPlan;
+      const latest = (state.statsRecords || [])[0] || null;
+      const params = P.normalizeParams(
+        found.task, latest && latest.params && typeof latest.params === "object"
+          ? latest.params : {});
+      state.resubmit = {
+        deviceId: sel.deviceId,
+        app: sel.app,
+        task: sel.task,
+        record: latest,
+        params,
+        view: Object.keys(params).length ? "modified" : "all",
+        priority: "0",
+        error: "",
+        busy: false,
+        key: newKey(),
+      };
+      renderDialog();
       return;
     }
     if (action === "submit-device") {
       state.prefDevice = target.dataset.deviceId || "";
+      if (state.prefDevice) {
+        state.taskBasket.target = "device:" + state.prefDevice;
+      }
       state.view = "tasks";
       saveUiState();
       updateNav();
@@ -4320,26 +4750,34 @@
 
   async function handleMainChange(event) {
     const target = event.target;
-    if (target.id === "task-select") {
-      state.selectedTaskKey = target.value;
-      renderTaskForm();
+    if (target.id === "template-step-task") {
+      const editor = state.templateEditor;
+      if (!editor) return;
+      const collected = collectTemplateEditorFromDom();
+      if (!collected.ok) { renderPlansContent(); return; }
+      const step = selectedEditorStep(editor);
+      if (!step) return;
+      const found = taskByKey(target.value);
+      if (!found) return;
+      step.taskKey = found.key;
+      step.params = {};
+      editor.paramView = "all";
+      editor.error = "";
+      renderPlansContent();
+      return;
+    } else if (target.id === "basket-name" || target.id === "basket-rounds" ||
+               target.id === "basket-interval" || target.id === "basket-target") {
+      const basket = state.taskBasket;
+      if (target.id === "basket-name") basket.name = target.value;
+      else if (target.id === "basket-rounds") basket.rounds = target.value;
+      else if (target.id === "basket-interval") basket.taskInterval = target.value;
+      else basket.target = target.value;
     } else if (target.id === "show-archived-devices") {
       state.showArchivedDevices = target.checked;
       target.blur();
       refreshDevices().catch((e) => toast(e.message));
     } else if (target.id === "resolve-note") {
       state.resolveNote = target.value;
-    } else if (target.matches && target.matches("[data-template-task]")) {
-      const container = target.closest("[data-template-step]");
-      if (container && state.templateEditor) {
-        collectTemplateStepsFromDom();
-        const index = Number(container.dataset.templateStep);
-        if (state.templateEditor.steps[index]) {
-          state.templateEditor.steps[index].taskKey = target.value;
-          state.templateEditor.steps[index].params = {};
-          renderPlansContent();
-        }
-      }
     } else if (target.id === "schedule-target-type") {
       if (state.scheduleEditor) {
         collectScheduleEditor();
@@ -4357,9 +4795,7 @@
     const form = event.target;
     event.preventDefault();
     if (!validateForm(form)) return;
-    if (form.id === "task-form") {
-      await submitTask(form);
-    } else if (form.id === "template-form") {
+    if (form.id === "template-form") {
       await submitTemplateForm();
     } else if (form.id === "template-submit-form") {
       await submitTemplateTargets();
@@ -5152,6 +5588,8 @@
     state.view = view;
     state.selectedJobId = null;
     state.jobOrigin = null;
+    state.planSheetOpen = false;
+    closeDialogs();
     if (view !== "devices") clearScreen();
     saveUiState();
     updateNav();
@@ -5241,6 +5679,745 @@
       if (name === "address") state.deviceAddressEdit.address = target.value;
     } else if (form.id === "device-name-form" && state.deviceNameEdit) {
       if (name === "name") state.deviceNameEdit.name = target.value;
+    }
+  }
+
+  // ------------------------------------------------------------ 计划步骤与弹窗
+  function activeStepContainer() {
+    if (state.view === "tasks") {
+      return { kind: "basket", basket: state.taskBasket, steps: state.taskBasket.steps };
+    }
+    if (state.templateEditor) {
+      return { kind: "editor", editor: state.templateEditor, steps: state.templateEditor.steps };
+    }
+    return null;
+  }
+
+  function rerenderActivePlan() {
+    if (state.view === "tasks") renderTasks();
+    else renderPlansContent();
+  }
+
+  async function handlePlanStepAction(action, target) {
+    const container = activeStepContainer();
+    if (!container) return;
+    const steps = container.steps;
+    const row = target.closest("[data-step-uid]");
+    const uid = row ? row.dataset.stepUid : "";
+    const index = steps.findIndex((step) => step.uid === uid);
+    const collected = container.kind === "editor"
+      ? collectTemplateEditorFromDom() : collectTaskCenterPanel();
+    if (!collected.ok) return;
+    if (action === "plan-step-select") {
+      if (index < 0) return;
+      if (container.kind === "editor") {
+        container.editor.selectedUid = uid;
+        container.editor.paramView = defaultParamView(steps[index]);
+        container.editor.error = "";
+        if (window.matchMedia && window.matchMedia("(max-width: 720px)").matches) {
+          state.planSheetOpen = true;
+        }
+        renderPlansContent();
+      } else {
+        const basket = container.basket;
+        const step = steps[index];
+        basket.selectedUid = uid;
+        basket.editingUid = uid;
+        state.taskCenterSelected = step.taskKey;
+        state.taskCenterParams = JSON.parse(JSON.stringify(step.params || {}));
+        state.taskCenterView = defaultParamView(step);
+        renderTasks().then(() => {
+          const panel = $("task-center-params");
+          if (panel && typeof panel.scrollIntoView === "function" &&
+              window.matchMedia &&
+              window.matchMedia("(max-width: 720px)").matches) {
+            panel.scrollIntoView({ block: "start", behavior: "smooth" });
+          }
+        });
+      }
+      return;
+    }
+    if (action === "plan-step-move") {
+      const dir = Number(target.dataset.dir);
+      const next = index + dir;
+      if (index < 0 || next < 0 || next >= steps.length) return;
+      const moved = steps.splice(index, 1)[0];
+      steps.splice(next, 0, moved);
+      rerenderActivePlan();
+      return;
+    }
+    if (action === "plan-step-toggle") {
+      if (index < 0) return;
+      steps[index].enabled = steps[index].enabled === false;
+      rerenderActivePlan();
+      return;
+    }
+    if (action === "plan-step-duplicate") {
+      if (index < 0) return;
+      const source = steps[index];
+      const copy = {
+        uid: nextUid(), id: nextStepId(), taskKey: source.taskKey,
+        enabled: source.enabled !== false,
+        params: JSON.parse(JSON.stringify(source.params || {})),
+      };
+      steps.splice(index + 1, 0, copy);
+      if (container.kind === "editor") {
+        container.editor.selectedUid = copy.uid;
+        container.editor.paramView = defaultParamView(copy);
+      } else {
+        container.basket.selectedUid = copy.uid;
+      }
+      rerenderActivePlan();
+      return;
+    }
+    if (action === "plan-step-remove") {
+      if (index < 0) return;
+      if (container.kind === "editor" && steps.length <= 1) {
+        toast("至少保留一个步骤");
+        return;
+      }
+      steps.splice(index, 1);
+      if (container.kind === "editor") {
+        const editor = container.editor;
+        if (!steps.some((step) => step.uid === editor.selectedUid)) {
+          const fallback = steps[Math.min(index, steps.length - 1)];
+          editor.selectedUid = fallback ? fallback.uid : "";
+          editor.paramView = defaultParamView(fallback);
+        }
+      } else {
+        const basket = container.basket;
+        if (basket.editingUid === uid) {
+          basket.editingUid = "";
+          basket.selectedUid = "";
+        } else if (!steps.some((step) => step.uid === basket.selectedUid)) {
+          basket.selectedUid = "";
+        }
+      }
+      rerenderActivePlan();
+      return;
+    }
+    if (action === "param-view") {
+      const view = target.dataset.view === "all" ? "all" : "modified";
+      if (container.kind === "editor") container.editor.paramView = view;
+      else state.taskCenterView = view;
+      rerenderActivePlan();
+      return;
+    }
+    if (action === "param-reset") {
+      const paramName = target.dataset.param;
+      if (container.kind === "editor") {
+        const step = selectedEditorStep(container.editor);
+        if (step) delete step.params[paramName];
+      } else {
+        delete state.taskCenterParams[paramName];
+      }
+      rerenderActivePlan();
+      return;
+    }
+    if (action === "param-reset-step") {
+      if (container.kind === "editor") {
+        const step = selectedEditorStep(container.editor);
+        if (!step) return;
+        if (!Object.keys(step.params || {}).length) {
+          toast("该步骤参数已是默认值");
+          return;
+        }
+        const confirmed = await confirmDialog({
+          title: "恢复本步骤默认",
+          message: "清空该步骤的全部参数设置，恢复为任务默认值？",
+          confirmLabel: "恢复默认",
+        });
+        if (!confirmed) return;
+        step.params = {};
+        container.editor.paramView = "all";
+      } else {
+        if (!Object.keys(state.taskCenterParams || {}).length) {
+          toast("参数已是默认值");
+          return;
+        }
+        state.taskCenterParams = {};
+        state.taskCenterView = "all";
+      }
+      rerenderActivePlan();
+      return;
+    }
+  }
+
+  function reorderStepsByDrag(fromUid, toUid, after) {
+    if (!fromUid || !toUid || fromUid === toUid) {
+      rerenderActivePlan();
+      return;
+    }
+    const container = activeStepContainer();
+    if (!container) return;
+    const collected = container.kind === "editor"
+      ? collectTemplateEditorFromDom() : collectTaskCenterPanel();
+    if (!collected.ok) return;
+    const steps = container.steps;
+    const fromIndex = steps.findIndex((step) => step.uid === fromUid);
+    const toIndex = steps.findIndex((step) => step.uid === toUid);
+    if (fromIndex < 0 || toIndex < 0) { rerenderActivePlan(); return; }
+    const moved = steps.splice(fromIndex, 1)[0];
+    let insertIndex = steps.findIndex((step) => step.uid === toUid);
+    if (insertIndex < 0) insertIndex = steps.length;
+    else if (after) insertIndex += 1;
+    steps.splice(insertIndex, 0, moved);
+    rerenderActivePlan();
+  }
+
+  async function apiText(path) {
+    let response;
+    try {
+      response = await fetch(path, { credentials: "same-origin" });
+    } catch (e) {
+      setOnline(false);
+      const err = new Error("无法连接服务器");
+      err.network = true;
+      throw err;
+    }
+    setOnline(true);
+    if (!response.ok) {
+      let data = null;
+      try { data = await response.json(); } catch (e) { data = null; }
+      const message = data && data.error && data.error.message
+        ? data.error.message : ("请求失败 (" + response.status + ")");
+      const err = new Error(message);
+      err.status = response.status;
+      err.code = data && data.error ? data.error.code : "";
+      if (response.status === 401) showLogin();
+      throw err;
+    }
+    return response.text();
+  }
+
+  function stepPickerHtml() {
+    const picker = state.stepPicker;
+    const P = window.CoinpilotPlan;
+    let rows = "";
+    catalogTasks().forEach((item) => {
+      const est = P.estimateOf(item.task);
+      const meta = (item.task.description || "").slice(0, 48);
+      const search = (item.app.label + " " + item.task.label + " " +
+        item.task.key).toLowerCase();
+      rows += `<button type="button" class="plan-picker-item" data-action="step-pick" data-task-key="${esc(item.key)}" data-picker-text="${esc(search)}">
+        <span class="picker-main"><b>${esc(item.task.label)}</b><span class="picker-meta">${esc(item.app.label)} · ${esc(meta)}</span></span>
+        <span class="picker-side">${esc(est ? P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1]) : "耗时未知")}</span>
+      </button>`;
+    });
+    return `
+      <div class="modal-backdrop open" data-dialog="step-picker">
+        <div class="modal-card plan-dialog" role="dialog" aria-label="添加步骤">
+          <div class="plan-dialog-head">
+            <div class="modal-title">添加步骤</div>
+            <button type="button" class="icon-button" data-action="step-picker-close" aria-label="关闭">✕</button>
+          </div>
+          <input id="step-picker-search" class="plan-picker-search" type="search" placeholder="搜索任务名称" value="${esc(picker.query || "")}" autocomplete="off">
+          <div class="plan-picker-list">${rows}</div>
+        </div>
+      </div>`;
+  }
+
+  function importConflictHtml(dlg) {
+    const wanted = String(dlg.name || (dlg.preview && dlg.preview.name) || "").trim();
+    if (!wanted) return "";
+    const existing = state.templates.find((item) => item.name === wanted);
+    if (!existing) return "";
+    const copyName = nextCopyName(wanted);
+    return `<div class="plan-notice">已存在同名模板「${esc(existing.name)}」。请选择处理方式：</div>
+      <label class="plan-radio"><input type="radio" name="import-conflict" value="copy" ${dlg.overwrite ? "" : "checked"}> 另存为副本「${esc(copyName)}」</label>
+      <label class="plan-radio"><input type="radio" name="import-conflict" value="overwrite" ${dlg.overwrite ? "checked" : ""}> 覆盖现有模板「${esc(existing.name)}」（修订 ${esc(existing.revision)} → ${esc(Number(existing.revision) + 1)}）</label>`;
+  }
+
+  function importDialogHtml() {
+    const dlg = state.importDialog;
+    const preview = dlg.preview;
+    let previewHtml = "";
+    if (preview) {
+      previewHtml = `<div class="plan-preview-box">
+        <div class="plan-kv"><span class="k">名称</span><input id="import-name" type="text" value="${esc(dlg.name || preview.name)}" maxlength="100" aria-label="导入后的模板名称"></div>
+        <div class="plan-kv"><span class="k">内容</span><span>${esc(preview.stepCount)} 个步骤 · ${esc(preview.rounds)} 轮${preview.summary ? " · " + esc(preview.summary) : ""}</span></div>
+        ${preview.steps ? `<div class="plan-kv"><span class="k">步骤</span><span>${esc(preview.steps)}</span></div>` : ""}
+        <div id="import-conflict">${importConflictHtml(dlg)}</div>
+      </div>`;
+    }
+    return `
+      <div class="modal-backdrop open" data-dialog="import">
+        <form class="modal-card plan-dialog-wide" id="import-form" novalidate>
+          <div class="plan-dialog-head">
+            <div><div class="modal-title">导入模板</div><div class="plan-dialog-sub">支持 .toml / .json，格式与命令行配置一致</div></div>
+            <button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭">✕</button>
+          </div>
+          <div class="plan-dropzone">
+            <label for="import-file"><b>选择 .toml / .json 文件</b>或把配置文件内容粘贴到下面</label>
+            <input id="import-file" type="file" accept=".toml,.json,text/plain,application/json">
+          </div>
+          <textarea id="import-content" class="plan-textarea" rows="6" spellcheck="false" placeholder="粘贴命令行配置内容，例如 configs/daily.toml">${esc(dlg.content)}</textarea>
+          <p class="error" id="import-error" role="alert">${esc(dlg.error || "")}</p>
+          ${previewHtml}
+          <div class="modal-actions">
+            <span class="muted small">校验通过后才写入</span>
+            <span class="spacer"></span>
+            <button type="button" class="small" data-action="dialog-close">取消</button>
+            ${preview
+              ? `<button type="submit" class="primary small" ${dlg.busy ? "disabled" : ""}>导入模板</button>`
+              : `<button type="button" class="small" data-action="import-parse" ${dlg.busy ? "disabled" : ""}>解析并预览</button>`}
+          </div>
+        </form>
+      </div>`;
+  }
+
+  function exportDialogHtml() {
+    const dlg = state.exportDialog;
+    let body = "";
+    if (dlg.loading) body = '<div class="plan-empty-more">正在生成配置…</div>';
+    else if (dlg.error) body = `<p class="error">${esc(dlg.error)}</p>`;
+    else body = `<pre class="plan-code">${esc(dlg.content)}</pre>`;
+    const filename = (dlg.name || "template") + "." + dlg.format;
+    return `
+      <div class="modal-backdrop open" data-dialog="export">
+        <div class="modal-card plan-dialog-wide" role="dialog" aria-label="导出模板">
+          <div class="plan-dialog-head">
+            <div><div class="modal-title">导出模板「${esc(dlg.name)}」</div><div class="plan-dialog-sub">与命令行配置文件格式一致，可直接 python main.py --config 执行</div></div>
+            <button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭">✕</button>
+          </div>
+          <div class="plan-seg plan-seg-left">
+            <button type="button" class="${dlg.format === "toml" ? "active" : ""}" data-action="export-format" data-format="toml">TOML（命令行兼容）</button>
+            <button type="button" class="${dlg.format === "json" ? "active" : ""}" data-action="export-format" data-format="json">JSON</button>
+          </div>
+          ${body}
+          <div class="modal-actions">
+            <button type="button" class="small" data-action="export-copy" ${dlg.content ? "" : "disabled"}>复制内容</button>
+            <span class="spacer"></span>
+            <button type="button" class="small" data-action="dialog-close">关闭</button>
+            <a class="small button-link" href="/api/templates/${encodeURIComponent(dlg.templateId)}/export?format=${dlg.format}" download="${esc(filename)}">下载 ${esc(filename)}</a>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function resubmitDialogHtml() {
+    const r = state.resubmit;
+    const P = window.CoinpilotPlan;
+    const found = taskByKey(r.app + "|" + r.task);
+    if (!found) return "";
+    const device = state.devices.find((item) => item.id === r.deviceId);
+    const deviceName = device ? (device.name || device.id) : r.deviceId;
+    const outcome = r.record
+      ? (STATS_OUTCOME_LABELS[r.record.outcome] || r.record.outcome) : "";
+    const recordLine = r.record
+      ? ` · 上次 ${esc(statsClock(r.record.started_at))} ${esc(outcome)}` : "";
+    const reason = r.record && (r.record.reason || r.record.error)
+      ? `<div class="muted small">${esc(r.record.reason || r.record.error)}</div>` : "";
+    const deviceOptions = state.devices.map((item) =>
+      `<option value="${esc(item.id)}" ${item.id === r.deviceId ? "selected" : ""}>${esc(item.name || item.id)}${item.connection_status === "online" ? "" : "（离线）"}</option>`).join("");
+    return `
+      <div class="modal-backdrop open" data-dialog="resubmit">
+        <form class="modal-card plan-dialog" id="resubmit-form" novalidate>
+          <div class="plan-dialog-head">
+            <div>
+              <div class="modal-title">重新提交 · ${esc(found.task.label)}</div>
+              <div class="plan-dialog-sub">${esc(deviceName)} · ${esc(found.app.label)}${recordLine}</div>
+            </div>
+            <button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭">✕</button>
+          </div>
+          ${reason}
+          <div class="plan-notice blue">参数来自上次运行的作业快照；随机表达式会在提交时抽样一次，并写入本次作业。</div>
+          ${P.renderParamPanel({
+            task: found.task, taskKey: found.key, params: r.params,
+            view: r.view, prefix: "resubmit", advOpen: false,
+          })}
+          <div class="plan-extra-grid">
+            <label class="field">目标设备<select id="resubmit-device">${deviceOptions}</select></label>
+            <label class="field">优先级<input id="resubmit-priority" type="text" inputmode="numeric" value="${esc(r.priority)}"></label>
+          </div>
+          <p class="error" id="resubmit-error" role="alert">${esc(r.error || "")}</p>
+          <div class="modal-actions">
+            <button type="button" class="small" data-action="resubmit-defaults">使用默认参数</button>
+            <span class="spacer"></span>
+            <button type="button" class="small" data-action="dialog-close">取消</button>
+            <button type="submit" class="primary small" ${r.busy ? "disabled" : ""}>提交到队列</button>
+          </div>
+        </form>
+      </div>`;
+  }
+
+  function renderDialog() {
+    const root = $("dialog-root");
+    if (!root) return;
+    let html = "";
+    if (state.stepPicker) html += stepPickerHtml();
+    if (state.importDialog) html += importDialogHtml();
+    if (state.exportDialog) html += exportDialogHtml();
+    if (state.resubmit) html += resubmitDialogHtml();
+    root.innerHTML = html;
+  }
+
+  function closeDialogs() {
+    state.stepPicker = null;
+    state.importDialog = null;
+    state.exportDialog = null;
+    state.resubmit = null;
+    renderDialog();
+  }
+
+  function nextCopyName(name) {
+    const base = name + " 副本";
+    const names = new Set(state.templates.map((item) => item.name));
+    if (!names.has(base)) return base;
+    let index = 2;
+    while (names.has(base + " " + index)) index += 1;
+    return base + " " + index;
+  }
+
+  async function loadExportContent(templateId, format) {
+    try {
+      const content = await apiText("/api/templates/" +
+        encodeURIComponent(templateId) + "/export?format=" + format);
+      if (state.exportDialog && state.exportDialog.templateId === templateId &&
+          state.exportDialog.format === format) {
+        state.exportDialog.content = content;
+        state.exportDialog.loading = false;
+        renderDialog();
+      }
+    } catch (e) {
+      if (state.exportDialog && state.exportDialog.templateId === templateId) {
+        state.exportDialog.loading = false;
+        state.exportDialog.error = e.message;
+        renderDialog();
+      }
+    }
+  }
+
+  async function parseImportDialog() {
+    const dlg = state.importDialog;
+    if (!dlg) return;
+    const contentEl = $("import-content");
+    if (contentEl) dlg.content = contentEl.value;
+    dlg.error = "";
+    if (!dlg.content || !dlg.content.trim()) {
+      dlg.error = "请粘贴或选择配置文件内容";
+      renderDialog();
+      return;
+    }
+    dlg.busy = true;
+    renderDialog();
+    try {
+      const data = await api("/api/templates/import", {
+        method: "POST",
+        body: { content: dlg.content, format: dlg.format || "auto", dry_run: true },
+      });
+      const preview = data.preview || {};
+      const plan = preview.plan || {};
+      const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+      const labels = tasks.map((item) => {
+        const found = taskByKey((item.app || plan.default_app || "") + "|" + item.task);
+        return found ? found.task.label : String(item.task || "");
+      }).filter(Boolean);
+      const name = preview.name || plan.name || "导入模板";
+      const existing = state.templates.find((item) => item.name === name);
+      dlg.preview = {
+        name,
+        stepCount: tasks.length,
+        rounds: plan.rounds === undefined ? 1 : plan.rounds,
+        summary: plan.state_key ? "state_key " + plan.state_key : "",
+        steps: labels.length <= 4 ? labels.join(" → ")
+          : labels.slice(0, 4).join(" → ") + " 等 " + labels.length + " 步",
+      };
+      dlg.parsedContent = dlg.content;
+      dlg.name = name;
+      dlg.conflictName = existing ? existing.name : "";
+      dlg.overwrite = false;
+      dlg.copyName = existing ? nextCopyName(name) : name;
+      dlg.busy = false;
+      renderDialog();
+    } catch (e) {
+      dlg.busy = false;
+      dlg.preview = null;
+      dlg.conflictName = "";
+      dlg.error = e.message;
+      renderDialog();
+    }
+  }
+
+  async function commitImportDialog() {
+    const dlg = state.importDialog;
+    if (!dlg) return;
+    const contentEl = $("import-content");
+    if (contentEl) dlg.content = contentEl.value;
+    if (!dlg.preview || dlg.parsedContent !== dlg.content) {
+      await parseImportDialog();
+      return;
+    }
+    dlg.error = "";
+    const nameEl = $("import-name");
+    if (nameEl) dlg.name = nameEl.value;
+    const wanted = String(dlg.name || dlg.preview.name || "").trim();
+    if (!wanted) {
+      dlg.error = "模板名称不能为空";
+      renderDialog();
+      return;
+    }
+    dlg.busy = true;
+    renderDialog();
+    const body = { content: dlg.content, format: dlg.format || "auto" };
+    const existing = state.templates.find((item) => item.name === wanted);
+    if (existing) {
+      if (dlg.overwrite) {
+        body.overwrite = true;
+        body.template_id = existing.id;
+        body.name = wanted;
+      } else {
+        body.name = nextCopyName(wanted);
+      }
+    } else {
+      body.name = wanted;
+    }
+    try {
+      const data = await api("/api/templates/import", { method: "POST", body });
+      dlg.busy = false;
+      toast(`已导入模板「${data.template.name}」`);
+      state.importDialog = null;
+      renderDialog();
+      state.templateEditor = null;
+      state.planSheetOpen = false;
+      await loadPlanData();
+      if (state.view === "plans") renderPlansContent();
+      else if (state.view === "tasks") renderTasks();
+    } catch (e) {
+      dlg.busy = false;
+      dlg.error = e.message;
+      renderDialog();
+    }
+  }
+
+  function resubmitCollect() {
+    const r = state.resubmit;
+    const P = window.CoinpilotPlan;
+    const found = taskByKey(r.app + "|" + r.task);
+    const panel = document.querySelector("#resubmit-form [data-param-panel]");
+    const collected = P.collectParams(panel, found.task);
+    if (collected.firstError) {
+      showParamErrors(panel, collected.errors);
+      return { ok: false, errors: collected.errors };
+    }
+    r.params = collected.params;
+    const deviceEl = $("resubmit-device");
+    if (deviceEl) r.deviceId = deviceEl.value;
+    const priorityEl = $("resubmit-priority");
+    if (priorityEl) r.priority = priorityEl.value;
+    return { ok: true, params: collected.params };
+  }
+
+  function setResubmitError(message) {
+    if (!state.resubmit) return;
+    state.resubmit.error = message;
+    const el = $("resubmit-error");
+    if (el) el.textContent = message;
+  }
+
+  async function submitResubmit() {
+    const r = state.resubmit;
+    if (!r) return;
+    const collected = resubmitCollect();
+    if (!collected.ok) {
+      setResubmitError("有参数填写不正确，请先修正标红的字段");
+      return;
+    }
+    const priorityText = String(r.priority || "0").trim();
+    const priority = priorityText === "" ? 0 : Number(priorityText);
+    if (!Number.isInteger(priority)) {
+      setResubmitError("优先级必须是整数");
+      return;
+    }
+    if (!r.deviceId) {
+      setResubmitError("请选择目标设备");
+      return;
+    }
+    if (!r.key) r.key = newKey();
+    r.busy = true;
+    r.error = "";
+    renderDialog();
+    try {
+      await api("/api/jobs", {
+        method: "POST",
+        idempotencyKey: r.key,
+        body: {
+          device_id: r.deviceId,
+          priority,
+          tasks: [{ app: r.app, task: r.task, params: collected.params }],
+        },
+      });
+      toast("已提交到队列");
+      state.resubmit = null;
+      renderDialog();
+      refreshJobs().catch(() => {});
+    } catch (e) {
+      r.busy = false;
+      r.error = e.message;
+      if (e.status) r.key = newKey();
+      renderDialog();
+    }
+  }
+
+  async function handleDialogClick(event) {
+    const target = event.target.closest("[data-action]");
+    if (!target) return;
+    const action = target.dataset.action;
+    if (action === "dialog-close" || action === "step-picker-close") {
+      closeDialogs();
+      return;
+    }
+    if (action === "step-pick") {
+      const editor = state.templateEditor;
+      if (!editor) return;
+      const found = taskByKey(target.dataset.taskKey);
+      if (!found) return;
+      const step = {
+        uid: nextUid(), id: nextStepId(), taskKey: found.key,
+        enabled: true, params: {},
+      };
+      const selectedIndex = editor.steps.findIndex(
+        (item) => item.uid === editor.selectedUid);
+      if (selectedIndex >= 0) editor.steps.splice(selectedIndex + 1, 0, step);
+      else editor.steps.push(step);
+      editor.selectedUid = step.uid;
+      editor.paramView = "all";
+      state.stepPicker = null;
+      renderDialog();
+      renderPlansContent();
+      return;
+    }
+    if (action === "param-view" && state.resubmit) {
+      const collected = resubmitCollect();
+      if (!collected.ok) { setResubmitError("有参数填写不正确，请先修正标红的字段"); return; }
+      state.resubmit.view = target.dataset.view === "all" ? "all" : "modified";
+      state.resubmit.error = "";
+      renderDialog();
+      return;
+    }
+    if (action === "param-reset" && state.resubmit) {
+      const collected = resubmitCollect();
+      if (!collected.ok) { setResubmitError("有参数填写不正确，请先修正标红的字段"); return; }
+      delete state.resubmit.params[target.dataset.param];
+      state.resubmit.error = "";
+      renderDialog();
+      return;
+    }
+    if (action === "param-reset-step" && state.resubmit) {
+      const collected = resubmitCollect();
+      if (!collected.ok) { setResubmitError("有参数填写不正确，请先修正标红的字段"); return; }
+      if (!Object.keys(state.resubmit.params || {}).length) {
+        toast("参数已是默认值");
+        return;
+      }
+      state.resubmit.params = {};
+      state.resubmit.view = "all";
+      state.resubmit.error = "";
+      renderDialog();
+      return;
+    }
+    if (action === "resubmit-defaults" && state.resubmit) {
+      state.resubmit.params = {};
+      state.resubmit.view = "all";
+      state.resubmit.error = "";
+      renderDialog();
+      return;
+    }
+    if (action === "import-parse") {
+      await parseImportDialog();
+      return;
+    }
+    if (action === "export-format") {
+      const dlg = state.exportDialog;
+      if (!dlg) return;
+      const format = target.dataset.format === "json" ? "json" : "toml";
+      if (dlg.format === format) return;
+      dlg.format = format;
+      dlg.content = "";
+      dlg.loading = true;
+      dlg.error = "";
+      renderDialog();
+      await loadExportContent(dlg.templateId, format);
+      return;
+    }
+    if (action === "export-copy") {
+      const dlg = state.exportDialog;
+      if (!dlg || !dlg.content) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(dlg.content);
+          toast("已复制到剪贴板");
+        } else {
+          toast("当前浏览器不支持剪贴板");
+        }
+      } catch (e) {
+        toast("复制失败：" + e.message);
+      }
+      return;
+    }
+  }
+
+  function handleDialogInput(event) {
+    const target = event.target;
+    if (target.dataset && target.dataset.planParam) {
+      window.CoinpilotPlan.refreshField(target);
+      return;
+    }
+    if (target.id === "step-picker-search") {
+      const query = target.value.trim().toLowerCase();
+      const root = target.closest("[data-dialog]");
+      if (!root) return;
+      root.querySelectorAll(".plan-picker-item").forEach((item) => {
+        const text = item.dataset.pickerText || "";
+        item.classList.toggle("hidden", Boolean(query) && text.indexOf(query) < 0);
+      });
+      return;
+    }
+    if (target.id === "import-content" && state.importDialog) {
+      state.importDialog.content = target.value;
+    }
+    if (target.id === "import-name" && state.importDialog) {
+      state.importDialog.name = target.value;
+      // 只更新同名冲突提示，不重建表单，避免输入框失焦。
+      const box = $("import-conflict");
+      if (box) box.innerHTML = importConflictHtml(state.importDialog);
+    }
+  }
+
+  function handleDialogChange(event) {
+    const target = event.target;
+    if (target.id === "import-file" && state.importDialog) {
+      const file = target.files && target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!state.importDialog) return;
+        state.importDialog.content = String(reader.result || "");
+        state.importDialog.filename = file.name || "";
+        state.importDialog.error = "";
+        state.importDialog.preview = null;
+        state.importDialog.conflictName = "";
+        renderDialog();
+        parseImportDialog();
+      };
+      reader.readAsText(file);
+      return;
+    }
+    if (target.name === "import-conflict" && state.importDialog) {
+      state.importDialog.overwrite = target.value === "overwrite";
+      renderDialog();
+    }
+  }
+
+  async function handleDialogSubmit(event) {
+    const form = event.target;
+    event.preventDefault();
+    if (form.id === "resubmit-form") {
+      await submitResubmit();
+      return;
+    }
+    if (form.id === "import-form") {
+      await commitImportDialog();
     }
   }
 
@@ -5351,12 +6528,69 @@
     main.addEventListener("change", handleMainChange);
     main.addEventListener("input", (event) => {
       if (event.target.id === "resolve-note") state.resolveNote = event.target.value;
+      if (event.target.dataset && event.target.dataset.planParam) {
+        window.CoinpilotPlan.refreshField(event.target);
+      }
       syncDeviceEditors(event.target);
     });
     main.addEventListener("change", (event) => {
       syncDeviceEditors(event.target);
     });
     main.addEventListener("submit", handleMainSubmit);
+    main.addEventListener("dragstart", (event) => {
+      const row = event.target.closest && event.target.closest("[data-step-uid]");
+      if (!row) return;
+      state.dragStepUid = row.dataset.stepUid;
+      row.classList.add("dragging");
+      try {
+        event.dataTransfer.setData("text/plain", row.dataset.stepUid);
+        event.dataTransfer.effectAllowed = "move";
+      } catch (e) {}
+    });
+    main.addEventListener("dragover", (event) => {
+      if (!state.dragStepUid) return;
+      const row = event.target.closest && event.target.closest("[data-step-uid]");
+      if (!row) return;
+      event.preventDefault();
+      main.querySelectorAll(".drop-before,.drop-after").forEach((el) => {
+        el.classList.remove("drop-before", "drop-after");
+      });
+      const rect = row.getBoundingClientRect();
+      row.classList.add(event.clientY > rect.top + rect.height / 2
+        ? "drop-after" : "drop-before");
+    });
+    main.addEventListener("drop", (event) => {
+      if (!state.dragStepUid) return;
+      const row = event.target.closest && event.target.closest("[data-step-uid]");
+      if (!row) return;
+      event.preventDefault();
+      const fromUid = state.dragStepUid;
+      const toUid = row.dataset.stepUid;
+      const after = row.classList.contains("drop-after");
+      state.dragStepUid = null;
+      reorderStepsByDrag(fromUid, toUid, after);
+    });
+    main.addEventListener("dragend", () => {
+      state.dragStepUid = null;
+      main.querySelectorAll(".dragging,.drop-before,.drop-after").forEach((el) => {
+        el.classList.remove("dragging", "drop-before", "drop-after");
+      });
+    });
+    const dialogRoot = $("dialog-root");
+    if (dialogRoot) {
+      dialogRoot.addEventListener("click", handleDialogClick);
+      dialogRoot.addEventListener("input", handleDialogInput);
+      dialogRoot.addEventListener("change", handleDialogChange);
+      dialogRoot.addEventListener("submit", handleDialogSubmit);
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (state.stepPicker || state.importDialog || state.exportDialog ||
+          state.resubmit) {
+        event.preventDefault();
+        closeDialogs();
+      }
+    });
     document.addEventListener("fullscreenchange", () => {
       state.fullscreenPending = false;
     });
@@ -5381,7 +6615,7 @@
           state.plansTab = saved.plansTab;
         }
         if (typeof saved.selectedTaskKey === "string") {
-          state.selectedTaskKey = saved.selectedTaskKey;
+          state.taskCenterSelected = saved.selectedTaskKey;
         }
         if (typeof saved.prefDevice === "string") {
           state.prefDevice = saved.prefDevice;
@@ -5408,6 +6642,9 @@
   async function init() {
     state.buildId = pageBuildId();
     applySidebarCollapsed(loadSidebarCollapsed());
+    if (window.CoinpilotPlan) {
+      window.CoinpilotPlan.setTaskLookup((key) => taskByKey(key));
+    }
     bindEvents();
     try {
       const data = await api("/api/session");

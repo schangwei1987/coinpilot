@@ -110,11 +110,15 @@ class WebServerTest(unittest.TestCase):
         self.assertIn("width=device-width", body)
         self.assertNotIn("__BUILD_ID__", body)
         self.assertIn("app.js?v=" + BUILD_ID, body)
+        self.assertIn("plan.js?v=" + BUILD_ID, body)
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(headers.get("X-Coinpilot-Build"), BUILD_ID)
         status, css, _ = self.client.request("GET", "/style.css")
         self.assertEqual(status, 200)
         self.assertIn("@media (max-width: 720px)", css)
+        status, plan_js, _ = self.client.request("GET", "/plan.js")
+        self.assertEqual(status, 200)
+        self.assertIn("CoinpilotPlan", plan_js)
 
         status, data, _ = self.client.request("GET", "/api/devices")
         self.assertEqual(status, 401)
@@ -830,6 +834,271 @@ class WebServerTest(unittest.TestCase):
         self.assertIn("job_created", kinds)
         self.assertIn("job_dispatched", kinds)
         self.assertGreaterEqual(data["last_id"], 1)
+
+
+    def test_template_snapshot_ids_enabled_expressions_and_state_key(self):
+        self.add_device()
+        self.login()
+        status, data, _ = self.client.request(
+            "POST", "/api/templates", {
+                "name": "每日日常",
+                "rounds": 1,
+                "task_interval": "random(5, 15)",
+                "tasks": [
+                    {"id": "s-video", "app": "kuaishou",
+                     "task": "watch-video",
+                     "params": {"max_videos": 20,
+                                "like_prob": "random(0.2, 0.4)"}},
+                    {"id": "s-signin", "app": "hema",
+                     "task": "daily-signin", "enabled": False,
+                     "params": {}},
+                ],
+            })
+        self.assertEqual(status, 201, data)
+        template = data["template"]
+        plan = template["definition"]["plan"]
+        self.assertEqual(plan["state_key"], "每日日常")
+        self.assertEqual(plan["task_interval"], "random(5, 15)")
+        self.assertEqual([t["id"] for t in plan["tasks"]],
+                         ["s-video", "s-signin"])
+        self.assertEqual(plan["tasks"][0]["params"]["like_prob"],
+                         "random(0.2, 0.4)")
+        self.assertIs(plan["tasks"][1]["enabled"], False)
+
+        # 重名 id 被拒绝。
+        status, data, _ = self.client.request(
+            "POST", "/api/templates", {
+                "name": "重复 id",
+                "tasks": [
+                    {"id": "dup", "app": "kuaishou", "task": "walk-coin"},
+                    {"id": "dup", "app": "kuaishou", "task": "walk-coin"},
+                ],
+            })
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "invalid_params")
+
+        # 只改名不改定义（修订号不变），state_key 也保持创建时的值。
+        status, data, _ = self.client.request(
+            "POST", f"/api/templates/{template['id']}",
+            {"name": "每日日常 改名"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["template"]["revision"], 1)
+        plan = data["template"]["definition"]["plan"]
+        self.assertEqual(plan["state_key"], "每日日常")
+
+        # 保存时只带部分计划字段也会从原快照补齐其余字段。
+        status, data, _ = self.client.request(
+            "POST", f"/api/templates/{template['id']}",
+            {"rounds": 2, "tasks": plan["tasks"]})
+        self.assertEqual(status, 200, data)
+        plan = data["template"]["definition"]["plan"]
+        self.assertEqual(plan["rounds"], 2)
+        self.assertEqual(plan["task_interval"], "random(5, 15)")
+        self.assertEqual(plan["state_key"], "每日日常")
+        self.assertIs(plan["tasks"][1]["enabled"], False)
+
+    def test_template_export_toml_and_json(self):
+        self.add_device()
+        self.login()
+        status, data, _ = self.client.request(
+            "POST", "/api/templates", {
+                "name": "导出测试",
+                "rounds": 1,
+                "task_interval": 5,
+                "tasks": [{"id": "s1", "app": "kuaishou",
+                           "task": "watch-video",
+                           "params": {"max_videos": 20,
+                                      "like_prob": "random(0.2, 0.4)"}}],
+            })
+        self.assertEqual(status, 201, data)
+        template = data["template"]
+        template_id = template["id"]
+
+        status, body, headers = self.client.request(
+            "GET", f"/api/templates/{template_id}/export?format=toml")
+        self.assertEqual(status, 200)
+        self.assertIn('attachment; filename="', headers["Content-Disposition"])
+        self.assertIn("UTF-8''", headers["Content-Disposition"])
+        self.assertIn("version = 2", body)
+        self.assertIn("[[tasks]]", body)
+        self.assertIn('id = "s1"', body)
+        self.assertIn('like_prob = "random(0.2, 0.4)"', body)
+        import tomllib
+        exported = tomllib.loads(body)
+        self.assertEqual(exported, template["definition"]["plan"])
+
+        status, body, headers = self.client.request(
+            "GET", f"/api/templates/{template_id}/export?format=json")
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", headers["Content-Type"])
+        self.assertEqual(body, template["definition"]["plan"])
+
+        status, data, _ = self.client.request(
+            "GET", f"/api/templates/{template_id}/export?format=xml")
+        self.assertEqual(status, 400)
+        anonymous = HttpClient(self.port)
+        status, data, _ = anonymous.request(
+            "GET", f"/api/templates/{template_id}/export?format=toml")
+        self.assertEqual(status, 401)
+
+    def test_template_import_create_conflict_overwrite_and_invalid(self):
+        self.add_device()
+        self.login()
+        configs = Path(__file__).resolve().parents[1] / "configs"
+        daily = (configs / "daily.toml").read_text(encoding="utf-8")
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import",
+            {"content": daily, "filename": "daily.toml"})
+        self.assertEqual(status, 201, data)
+        template = data["template"]
+        self.assertEqual(template["name"], "每日日常")
+        plan = template["definition"]["plan"]
+        self.assertEqual(plan["state_key"], "daily")
+        self.assertEqual(plan["tasks"][0]["id"], "ks-video")
+        self.assertEqual(plan["task_interval"], "random(5, 15)")
+
+        # 同名冲突。
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import",
+            {"content": daily, "filename": "daily.toml"})
+        self.assertEqual(status, 409)
+        self.assertEqual(data["error"]["code"], "template_exists")
+
+        # 指定新名称另存。
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import",
+            {"content": daily, "name": "每日日常 副本"})
+        self.assertEqual(status, 201, data)
+        self.assertEqual(data["template"]["name"], "每日日常 副本")
+
+        # 覆盖现有模板，定义变化时修订号递增。
+        changed = daily.replace("rounds = 1", "rounds = 2", 1)
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import",
+            {"content": changed, "name": "每日日常", "overwrite": True,
+             "template_id": template["id"]})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["template"]["revision"], 2)
+        self.assertEqual(
+            data["template"]["definition"]["plan"]["rounds"], 2)
+
+        # dry_run 只校验并返回预览，不写入。
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import",
+            {"content": daily, "filename": "daily.toml", "dry_run": True})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["preview"]["name"], "每日日常")
+        self.assertEqual(
+            len(data["preview"]["plan"]["tasks"]), 12)
+        self.assertNotIn(
+            "每日日常 预演",
+            [item["name"] for item in self.store.list_templates()])
+
+        # JSON 内容导入。
+        plan_json = json.dumps({"version": 2, "name": "JSON 模板",
+                                "rounds": 1,
+                                "tasks": [{"app": "kuaishou",
+                                           "task": "walk-coin"}]})
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import",
+            {"content": plan_json, "format": "auto"})
+        self.assertEqual(status, 201, data)
+        self.assertEqual(data["template"]["name"], "JSON 模板")
+
+        # 多设备清单不是计划配置。
+        devices = (configs / "devices.toml").read_text(encoding="utf-8")
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import",
+            {"content": devices, "filename": "devices.toml"})
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "invalid_params")
+        self.assertIn("未知顶层配置", data["error"]["message"])
+
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import", {"content": "version = [oops"})
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "invalid_params")
+
+        status, data, _ = self.client.request(
+            "POST", "/api/templates/import", {"content": "   "})
+        self.assertEqual(status, 400)
+
+    def test_job_submit_plan_and_expression_tasks(self):
+        self.add_device()
+        self.login()
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs", {
+                "device_id": "serial:DEV1",
+                "tasks": [{"app": "kuaishou", "task": "watch-video",
+                           "params": {"max_videos": 3,
+                                      "like_prob": "random(0.1, 0.2)"}}],
+            }, headers={"Idempotency-Key": "expr-1"})
+        self.assertEqual(status, 201, data)
+        job = self.store.get_job(data["job"]["id"])
+        params = job["plan_snapshot"]["tasks"][0]["params"]
+        self.assertEqual(params["max_videos"], 3)
+        self.assertIsInstance(params["like_prob"], float)
+        self.assertGreaterEqual(params["like_prob"], 0.1)
+        self.assertLessEqual(params["like_prob"], 0.2)
+
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs", {
+                "device_id": "serial:DEV1",
+                "tasks": [{"app": "kuaishou", "task": "watch-video",
+                           "params": {"like_prob": "random(2, 1)"}}],
+            }, headers={"Idempotency-Key": "expr-bad"})
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "invalid_params")
+
+        plan = {
+            "version": 2,
+            "name": "手动计划 · 两步",
+            "default_app": "kuaishou",
+            "state_key": "manual-test-1",
+            "rounds": 1,
+            "task_interval": 0,
+            "tasks": [
+                {"id": "s1", "app": "kuaishou", "task": "walk-coin",
+                 "params": {"max_rounds": "random(1, 2)"}},
+                {"id": "s2", "app": "hema", "task": "daily-signin",
+                 "params": {}},
+            ],
+        }
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs", {
+                "device_id": "serial:DEV1", "plan": plan, "resume": "fresh",
+            }, headers={"Idempotency-Key": "plan-1"})
+        self.assertEqual(status, 201, data)
+        detail = self.store.get_job(data["job"]["id"])
+        self.assertEqual(detail["plan_snapshot"], {"plan": plan})
+        self.assertEqual(detail["title"], "手动计划 · 两步")
+        self.assertEqual(detail["resume"], "fresh")
+
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs", {
+                "device_id": "serial:DEV1",
+                "plan": {"version": 2, "rounds": 1,
+                         "tasks": [{"app": "kuaishou",
+                                    "task": "walk-coin"}]},
+            }, headers={"Idempotency-Key": "plan-noname"})
+        self.assertEqual(status, 400)
+
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs", {
+                "device_id": "serial:DEV1",
+                "plan": {"version": 2, "name": "坏计划",
+                         "tasks": [{"app": "kuaishou",
+                                    "task": "no-such-task"}]},
+            }, headers={"Idempotency-Key": "plan-bad"})
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "invalid_params")
+
+        status, data, _ = self.client.request(
+            "POST", "/api/jobs", {
+                "device_id": "serial:DEV1", "template_id": "x",
+                "plan": plan,
+            }, headers={"Idempotency-Key": "plan-mixed"})
+        self.assertEqual(status, 400)
 
 
 if __name__ == "__main__":

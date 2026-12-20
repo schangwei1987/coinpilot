@@ -1737,3 +1737,150 @@ table.stats-matrix {
   .stats-detail-head, .stats-mini, .stats-record { padding-left: 12px; padding-right: 12px; }
   .stats-date-picker { flex: 1; justify-content: space-between; }
 }
+
+/* ---------------------------------------------------------------- 计划编辑器（模板 / 计划篮 / 重新提交） */
+.plan-editor-grid { display: grid; grid-template-columns: minmax(340px, 420px) minmax(0, 1fr); gap: 10px; align-items: start; }
+.plan-hint { margin: 0 0 8px; font-size: 11.5px; color: var(--muted); }
+.plan-steps { display: flex; flex-direction: column; gap: 4px; }
+.plan-step { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 6px; border: 1px solid transparent; border-radius: 10px; background: var(--card-2); cursor: pointer; }
+.plan-step:hover { background: var(--pill); }
+.plan-step.selected { border-color: var(--accent); background: var(--accent-soft); }
+.plan-step.disabled .plan-step-main { opacity: .55; }
+.plan-step.dragging { opacity: .5; }
+.plan-step.drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.plan-step.drop-after { box-shadow: 0 2px 0 var(--accent); }
+.plan-handle { flex: none; width: 16px; text-align: center; color: var(--faint); cursor: grab; font-size: 14px; letter-spacing: -2px; user-select: none; }
+.plan-step-num { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--card); border: 1px solid var(--line); display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 600; color: var(--fg-2); }
+.plan-step.selected .plan-step-num { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.plan-step-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.plan-step-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.plan-step-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.plan-chip { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px; background: var(--pill); color: var(--fg-2); font-size: 11px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.plan-chip.mod { background: var(--blue-soft); color: var(--blue); }
+.plan-chip.off { background: var(--amber-soft); color: var(--amber); }
+.plan-app-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 6px; font-size: 11px; background: var(--pill); color: var(--fg-2); white-space: nowrap; }
+.plan-app-badge.hema { background: var(--amber-soft); color: var(--amber); }
+.plan-step-acts { flex: none; display: flex; align-items: center; gap: 1px; }
+.plan-step-acts .icon-button { width: 24px; height: 24px; min-height: 0; font-size: 12px; }
+.plan-steps-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line-2); font-size: 11.5px; color: var(--muted); }
+.plan-params-head { margin-bottom: 8px; }
+.plan-params-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 3px; }
+.plan-params-title h3 { margin: 0; font-size: 14px; }
+.plan-param-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--line-2); }
+.plan-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--pill); }
+.plan-seg button { min-height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: var(--muted); }
+.plan-seg button:hover:not(.active) { background: none; color: var(--fg-2); }
+.plan-seg button.active { background: var(--card); color: var(--fg); box-shadow: var(--shadow); font-weight: 500; }
+.plan-seg button i { font-style: normal; color: var(--faint); margin-left: 2px; font-size: 11px; }
+.plan-param-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 18px; }
+.plan-pfield { padding: 8px 0; border-bottom: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.plan-pfield-top { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); flex-wrap: wrap; }
+.plan-pfield-top label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.plan-pfield-top .plan-reset { margin-left: auto; min-height: 20px; padding: 0 5px; font-size: 11px; color: var(--blue); background: none; visibility: hidden; }
+.plan-pfield.modified .plan-reset { visibility: visible; }
+.plan-pfield-top .plan-reset:hover { background: var(--blue-soft); }
+.plan-pfield.modified input:not([type="checkbox"]), .plan-pfield.modified select { border-color: #c7c5f7; }
+.plan-pfield input, .plan-pfield select { width: 100%; }
+.plan-pfield input.mono { font-family: var(--code); font-size: 12px; }
+.plan-pfield-hint { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-pfield .plan-param-error { margin: 0; font-size: 11px; color: var(--red); min-height: 0; }
+.plan-pfield .plan-param-error:empty { display: none; }
+.plan-fx { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 10.5px; font-weight: 500; }
+.plan-adv-tag { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 5px; background: var(--pill); color: var(--muted); font-size: 10.5px; }
+.plan-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); }
+.plan-check input { width: 15px; height: 15px; accent-color: var(--accent); }
+.plan-empty-more { margin-top: 8px; padding: 9px 10px; border-radius: 8px; background: var(--card-2); color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.plan-adv { margin-top: 8px; }
+.plan-adv > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; padding: 6px 0; }
+.plan-settings-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; }
+.plan-field-note { grid-column: 1 / -1; font-size: 11.5px; color: var(--muted); padding-top: 4px; border-top: 1px dashed var(--line); }
+.plan-error-line { color: var(--red); font-size: 12px; margin: 6px 0 0; min-height: 1em; }
+.plan-sheet-backdrop { display: none; }
+.plan-sheet-close { display: none; }
+
+/* 计划弹窗（导入导出 / 步骤选择 / 重新提交） */
+.modal-card.plan-dialog { max-width: 460px; }
+.modal-card.plan-dialog-wide { max-width: 620px; }
+.plan-dialog-head { display: flex; align-items: flex-start; gap: 8px; }
+.plan-dialog-head .modal-title { flex: 1; min-width: 0; }
+.plan-dialog-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.plan-code { font-family: var(--code); font-size: 11.5px; line-height: 1.55; background: var(--card-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; white-space: pre; overflow: auto; max-height: 320px; margin: 0; }
+.plan-dropzone { border: 1px dashed var(--line); border-radius: 10px; padding: 14px 12px; text-align: center; color: var(--muted); font-size: 12px; background: var(--card-2); }
+.plan-dropzone b { display: block; color: var(--fg); font-size: 13px; margin-bottom: 3px; }
+.plan-dropzone input[type="file"] { display: none; }
+.plan-preview-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.plan-kv { display: flex; gap: 8px; font-size: 12px; flex-wrap: wrap; align-items: center; }
+.plan-kv .k { color: var(--muted); min-width: 56px; }
+.plan-notice { border-radius: 8px; padding: 8px 10px; font-size: 12px; background: var(--amber-soft); color: var(--amber); }
+.plan-notice.blue { background: var(--blue-soft); color: var(--blue); }
+.plan-radio { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 4px 0; }
+.plan-radio input { width: auto; height: auto; }
+.plan-dialog textarea.plan-textarea { width: 100%; font-family: var(--code); font-size: 12px; }
+.plan-dialog .modal-actions { flex-wrap: wrap; }
+
+/* 步骤选择器 */
+.plan-picker-search { margin-bottom: 4px; }
+.plan-picker-list { display: flex; flex-direction: column; gap: 2px; max-height: 52vh; overflow-y: auto; }
+.plan-picker-group { padding: 8px 4px 3px; font-size: 11.5px; color: var(--muted); }
+.plan-picker-item { display: flex; align-items: center; gap: 8px; padding: 8px 9px; border-radius: 8px; background: var(--card-2); text-align: left; width: 100%; justify-content: flex-start; }
+.plan-picker-item:hover { background: var(--accent-soft); }
+.plan-picker-item .picker-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.plan-picker-item .picker-meta { font-size: 11px; color: var(--muted); }
+.plan-picker-item .picker-side { margin-left: auto; font-size: 11px; color: var(--faint); white-space: nowrap; }
+
+/* 任务中心计划篮 */
+.task-center-grid { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 10px; align-items: start; }
+.task-pick-list { display: flex; flex-direction: column; gap: 2px; }
+.task-pick { display: flex; align-items: center; gap: 8px; padding: 8px 9px; border-radius: 8px; font-size: 12.5px; cursor: pointer; text-align: left; width: 100%; justify-content: flex-start; background: none; }
+.task-pick:hover { background: var(--pill); }
+.task-pick.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.basket-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line-2); }
+.basket-bar .field { min-width: 90px; }
+.basket-bar .field input { width: 110px; }
+.target-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.target-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); font-size: 12px; }
+
+/* 重新提交弹窗里的设备/优先级 */
+.plan-dialog .plan-extra-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+
+@media (max-width: 1100px) {
+  .plan-editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .plan-settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-center-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .plan-editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .plan-param-grid { grid-template-columns: minmax(0, 1fr); }
+  .plan-settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .plan-step-acts .icon-button { width: 32px; height: 32px; font-size: 13px; }
+  .plan-pfield-top .plan-reset { min-height: 28px; }
+  .plan-dialog .plan-extra-grid { grid-template-columns: minmax(0, 1fr); }
+  /* 手机：步骤参数以底部抽屉显示（只在打开时固定定位） */
+  .plan-params-card.sheet-open {
+    position: fixed; z-index: 45; left: 0; right: 0; bottom: 0; top: 10%;
+    margin: 0; border-radius: 16px 16px 0 0; overflow-y: auto;
+    padding: 10px 14px calc(16px + env(safe-area-inset-bottom));
+    box-shadow: 0 -12px 36px rgba(0, 0, 0, .22);
+  }
+  .plan-sheet-backdrop.open {
+    display: block; position: fixed; inset: 0; z-index: 44;
+    background: rgba(16, 17, 22, .42);
+  }
+  .plan-sheet-close {
+    display: inline-flex; margin-left: auto; min-height: 32px; min-width: 32px;
+  }
+  .plan-step .plan-handle { cursor: default; }
+}
+.plan-name-input { flex: none; width: 170px; font-weight: 600; }
+@media (max-width: 720px) {
+  .only-desktop { display: none !important; }
+  .plan-name-input { flex: 1; min-width: 0; width: auto; }
+}
+
+.basket-template-select { width: auto; max-width: 180px; }
+.plan-step-task-field { max-width: 320px; margin-bottom: 8px; }
+.plan-seg-left { align-self: flex-start; }
+
+@media (min-width: 1101px) {
+  .plan-params-card { position: sticky; top: 8px; max-height: calc(100vh - 24px); overflow-y: auto; }
+}
