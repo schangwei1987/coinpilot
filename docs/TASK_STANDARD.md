@@ -144,7 +144,7 @@
 
 | 任务 | 状态 | 说明 / 待办 |
 | --- | --- | --- |
-| `daily-signin` | 🚧 | 已迁移：入口来自声明式 `TASK_TITLE_RULES`；`run` 全路径返回 `TaskResult`/抛 `TaskError`（成功 DONE、已签到 UNAVAILABLE、入口确认不存在 `TaskUnavailableError`、未确认/浮层缺失/尝试耗尽 BLOCKED、浮层按钮无法识别 FAILED），证据含 title/description/button/state 与扫描报告；`capture_policy="always"`。待真机验收（OCR 依赖、已签到/入口消失路径） |
+| `daily-signin` | 🚧 | 已迁移：入口来自声明式 `TASK_TITLE_RULES`；`run` 全路径返回 `TaskResult`/抛 `TaskError`（成功 DONE、已签到 UNAVAILABLE、入口确认不存在 `TaskUnavailableError`、未确认/浮层缺失/尝试耗尽 BLOCKED、浮层按钮无法识别 FAILED），证据含 title/description/button/state 与扫描报告；`capture_policy="on_blocked"`（仅 blocked/failed 采证）。待真机验收（OCR 依赖、已签到/入口消失路径） |
 | `watch-drama` | 🚧 | 已迁移：调试上限 `TaskResult.limited`；满环无可领 `TaskResult.done("看剧任务已完成")`；`welfare_ring` 缺失抛 `TaskFailedError`；异常证据补齐 title/description/button/state；声明 `max_recoveries=0`（任务内恢复主导，避免框架叠加重启）。待真机验收（恢复预算、满环语义真机依据） |
 
 **河马 H5 特殊约定**（后续河马任务按此实现，不要把河马的 H5 页面按快手

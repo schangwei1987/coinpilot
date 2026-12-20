@@ -630,7 +630,7 @@ class RegistryTest(unittest.TestCase):
         spec = HEMA.tasks["daily-signin"]
         self.assertEqual(spec.label, "今日签到")
         self.assertEqual(spec.resume_policy, "checkpoint")
-        self.assertEqual(spec.capture_policy, "always")
+        self.assertEqual(spec.capture_policy, "on_blocked")
         self.assertIn("max_attempts", spec.param_names())
         self.assertEqual(TASK_ALIASES["签到"], "daily-signin")
 

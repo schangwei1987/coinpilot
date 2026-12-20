@@ -551,6 +551,98 @@ class Device:
             raise DeviceError("无法获取屏幕分辨率")
         return int(m.group(1)), int(m.group(2))
 
+    # ---------- 亮屏 / 锁屏 ----------
+    _KEYGUARD_RE = re.compile(
+        r"mDreamingLockscreen=true|mShowingLockscreen=true|"
+        r"mKeyguardShowing=true|isStatusBarKeyguard=true|"
+        r"showingLockscreen=true|keyguardShowing=true|"
+        r"keyguard_lock_screen_panel|hw_keyguard_indication_text|"
+        r"使用指纹或上滑解锁",
+        re.IGNORECASE)
+
+    def _keyguard_visible(self, output: str) -> bool:
+        if not output:
+            return False
+        if self._KEYGUARD_RE.search(output):
+            return True
+        for line in output.splitlines():
+            if ("mCurrentFocus" in line or "mFocusedApp" in line) and (
+                    "keyguard" in line.lower()
+                    or "notificationshade" in line.lower()):
+                return True
+        return False
+
+    def is_screen_on(self) -> bool:
+        """屏幕是否亮着；读取失败时按亮屏处理，避免误伤正常执行。"""
+        try:
+            out = self._adb_shell("dumpsys power") or ""
+        except Exception as e:
+            log.debug("读取电源状态失败（忽略）: %s", e)
+            return True
+        m = re.search(r"mWakefulness=(\w+)", out)
+        if m:
+            return m.group(1).lower() == "awake"
+        m = re.search(r"Display Power:\s*state=(\w+)", out)
+        if m:
+            return m.group(1).upper() == "ON"
+        return True
+
+    def is_locked(self) -> bool:
+        """当前是否处于锁屏（keyguard）状态；读取失败按未锁屏处理。"""
+        for command in ("dumpsys window", "dumpsys window policy"):
+            try:
+                out = self._adb_shell(command) or ""
+            except Exception as e:
+                log.debug("读取锁屏状态失败（%s，忽略）: %s", command, e)
+                continue
+            if self._keyguard_visible(out):
+                return True
+        return False
+
+    def keep_screen_awake(self) -> bool:
+        """插电时保持常亮，避免任务间隔/长等待期间自动熄屏锁屏。"""
+        try:
+            self._adb_shell(["svc", "power", "stayon", "true"])
+            log.info("已设置设备插电常亮（svc power stayon true）")
+            return True
+        except Exception as e:
+            log.warning("设置设备常亮失败（忽略）: %s", e)
+            return False
+
+    def wake_and_unlock(self, retries: int = 2) -> bool:
+        """点亮屏幕并尝试上滑解锁；返回最终是否亮屏且未锁屏。
+
+        只做无密码场景的唤醒/上滑解锁；如果设备设置了密码/指纹而无法解锁，
+        返回 False，由调用方给出明确的“设备锁屏”原因，而不是干等导航超时。
+        """
+        if not self.is_screen_on():
+            log.info("设备熄屏，发送唤醒键")
+            try:
+                self._adb_shell(["input", "keyevent", "KEYCODE_WAKEUP"])
+            except Exception as e:
+                log.warning("唤醒设备失败: %s", e)
+            time.sleep(0.6)
+        if not self.is_locked():
+            return True
+        try:
+            w, h = self.window_size()
+        except Exception:
+            w, h = 1080, 2340
+        for attempt in range(1, max(1, retries) + 1):
+            log.info("设备处于锁屏状态，尝试上滑解锁（第 %d/%d 次）",
+                     attempt, max(1, retries))
+            try:
+                self.swipe(w // 2, int(h * 0.85), w // 2, int(h * 0.25),
+                           duration=0.25)
+            except Exception as e:
+                log.warning("上滑解锁失败: %s", e)
+            time.sleep(0.8)
+            if not self.is_locked():
+                log.info("设备已解锁")
+                return True
+        log.warning("设备仍处于锁屏状态（可能需要密码/指纹），无法自动解锁")
+        return False
+
     # ---------- 应用 ----------
     def app_current(self):
         """返回 (package, activity)，拿不到时返回 ('', '')。"""

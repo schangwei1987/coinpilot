@@ -164,6 +164,14 @@ class NavigatorTest(unittest.TestCase):
             self.assertFalse(nav.leave(ModuleId.TASK_CENTER, timeout=1.0))
         self.assertEqual(device.backs, 0)
 
+    def test_locked_device_fails_navigation_fast(self):
+        device, nav = self.make(TASK_CENTER_XML)
+        device.wake_and_unlock = lambda: False
+        with mock.patch("coinpilot.navigator.time.sleep") as sleep:
+            self.assertFalse(nav.ensure(ModuleId.TASK_CENTER, timeout=5.0,
+                                        restarts=0))
+        sleep.assert_not_called()
+
     def test_restart_returns_to_target(self):
         device, nav = self.make(AD_XML, activity=AWARD)
         with mock.patch("coinpilot.apps.kuaishou.modules.ad_video.time.sleep"), \

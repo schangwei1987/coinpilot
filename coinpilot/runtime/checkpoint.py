@@ -366,7 +366,14 @@ class StatefulTaskRunner(TaskRunner):
                 log.info("探测到任务已完成，跳过：%s", task.name)
                 return
 
-        # 3. 开始条件
+        # 3. 开始条件：先确保设备亮屏且未锁屏
+        if not self._ensure_device_awake():
+            self.state.mark_finished(
+                self.round_no, item.item_id, STATUS_BLOCKED,
+                outcome="blocked", reason="设备锁屏，无法继续",
+                entered=False)
+            log.warning("设备锁屏，跳过执行：%s", task.name)
+            return
         try:
             can_start = task.can_start(self.ctx)
         except Exception as e:

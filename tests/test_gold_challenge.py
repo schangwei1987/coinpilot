@@ -8,9 +8,10 @@ from PIL import Image, ImageDraw
 from coinpilot.apps.kuaishou import spec
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.tasks.gold_challenge import (
-    GoldChallengeStageError, GoldChallengeTask, _claim_button_bounds,
-    _daily_completed, _signup_button_bounds, _today_progress,
-    _video_countdown_seconds, _video_progress)
+    GoldChallengeBlockedError, GoldChallengeStageError, GoldChallengeTask,
+    _claim_button_bounds, _daily_completed, _signup_button_bounds,
+    _today_progress, _video_countdown_seconds, _video_progress,
+    _video_wait_budget)
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
     DailyTaskEntryOverlay)
 from coinpilot.apps.kuaishou.task_matching import task_title_rule
@@ -1034,6 +1035,90 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertEqual(
             _video_countdown_seconds(video_page_screen("01:26")), 86)
         self.assertIsNone(_video_countdown_seconds(event_screen()))
+
+    def test_video_wait_budget_is_capped_per_entry(self):
+        # 单次进入最多等 1 分钟 + 30s 缓冲，而不是把剩余全量时长一次等完。
+        self.assertEqual(_video_wait_budget(120), 90)
+        self.assertEqual(_video_wait_budget(60), 90)
+        self.assertEqual(_video_wait_budget(300), 90)
+
+    def test_video_progress_resets_attempt_limit_and_completes(self):
+        # 2026-12-20 201：连续进入只推进 0/2→1/2，但原 3 次上限直接判失败。
+        # 进度增长后应重置连续未推进计数，继续补做直到 2/2。
+        task = GoldChallengeTask()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_multi_screen(
+                (1, 3), video=("已观看0分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            daily_multi_screen(
+                (1, 3), video=("已观看0分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            daily_multi_screen(
+                (1, 3), video=("已观看0分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            daily_multi_screen(
+                (1, 3), video=("已观看0分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            daily_multi_screen(
+                (2, 3), video=("已观看1分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            daily_multi_screen(
+                (2, 3), video=("已观看1分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            video_page_screen("01:00"),
+            daily_multi_screen(
+                (3, 3), video=VIDEO_DONE, ad=AD_DONE,
+                checkin=CHECKIN_DONE),
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"), \
+                mock.patch.object(
+                    spec, "GOLD_CHALLENGE_PROGRESS_POLL_TIMEOUT", 0):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        # 入口 1 次 + 6 次进入视频页（4 次无推进 + 1 次推进到 1/2 + 1 次完成）
+        self.assertEqual(len(ctx.device.clicks), 7)
+
+    def test_video_consecutive_no_progress_fails_with_evidence(self):
+        task = GoldChallengeTask()
+        daily = daily_multi_screen(
+            (1, 3), video=("已观看0分钟/2分钟", "去完成"),
+            ad=AD_DONE, checkin=CHECKIN_DONE)
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily,
+        ]
+        for _ in range(4):
+            screens.extend([video_page_screen("01:00"), daily])
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"), \
+                mock.patch.object(
+                    spec, "GOLD_CHALLENGE_PROGRESS_POLL_TIMEOUT", 0):
+            self.assertTrue(task.start(ctx))
+            with self.assertRaises(GoldChallengeBlockedError) as raised:
+                task.run(ctx)
+
+        self.assertIn("video", raised.exception.reason)
+        self.assertEqual(raised.exception.evidence.get("attempts"), 4)
+        self.assertEqual(raised.exception.evidence.get("limit"), 4)
+        self.assertEqual(
+            raised.exception.evidence.get("video_progress"), [0, 2])
 
     def test_single_task_config_covers_all_stages(self):
         plan = load_plan("configs/gold_challenge.toml")

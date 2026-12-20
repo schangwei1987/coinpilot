@@ -16,7 +16,8 @@ from coinpilot.apps.hema.modules.ids import ModuleId
 from coinpilot.apps.hema.modules.other import OtherModule
 from coinpilot.apps.hema.modules.welfare import WelfareView
 from coinpilot.apps.hema.overlays.ring import WelfareRingOverlay
-from coinpilot.apps.hema.tasks.watch_drama import WatchDramaTask
+from coinpilot.apps.hema.tasks.watch_drama import (WatchDramaTask,
+                                                   _page_signature)
 from coinpilot.tasks.base import (TaskBlockedError, TaskFailedError,
                                   TaskStatus)
 from coinpilot.apps.registry import get_app
@@ -400,6 +401,15 @@ class RingOverlayTest(unittest.TestCase):
     def test_rid_suffix_tolerated(self):
         xml = node("", "other.pkg:id/circle_progress", "[1,2][3,4]")
         self.assertIsNotNone(self.overlay.find(make_screen(xml)))
+
+    def test_no_yellow_is_marked_not_visible(self):
+        # 被遮罩/弹窗压暗时测不到黄色，不能当成真实 0° 的环。
+        xml = node("", config.WELFARE_RING_RID, "[40,40][160,160]")
+        image = Image.new("RGB", (200, 200), (30, 30, 30))
+        screen = make_screen(xml, config.PLAYER_ACTIVITY, image=image)
+        result = self.overlay.progress(screen)
+        self.assertIsNotNone(result)
+        self.assertFalse(result.visible)
 
 
 def _ring_image(progress: int, box=(40, 40, 160, 160),
@@ -904,12 +914,74 @@ def make_task(**kwargs) -> WatchDramaTask:
                     missing_grace=0, ad_wait=10, max_app_jumps=5,
                     max_app_restarts=5, full_ring_episodes=2,
                     max_claim_steps=30, grace_interval=0, ad_settle=0,
-                    ad_back_interval=0, max_ad_backs=config.MAX_AD_BACKS)
+                    ad_back_interval=0, max_ad_backs=config.MAX_AD_BACKS,
+                    full_enter_timeout=0)
     defaults.update(kwargs)
     return WatchDramaTask(**defaults)
 
 
 class WatchDramaTaskTest(unittest.TestCase):
+    TEEN_POPUP_XML = (
+        node("青少年模式", bounds="[300,1500][780,1560]")
+        + node("开启青少年模式", clickable=True,
+               bounds="[372,1993][708,2051]")
+        + node("我知道了", clickable=True, bounds="[161,2109][919,2236]")
+        + node("", config.WELFARE_RING_RID, "[884,738][1022,876]")
+    )
+    DRAMA_CLEAN_XML = (
+        node("", config.WELFARE_RING_RID, "[884,738][1022,876]")
+        + node("新西游历险记第二季", config.DRAMA_NAME_NEW_RID)
+    )
+
+    def test_teen_mode_popup_is_dismissed_and_continue(self):
+        popup = make_screen(self.TEEN_POPUP_XML, config.HOME_ACTIVITY)
+        clean = make_screen(self.DRAMA_CLEAN_XML, config.HOME_ACTIVITY)
+        ring = FakeRing([True, True], [10, 20])
+        nav = FakeNav(ring)
+        nav.snapshot = mock.Mock(side_effect=[popup, clean, clean, clean])
+        ctx = FakeCtx(nav)
+        ctx.device.click_bounds = mock.Mock()
+        task = make_task(max_episodes=1)
+        with mock.patch(
+                "coinpilot.apps.hema.tasks.watch_drama.time.sleep"):
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        ctx.device.click_bounds.assert_called_once_with(
+            (161, 2109, 919, 2236))
+        self.assertEqual(task._episodes, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+
+    def test_teen_mode_popup_unclosable_blocks(self):
+        popup = make_screen(self.TEEN_POPUP_XML, config.HOME_ACTIVITY)
+        ring = FakeRing([], [])
+        nav = FakeNav(ring)
+        nav.snapshot = mock.Mock(side_effect=[popup, popup])
+        ctx = FakeCtx(nav)
+        ctx.device.click_bounds = mock.Mock()
+        with mock.patch(
+                "coinpilot.apps.hema.tasks.watch_drama.time.sleep"):
+            with self.assertRaises(TaskBlockedError) as raised:
+                make_task().run(ctx)
+
+        self.assertIn("青少年模式", raised.exception.reason)
+        self.assertEqual(raised.exception.evidence["state"], "blocked")
+        ctx.device.click_bounds.assert_called_once()
+
+    def test_ring_invisible_is_not_counted_as_dead(self):
+        # 整个窗口测不到黄色 → 按遮挡/缺失恢复，而不是累计“角度不变”。
+        ring = FakeRing(
+            [True],
+            [vision.RingProgress(0, False, visible=False),
+             vision.RingProgress(0, False, visible=False)])
+        ctx = FakeCtx(FakeNav(ring))
+        task = make_task()
+        values, uncertain, reason = task._sample_window(
+            ctx, ring, FakeScreen())
+        self.assertIsNone(values)
+        self.assertIn("测不到黄色", reason)
+        self.assertEqual(task._dead, 0)
+
     def test_stalled_exits_after_five(self):
         ring = FakeRing([True] * 10, [10, 10] * 5)
         incident = FakeIncident()
@@ -1348,6 +1420,227 @@ class WatchDramaTaskTest(unittest.TestCase):
             WatchDramaTask(max_dead_videos=0)
         with self.assertRaises(ValueError):
             WatchDramaTask(epsilon=-1)
+
+
+class PageSignatureTest(unittest.TestCase):
+    """剧集签名只看剧名+集数，不含播放进度 seekBar。"""
+
+    def test_feed_signature_uses_name_and_episode(self):
+        xml = (node("新西游历险记第二季", config.DRAMA_NAME_NEW_RID)
+               + node("第1集 花果山下，孙悟空腾空出世…",
+                      config.DRAMA_COLLAPSE_RID)
+               + node("26.0", config.SEEK_BAR_RID))
+        self.assertEqual(
+            _page_signature(make_screen(xml, config.HOME_ACTIVITY)),
+            ("新西游历险记第二季", "第1集"))
+
+    def test_player_signature_uses_chapter_index(self):
+        xml = (node("调皮世子妃", config.DRAMA_NAME_RID)
+               + node("第3集", config.EPISODE_RID)
+               + node("10.0", config.SEEK_BAR_RID))
+        self.assertEqual(
+            _page_signature(make_screen(xml, config.PLAYER_ACTIVITY)),
+            ("调皮世子妃", "第3集"))
+
+    def test_seekbar_progress_does_not_change_signature(self):
+        def feed(seek):
+            return make_screen(
+                node("剧名", config.DRAMA_NAME_NEW_RID)
+                + node("第1集 简介", config.DRAMA_COLLAPSE_RID)
+                + node(seek, config.SEEK_BAR_RID),
+                config.HOME_ACTIVITY)
+
+        self.assertEqual(_page_signature(feed("4.0")),
+                         _page_signature(feed("26.0")))
+
+    def test_empty_screen_has_no_signature(self):
+        self.assertIsNone(_page_signature(make_screen("")))
+
+
+class SwipeEpisodeCheckTest(unittest.TestCase):
+    @staticmethod
+    def _feed(episode: int, seek: str):
+        xml = (node("新西游历险记第二季", config.DRAMA_NAME_NEW_RID)
+               + node(f"第{episode}集 简介", config.DRAMA_COLLAPSE_RID)
+               + node(seek, config.SEEK_BAR_RID))
+        return make_screen(xml, config.HOME_ACTIVITY)
+
+    def test_unchanged_episode_warns_even_if_seekbar_changes(self):
+        before = self._feed(1, "4.0")
+        after = self._feed(1, "26.0")
+        nav = FakeNav(FakeRing([], []))
+        nav.snapshot = mock.Mock(side_effect=[before, after])
+        ctx = FakeCtx(nav)
+        with self.assertLogs(
+                "coinpilot.apps.hema.tasks.watch_drama",
+                level="WARNING") as logs:
+            self.assertTrue(make_task()._swipe_next(ctx))
+
+        output = "\n".join(logs.output)
+        self.assertIn("上滑后剧集未变化", output)
+        self.assertIn("新西游历险记第二季 第1集", output)
+
+    def test_changed_episode_logs_transition(self):
+        before = self._feed(1, "4.0")
+        after = self._feed(2, "1.0")
+        nav = FakeNav(FakeRing([], []))
+        nav.snapshot = mock.Mock(side_effect=[before, after])
+        ctx = FakeCtx(nav)
+        with self.assertLogs(
+                "coinpilot.apps.hema.tasks.watch_drama",
+                level="INFO") as logs:
+            self.assertTrue(make_task()._swipe_next(ctx))
+
+        output = "\n".join(logs.output)
+        self.assertIn("上滑后已切集", output)
+        self.assertIn("新西游历险记第二季 第1集 → 新西游历险记第二季 第2集",
+                      output)
+        self.assertNotIn("未变化", output)
+
+
+class EpisodeLogTest(unittest.TestCase):
+    def test_sample_window_logs_drama_and_episode(self):
+        xml = (node("新西游历险记第二季", config.DRAMA_NAME_NEW_RID)
+               + node("第3集 简介", config.DRAMA_COLLAPSE_RID)
+               + node("", config.WELFARE_RING_RID))
+        screen = make_screen(xml, config.HOME_ACTIVITY)
+        ring = FakeRing([True, True], [10, 20])
+        ctx = FakeCtx(FakeNav(ring))
+        with self.assertLogs(
+                "coinpilot.apps.hema.tasks.watch_drama",
+                level="INFO") as logs:
+            values, _, _ = make_task()._sample_window(ctx, ring, screen)
+
+        self.assertIsNotNone(values)
+        self.assertIn("新西游历险记第二季 第3集", "\n".join(logs.output))
+
+
+class EnterFullSeriesTest(unittest.TestCase):
+    """信息流点「点击查看全集」进入播放页后，上滑才推进同一部剧集数。"""
+
+    RING = node("", config.WELFARE_RING_RID, "[884,738][1022,876]")
+    FULL_BOUNDS = (58, 2017, 647, 2071)
+
+    def _feed(self, name="裴先生禁止心动", episode=1):
+        xml = (node(name, config.DRAMA_NAME_NEW_RID)
+               + node(f"第{episode}集 简介", config.DRAMA_COLLAPSE_RID)
+               + node("点击查看全集·全103集·免费观看",
+                      config.DRAMA_FULL_CHAPTER_RID,
+                      "[58,2017][647,2071]", clickable=True)
+               + node("3.0", config.SEEK_BAR_RID)
+               + self.RING)
+        return make_screen(xml, config.HOME_ACTIVITY)
+
+    def _player(self, name="裴先生禁止心动", episode=1):
+        xml = (node(name, config.DRAMA_NAME_RID)
+               + node(f"第{episode}集", config.EPISODE_RID,
+                      "[104,150][224,212]")
+               + node(f"全集 · 选集({episode}/103) · 免费观看",
+                      "com.dz.hmjc:id/tv_video_info")
+               + node("10.0", config.SEEK_BAR_RID)
+               + self.RING)
+        return make_screen(xml, config.PLAYER_ACTIVITY)
+
+    def test_click_full_chapter_enters_player_then_samples(self):
+        feed = self._feed()
+        player = self._player()
+        ring = FakeRing([True, True, True], [10, 20])
+        nav = FakeNav(ring)
+        nav.snapshot = mock.Mock(side_effect=[feed, player, player, player])
+        ctx = FakeCtx(nav)
+        ctx.device.click_bounds = mock.Mock()
+        task = make_task(max_episodes=1, full_enter_timeout=1.0)
+        with mock.patch(
+                "coinpilot.apps.hema.tasks.watch_drama.time.sleep"), \
+                self.assertLogs(
+                    "coinpilot.apps.hema.tasks.watch_drama",
+                    level="INFO") as logs:
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        ctx.device.click_bounds.assert_called_once_with(self.FULL_BOUNDS)
+        output = "\n".join(logs.output)
+        self.assertIn("进入看全集", output)
+        self.assertIn("已进入看全集播放页：裴先生禁止心动 第1集", output)
+        self.assertIn("裴先生禁止心动 第1集", output)
+
+    def test_enter_full_series_then_swipe_next_episode(self):
+        feed = self._feed()
+        ep1 = self._player(episode=1)
+        ep2 = self._player(episode=2)
+        ring = FakeRing([True] * 5, [10, 20, 10, 20])
+        nav = FakeNav(ring)
+        nav.snapshot = mock.Mock(side_effect=[
+            feed, ep1, ep1, ep1, ep1, ep2, ep2, ep2])
+        ctx = FakeCtx(nav)
+        ctx.device.click_bounds = mock.Mock()
+        task = make_task(max_episodes=2, full_enter_timeout=1.0)
+        with mock.patch(
+                "coinpilot.apps.hema.tasks.watch_drama.time.sleep"), \
+                self.assertLogs(
+                    "coinpilot.apps.hema.tasks.watch_drama",
+                    level="INFO") as logs:
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(task._episodes, 2)
+        ctx.device.click_bounds.assert_called_once_with(self.FULL_BOUNDS)
+        self.assertEqual(ctx.device.swipes, 1)
+        output = "\n".join(logs.output)
+        self.assertIn("上滑后已切集：裴先生禁止心动 第1集 → 裴先生禁止心动 第2集",
+                      output)
+
+    def test_click_without_navigation_is_not_repeated(self):
+        feed = self._feed()
+        ring = FakeRing([True, True, True], [10, 20])
+        nav = FakeNav(ring)
+        nav.snapshot = mock.Mock(return_value=feed)
+        ctx = FakeCtx(nav)
+        ctx.device.click_bounds = mock.Mock()
+        task = make_task(max_episodes=1, full_enter_timeout=0)
+        with mock.patch(
+                "coinpilot.apps.hema.tasks.watch_drama.time.sleep"), \
+                self.assertLogs(
+                    "coinpilot.apps.hema.tasks.watch_drama",
+                    level="WARNING") as logs:
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        ctx.device.click_bounds.assert_called_once_with(self.FULL_BOUNDS)
+        self.assertIn("未进入播放页", "\n".join(logs.output))
+
+    def test_player_page_skips_full_chapter_click(self):
+        player = self._player()
+        ring = FakeRing([True, True], [10, 20])
+        nav = FakeNav(ring)
+        nav.snapshot = mock.Mock(return_value=player)
+        ctx = FakeCtx(nav)
+        ctx.device.click_bounds = mock.Mock()
+        task = make_task(max_episodes=1)
+        with mock.patch(
+                "coinpilot.apps.hema.tasks.watch_drama.time.sleep"):
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        ctx.device.click_bounds.assert_not_called()
+
+    def test_feed_without_full_chapter_entry_skips_click(self):
+        xml = (node("剧名", config.DRAMA_NAME_NEW_RID)
+               + node("第1集 简介", config.DRAMA_COLLAPSE_RID)
+               + self.RING)
+        feed = make_screen(xml, config.HOME_ACTIVITY)
+        ring = FakeRing([True, True], [10, 20])
+        nav = FakeNav(ring)
+        nav.snapshot = mock.Mock(return_value=feed)
+        ctx = FakeCtx(nav)
+        ctx.device.click_bounds = mock.Mock()
+        task = make_task(max_episodes=1)
+        with mock.patch(
+                "coinpilot.apps.hema.tasks.watch_drama.time.sleep"):
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        ctx.device.click_bounds.assert_not_called()
 
 
 if __name__ == "__main__":

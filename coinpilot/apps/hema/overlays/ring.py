@@ -51,8 +51,9 @@ class WelfareRingOverlay(BaseOverlay):
             result = vision.measure_coin_ring(image, widget.bounds)
         except Exception:
             return None
-        # 控件存在但一圈都没有黄色：视为 0°（空环/刚开始），不要误判为丢失。
-        return result or vision.RingProgress(0, False)
+        # 控件存在但一圈都没有黄色：视为 0°（空环/刚开始），但标记
+        # visible=False，供任务区分“真的 0°”与“被遮罩/弹窗挡住测不到黄色”。
+        return result or vision.RingProgress(0, False, visible=False)
 
 
 def detect_overlays(screen: Screen) -> set[str]:

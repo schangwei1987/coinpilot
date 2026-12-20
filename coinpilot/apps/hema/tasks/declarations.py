@@ -142,6 +142,9 @@ _WATCH_DRAMA = (
     _p("max_ad_backs", "int", 8, "最大广告返回次数",
        "单次广告中尝试返回看剧页的最大次数；广告落地页可能需要多次返回。",
        minimum=1, advanced=True, unit="次"),
+    _p("full_enter_timeout", "float", 8.0, "进入全集等待",
+       "信息流点击「点击查看全集」后等待播放页出现的时间。",
+       minimum=0, advanced=True, unit="秒"),
 )
 
 

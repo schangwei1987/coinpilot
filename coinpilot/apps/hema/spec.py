@@ -81,6 +81,15 @@ SWIPE_START_RANGE = (0.56, 0.68)
 SWIPE_END_RANGE = (0.12, 0.24)
 SWIPE_DURATION_RANGE = (0.18, 0.45)
 
+# ---- 进入看全集（播放页）----
+# 2026-12-20 真机实测：首页信息流上滑只会换到下一部剧的第 1 集；点击信息流
+# 卡片上的「点击查看全集·全M集·免费观看」（tvFullChapter）进入播放页
+# NewPlayDetailActivity（有 tv_chapter_index「第N集」）后，上滑才会推进同一
+# 部剧的集数（第1集 → 第2集 → 第3集）。
+FULL_CHAPTER_TEXT_HINTS = ("点击查看全集", "观看完整合集", "查看完整合集")
+FULL_CHAPTER_ENTER_TIMEOUT = 8.0   # 点击「点击查看全集」后等待播放页
+FULL_CHAPTER_POLL_INTERVAL = 0.5
+
 # ---- 广告 / 看视频页 ----
 # 信息流会插入穿山甲/BeiZi 等广告。广告页没有金币控件，而且整屏都会把
 # 上滑当成「打开详情」跳到抖音/闲鱼/落地页，所以只能用返回键关闭。
@@ -117,6 +126,14 @@ RING_OCCLUDED_START = 130     # 红色礼包图标遮挡区起点（12 点方向
 RING_OCCLUDED_END = 230       # 遮挡区终点
 RING_OCCLUDED_GAP_MAX = 100   # 允许跨遮挡区合并的最大缺口
 RING_UNCERTAIN_MARGIN = 4     # 末端落在遮挡区边界 ±4° 时标 uncertain
+
+# ---- 看剧页遮挡弹窗 ----
+# 2026-12-20 201 实测：看剧页会弹出「青少年模式」引导弹窗，遮罩压暗页面、
+# 拦截上滑，金币环测不到黄色。只点「我知道了」，绝不点「开启青少年模式」。
+TEEN_MODE_POPUP_TITLE = "青少年模式"
+TEEN_MODE_ENABLE_TEXT = "开启青少年模式"
+TEEN_MODE_CONFIRM_TEXT = "我知道了"
+TEEN_MODE_DISMISS_WAIT = 0.8
 
 # ---- 看剧任务默认参数 ----
 WATCH_MIN_SECONDS = 30.0

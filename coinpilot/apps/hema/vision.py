@@ -20,6 +20,7 @@ from . import spec as config
 class RingProgress:
     degrees: int                # 当前可见黄色弧的角度（0~360）
     uncertain: bool = False     # 末端落在礼包图标遮挡区
+    visible: bool = True        # 是否在环带采样到黄色（False=无黄色/被遮挡）
 
 
 def _is_ring_yellow(pixel) -> bool:

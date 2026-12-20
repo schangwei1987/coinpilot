@@ -25,8 +25,7 @@
 - **决策 C（已签到语义）**：`start()` 只负责进入福利中心；已签到、入口
   确认不存在等终态一律在 `run()` 内表达（`TaskResult.unavailable` 或抛
   `TaskUnavailableError`），保证框架调用 `finish()` 关闭浮层并回起点页。
-  因默认 `capture_policy="on_blocked"` 对 UNAVAILABLE 不采证，为保留扫描
-  报告证据，`daily-signin` 声明 `capture_policy="always"`。
+  `capture_policy="on_blocked"`，成功/已签到不采证，扫描报告证据随结果持久化。
 - **决策 D（不可读屏归属）**：扫描到底但 `unreadable_pages > 0`（H5 节点
   缺失且无 OCR）不能作为「入口确认不存在」的依据，一律按 BLOCKED
   （`unconfirmed`）处理并记入证据；只有 `reached_bottom` 且
@@ -423,14 +422,14 @@ DONE」。
 - **P2 ✅**：`daily_signin.run()` 全路径返回 `TaskResult` 或抛
   `TaskUnavailableError`；`_locate_entry` 返回 `SigninLookup`
   （pending/done/not_found/unconfirmed/left）；证据统一含
-  title/description/button/state + 扫描报告；`capture_policy="always"`。
+  title/description/button/state + 扫描报告；`capture_policy="on_blocked"`。
 - **P3 ✅（3A）**：`watch_drama.run()` 调试上限返回 `TaskResult.limited`；
   满环无可领返回 `TaskResult.done("看剧任务已完成")`（沿用原「今日已完成」
   产品语义，真机依据待 P5 复核）；`welfare_ring` 缺失 `start()` 抛
   `TaskFailedError`；异常证据补标准字段；`TaskSpec` 声明
   `max_recoveries=0`。3B（恢复全面迁入框架）未实施，留作后续迭代；
   `_restart_app` 重启失败仍返回 True 的行为按 3A 保留。
-- **P4 ✅**：`hema/tasks/registry.py` 声明 `daily-signin.capture_policy="always"`、
+- **P4 ✅**：`hema/tasks/registry.py` 声明 `daily-signin.capture_policy="on_blocked"`、
   `watch-drama.max_recoveries=0`；`TaskDeclaration` 仅作表单/目录元数据、
   不承载执行策略，故未加字段；`configs/daily.toml` 的 `[recovery]` 无需
   改动；已核对 `runner.py` 与 `checkpoint.py` 均把 `spec` 传给执行器。

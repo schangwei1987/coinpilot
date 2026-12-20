@@ -125,6 +125,15 @@ class TaskExecutor:
                 watchdog.touch_progress("任务开始")
                 if not task.start(self.ctx):
                     reason = "start returned False"
+                    evidence = {}
+                    is_locked = getattr(self.ctx.device, "is_locked", None)
+                    if callable(is_locked):
+                        try:
+                            if is_locked():
+                                reason = "设备锁屏，无法进入任务页面"
+                                evidence = {"locked": True}
+                        except Exception:
+                            pass
                     if start_failure_policy == "unavailable":
                         self._capture(
                             reason, task, item_id, suffix="before",
@@ -140,12 +149,14 @@ class TaskExecutor:
                         reason, task, item_id, suffix="before",
                         status=TaskStatus.BLOCKED.value,
                         attempt=recoveries + 1, recoveries=recoveries,
+                        evidence=evidence,
                         extra={"recoveries": recoveries})
                     if recoveries >= max_recoveries:
                         log.error("「%s」开始失败且恢复 %d 次仍失败，放弃",
                                   task.name, recoveries)
                         return self._result(TaskOutcome.BLOCKED, reason,
-                                            recoveries, entered=False)
+                                            recoveries, evidence=evidence,
+                                            entered=False)
                     recoveries += 1
                     log.warning("「%s」开始动作失败：%s；开始第 %d/%d 次恢复",
                                 task.name, reason, recoveries,

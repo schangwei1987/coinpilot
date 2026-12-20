@@ -244,6 +244,21 @@ def _execute_locked(request: ExecutionRequest, app, plan, run_log, device,
         log.info("应用过滤后没有可执行任务，退出")
         return ExecutionOutcome(0)
 
+    keep_awake = getattr(device, "keep_screen_awake", None)
+    if callable(keep_awake):
+        try:
+            keep_awake()
+        except Exception as e:
+            log.debug("设置设备常亮失败（忽略）: %s", e)
+    wake = getattr(device, "wake_and_unlock", None)
+    if callable(wake):
+        try:
+            if not wake():
+                log.error("设备处于锁屏状态且无法自动解锁，停止执行")
+                return ExecutionOutcome(1, "设备锁屏，无法自动解锁")
+        except Exception as e:
+            log.warning("检查/唤醒设备失败（忽略）: %s", e)
+
     if not session.ensure_home():
         log.error("无法进入「%s」起点页", app.label)
         return ExecutionOutcome(1, f"无法进入「{app.label}」起点页")

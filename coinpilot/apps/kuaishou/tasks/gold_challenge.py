@@ -40,14 +40,17 @@ _DAILY_SUBTASK_SPECS = (
      config.GOLD_CHALLENGE_AD_OPEN_TEXTS),
 )
 # 报名/领奖/打卡不可重复执行；看视频/看广告进度可累计，允许有限重试。
+# video 的计数表示“连续未推进进度的进入次数”，进度增长后会在 run() 中重置；
+# 2026-12-20 201 实测单次进入最多推进 1 分钟甚至不推进，原 3 次硬上限会在
+# 第 3 次已推进 0/2→1/2 时仍判失败。
 _STAGE_ATTEMPT_LIMITS = {
     "signup": 1,
     "claim": 1,
     "daily": 1,
-    "video": 3,
+    "video": 4,
     "ad": 2,
 }
-_MAX_STEPS = 8
+_MAX_STEPS = 16
 
 
 class GoldChallengeStageError(TaskFailedError):
@@ -72,6 +75,7 @@ class GoldChallengeTask(BaseTask):
         self._entry_attempted = False
         self._entry_stage = None
         self._stage_attempts = {}
+        self._video_watched = None
 
     def can_start(self, ctx) -> bool:
         return (not self._entry_attempted
@@ -129,13 +133,22 @@ class GoldChallengeTask(BaseTask):
             if stage is None:
                 raise GoldChallengeStageError(
                     "无法安全识别金币大挑战当前环节，停止操作")
+            if stage == "video":
+                self._note_video_progress(payload)
             attempts = self._stage_attempts.get(stage, 0)
             limit = _STAGE_ATTEMPT_LIMITS.get(stage, 1)
             if attempts >= limit:
                 if stage in ("video", "ad"):
+                    evidence = {"stage": stage, "attempts": attempts,
+                                "limit": limit}
+                    if stage == "video" and payload is not None:
+                        progress = _video_progress(
+                            getattr(payload, "description", ""))
+                        if progress is not None:
+                            evidence["video_progress"] = list(progress)
                     raise GoldChallengeBlockedError(
                         f"金币大挑战「{stage}」已尝试 {limit} 次仍未完成，"
-                        "交由框架恢复")
+                        "交由框架恢复", evidence=evidence)
                 raise GoldChallengeStageError(
                     f"「{stage}」动作已尝试过，不重复点击")
             self._stage_attempts[stage] = attempts + 1
@@ -176,8 +189,24 @@ class GoldChallengeTask(BaseTask):
         self._entry_attempted = False
         self._entry_stage = None
         self._stage_attempts.clear()
+        self._video_watched = None
         if not ctx.nav.ensure(ModuleId.TASK_CENTER):
             log.warning("金币大挑战结束后未能返回任务中心")
+
+    def _note_video_progress(self, row) -> None:
+        """看视频打卡进度推进时重置连续未推进计数。"""
+        progress = _video_progress(getattr(row, "description", ""))
+        if progress is None:
+            return
+        watched, required = progress
+        if self._video_watched is None:
+            self._video_watched = watched
+            self._stage_attempts["video"] = 0
+        elif watched > self._video_watched:
+            log.info("「看视频打卡」进度推进：%d/%d → %d/%d，重置尝试计数",
+                     self._video_watched, required, watched, required)
+            self._video_watched = watched
+            self._stage_attempts["video"] = 0
 
     def _find_entry(self, ctx):
         screen = ctx.nav.snapshot()
@@ -457,10 +486,10 @@ class GoldChallengeTask(BaseTask):
         if not self._wait_leave_event_page(ctx, "看视频打卡"):
             raise GoldChallengeStageError(
                 "点击「去完成」后未进入视频页；不重试")
-        log.info("已进入视频页，等待看视频打卡完成（剩余约 %.0fs）", remaining)
+        budget = _video_wait_budget(remaining)
+        log.info("已进入视频页，等待看视频打卡完成"
+                 "（剩余约 %.0fs，本次最多等待 %.0fs）", remaining, budget)
 
-        budget = min(config.GOLD_CHALLENGE_VIDEO_MAX_WAIT,
-                     remaining + config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER)
         start = time.monotonic()
         deadline = start + budget
         countdown_seen = False
@@ -481,7 +510,8 @@ class GoldChallengeTask(BaseTask):
                 extended = min(
                     time.monotonic() + seconds
                     + config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER,
-                    start + config.GOLD_CHALLENGE_VIDEO_MAX_WAIT)
+                    start + config.GOLD_CHALLENGE_VIDEO_MAX_WAIT,
+                    start + budget)
                 if extended > deadline:
                     deadline = extended
                     budget = deadline - start
@@ -724,6 +754,21 @@ def _video_progress(description):
     if match is None:
         return None
     return int(match.group(1)), int(match.group(2))
+
+
+def _video_wait_budget(remaining: float) -> float:
+    """单次进入视频页的等待预算：按剩余分钟计，但单次最多 1 分钟 + 缓冲。
+
+    2026-12-20 201 实测：进入视频详情页停留 90~150s 往往只推进 1 分钟，
+    甚至返回时尚未到账；按“剩余全量时长”一次等待既浪费又容易撞上尝试
+    上限，改为每次最多等待 1 分钟（+30s 缓冲），返回活动页后按实际进度
+    决定是否继续进入。
+    """
+    per_entry = getattr(
+        config, "GOLD_CHALLENGE_VIDEO_PER_ENTRY_SECONDS", 60.0)
+    wait = remaining if per_entry <= 0 else min(remaining, per_entry)
+    return min(config.GOLD_CHALLENGE_VIDEO_MAX_WAIT,
+               wait + config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER)
 
 
 def _video_countdown_seconds(screen):

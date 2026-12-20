@@ -19,8 +19,8 @@ TASK_SPECS: dict[str, TaskSpec] = {
             aliases=("daily_signin", "signin", "sign-in", "checkin",
                      "今日签到", "签到", "河马签到"),
             resume_policy="checkpoint",
-            # 扫描报告/已签到证据需要随结果持久化；UNAVAILABLE 也采证。
-            capture_policy="always",
+            # 仅在 blocked/failed 时采证；成功/已签到证据随结果持久化。
+            capture_policy="on_blocked",
         ),
         TaskSpec(
             "split-coin",

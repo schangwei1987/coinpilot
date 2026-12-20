@@ -8,6 +8,9 @@
 
 - 环角度最大-最小 >= epsilon → 本集有产出；
 - 连续 5 个剧集环角度都不变 → 记录异常并结束；
+- 首页信息流（无 ``tv_chapter_index``）找到「点击查看全集」（``tvFullChapter``）
+  → 先点它进入播放页（``NewPlayDetailActivity``）再上滑切集；信息流上滑只会
+  换到下一部剧的第 1 集，播放页上滑才会推进同一部剧的集数；
 - 金币控件丢失 → 先等它回来；宽限期后只恢复页面，绝不上滑；
 - 出现广告/看视频页 → 只等待广告结束，不滑、不点；
 - 被广告带到其它应用 → 立刻把河马拉回前台；累计 5 次才异常结束。
@@ -46,6 +49,102 @@ from ....tasks.base import (BaseTask, TaskBlockedError, TaskFailedError,
 
 log = logging.getLogger(__name__)
 
+_POPUP_RESTART_REASON = "blocked_by_popup"
+
+
+def _teen_mode_popup(screen):
+    """返回看剧页「青少年模式」弹窗的「我知道了」节点；没有返回 None。"""
+    if screen is None:
+        return None
+    nodes = getattr(screen, "nodes", None)
+    if not nodes:
+        return None
+    xml = getattr(screen, "xml", "") or ""
+    title = config.TEEN_MODE_POPUP_TITLE
+    has_title = title in xml or any(
+        title in (node.text or "") for node in nodes)
+    if not has_title:
+        return None
+    for node in nodes:
+        if ((node.text or "").strip() == config.TEEN_MODE_CONFIRM_TEXT
+                or (node.desc or "").strip()
+                == config.TEEN_MODE_CONFIRM_TEXT):
+            if node.bounds:
+                return node
+    return None
+
+
+_EPISODE_RE = re.compile(r"第\s*(\d+)\s*集")
+
+
+def _node_text(nodes, rid: str) -> str:
+    short = rid.rsplit("/", 1)[-1]
+    for node in nodes:
+        node_rid = getattr(node, "rid", "") or ""
+        if node_rid == rid or node_rid.endswith(":id/" + short):
+            return (node.text or "").strip()
+    return ""
+
+
+def _page_signature(screen):
+    """看剧页的 (剧名, 集数) 签名，用于判断上滑是否真的换集。
+
+    只取剧名和集数：``seekBar`` 的文本是播放秒数、一直在变，参与比较会让
+    签名永远不相等，“上滑后剧集未变化”就永远检测不到。
+    信息流（MainActivity）用 ``tv_name_new`` + ``tvCollapseContent`` 开头的
+    「第N集」；播放页（NewPlayDetailActivity）用 ``tv_name`` +
+    ``tv_chapter_index``。
+    """
+    nodes = getattr(screen, "nodes", None)
+    if not nodes:
+        return None
+    name = (_node_text(nodes, config.DRAMA_NAME_NEW_RID)
+            or _node_text(nodes, config.DRAMA_NAME_RID))
+    episode = _node_text(nodes, config.EPISODE_RID)
+    if not episode:
+        match = _EPISODE_RE.search(
+            _node_text(nodes, config.DRAMA_COLLAPSE_RID))
+        if match:
+            episode = f"第{match.group(1)}集"
+    if not name and not episode:
+        return None
+    return (name, episode)
+
+
+def _format_signature(signature) -> str:
+    if not signature:
+        return "未知剧集"
+    name, episode = signature
+    return " ".join(part for part in (name, episode) if part) or "未知剧集"
+
+
+def _is_player_page(screen) -> bool:
+    """播放页（NewPlayDetailActivity）有「第N集」tv_chapter_index。"""
+    nodes = getattr(screen, "nodes", None)
+    if not nodes:
+        return False
+    return bool(_node_text(nodes, config.EPISODE_RID))
+
+
+def _full_chapter_entry(screen):
+    """信息流卡片上的「点击查看全集」入口节点；没有返回 None。"""
+    nodes = getattr(screen, "nodes", None)
+    if not nodes:
+        return None
+    short = config.DRAMA_FULL_CHAPTER_RID.rsplit("/", 1)[-1]
+    for node in nodes:
+        rid = getattr(node, "rid", "") or ""
+        if rid == config.DRAMA_FULL_CHAPTER_RID or rid.endswith(
+                ":id/" + short):
+            if node.bounds:
+                return node
+    for node in nodes:
+        text = (node.text or "").strip()
+        if (any(hint in text for hint in config.FULL_CHAPTER_TEXT_HINTS)
+                and node.bounds):
+            return node
+    return None
+
 
 class WatchDramaTask(BaseTask):
     """默认首页看剧：只上滑和测量金币控件，异常即停。"""
@@ -77,7 +176,8 @@ class WatchDramaTask(BaseTask):
                  grace_interval: float = config.GRACE_INTERVAL,
                  ad_settle: float = config.AD_SETTLE,
                  ad_back_interval: float = config.AD_BACK_INTERVAL,
-                 max_ad_backs: int = config.MAX_AD_BACKS):
+                 max_ad_backs: int = config.MAX_AD_BACKS,
+                 full_enter_timeout: float = config.FULL_CHAPTER_ENTER_TIMEOUT):
         if min_watch_seconds < 0 or max_watch_seconds < min_watch_seconds:
             raise ValueError("观看时长需满足 0 <= min <= max")
         if (sample_interval_min < 0
@@ -106,6 +206,8 @@ class WatchDramaTask(BaseTask):
             raise ValueError("full_ring_episodes 必须 >= 1")
         if max_claim_steps < 1:
             raise ValueError("max_claim_steps 必须 >= 1")
+        if full_enter_timeout < 0:
+            raise ValueError("full_enter_timeout 不能为负数")
 
         self.min_watch_seconds = min_watch_seconds
         self.max_watch_seconds = max_watch_seconds
@@ -132,6 +234,7 @@ class WatchDramaTask(BaseTask):
         self.ad_settle = ad_settle
         self.ad_back_interval = ad_back_interval
         self.max_ad_backs = max_ad_backs
+        self.full_enter_timeout = full_enter_timeout
 
         self._dead = 0
         self._missing = 0
@@ -141,6 +244,7 @@ class WatchDramaTask(BaseTask):
         self._full_ring = 0
         self._claims = 0
         self._skip_swipe = False
+        self._full_enter_failed = None
         self._started = 0.0
         self._end_result = None
 
@@ -189,6 +293,7 @@ class WatchDramaTask(BaseTask):
         self._full_ring = 0
         self._claims = 0
         self._skip_swipe = False
+        self._full_enter_failed = None
         self._started = time.monotonic()
         self._end_result = None
 
@@ -213,6 +318,9 @@ class WatchDramaTask(BaseTask):
                     return self._final_result()
                 continue
 
+            if self._dismiss_teen_mode(ctx, screen):
+                continue
+
             ring = self._ring(ctx)
             widget = ring.find(screen)
             if widget is None:
@@ -220,6 +328,8 @@ class WatchDramaTask(BaseTask):
                     return self._final_result()
                 continue
             self._missing = 0
+            if self._enter_full_series(ctx, screen):
+                continue
             if self.settle_seconds > 0:
                 # 刚切集/刚跳过广告时画面还在转场，先等稳定再取基线。
                 time.sleep(self.settle_seconds)
@@ -242,6 +352,8 @@ class WatchDramaTask(BaseTask):
 
             values, uncertain, reason = self._sample_window(ctx, ring, screen)
             if values is None:
+                if reason == _POPUP_RESTART_REASON:
+                    continue
                 if not self._recover_after_sample(ctx, ring, reason):
                     return self._final_result()
                 continue
@@ -290,6 +402,56 @@ class WatchDramaTask(BaseTask):
             "claims": self._claims,
         }
 
+    # ---------- 进入看全集 ----------
+    def _enter_full_series(self, ctx, screen) -> bool:
+        """信息流页点击「点击查看全集」进入播放页；已点击返回 True。
+
+        信息流上滑只会换到下一部剧的第 1 集，进入播放页（有
+        ``tv_chapter_index``）后上滑才会推进同一部剧的集数。已在播放页、
+        页面没有全集入口、或同一页面刚点过没反应时返回 False，按原流程
+        在当前页采样/上滑。
+        """
+        if _is_player_page(screen):
+            return False
+        entry = _full_chapter_entry(screen)
+        if entry is None:
+            return False
+        signature = _page_signature(screen)
+        if signature is not None and signature == self._full_enter_failed:
+            return False
+        text = (entry.text or "").strip() or config.DRAMA_FULL_CHAPTER_RID
+        log.info("信息流点击「%s」进入看全集 @ %s", text, entry.bounds)
+        ctx.device.click_bounds(entry.bounds)
+        snap = self._wait_player_page(ctx)
+        if snap is not None:
+            self._full_enter_failed = None
+            log.info("已进入看全集播放页：%s",
+                     _format_signature(_page_signature(snap)))
+        else:
+            self._full_enter_failed = signature
+            log.warning("点击「%s」后未进入播放页（%s），继续按当前页处理",
+                        text, _format_signature(signature))
+        # 已点击：交给主循环重新识别页面（播放页 / 广告 / 仍在信息流）。
+        return True
+
+    def _wait_player_page(self, ctx):
+        """等待进入播放页（有 tv_chapter_index 且识别为 DRAMA），返回快照或 None。"""
+        deadline = time.monotonic() + self.full_enter_timeout
+        while time.monotonic() < deadline:
+            task_progress(ctx, "进入看全集")
+            time.sleep(config.FULL_CHAPTER_POLL_INTERVAL)
+            snap = ctx.nav.snapshot()
+            if snap.pkg != config.APP_PACKAGE:
+                return None
+            if self._screen_ad_like(snap):
+                # 点全集后落到广告：立即交回主循环按广告处理，不干等超时。
+                return None
+            if (_is_player_page(snap)
+                    and ctx.nav.identify_screen(snap).module
+                    is ModuleId.DRAMA):
+                return snap
+        return None
+
     # ---------- 判定 ----------
     def _sample_window(self, ctx, ring, screen):
         """在随机观看窗口内多次采样环角度。
@@ -298,20 +460,27 @@ class WatchDramaTask(BaseTask):
         页面离开/有效样本不足，调用方按当前页面状态恢复（广告/缺控件时
         带保护地上滑），不会在别的应用里上滑。
         """
+        if _teen_mode_popup(screen) is not None:
+            self._dismiss_teen_mode(ctx, screen)
+            return None, False, _POPUP_RESTART_REASON
+
         values = []
         uncertain = False
+        visible = False
 
         first = self._measure(ctx, ring, screen)
         if first is None:
             return None, False, "金币环无法测量"
         values.append(first.degrees)
         uncertain |= first.uncertain
+        visible |= bool(getattr(first, "visible", True))
 
         duration = random.uniform(self.min_watch_seconds,
                                   self.max_watch_seconds)
         deadline = time.monotonic() + duration
-        log.info("第 %d 集采样窗口 %.1fs（最多 %d 次）",
-                 self._episodes + 1, duration, self.max_samples)
+        log.info("第 %d 集采样窗口 %.1fs（最多 %d 次）｜%s",
+                 self._episodes + 1, duration, self.max_samples,
+                 _format_signature(_page_signature(screen)))
 
         while len(values) < self.max_samples:
             remaining = deadline - time.monotonic()
@@ -327,6 +496,9 @@ class WatchDramaTask(BaseTask):
             snap = ctx.nav.snapshot()
             if snap.pkg != config.APP_PACKAGE:
                 return None, uncertain, "采样期间离开本应用"
+            if _teen_mode_popup(snap) is not None:
+                self._dismiss_teen_mode(ctx, snap)
+                return None, uncertain, _POPUP_RESTART_REASON
             if ctx.nav.identify_screen(snap).module is not ModuleId.DRAMA:
                 return None, uncertain, "采样期间离开看剧页"
             if ring.find(snap) is None:
@@ -339,9 +511,12 @@ class WatchDramaTask(BaseTask):
                 continue
             values.append(sample.degrees)
             uncertain |= sample.uncertain
+            visible |= bool(getattr(sample, "visible", True))
 
         if len(values) < self.min_samples:
             return None, uncertain, "有效采样不足"
+        if not visible:
+            return None, uncertain, "金币环测不到黄色（可能被遮挡）"
         return values, uncertain, ""
 
     def _judge(self, ctx, values, spread, uncertain, screen) -> bool:
@@ -676,6 +851,26 @@ class WatchDramaTask(BaseTask):
         # 控件一直没回来：带保护地上滑，尝试切到下一集。
         return self._swipe_next(ctx)
 
+    def _dismiss_teen_mode(self, ctx, screen) -> bool:
+        """看剧页「青少年模式」弹窗：只点「我知道了」，确认消失后返回 True。"""
+        node = _teen_mode_popup(screen)
+        if node is None:
+            return False
+        log.warning("检测到「%s」弹窗，点击「%s」关闭 @ %s",
+                    config.TEEN_MODE_POPUP_TITLE,
+                    config.TEEN_MODE_CONFIRM_TEXT, node.bounds)
+        ctx.device.click_bounds(node.bounds)
+        time.sleep(config.TEEN_MODE_DISMISS_WAIT)
+        snap = ctx.nav.snapshot()
+        if _teen_mode_popup(snap) is None:
+            log.info("「%s」弹窗已关闭，继续看剧",
+                     config.TEEN_MODE_POPUP_TITLE)
+            return True
+        self._record_anomaly(
+            ctx, f"「{config.TEEN_MODE_POPUP_TITLE}」弹窗无法关闭",
+            screen=snap)
+        return False
+
     def _handle_ad(self, ctx, screen) -> bool:
         """广告/看视频页：按返回键关闭。
 
@@ -796,6 +991,7 @@ class WatchDramaTask(BaseTask):
         )
 
     def _swipe_next(self, ctx) -> bool:
+        before = _page_signature(ctx.nav.snapshot())
         log.info("上滑下一集")
         if not ctx.nav.swipe_up_in_app(
                 start_ratio=config.SWIPE_START_RANGE,
@@ -815,6 +1011,18 @@ class WatchDramaTask(BaseTask):
                 return True
             return self._note_jump(ctx, snap)
         timing.pause(self.post_swipe_min, self.post_swipe_max)
+        after_screen = ctx.nav.snapshot()
+        if self._dismiss_teen_mode(ctx, after_screen):
+            return True
+        after = _page_signature(after_screen)
+        if before is not None and after is not None:
+            if before == after:
+                log.warning("上滑后剧集未变化（%s），可能被弹窗/遮挡层拦截",
+                            _format_signature(before))
+            else:
+                log.info("上滑后已切集：%s → %s",
+                         _format_signature(before),
+                         _format_signature(after))
         return True
 
     def _limit_reason(self) -> str:

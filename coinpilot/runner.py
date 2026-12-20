@@ -56,6 +56,20 @@ class TaskRunner:
             round_no=ref.round_no,
         )
 
+    def _ensure_device_awake(self) -> bool:
+        """执行任务前确保设备亮屏且未锁屏；缺少该能力的假设备按可用处理。"""
+        device = getattr(self.ctx, "device", None)
+        fn = getattr(device, "wake_and_unlock", None)
+        if not callable(fn):
+            return True
+        try:
+            if fn():
+                return True
+        except Exception as e:
+            log.warning("唤醒/解锁设备失败: %s", e)
+        log.error("设备处于锁屏状态，无法继续执行任务")
+        return False
+
     def _ensure_start(self) -> bool:
         if self.ctx.nav is not None:
             incident = getattr(self.ctx, "incident", None)
@@ -88,6 +102,11 @@ class TaskRunner:
                 self.ctx.task_entry = None
                 log.info("=" * 56)
                 log.info("检查任务：%s", task.name)
+                if not self._ensure_device_awake():
+                    outcome = STEP_BLOCKED
+                    reason = "设备锁屏，无法继续"
+                    log.warning("设备锁屏，跳过：%s", task.name)
+                    continue
                 if not task.can_start(self.ctx):
                     outcome = STEP_UNAVAILABLE
                     reason = "开始条件不满足"

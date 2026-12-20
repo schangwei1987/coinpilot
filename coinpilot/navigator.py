@@ -192,6 +192,16 @@ class Navigator:
             if timeout is None else timeout)
 
     def _navigate(self, target: Hashable, timeout: float) -> bool:
+        wake = getattr(self.device, "wake_and_unlock", None)
+        if callable(wake):
+            try:
+                if not wake():
+                    log.error("设备处于锁屏状态，无法导航到 %s",
+                              self._module_label(target))
+                    return False
+            except Exception as e:
+                log.debug("唤醒/解锁设备检查失败（忽略）: %s", e)
+
         deadline = time.time() + timeout
         launched = False
 

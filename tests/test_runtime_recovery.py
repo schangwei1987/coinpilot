@@ -442,22 +442,32 @@ class TaskResultContractTest(unittest.TestCase):
         self.assertEqual(len(incident.calls), 1)
         self.assertEqual(incident.calls[0][3], "before")
 
-    def test_hema_daily_signin_spec_captures_unavailable_evidence(self):
+    def test_hema_daily_signin_spec_only_captures_failures(self):
         from coinpilot.apps.hema.tasks.registry import TASK_SPECS
+        spec = TASK_SPECS["daily-signin"]
+        # 成功与已签到（UNAVAILABLE）都不采证
+        for value in (TaskResult.done("今日签到成功", state="signed"),
+                      TaskResult.unavailable("今日已签到", state="done")):
+            ctx = FakeCtx()
+            incident = FakeIncident()
+            task = ResultTask([value])
+            result = TaskExecutor(ctx, self.settings(), incident).execute(
+                task, item_id="i", spec=spec)
+            self.assertIsNot(result.outcome, TaskOutcome.BLOCKED)
+            self.assertEqual(incident.calls, [])
+            self.assertEqual(result.incidents, [])
+        # 失败（blocked）采证一次
         ctx = FakeCtx()
         incident = FakeIncident()
-        task = ResultTask([TaskResult.unavailable("今日已签到",
-                                                  state="done")])
+        task = ResultTask([TaskResult.blocked("无法进入福利中心",
+                                              state="enter_failed")])
         result = TaskExecutor(ctx, self.settings(), incident).execute(
-            task, item_id="i", spec=TASK_SPECS["daily-signin"])
-        self.assertIs(result.outcome, TaskOutcome.UNAVAILABLE)
-        self.assertEqual(result.recoveries, 0)
-        self.assertEqual(task.finishes, 1)
+            task, item_id="i", spec=spec)
+        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
         self.assertTrue(incident.calls)
-        unavailable = [call for call in incident.kwargs
-                       if call.get("status") == "unavailable"]
-        self.assertEqual(len(unavailable), 1)
-        self.assertEqual(unavailable[0]["evidence"], {"state": "done"})
+        self.assertEqual(incident.kwargs[0]["status"], "blocked")
+        self.assertEqual(incident.kwargs[0]["evidence"],
+                         {"state": "enter_failed"})
 
 
 if __name__ == "__main__":

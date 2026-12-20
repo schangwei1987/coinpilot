@@ -134,6 +134,16 @@ class CheckpointTest(unittest.TestCase):
             self.execution(second, resume_policy="always")))
         self.assertEqual(second.runs, 1)
 
+    def test_locked_device_marks_task_blocked_before_start(self):
+        self.ctx.device = SimpleNamespace(
+            serial="dev", wake_and_unlock=lambda: False)
+        task = FakeTask()
+        self.assertTrue(self.run_one(self.execution(task)))
+        self.assertEqual(task.starts, 0)
+        record = self.state.item(1, "item-1")
+        self.assertEqual(record["status"], STATUS_BLOCKED)
+        self.assertEqual(record["reason"], "设备锁屏，无法继续")
+
     def test_unavailable_is_recorded_and_not_run(self):
         task = FakeTask(can_start=False)
         self.assertTrue(self.run_one(self.execution(task)))

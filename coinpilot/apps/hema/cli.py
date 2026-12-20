@@ -42,6 +42,7 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "epsilon": "hema_epsilon",
         "max_episodes": "hema_max_episodes",
         "max_minutes": "hema_max_minutes",
+        "full_enter_timeout": "hema_full_enter_timeout",
     },
 }
 
@@ -181,3 +182,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--hema-max-minutes", dest="hema_max_minutes", type=float,
         default=config.MAX_MINUTES, metavar="MIN",
         help="调试：最多运行 N 分钟；0 = 不限")
+    group.add_argument(
+        "--hema-full-enter-timeout", dest="hema_full_enter_timeout",
+        type=float, default=config.FULL_CHAPTER_ENTER_TIMEOUT,
+        metavar="SEC",
+        help=f"信息流点击「点击查看全集」后等待播放页的秒数"
+             f"（默认 {config.FULL_CHAPTER_ENTER_TIMEOUT:g}）")
