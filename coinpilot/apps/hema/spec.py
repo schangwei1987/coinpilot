@@ -224,6 +224,11 @@ TASK_TITLE_RULES = {
         "patterns": (r"^平分金币.*$",),
         "button_patterns": (r"^去打卡$",),
     },
+    # 「惊喜签到额外领」：福利中心顶部「惊喜奖励」卡片。
+    "surprise-signin": {
+        "patterns": (r"^惊喜签到额外领.*$",),
+        "button_patterns": (r"^去领取$",),
+    },
 }
 
 # ---- 福利中心「平分金币」----
@@ -261,6 +266,37 @@ SPLIT_COIN_SCROLL_INTERVAL = 0.8
 # 浮层关闭 X 通用几何（签到 / 平分金币共用）：右上角、近方形、无文案 Image。
 MODAL_CLOSE_X_RATIO_MIN = 0.75
 MODAL_CLOSE_Y_RATIO_MAX = 0.40
+
+# ---- 福利中心「惊喜签到额外领」----
+# 2026-12-20 43.250 实测：福利中心顶部「惊喜奖励」卡片第一行：
+#   标题「惊喜签到额外领」/ 描述「12/14-12/20，每日签到领金币」/
+#   右侧按钮「去领取」；点击后基础奖励立即到账（余额 +57182），同时弹出
+#   「恭喜你获得 N金币」+「看视频最高再领 M金币」+「3s自动领金币 | 取消」，
+#   右上角另有匿名 X。浮层约 3 秒不处理会自动进入激励广告（Sigmob /
+#   腾讯），必须尽快点「取消」或右上角 X 关闭；从广告放弃返回后还可能再弹
+#   「再看一个视频即可获得双倍金币」浮层，同样带 3 秒自动倒计时，绝不能
+#   点其中的「领取」。
+#   关闭浮层后整块「惊喜奖励」卡片从福利中心顶部消失（实测重新进入仍无），
+#   因此顶部可见「金币余额」但没有该行 → 视为今日已领取。
+SURPRISE_SIGNIN_TASK_KEY = "surprise-signin"
+SURPRISE_SIGNIN_ROW_TEXT = "惊喜签到额外领"
+SURPRISE_SIGNIN_ENTRY_TEXT = "去领取"
+SURPRISE_SIGNIN_MODAL_HINTS = (
+    "恭喜你获得", "恭喜获得", "看视频最高再领",
+    "再看一个视频", "自动领金币", "双倍金币",
+)
+SURPRISE_SIGNIN_MODAL_CANCEL_TEXT = "取消"
+SURPRISE_SIGNIN_TOP_ANCHOR = "金币余额"
+SURPRISE_SIGNIN_ENTER_TIMEOUT = 8.0
+SURPRISE_SIGNIN_CONFIRM_TIMEOUT = 8.0
+SURPRISE_SIGNIN_CLOSE_TIMEOUT = 1.0
+SURPRISE_SIGNIN_POLL_INTERVAL = 0.2
+SURPRISE_SIGNIN_MAX_ATTEMPTS = 2
+SURPRISE_SIGNIN_MAX_MODALS = 4
+SURPRISE_SIGNIN_MAX_SCROLLS = 8
+SURPRISE_SIGNIN_SCROLL_INTERVAL = 0.6
+SURPRISE_SIGNIN_MAX_AD_STEPS = 8
+SURPRISE_SIGNIN_AD_WAIT = 0.6
 
 
 # ---- 金币余额（截图数字识别）----

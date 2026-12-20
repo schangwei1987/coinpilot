@@ -269,10 +269,12 @@ def h5_ready(screen: Screen) -> bool:
 SIGNIN_TASK_KEY = "daily-signin"
 DRAMA_REWARD_KEY = "watch-drama-reward"
 SPLIT_COIN_TASK_KEY = "split-coin"
+SURPRISE_SIGNIN_TASK_KEY = "surprise-signin"
 TASK_DISPLAY_NAMES = {
     SIGNIN_TASK_KEY: config.SIGNIN_ROW_TEXT,
     DRAMA_REWARD_KEY: config.WELFARE_DRAMA_ROW_TEXT,
     SPLIT_COIN_TASK_KEY: config.SPLIT_COIN_ROW_TEXT,
+    SURPRISE_SIGNIN_TASK_KEY: config.SURPRISE_SIGNIN_ROW_TEXT,
 }
 
 
@@ -290,6 +292,10 @@ DRAMA_CLAIM_QUERY = task_query(DRAMA_REWARD_KEY)
 SPLIT_COIN_QUERY = task_query(SPLIT_COIN_TASK_KEY)
 SPLIT_COIN_ROW_QUERY = TaskQuery.from_rule(
     task_title_rule(SPLIT_COIN_TASK_KEY), key="split-coin-row",
+    require_button=False)
+SURPRISE_SIGNIN_QUERY = task_query(SURPRISE_SIGNIN_TASK_KEY)
+SURPRISE_SIGNIN_ROW_QUERY = TaskQuery.from_rule(
+    task_title_rule(SURPRISE_SIGNIN_TASK_KEY), key="surprise-signin-row",
     require_button=False)
 
 
@@ -470,6 +476,179 @@ def split_coin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
     if row is None:
         return "unknown", None
     return split_coin_row_state(row), row
+
+
+# ---------- 惊喜签到额外领 ----------
+def surprise_signin_row_state(row: WelfareTaskRow) -> str:
+    """行级惊喜签到状态：按钮命中「去领取」→ pending，否则 done。"""
+    rule = task_title_rule(SURPRISE_SIGNIN_TASK_KEY)
+    return "pending" if rule.matches_button(row.button_text) else "done"
+
+
+def surprise_signin_state_with_locator(locator: WelfareTaskLocator,
+                                       screen: Screen):
+    """当前屏「惊喜签到额外领」行状态；返回 ``(state, row)``。
+
+    - ``pending``：找到标题 +「去领取」按钮；
+    - ``done``：找到标题但按钮已不是「去领取」（如已领取）；
+    - ``ambiguous``：同屏命中多行，拒绝任选；
+    - ``unknown``：当前屏没有该行（可能滚出视口或在下方）。
+    """
+    rows = [row for row in locator.visible_rows(screen, allow_ocr=True)
+            if SURPRISE_SIGNIN_ROW_QUERY.matches(row)]
+    if len(rows) > 1:
+        log.warning("「%s」当前屏命中 %d 行，拒绝判定状态: %s",
+                    config.SURPRISE_SIGNIN_ROW_TEXT, len(rows),
+                    [row.title for row in rows])
+        return "ambiguous", None
+    if not rows:
+        return "unknown", None
+    row = rows[0]
+    return surprise_signin_row_state(row), row
+
+
+def surprise_signin_title_seen(screen: Screen) -> bool:
+    """当前屏是否可见标题文案但没有配对的完整任务行（过渡态）。"""
+    needle = config.SURPRISE_SIGNIN_ROW_TEXT
+    for node in getattr(screen, "nodes", ()) or ():
+        if not node.bounds or node.area <= 0:
+            continue
+        label = ((node.text or "") + " " + (node.desc or "")).strip()
+        if needle in label:
+            return True
+    return False
+
+
+def welfare_top_visible(screen: Screen, window_size) -> bool:
+    """福利中心顶部余额区是否可见（区分「确实在顶部」与「已滚出屏幕」）。"""
+    _, height = window_size
+    anchor = config.SURPRISE_SIGNIN_TOP_ANCHOR
+    for node in getattr(screen, "nodes", ()) or ():
+        if not node.bounds or node.area <= 0:
+            continue
+        label = ((node.text or "") + " " + (node.desc or "")).strip()
+        if (anchor in label
+                and 0 <= node.bounds[1] <= height * 0.45):
+            return True
+    return False
+
+
+def _visible_nodes(screen: Screen):
+    return [node for node in (getattr(screen, "nodes", ()) or ())
+            if node.bounds and node.area > 0]
+
+
+def _node_label(node) -> str:
+    return ((node.text or "") or (node.desc or "")).strip()
+
+
+def _char_units(ch: str) -> float:
+    """估算文本宽度：ASCII 约 0.55 个汉字宽，其余按 1 个汉字宽。"""
+    return 0.55 if ord(ch) < 128 else 1.0
+
+
+def text_slice_bounds(bounds, label: str, substring: str):
+    """估算一行文字内某子串的点击 bounds。
+
+    H5 浮层底部的「3s自动领金币 | 取消」可能是一个整行节点，直接点节点中心
+    会落在左侧的「自动领金币」上，因此按字符宽度比例取「取消」那一段。
+    """
+    if not bounds or not label or substring not in label:
+        return bounds
+    if substring == label:
+        return bounds
+    x1, y1, x2, y2 = bounds
+    if x2 <= x1:
+        return bounds
+    idx = label.find(substring)
+    before = sum(_char_units(ch) for ch in label[:idx])
+    span = sum(_char_units(ch) for ch in label[idx:idx + len(substring)])
+    total = sum(_char_units(ch) for ch in label) or 1.0
+    sx1 = int(round(x1 + (x2 - x1) * before / total))
+    sx2 = int(round(x1 + (x2 - x1) * (before + span) / total))
+    if sx2 - sx1 < 2:
+        return bounds
+    return (sx1, y1, sx2, y2)
+
+
+def surprise_signin_modal_texts(screen: Screen) -> list[str]:
+    """当前屏命中的惊喜签到浮层文案（用于证据与浮层识别）。"""
+    hits = []
+    for node in _visible_nodes(screen):
+        label = _node_label(node)
+        if label and any(hint in label
+                         for hint in config.SURPRISE_SIGNIN_MODAL_HINTS):
+            hits.append(label)
+    return hits
+
+
+def surprise_signin_modal_signature_from_texts(texts) -> tuple[str, ...]:
+    """把浮层文案归一到稳定的浮层类别签名（忽略倒计时数字变化）。"""
+    hits = set()
+    for text in texts or ():
+        for hint in config.SURPRISE_SIGNIN_MODAL_HINTS:
+            if hint in (text or ""):
+                hits.add(hint)
+    return tuple(sorted(hits))
+
+
+def surprise_signin_modal_signature(screen: Screen) -> tuple[str, ...]:
+    """当前屏浮层签名；空元组表示没有惊喜签到浮层。"""
+    return surprise_signin_modal_signature_from_texts(
+        surprise_signin_modal_texts(screen))
+
+
+def surprise_signin_modal_open(screen: Screen) -> bool:
+    return bool(surprise_signin_modal_signature(screen))
+
+
+def _surprise_cancel_target(screen: Screen):
+    cancel = config.SURPRISE_SIGNIN_MODAL_CANCEL_TEXT
+    candidates = []
+    for node in _visible_nodes(screen):
+        label = _node_label(node)
+        if cancel not in label or len(label) > 40:
+            continue
+        candidates.append((not node.clickable, -node.bounds[3],
+                           node.bounds[0], node, label))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[:3])
+    _, _, _, node, label = candidates[0]
+    return text_slice_bounds(node.bounds, label, cancel), "cancel"
+
+
+def find_surprise_signin_modal_dismiss(screen: Screen, window_size,
+                                       prefer: str = "cancel"):
+    """浮层的安全关闭目标：优先「取消」文案，其次右上角匿名 X。
+
+    返回 ``(bounds, method)`` 或 ``None``；绝不返回「看视频最高再领 /
+    再看一个视频 / 领取」等追加视频按钮。
+    """
+    cancel = _surprise_cancel_target(screen)
+    xnode = find_modal_close(screen, window_size)
+    close_x = (xnode.bounds, "close_x") if xnode is not None else None
+    ordered = (cancel, close_x) if prefer == "cancel" else (close_x, cancel)
+    for item in ordered:
+        if item is not None:
+            return item
+    return None
+
+
+def surprise_signin_modal_from_ocr(lines, window_size=None):
+    """OCR 兜底：返回 ``(opened, cancel_bounds)``。"""
+    texts = [getattr(line, "text", "") or "" for line in lines or ()]
+    opened = bool(surprise_signin_modal_signature_from_texts(texts))
+    cancel = config.SURPRISE_SIGNIN_MODAL_CANCEL_TEXT
+    cancel_bounds = None
+    for line in lines or ():
+        text = getattr(line, "text", "") or ""
+        bounds = getattr(line, "bounds", None)
+        if cancel in text and bounds:
+            cancel_bounds = text_slice_bounds(bounds, text, cancel)
+            opened = True
+            break
+    return opened, cancel_bounds
 
 
 def signin_target_entry(target, screen: Screen | None = None) -> TaskEntry:

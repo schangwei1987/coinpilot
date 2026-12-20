@@ -7,6 +7,7 @@ from ....tasks.spec import TaskSpec
 from .coin_balance import CoinBalanceTask
 from .daily_signin import DailySignInTask
 from .split_coin import SplitCoinTask
+from .surprise_signin import SurpriseSignInTask
 from .watch_drama import WatchDramaTask
 
 
@@ -30,6 +31,18 @@ TASK_SPECS: dict[str, TaskSpec] = {
                      "平分金币", "河马平分金币"),
             resume_policy="checkpoint",
             # 成功/已打卡证据已随作业输出持久化，仅在 blocked/failed 时采证。
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "surprise-signin",
+            "惊喜签到额外领",
+            SurpriseSignInTask,
+            aliases=("surprise_signin", "surprise", "extra-signin",
+                     "jingxi", "jx-signin",
+                     "惊喜签到额外领", "惊喜签到",
+                     "京喜签到额外领", "京喜签到"),
+            resume_policy="checkpoint",
+            # 点击「去领取」后奖励立即到账；只关浮层不点追加视频。
             capture_policy="on_blocked",
         ),
         TaskSpec(

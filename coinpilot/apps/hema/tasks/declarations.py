@@ -69,6 +69,37 @@ _SPLIT_COIN = (
 )
 
 
+_SURPRISE_SIGNIN = (
+    _p("enter_timeout", "float", 8.0, "进入超时",
+       "等待进入福利中心的最长时间。", minimum=0, advanced=True, unit="秒"),
+    _p("confirm_timeout", "float", 8.0, "领取确认超时",
+       "点击「去领取」后等待浮层/卡片状态变化的最长时间。",
+       minimum=0, unit="秒"),
+    _p("close_timeout", "float", 1.0, "关闭确认超时",
+       "点击「取消」或关闭 X 后等待浮层消失的时间（浮层有 3 秒自动倒计时，"
+       "所以保持较短）。",
+       minimum=0, advanced=True, unit="秒"),
+    _p("poll_interval", "float", 0.2, "轮询间隔",
+       "等待浮层出现/关闭与卡片变化时的轮询间隔。",
+       minimum=0.05, advanced=True, unit="秒"),
+    _p("max_attempts", "int", 2, "最大尝试次数",
+       "整个领取流程最多尝试的次数（仅在点击后无任何确认信号时重试）。",
+       minimum=1, unit="次"),
+    _p("max_modals", "int", 4, "最多关闭浮层数",
+       "连续弹出的追加视频/双倍金币浮层最多关闭多少个。",
+       minimum=1, advanced=True, unit="个"),
+    _p("max_scrolls", "int", 8, "最多回顶次数",
+       "找不到惊喜签到卡片时最多向下拖拽回顶多少次。",
+       minimum=0, advanced=True, unit="次"),
+    _p("scroll_interval", "float", 0.6, "回顶间隔",
+       "每次拖拽回顶后的等待时间。",
+       minimum=0, advanced=True, unit="秒"),
+    _p("max_ad_steps", "int", 8, "广告放弃步数",
+       "被浮层自动带进激励广告时，放弃奖励返回最多尝试的步数。",
+       minimum=1, advanced=True, unit="步"),
+)
+
+
 _WATCH_DRAMA = (
     _p("min_watch_seconds", "float", 30.0, "每集最短观看",
        "每一集至少观看的时间。", minimum=0, unit="秒"),
@@ -164,6 +195,15 @@ TASK_DECLARATIONS = {
         resume_policy="checkpoint",
         estimate_minutes=(1, 3),
         params=_SPLIT_COIN,
+    ),
+    "surprise-signin": TaskDeclaration(
+        key="surprise-signin",
+        label="惊喜签到额外领",
+        description="在福利中心顶部「惊喜奖励」领取惊喜签到金币；只关闭"
+                    "「看视频再领」浮层，不观看追加视频；已领取时跳过。",
+        resume_policy="checkpoint",
+        estimate_minutes=(1, 2),
+        params=_SURPRISE_SIGNIN,
     ),
     "watch-drama": TaskDeclaration(
         key="watch-drama",

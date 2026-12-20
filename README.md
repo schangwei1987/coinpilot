@@ -79,6 +79,11 @@
 16. **河马剧场今日签到**（应用 `hema`，任务键 `daily-signin`）：福利中心（起点页）→
     日常任务「去签到」→「立即签到」；今日已签到则直接跳过，详见
     [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
+17. **河马剧场惊喜签到额外领**（应用 `hema`，任务键 `surprise-signin`）：
+    福利中心顶部「惊喜奖励」卡片 →「去领取」；基础奖励立即到账后快速关闭
+    「看视频再领」「再看一个视频双倍金币」浮层（均带 3 秒自动进广告倒计时），
+    不点追加视频；卡片消失或按钮变化即视为今日已领取，详见
+    [docs/HEMA_SURPRISE_SIGNIN.md](docs/HEMA_SURPRISE_SIGNIN.md)。
 
 > 河马剧场起点页重构方案（福利中心作为任务起点，已实施）：
 > [docs/HEMA_WELFARE_HOME_PLAN.md](docs/HEMA_WELFARE_HOME_PLAN.md)。
@@ -720,6 +725,27 @@ python main.py -s 192.168.43.1:5555
 
 ```bash
 python main.py -s 192.168.43.250:5555 --app hema --tasks daily-signin
+python main.py -s 192.168.43.250:5555 --config configs/daily.toml --only-apps hema
+```
+
+## 河马剧场惊喜签到额外领任务（surprise-signin）
+
+> 页面标定、浮层倒计时处理与实测见
+> [docs/HEMA_SURPRISE_SIGNIN.md](docs/HEMA_SURPRISE_SIGNIN.md)。
+
+福利中心顶部「惊喜奖励」卡片第一行的「惊喜签到额外领」：
+
+- 找到该行右侧「去领取」并点击，基础奖励立即到账；
+- 随后弹出的「恭喜你获得 N金币」浮层（带「看视频最高再领」）只点底部
+  「取消」或右上角匿名 X 快速关闭：浮层约 3 秒不处理会自动进激励广告；
+- 若再弹「再看一个视频即可获得双倍金币」浮层，同样只点取消/X；
+- 关闭后顶部卡片消失（或按钮不再是「去领取」）→ `done`；
+- 顶部余额区可见但没有卡片 / 按钮已是其它文案 → `unavailable`（今日已领取）；
+- 无法确认顶部、同屏多行、只有标题没有配对按钮、浮层或自动广告无法关闭
+  → `blocked` 并采证；不点任何追加视频按钮。
+
+```bash
+python main.py -s 192.168.43.250:5555 --app hema --tasks surprise-signin
 python main.py -s 192.168.43.250:5555 --config configs/daily.toml --only-apps hema
 ```
 

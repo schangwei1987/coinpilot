@@ -25,6 +25,17 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_scrolls": "hema_split_max_scrolls",
         "scroll_interval": "hema_split_scroll_interval",
     },
+    "surprise-signin": {
+        "enter_timeout": "hema_surprise_enter_timeout",
+        "confirm_timeout": "hema_surprise_confirm_timeout",
+        "close_timeout": "hema_surprise_close_timeout",
+        "poll_interval": "hema_surprise_poll_interval",
+        "max_attempts": "hema_surprise_attempts",
+        "max_modals": "hema_surprise_max_modals",
+        "max_scrolls": "hema_surprise_max_scrolls",
+        "scroll_interval": "hema_surprise_scroll_interval",
+        "max_ad_steps": "hema_surprise_max_ad_steps",
+    },
     "watch-drama": {
         "min_watch_seconds": "hema_watch_min",
         "max_watch_seconds": "hema_watch_max",
@@ -110,6 +121,58 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=float, default=config.SPLIT_COIN_SCROLL_INTERVAL, metavar="SEC",
         help=f"扫描任务列表时每次滑动后的等待秒数"
              f"（默认 {config.SPLIT_COIN_SCROLL_INTERVAL:g}）")
+
+    surprise = parser.add_argument_group("河马剧场惊喜签到额外领任务")
+    surprise.add_argument(
+        "--hema-surprise-enter-timeout",
+        dest="hema_surprise_enter_timeout", type=float,
+        default=config.SURPRISE_SIGNIN_ENTER_TIMEOUT, metavar="SEC",
+        help=f"进入福利中心的等待秒数"
+             f"（默认 {config.SURPRISE_SIGNIN_ENTER_TIMEOUT:g}）")
+    surprise.add_argument(
+        "--hema-surprise-confirm-timeout",
+        dest="hema_surprise_confirm_timeout", type=float,
+        default=config.SURPRISE_SIGNIN_CONFIRM_TIMEOUT, metavar="SEC",
+        help=f"点击「去领取」后等待浮层/卡片变化的最长秒数"
+             f"（默认 {config.SURPRISE_SIGNIN_CONFIRM_TIMEOUT:g}）")
+    surprise.add_argument(
+        "--hema-surprise-close-timeout",
+        dest="hema_surprise_close_timeout", type=float,
+        default=config.SURPRISE_SIGNIN_CLOSE_TIMEOUT, metavar="SEC",
+        help=f"点击取消/X 后等待浮层消失的秒数"
+             f"（默认 {config.SURPRISE_SIGNIN_CLOSE_TIMEOUT:g}）")
+    surprise.add_argument(
+        "--hema-surprise-poll-interval",
+        dest="hema_surprise_poll_interval", type=float,
+        default=config.SURPRISE_SIGNIN_POLL_INTERVAL, metavar="SEC",
+        help=f"浮层/状态轮询间隔秒数"
+             f"（默认 {config.SURPRISE_SIGNIN_POLL_INTERVAL:g}）")
+    surprise.add_argument(
+        "--hema-surprise-attempts", dest="hema_surprise_attempts",
+        type=int, default=config.SURPRISE_SIGNIN_MAX_ATTEMPTS, metavar="N",
+        help=f"整个领取流程最多尝试几次"
+             f"（默认 {config.SURPRISE_SIGNIN_MAX_ATTEMPTS}）")
+    surprise.add_argument(
+        "--hema-surprise-max-modals", dest="hema_surprise_max_modals",
+        type=int, default=config.SURPRISE_SIGNIN_MAX_MODALS, metavar="N",
+        help=f"连续关闭追加视频/双倍金币浮层的上限"
+             f"（默认 {config.SURPRISE_SIGNIN_MAX_MODALS}）")
+    surprise.add_argument(
+        "--hema-surprise-max-scrolls", dest="hema_surprise_max_scrolls",
+        type=int, default=config.SURPRISE_SIGNIN_MAX_SCROLLS, metavar="N",
+        help=f"找不到卡片时最多回顶拖拽几次"
+             f"（默认 {config.SURPRISE_SIGNIN_MAX_SCROLLS}）")
+    surprise.add_argument(
+        "--hema-surprise-scroll-interval",
+        dest="hema_surprise_scroll_interval", type=float,
+        default=config.SURPRISE_SIGNIN_SCROLL_INTERVAL, metavar="SEC",
+        help=f"每次回顶拖拽后的等待秒数"
+             f"（默认 {config.SURPRISE_SIGNIN_SCROLL_INTERVAL:g}）")
+    surprise.add_argument(
+        "--hema-surprise-max-ad-steps", dest="hema_surprise_max_ad_steps",
+        type=int, default=config.SURPRISE_SIGNIN_MAX_AD_STEPS, metavar="N",
+        help=f"被自动带进广告后放弃奖励返回的最多步数"
+             f"（默认 {config.SURPRISE_SIGNIN_MAX_AD_STEPS}）")
 
     group = parser.add_argument_group("河马剧场看剧任务")
     group.add_argument(
