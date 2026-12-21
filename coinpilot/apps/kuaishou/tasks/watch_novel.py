@@ -123,6 +123,8 @@ class WatchNovelTask(BaseTask):
                     "open_failures": 0, "session_started": started}
         idle = 0
         fallback_rounds = 0
+        last_claim_state = None
+        claim_stall = 0
 
         # 从阅读页/介绍页开始时先回频道读服务端进度，避免重复阅读
         if page.is_novel_page() and not page.is_channel():
@@ -167,7 +169,42 @@ class WatchNovelTask(BaseTask):
                 continue
 
             # ---- 2. 读取服务端已读分钟（只滑动，不点击卡片）----
-            minutes = page.read_reading_progress()
+            state = page.read_reading_state()
+            minutes = state.minutes
+            if minutes is not None:
+                fallback_rounds = 0
+
+            # ---- 2.1 时长卡片有已达阶段可领取：先领奖再重读进度 ----
+            # 已达阶段未领取时，服务端标题只显示阶段分钟数（如「已看60分钟」），
+            # 真实累计分钟要领取后才会在下一阶段（「再看N分钟」）显示出来；
+            # 不先领取会把进度读小，导致重复阅读。
+            if (state.duration_claimable
+                    and (minutes is None
+                         or minutes < self.target_minutes)):
+                claim_state = (minutes, True)
+                if claim_state == last_claim_state:
+                    claim_stall += 1
+                else:
+                    claim_stall = 1
+                    last_claim_state = claim_state
+                if claim_stall > config.NOVEL_CLAIM_STALL_LIMIT:
+                    log.warning("时长卡片连续 %d 次可领取但进度没有变化"
+                                "（已读 %s 分钟），结束「%s」",
+                                claim_stall - 1, minutes, self.name)
+                    return TaskResult.blocked(
+                        "时长卡片可领取但领奖后进度无变化",
+                        minutes=minutes, pages=counters["pages"],
+                        books=counters["books"])
+                log.info("时长卡片有已达阶段可领取（当前读到已读 %s 分钟），"
+                         "先领奖再重新读取进度",
+                         minutes if minutes is not None else "?")
+                claimed = self._claim_until_done(ctx, page)
+                log.info("已领取：%s，重新读取服务端进度",
+                         "、".join(claimed) or "无可领取")
+                continue
+            last_claim_state = None
+            claim_stall = 0
+
             if minutes is None:
                 fallback_rounds += 1
                 if fallback_rounds > config.NOVEL_FALLBACK_MAX_ROUNDS:
@@ -180,8 +217,6 @@ class WatchNovelTask(BaseTask):
                             "按兜底 %.1f 分钟阅读",
                             fallback_rounds, config.NOVEL_FALLBACK_MAX_ROUNDS,
                             self.fallback_minutes)
-            else:
-                fallback_rounds = 0
 
             # ---- 3. 是否完成：完成则反复领奖直到都领取 ----
             if minutes is not None and minutes >= self.target_minutes:

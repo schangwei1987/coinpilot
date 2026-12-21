@@ -210,6 +210,23 @@ class NovelCard:
 
 
 @dataclass(frozen=True)
+class NovelReadingState:
+    """频道页读到的服务端阅读进度。
+
+    - ``minutes``：解析出的已读分钟（``已看N分钟`` 取 N；``再看N分钟`` =
+      下一个未领取阶段 - N）；读不到为 ``None``；
+    - ``duration_claimable``：时长卡片有已达阶段可领取（标题「已看N分钟可领
+      X金币」+ 立即领取）。此时服务端只显示已达阶段分钟数，真实累计分钟要
+      先领取才会在下一阶段显示出来；
+    - ``duration_done``：时长卡片已是完成态（已读达标或显示明日再来）。
+    """
+
+    minutes: int | None = None
+    duration_claimable: bool = False
+    duration_done: bool = False
+
+
+@dataclass(frozen=True)
 class NovelCardState:
     """卡片语义状态：签到是否已签、时长是否完成、阅读是否已领。"""
 
@@ -810,11 +827,11 @@ class NovelView:
             last_sig = sig
         return list(acc.values())
 
-    def read_reading_progress(self, max_swipes: int = None) -> int | None:
-        """读取服务端已读分钟数：只横向滑动，不点击任何卡片。
+    def read_reading_state(self, max_swipes: int = None) -> NovelReadingState:
+        """读取服务端阅读进度状态：只横向滑动，不点击任何卡片。
 
-        返回 ``已读XX分钟`` 的分钟数；读不到（没有时长卡片或阶段不完整）返回
-        ``None``，由任务按兜底分钟数处理。
+        返回已读分钟与时长卡片状态；时长卡片有已达阶段可领取时，
+        ``duration_claimable`` 为 True，需要先领取才能看到真实累计分钟。
         """
         cards = self.scan_cards(max_swipes=max_swipes)
         for card in cards:
@@ -827,16 +844,30 @@ class NovelView:
         if duration is None:
             log.warning("未找到阅读时长卡片（已读卡片：%s）",
                         "、".join(c.title for c in cards) or "无")
-            return None
+            return NovelReadingState()
         minutes = parse_reading_minutes(duration)
+        state = describe_card(duration)
         if minutes is None:
             log.warning("阅读时长卡片解析失败：标题=%r 阶段=%s 标题完整=%s "
                         "阶段完整=%s", duration.title, duration.stages,
                         duration.title_visible, duration.stages_visible)
-            return None
-        log.info("服务端阅读进度：%s（阶段 %s）→ 已读 %d 分钟",
-                 duration.title, "/".join(duration.stages) or "-", minutes)
-        return minutes
+        else:
+            log.info("服务端阅读进度：%s（阶段 %s）→ 已读 %d 分钟",
+                     duration.title, "/".join(duration.stages) or "-",
+                     minutes)
+        return NovelReadingState(
+            minutes=minutes,
+            duration_claimable=state.claimable,
+            duration_done=bool(state.done),
+        )
+
+    def read_reading_progress(self, max_swipes: int = None) -> int | None:
+        """读取服务端已读分钟数：仅输出「已读XX分钟」。
+
+        只横向滑动、不点击任何卡片；读不到（没有时长卡片或阶段不完整）返回
+        ``None``，由任务按兜底分钟数处理。
+        """
+        return self.read_reading_state(max_swipes=max_swipes).minutes
 
     def _claim_one_pass(self):
         """从最左扫到最右，点击第一个完整可见的「立即领取」。

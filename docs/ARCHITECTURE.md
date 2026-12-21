@@ -1240,6 +1240,10 @@ finish:
     （入口可能在列表底部）；`is_done` 需要横向滑动卡片才能判断，返回 None；
   - `run`：循环「进入小说频道 → 读取服务端已读分钟 → 是否完成」：
     - 已读 ≥ 目标（默认 120 分钟）→ 反复调用领奖函数直到都领取 → `DONE`；
+    - 时长卡片有已达阶段可领取（`已看N分钟…` + 立即领取）但已读 < 目标 →
+      服务端此时只显示已达阶段分钟数（真实累计分钟要领取后才会在下一阶段
+      `再看N分钟` 显示），先领奖再重新读取进度，避免把进度读小后重复阅读；
+      连续 `NOVEL_CLAIM_STALL_LIMIT` 次领奖后进度仍不变则 `BLOCKED`；
     - 未完成 → 继续阅读 `目标 - 已读 + goal_buffer_minutes`（默认 3 分钟），
       超过 `max_minutes` 时按 `max_minutes` 读；读完回频道重复上述逻辑；
     - 读不到进度 → 按 `fallback_minutes`（默认 120 分钟）兜底读一轮，下一轮
@@ -1293,6 +1297,7 @@ finish:
 | `NOVEL_READING_GOAL_BUFFER_MINUTES` | apps/kuaishou/spec.py | 3.0 | 目标分钟之外的缓冲 |
 | `NOVEL_FALLBACK_MINUTES` | apps/kuaishou/spec.py | 120.0 | 读不到进度时的兜底阅读分钟数 |
 | `NOVEL_FALLBACK_MAX_ROUNDS` | apps/kuaishou/spec.py | 1 | 兜底读一轮后仍读不到 → 结束 |
+| `NOVEL_CLAIM_STALL_LIMIT` | apps/kuaishou/spec.py | 3 | 已达阶段连续领取后进度仍不变 → 结束 |
 | `NOVEL_READING_DONE_RE` / `NOVEL_READING_REMAIN_RE` | apps/kuaishou/spec.py | `已看N分钟` / `再看N分钟` | 时长卡片服务端阅读进度 |
 | `NOVEL_CARD_SWIPE_*` / `NOVEL_CARD_ROLLBACK_MAX_SWIPES` | apps/kuaishou/spec.py | 0.31 / 0.40 / 0.8s / 1.2s / 12 | 卡片横向滑动与安全回滚 |
 | `NOVEL_CARD_RIGHT_PROBE_PX` | apps/kuaishou/spec.py | 100px | 回滚最左的小步试探（过冲不返回） |

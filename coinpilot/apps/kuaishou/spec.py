@@ -472,6 +472,7 @@ NOVEL_CARD_MIN_SWIPE_PX = 30
 NOVEL_CARD_CLAIM_WAIT = 1.5              # 点击「立即领取」后等待刷新
 NOVEL_CARD_CLAIM_MAX_ROUNDS = 8          # 领奖函数最多点击次数
 NOVEL_CLAIM_MAX_CALLS = 4                # 任务完成后最多调用领奖函数次数
+NOVEL_CLAIM_STALL_LIMIT = 3              # 已达阶段连续领取 N 次仍无进展 → 结束
 NOVEL_CHANNEL_PULL_TOP = (0.30, 0.85)    # 频道被下滑时手指下拉回顶的起止 y 比例
 # 阅读页/转场残影的 activity：这些帧里也会出现 book_name（推荐列表），
 # 只凭 rid 不能判成频道页，否则会把「读不到进度」误判成频道无卡片。

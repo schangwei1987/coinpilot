@@ -1179,6 +1179,8 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
     `is_done` 需要横向滑动卡片才能判断，返回 None；
   - `run`：循环「进入频道 → 读取已读分钟 → 是否完成」：
     - 已读 ≥ 目标（默认 120 分钟）→ 反复调用领奖函数直到都领取 → `DONE`；
+    - 时长卡片有已达阶段可领取但已读 < 目标 → 服务端只显示已达阶段分钟数，
+      先领奖再重读进度（连续 `NOVEL_CLAIM_STALL_LIMIT` 次进度不变则 `BLOCKED`）；
     - 未完成 → 继续阅读 `目标 - 已读 + goal_buffer_minutes`（默认 3 分钟），
       超过 `max_minutes` 时按 `max_minutes` 读；读完回频道重复上述逻辑；
     - 读不到进度 → 按 `fallback_minutes`（默认 120 分钟）兜底读一轮，下一轮
@@ -1223,3 +1225,4 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 | `NOVEL_READING_GOAL_BUFFER_MINUTES` | apps/kuaishou/spec.py | 3.0 | 目标分钟之外的缓冲 |
 | `NOVEL_FALLBACK_MINUTES` | apps/kuaishou/spec.py | 120.0 | 读不到进度时的兜底阅读分钟数 |
 | `NOVEL_FALLBACK_MAX_ROUNDS` | apps/kuaishou/spec.py | 1 | 兜底读一轮后仍读不到 → 结束 |
+| `NOVEL_CLAIM_STALL_LIMIT` | apps/kuaishou/spec.py | 3 | 已达阶段连续领取后进度仍不变 → 结束 |

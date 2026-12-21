@@ -8,7 +8,7 @@ from coinpilot.apps.kuaishou import spec as config
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.modules.novel import (
     CARD_KIND_DURATION, CARD_KIND_READING, CARD_KIND_SIGNIN,
-    NovelCard, NovelModule, NovelView, describe_card,
+    NovelCard, NovelModule, NovelReadingState, NovelView, describe_card,
     find_ad_close_node, find_ad_container, find_ad_label_node,
     find_ad_skip_node, find_end_hint, find_large_ad_overlay,
     find_novel_cards, find_section_book, is_intro_page,
@@ -515,6 +515,29 @@ class NovelCardSweepTest(unittest.TestCase):
         with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
             self.assertIsNone(view.read_reading_progress())
 
+    def test_read_state_reports_claimable_duration_stage(self):
+        # 实测：已达 60 分钟阶段未领取时标题只显示「已看60分钟」（真实累计
+        # 分钟要领取后才会显示），读状态必须标出可领取
+        device = FakeCarouselDevice([READING_CARD, SIGNIN_DONE_CARD,
+                                     DURATION_DONE_CARD])
+        view = NovelView(device, None)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
+            state = view.read_reading_state()
+        self.assertEqual(state.minutes, 60)
+        self.assertTrue(state.duration_claimable)
+        self.assertFalse(state.duration_done)
+        self.assertEqual(device.taps, [])
+
+    def test_read_state_not_claimable_when_still_reading(self):
+        device = FakeCarouselDevice([DURATION_CARD, SIGNIN_DONE_CARD,
+                                     READING_DONE_CARD])
+        view = NovelView(device, None)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
+            state = view.read_reading_state()
+        self.assertEqual(state.minutes, 40)
+        self.assertFalse(state.duration_claimable)
+        self.assertFalse(state.duration_done)
+
     def test_read_progress_returns_none_when_stages_incomplete(self):
         # 时长卡片「再看N分钟」只有已领阶段、没有下一个阶段分钟数时不能瞎算
         partial = dict(title="再看20分钟可领286金币", button="去阅读",
@@ -675,11 +698,18 @@ class FakeNovelView:
     def enter_from_intro(self, screen=None):
         return False
 
-    def read_reading_progress(self, max_swipes=None):
+    def read_reading_state(self, max_swipes=None):
         self.progress_reads.append(self.index)
         if self.progress_queue:
-            return self.progress_queue.pop(0)
-        return getattr(self._cur(), "minutes", None)
+            raw = self.progress_queue.pop(0)
+        else:
+            raw = getattr(self._cur(), "minutes", None)
+        if isinstance(raw, NovelReadingState):
+            return raw
+        return NovelReadingState(minutes=raw)
+
+    def read_reading_progress(self, max_swipes=None):
+        return self.read_reading_state(max_swipes=max_swipes).minutes
 
     def claim_ready_rewards(self, max_rounds=None):
         self.claim_calls += 1
@@ -829,6 +859,52 @@ class NovelTaskTest(unittest.TestCase):
                          {CARD_KIND_READING, CARD_KIND_SIGNIN,
                           CARD_KIND_DURATION})
 
+    def test_run_claims_reached_stage_before_reading_more(self):
+        # 真机日志场景：读了 78 分钟后卡片是「已看60分钟可领286金币」，
+        # 服务端标题只显示已达阶段 60；必须先领奖再重读进度，不能再读一轮
+        task = WatchNovelTask(target_minutes=120)
+        view = FakeNovelView([channel_state()])
+        view.progress_queue = [
+            NovelReadingState(minutes=60, duration_claimable=True),
+            NovelReadingState(minutes=120),
+        ]
+        view.claim_queue = [[CARD_KIND_DURATION], [],
+                            [CARD_KIND_DURATION], []]
+        result, _ = _run(task, view)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(view.opened, 0)          # 不应再读一轮
+        self.assertEqual(view.turns, 0)
+        self.assertEqual(view.claim_calls, 4)     # 领阶段 + 完成领奖
+
+    def test_run_claims_stage_then_reads_remaining(self):
+        task = WatchNovelTask(target_minutes=120, goal_buffer_minutes=3,
+                              page_interval_min=0, page_interval_max=0)
+        view = FakeNovelView([channel_state(), state(reader=True)])
+        view.channel_index = 0
+        view.progress_queue = [
+            NovelReadingState(minutes=60, duration_claimable=True),
+            NovelReadingState(minutes=61),
+            NovelReadingState(minutes=120),
+        ]
+        view.claim_queue = [[CARD_KIND_DURATION], [],
+                            [CARD_KIND_DURATION], []]
+        result, clock = _run(task, view, clock_step=10.0)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(view.opened, 1)
+        # 领完 60 阶段后真实进度 61：120 - 61 + 3 = 62 分钟
+        self.assertGreaterEqual(clock.now, 62 * 60.0)
+
+    def test_run_blocks_when_claimable_stage_never_progresses(self):
+        task = WatchNovelTask(target_minutes=120)
+        view = FakeNovelView([channel_state()])
+        view.progress_queue = [
+            NovelReadingState(minutes=60, duration_claimable=True)
+        ] * 10
+        view.claim_queue = [[CARD_KIND_DURATION]] * 20
+        result, _ = _run(task, view)
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertIn("可领取但领奖后进度无变化", result.reason)
+
     def test_run_reads_remaining_plus_buffer_then_done(self):
         task = WatchNovelTask(target_minutes=120, goal_buffer_minutes=3,
                               page_interval_min=0, page_interval_max=0)
@@ -856,9 +932,9 @@ class NovelTaskTest(unittest.TestCase):
 
         def fake_read(max_swipes=None):
             read_times.append(clock.now)
-            return view.progress_queue.pop(0)
+            return NovelReadingState(minutes=view.progress_queue.pop(0))
 
-        view.read_reading_progress = fake_read
+        view.read_reading_state = fake_read
         ctx = SimpleNamespace(nav=FakeNav(view), center=FakeCenter(),
                               device=mock.Mock())
         with mock.patch(
