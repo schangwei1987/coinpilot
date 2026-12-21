@@ -87,15 +87,18 @@ _META = {
         "int", "最低奖励金币", "广告奖励低于该值时结束当前广告组。",
         minimum=0, unit="金币"),
     "max_minutes": _meta(
-        "float", "最长执行时间", "最多执行多少分钟；0 表示不限制。",
+        "float", "单次阅读上限", "本次阅读目标超过该分钟数时只读这么多；0 表示不限制。",
         minimum=0, unit="分钟"),
+    "target_minutes": _meta(
+        "float", "每日阅读目标", "服务端已读分钟达到该值即视为今日阅读完成。",
+        minimum=1, unit="分钟"),
     "fallback_minutes": _meta(
         "float", "兜底阅读时长",
-        "读不到服务端阅读进度时，本次按该分钟数阅读后结束；0 表示不限制。",
+        "读不到服务端阅读进度时按该分钟数阅读一轮；仍读不到则结束；0 表示不限制。",
         minimum=0, advanced=True, unit="分钟"),
     "goal_buffer_minutes": _meta(
         "float", "阅读目标缓冲",
-        "按服务端剩余分钟阅读时额外多读的缓冲分钟数。",
+        "目标分钟之外的额外缓冲分钟数，未读满目标时按 目标-已读+缓冲 阅读。",
         minimum=0, advanced=True, unit="分钟"),
     "max_episodes": _meta(
         "int", "最多集数", "最多观看多少集；0 表示不按集数限制。",
@@ -178,12 +181,6 @@ _META = {
     "page_interval_max": _meta(
         "float", "翻页最长间隔", "相邻两次翻页之间的最长等待时间。",
         minimum=0, advanced=True, unit="秒"),
-    "no_progress_pages": _meta(
-        "int", "无进展页数上限", "连续多少页金币没有变化后换书或结束。",
-        minimum=0, advanced=True, unit="页"),
-    "max_dead_books": _meta(
-        "int", "无进展书籍上限", "连续多少本书没有进展后结束。",
-        minimum=0, advanced=True, unit="本"),
     "max_idle": _meta(
         "int", "最大空闲次数", "连续多少次检查没有可执行动作后结束。",
         minimum=0, advanced=True, unit="次"),
@@ -358,8 +355,8 @@ TASK_DECLARATIONS = {
     "watch-novel": TaskDeclaration(
         key="watch-novel",
         label="看小说领金币",
-        description="进入小说频道阅读小说，按频道福利卡片的服务端阅读进度只补剩余分钟，"
-                    "定时翻页并领取已完成的阅读福利。",
+        description="进入小说频道读取卡片上的服务端已读分钟，未读满 120 分钟就补"
+                    "剩余+缓冲继续阅读，读满后横向滑动三张福利卡片领取奖励直到都领完。",
         resume_policy="auto",
         estimate_minutes=(60, 70),
         params=(
@@ -368,13 +365,12 @@ TASK_DECLARATIONS = {
             P("max_books", 0),
             P("page_interval_min", 5.0),
             P("page_interval_max", 10.0),
-            P("no_progress_pages", 22),
-            P("max_dead_books", 3),
             P("max_ad_failures", 10),
             P("entry_scrolls", 30),
             P("max_idle", 3),
-            P("fallback_minutes", 60.0),
-            P("goal_buffer_minutes", 1.0),
+            P("fallback_minutes", 120.0),
+            P("goal_buffer_minutes", 3.0),
+            P("target_minutes", 120),
         ),
     ),
     "search-coin": TaskDeclaration(

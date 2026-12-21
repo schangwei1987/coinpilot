@@ -415,50 +415,64 @@ GOLD_CHALLENGE_POST_ACTION_WAIT = 1.0
 GOLD_CHALLENGE_ENTRY_SCROLLS = 30  # 任务中心入口最多下滑查找屏数
 
 # ---- 看小说领金币（watch-novel）----
-# 入口：任务中心行标题；进入小说频道/介绍页/阅读页后左滑翻页（不能点「下一章」），
-# 通过「金币」文案监测进度。阅读页广告覆盖层需按 skip 文字 → 右上角 X →
-# 广告卡片下方空白区域 → 返回 → 固定坐标的顺序关闭，不能用 surprise 整卡候选。
+# 入口：任务中心行标题；进入小说频道后顶部横向排列三张福利卡片
+# （签到 / 时长 / 阅读），顺序不固定、点击后会重排，可左右滑动：
+#   - 读取进度：只滑动不点击，遍历三张卡片，从「时长」卡片解析服务端已读分钟；
+#   - 领取奖励：滑动读取每张卡片状态，逐个点击「立即领取」直到领完。
+# 阅读页左滑翻页（不能点「下一章」，会直接跳章），并关闭阅读页广告覆盖层。
 NOVEL_TASK_TITLE = "看小说领金币"
 NOVEL_TASK_TITLE_RULE = {"titles": (NOVEL_TASK_TITLE,)}
 NOVEL_ENTRY_SCROLLS = 30                 # 任务中心入口最多下滑查找屏数
-# 频道页顶部横向福利卡片（只领取这三类已完成任务）
-NOVEL_REWARD_CLAIM_TITLE_RID = \
-    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title"
-NOVEL_REWARD_CLAIM_BUTTON_RID = \
-    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_button"
-NOVEL_REWARD_CLAIM_CARD_RID = \
+
+# 频道页顶部三张福利卡片（顺序不固定，可横向滑动，点击后会重排）
+NOVEL_CARD_ROOT_RID = \
     "com.kuaishou.nebula.growth_novel_plugin:id/task_item_root"
-NOVEL_REWARD_CLAIM_BUTTON_TEXT = "立即领取"
-NOVEL_REWARD_CLAIM_TARGETS = (
-    ("今日签到", ("今日签到",)),
-    # 阅读时长阶段卡片：达到阶段后标题为「已看N分钟可领X金币」
-    ("阅读时长", ("已看", "已阅读")),
-    ("边看小说边赚金币", ("边看小说边赚金币",)),
-)
-# 服务端阅读进度（小说频道福利卡片）：未达阶段「再看N分钟可领X金币」，
-# 已达阶段「已看N分钟可领X金币」+ 立即领取。任务据此计算剩余阅读时长，
-# 不再依赖单次运行的本地计时器，重跑时只补剩余分钟。
+NOVEL_CARD_TITLE_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title"
+NOVEL_CARD_SUB_TITLE_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_sub_title"
+NOVEL_CARD_BUTTON_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_button"
+NOVEL_CARD_STAGE_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/stage_item_text"
+NOVEL_CARD_CLAIM_TEXT = "立即领取"       # 可领取
+NOVEL_CARD_GO_READ_TEXT = "去阅读"       # 阅读卡领取后 / 时长未达阶段
+NOVEL_CARD_SIGNED_TEXTS = ("明日再来", "已签到", "已领完")
+NOVEL_CARD_SIGNIN_HINTS = ("签到",)
+NOVEL_CARD_READING_HINTS = ("边看小说边赚金币",)
+NOVEL_CARD_READING_SUB_HINTS = ("金币可领取", "累计获得")
+NOVEL_CARD_STAGE_CLAIMED_TEXT = "已领"
+NOVEL_CARD_STAGE_MINUTE_RE = r"(\d+)\s*分钟"
+NOVEL_CARD_DONE_HINTS = ("明日再来", "明天再来", "已领完", "已领取",
+                         "今日已完成", "已达上限")
+
+# 服务端阅读进度（时长卡片）：未达阶段「再看N分钟可领X金币」，
+# 已达阶段「已看N分钟可领X金币」；阶段标签「已领 / 60分钟 / 120分钟」。
+# 「再看N分钟」时已读 = 下一个未领取阶段分钟 - N；「已看N分钟」直接取 N。
 NOVEL_READING_DONE_RE = r"已(?:看|阅读)\s*(\d+)\s*分钟"
 NOVEL_READING_REMAIN_RE = r"再看\s*(\d+)\s*分钟"
-# 阶段全部领完后卡片文案实测为「已看231分钟，明日再来」：仍带「已看N分钟」，
-# 但没有「立即领取」按钮，不能当可领取项，应视为今日阅读已完成。
-NOVEL_READING_DONE_TITLE_HINTS = ("明日再来", "明天再来", "已领完", "已领取",
-                                  "今日已完成", "已达上限")
-NOVEL_READING_PROGRESS_TITLE_RID = \
-    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title"
-NOVEL_READING_GOAL_BUFFER_MINUTES = 1.0   # 剩余分钟之外的缓冲
-NOVEL_FALLBACK_MINUTES = 60.0             # 读不到进度时的兜底阅读分钟数（0 = 不限）
-NOVEL_PROGRESS_MAX_STALLED_CYCLES = 3     # 连续 N 轮阅读后进度没变化 → 结束
-# 福利卡片在频道顶部横向轮播里：频道被下滑、轮播被横滑、或刚从阅读页返回的
-# 转场帧都会让进度文案消失（``seen=False``）。读不到时先回顶+回滚轮播重试，
-# 连续多轮都读不到才走兜底；兜底期间读到进度就恢复按服务端进度走。
-NOVEL_PROGRESS_RETRY_ATTEMPTS = 4         # 单轮读进度最多尝试次数
-NOVEL_PROGRESS_RETRY_INTERVAL = 1.0       # 每次尝试之间等待（秒）
-NOVEL_PROGRESS_MISS_CYCLES = 3            # 连续 N 轮读不到才按兜底处理
-NOVEL_PROGRESS_PROBE_MINUTES = 1.0        # 兜底前的短探测阅读分钟数
-NOVEL_CHANNEL_PULL_TOP = (0.30, 0.85)     # 手指下拉回顶的起止 y 比例
-NOVEL_CARD_REWIND_X = (0.15, 0.85)        # 卡片区手指右滑（回滚轮播）的起止 x 比例
-NOVEL_CARD_REWIND_Y_RATIO = 0.31          # 卡片节点缺失时的轮播行 y 比例
+NOVEL_READING_TARGET_MINUTES = 120        # 每日阅读目标（分钟）
+NOVEL_READING_GOAL_BUFFER_MINUTES = 3.0   # 目标分钟之外的缓冲
+NOVEL_FALLBACK_MINUTES = 120.0            # 读不到进度时的兜底阅读分钟数（0 = 不限）
+NOVEL_FALLBACK_MAX_ROUNDS = 1             # 兜底读一轮后仍读不到进度 → 结束
+
+# 卡片横向滑动：慢速拖动（无惯性）从左扫到右，保证每张卡片都完整经过屏幕；
+# 需要向右回滚时按卡片剩余可见宽度计算步长，避免在最左端过冲触发页面返回。
+NOVEL_CARD_SWIPE_Y_RATIO = 0.31          # 卡片行中心 y 比例
+NOVEL_CARD_SWIPE_DISTANCE_RATIO = 0.40   # 单次左滑距离（屏宽比例）
+NOVEL_CARD_SWIPE_DURATION = 0.8
+NOVEL_CARD_SWIPE_SETTLE = 1.2            # 滑动后等待停稳（秒）
+NOVEL_CARD_MAX_SWIPES = 8                # 单方向最多滑动次数
+NOVEL_CARD_ROLLBACK_MAX_SWIPES = 12      # 回滚到最左最多滑动次数
+NOVEL_CARD_WIDTH_RATIO = 0.805           # 卡片全宽（屏宽比例，兜底估算）
+NOVEL_CARD_LEFT_PADDING_MIN_PX = 57      # 最左位置卡片 x1 下限（小于它说明左侧还有卡片）
+NOVEL_CARD_RIGHT_PROBE_PX = 100          # 小步右滑试探距离（过冲不会触发页面返回）
+NOVEL_CARD_RIGHT_MAX_DISTANCE_RATIO = 0.40
+NOVEL_CARD_MIN_SWIPE_PX = 30
+NOVEL_CARD_CLAIM_WAIT = 1.5              # 点击「立即领取」后等待刷新
+NOVEL_CARD_CLAIM_MAX_ROUNDS = 8          # 领奖函数最多点击次数
+NOVEL_CLAIM_MAX_CALLS = 4                # 任务完成后最多调用领奖函数次数
+NOVEL_CHANNEL_PULL_TOP = (0.30, 0.85)    # 频道被下滑时手指下拉回顶的起止 y 比例
 # 阅读页/转场残影的 activity：这些帧里也会出现 book_name（推荐列表），
 # 只凭 rid 不能判成频道页，否则会把「读不到进度」误判成频道无卡片。
 NOVEL_READER_ACTIVITY_HINTS = ("ReaderActivity", "NovelReaderActivity",
@@ -468,11 +482,6 @@ NOVEL_CHANNEL_HINTS = ("最近阅读", "推荐小说", "小说书城", "猜你�
 NOVEL_CHANNEL_RIDS = (
     "com.kuaishou.nebula.growth_novel_plugin:id/book_name",
     "com.kuaishou.nebula.growth_novel_plugin:id/book_module_title",
-)
-# 福利卡片容器/标题（用于判断卡片区在屏幕上，及取轮播行位置）
-NOVEL_REWARD_CARD_RIDS = (
-    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_root",
-    "com.kuaishou.nebula.growth_novel_plugin:id/task_item_title",
 )
 NOVEL_RECENT_SECTIONS = ("最近阅读",)
 NOVEL_RECOMMEND_SECTIONS = ("推荐小说", "猜你喜欢")
@@ -508,11 +517,8 @@ NOVEL_CONTENT_RIDS = (
 NOVEL_CHAPTER_RE = r"第\s*[0-9零一二三四五六七八九十百千万两]+\s*[章节]"
 NOVEL_ACTIVITY_HINTS = ("NovelHomeActivity", "NovelActivity", "BookActivity",
                         "ReaderActivity", "NovelReaderActivity")
-# 金币进度：优先 X/Y 分数，其次紧挨「金币」的数字（实测每 ~17 秒 +10）。
+# 金币控件（仅用于识别阅读页信号，任务不再依赖金币进度）
 NOVEL_COIN_HINTS = ("金币",)
-NOVEL_COIN_FRACTION_RE = r"(\d+)\s*/\s*(\d+)"
-NOVEL_COIN_NUMBER_RE = r"(\d+)\s*(?:金币|枚)|金币[^0-9]{0,8}(\d+)"
-NOVEL_COIN_MISSING_WARN_PAGES = 10       # 连续读不到金币进度时每 N 页提示一次
 # 完成提示：频道页签到卡片的「明日再来」不是阅读完成，须排除对应卡片 RID。
 NOVEL_END_HINTS = ("今日已完成", "今日已达上限", "明天再来", "明日再来",
                    "任务已完成", "金币已达上限", "已达上限", "今日已领完",
@@ -564,10 +570,9 @@ NOVEL_READER_TIMEOUT = 12.0              # 点击一本书后等待阅读页
 NOVEL_OPEN_SETTLE = 2.0                  # 点书后等待页面稳定（介绍页/正文页切换）
 NOVEL_PAGE_INTERVAL_MIN = 5.0            # 翻页间隔（随机）
 NOVEL_PAGE_INTERVAL_MAX = 10.0
-NOVEL_MAX_MINUTES = 0.0                  # 总安全上限（分钟，0 = 不限；按 App 进度结束）
-NOVEL_NO_PROGRESS_PAGES = 22             # 连续 N 页金币无变化 → 换一本
-NOVEL_MAX_DEAD_BOOKS = 3                 # 连续 N 次打不开/换不成书 → 结束
+NOVEL_MAX_MINUTES = 0.0                  # 单次阅读最大分钟数（0 = 不限）
 NOVEL_MAX_IDLE = 3                       # 连续 N 次不在小说页 → 尝试重进/结束
+NOVEL_MAX_OPEN_FAILURES = 3              # 连续 N 次打不开小说 → 结束
 
 # ---- 搜索赚金币（search-coin）----
 # 入口：任务中心行标题；右侧按钮「去搜索」完成后变「已完成」。

@@ -1205,7 +1205,10 @@ finish:
 | 选书策略 | **默认只选最近阅读**；部分设备频道页还有「排行榜/热门榜」等可点击标签，选书优先 `book_name` 并跳过榜单标签 |
 | 阅读页 Activity | `com.kuaishou.novel.home.read.ReaderActivityV2` |
 | 阅读页锚点 | `pageTitleTv`（章节标题）、`pageContentTextView`（正文）；底部工具栏（上一章/下一章/目录）会自动隐藏 |
-| 金币进度 | `growth_novel_plugin:id/coin_text`，文案形如 `260金币`，实测约每 17 秒 +10 |
+| 金币控件 | `growth_novel_plugin:id/coin_text`（仅用于识别阅读页信号，任务不再依赖金币进度） |
+| 顶部福利卡片 | 横向排列三张卡片（签到 / 时长 / 阅读），顺序不固定、点击后会重排，支持左右滑动；容器 `task_item_root`，标题 `task_item_title`，副标题 `task_item_sub_title`，按钮 `task_item_button`，阶段标签 `stage_item_text` |
+| 卡片状态 | 签到：`今日签到领X金币`+`立即领取` → `明日签到领X金币`+`明日再来`；时长：`再看N分钟可领X金币`+`去阅读`（阶段 `已领/60分钟/120分钟`）→ `已看N分钟可领X金币`+`立即领取`；阅读：`边看小说边赚金币`+`立即领取`（`有N金币可领取`）→ 按钮变 `去阅读`（`累计获得N金币`） |
+| 卡片横向滑动 | 慢速拖动（duration 0.8s、约 0.4 屏宽）无惯性；**最左端大幅右滑会触发页面返回**，回滚必须按卡片剩余可见宽度小步进行，最左端 100px 小步过冲不会返回 |
 | 翻页 | 正文区域**左滑**（屏宽 85%→15%、屏高 55%）翻下一页；「下一章」按钮常驻，点了会跳章，不能用作翻页 |
 | 书籍介绍页 | 推荐小说可能先落在介绍页（`tv_intro_text`，无 `pageTitleTv`/`pageContentTextView`）；左滑一次进入正文，最多重试 2 次 |
 | 中途广告 | 广告卡片容器 `pageAdPageView` / `fl_ad_parent` / `fl_ad_container`；整张卡片可点，关闭 X 是右上角 30×30 匿名 ImageView（实测 `[873,454][903,484]`，点 `(888,469)` 可关闭） |
@@ -1220,26 +1223,28 @@ finish:
   - `NovelView`：`open_book()`（默认只选最近阅读；没有时才回退推荐小说；
     选书优先 `book_name`，跳过「排行榜/热门榜」等标签）、
     `enter_from_intro()`（介绍页左滑进正文）、`turn_page()`（正文左滑；
-    仅「下一页」按钮可兜底）、`coin_state()`、`reading_progress()`
-    （频道福利卡片的服务端阅读进度：`已看N分钟` / `再看N分钟`）、
-    `settle_reading_progress()`（读不到时先回顶频道/回滚福利轮播重试）、
-    `finished()`、`wait_visible()/wait_reader()`。
+    仅「下一页」按钮可兜底）、`finished()`、`wait_visible()/wait_reader()`；
+    两个独立的卡片操作：
+    - `read_reading_progress()`：**只横向滑动、不点击卡片**，从最左扫到最右
+      收集三张卡片的完整帧，从「时长」卡片解析服务端已读分钟
+      （`已看N分钟` 直接取 N；`再看N分钟` = 下一个未领取阶段分钟 - N）；
+    - `claim_ready_rewards()`：横向滑动读取每张卡片状态（签到是否已签到、
+      时长是否完成、阅读是否领取），逐个点击完整可见的「立即领取」，
+      点击后卡片会重排/回到最左，所以每轮重新扫描，直到没有可领取项；
+  - `scan_cards()` / `_move_to_leftmost()`：卡片列表是自由滚动的
+    RecyclerView（不吸附），最左端再右滑会触发页面返回，因此回滚时按左侧
+    被裁切卡片的剩余可见宽度右滑，左侧卡片完整可见但 x1 小于左边距时用
+    100px 小步试探，卡片不再移动即到最左；最左端 100px 过冲不会返回。
 - `tasks/watch_novel.py`（任务键 `watch-novel`）：
-  - `can_start`：已在小说页时若频道进度已完成则跳过；任务中心返回 True，
-    由 `start()` 深滚动查找入口（入口可能在列表底部）；`is_done` 在频道页
-    读到服务端进度完成时返回 True；
-  - `run`：频道页先读服务端阅读进度并领取可达阶段（`已看N分钟…`），
-    有 `再看N分钟…` 时本次只读 `N + goal_buffer_minutes` 分钟，读完回频道
-    核对并继续领取，没有待领取阶段和下一阶段即 `DONE`；读不到进度时先
-    `settle_reading_progress()` 回顶/回滚轮播重试，连续
-    `NOVEL_PROGRESS_MISS_CYCLES` 轮仍读不到才按 `fallback_minutes` 兜底，
-    兜底期间读到进度就恢复按服务端进度走，兜底时长读完后仍读不到才结束；
-    连续多轮进度未变化结束；阅读页每 5~10 秒
-    随机翻页并比较金币进度，连续 `NOVEL_NO_PROGRESS_PAGES` 页不变则退出
-    当前书、回频道换一本；
-  - `finish`：阅读任务完成或本次阅读结束后回到小说频道，只匹配任务标题
-    为「今日签到」「已看N分钟」「边看小说边赚金币」且按钮为「立即领取」的
-    前置福利卡片；领取后重新识别首卡，首轮结束后再检查一轮，不横向滑卡；
+  - `can_start`：在小说页或任务中心都返回 True，由 `start()` 深滚动查找入口
+    （入口可能在列表底部）；`is_done` 需要横向滑动卡片才能判断，返回 None；
+  - `run`：循环「进入小说频道 → 读取服务端已读分钟 → 是否完成」：
+    - 已读 ≥ 目标（默认 120 分钟）→ 反复调用领奖函数直到都领取 → `DONE`；
+    - 未完成 → 继续阅读 `目标 - 已读 + goal_buffer_minutes`（默认 3 分钟），
+      超过 `max_minutes` 时按 `max_minutes` 读；读完回频道重复上述逻辑；
+    - 读不到进度 → 按 `fallback_minutes`（默认 120 分钟）兜底读一轮，下一轮
+      仍读不到才结束；兜底期间读到进度就恢复按服务端进度走；
+    - 阅读页每 5~10 秒随机翻页；页面出现完成提示会提前回频道核对进度；
   - 广告覆盖：阅读中途大面积广告会吞掉左滑。任务识别 `pageAdPageView` /
     `fl_ad_container` 等广告容器、「跳过广告/关闭广告/广告/了解详情」短文案
     和 WebView/VideoView 覆盖层；关闭顺序为「跳过/关闭文字 → 右上角匿名 X →
@@ -1248,13 +1253,14 @@ finish:
     因为实测屏幕最下方 y≈90% 是阅读进度跳转（会跳到 51.87%）。即使广告层
     没有可读文字，也会在连续 `NOVEL_PAGE_STALL_CONFIRM` 次「左滑后正文指纹
     不变」时判定被拦截并尝试恢复；
-  - 结束：服务端阅读里程碑完成 → 页面 `NOVEL_END_HINTS` → 兜底时长 →
-    总安全上限 `NOVEL_MAX_MINUTES` → 连续多轮进度未推进 → 连续
-    `NOVEL_MAX_DEAD_BOOKS` 次换书失败 / 调试参数；
-    `find_end_hint` 排除签到卡片 RID（`task_item_title` / `stage_item_text`
+  - 结束：已读达到目标并领完奖励 → 读不到进度且兜底读完 → 页面
+    `NOVEL_END_HINTS` 回频道核对 → 调试参数 `max_pages` / `max_books` →
+    连续打不开小说 / 关不掉广告 / 不在小说页；
+    `find_end_hint` 排除卡片 RID（`task_item_title` / `stage_item_text`
     等），弱提示「明日再来/已领完/已达上限」必须带「小说/阅读/金币/任务」
-    上下文，避免频道页签到「明日再来」误判为阅读任务完成；
-  - `finish`：交给 `NovelModule.leave_step()` 逐级返回任务中心。
+    上下文，避免卡片「明日再来」误判为阅读任务完成；
+  - `finish`：回到小说频道再调用一次领奖函数，然后交给
+    `NovelModule.leave_step()` 逐级返回任务中心。
 
 ### 17.3 参数
 
@@ -1265,11 +1271,11 @@ finish:
 | `NOVEL_ENTRY_SCROLLS` | apps/kuaishou/spec.py | 30 | 任务中心最多下滑查找屏数 |
 | `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou/spec.py | 最近阅读、推荐小说… | 频道页锚点 |
 | `NOVEL_READER_HINTS/RIDS` | apps/kuaishou/spec.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
-| `NOVEL_READER_COIN_RID` | apps/kuaishou/spec.py | `...:id/coin_text` | 金币进度控件 |
-| `NOVEL_COIN_FRACTION_RE` | apps/kuaishou/spec.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
-| `NOVEL_COIN_NUMBER_RE` | apps/kuaishou/spec.py | 紧挨「金币」的数字 | 如 `+120金币` |
+| `NOVEL_READER_COIN_RID` | apps/kuaishou/spec.py | `...:id/coin_text` | 金币控件（仅识别信号） |
+| `NOVEL_CARD_ROOT/TITLE/SUB_TITLE/BUTTON/STAGE_RID` | apps/kuaishou/spec.py | `task_item_root` 等 | 频道顶部三张福利卡片控件 |
+| `NOVEL_CARD_CLAIM_TEXT` / `NOVEL_CARD_GO_READ_TEXT` | apps/kuaishou/spec.py | 立即领取 / 去阅读 | 卡片按钮状态 |
 | `NOVEL_END_HINTS` | apps/kuaishou/spec.py | 今日已完成 / 明天再来… | 任务完成提示 |
-| `NOVEL_END_EXCLUDE_RIDS` | apps/kuaishou/spec.py | task_item_title 等 | 签到卡片，不能当阅读完成 |
+| `NOVEL_END_EXCLUDE_RIDS` | apps/kuaishou/spec.py | task_item_title 等 | 卡片文案，不能当页面完成 |
 | `NOVEL_END_CONTEXT_HINTS` | apps/kuaishou/spec.py | 小说/阅读/金币/任务 | 弱完成提示的上下文要求 |
 | `NOVEL_TURN_SWIPE_X1/X2/Y_RATIO` | apps/kuaishou/spec.py | 0.85 / 0.15 / 0.55 | 左滑翻页轨迹 |
 | `NOVEL_TURN_SWIPE_DURATION` | apps/kuaishou/spec.py | 0.45s | 左滑时长 |
@@ -1283,14 +1289,16 @@ finish:
 | `NOVEL_AD_SKIP_MAX_Y_RATIO` | apps/kuaishou/spec.py | 0.88 | 下方点击最高位置，避开底部进度跳转 |
 | `NOVEL_PAGE_STALL_CONFIRM` | apps/kuaishou/spec.py | 3 | 正文指纹连续不变 → 判定被拦截 |
 | `NOVEL_PAGE_INTERVAL_MIN/MAX` | apps/kuaishou/spec.py | 5 / 10s | 翻页随机间隔 |
-| `NOVEL_NO_PROGRESS_PAGES` | apps/kuaishou/spec.py | 22 | 连续 N 页金币不变 → 换书 |
-| `NOVEL_MAX_DEAD_BOOKS` | apps/kuaishou/spec.py | 3 | 连续换书失败 → 结束 |
-| `NOVEL_MAX_MINUTES` | apps/kuaishou/spec.py | 0 | 总安全上限（0 = 不限，默认按服务端进度结束） |
-| `NOVEL_READING_DONE_RE` / `NOVEL_READING_REMAIN_RE` | apps/kuaishou/spec.py | `已看N分钟` / `再看N分钟` | 频道福利卡片服务端阅读进度 |
-| `NOVEL_READING_GOAL_BUFFER_MINUTES` | apps/kuaishou/spec.py | 1.0 | 剩余分钟之外的缓冲 |
-| `NOVEL_FALLBACK_MINUTES` | apps/kuaishou/spec.py | 60.0 | 读不到进度时的兜底阅读分钟数 |
-| `NOVEL_PROGRESS_MAX_STALLED_CYCLES` | apps/kuaishou/spec.py | 3 | 连续 N 轮阅读后进度无变化 → 结束 |
-| `max_minutes` / `max_pages` / `max_books` / `page_interval_*` | 任务参数 | 同上 | 配置文件与 CLI 可覆盖 |
+| `NOVEL_READING_TARGET_MINUTES` | apps/kuaishou/spec.py | 120 | 每日阅读目标分钟数 |
+| `NOVEL_READING_GOAL_BUFFER_MINUTES` | apps/kuaishou/spec.py | 3.0 | 目标分钟之外的缓冲 |
+| `NOVEL_FALLBACK_MINUTES` | apps/kuaishou/spec.py | 120.0 | 读不到进度时的兜底阅读分钟数 |
+| `NOVEL_FALLBACK_MAX_ROUNDS` | apps/kuaishou/spec.py | 1 | 兜底读一轮后仍读不到 → 结束 |
+| `NOVEL_READING_DONE_RE` / `NOVEL_READING_REMAIN_RE` | apps/kuaishou/spec.py | `已看N分钟` / `再看N分钟` | 时长卡片服务端阅读进度 |
+| `NOVEL_CARD_SWIPE_*` / `NOVEL_CARD_ROLLBACK_MAX_SWIPES` | apps/kuaishou/spec.py | 0.31 / 0.40 / 0.8s / 1.2s / 12 | 卡片横向滑动与安全回滚 |
+| `NOVEL_CARD_RIGHT_PROBE_PX` | apps/kuaishou/spec.py | 100px | 回滚最左的小步试探（过冲不返回） |
+| `NOVEL_MAX_MINUTES` | apps/kuaishou/spec.py | 0 | 单次阅读最大分钟数（0 = 不限） |
+| `NOVEL_MAX_OPEN_FAILURES` | apps/kuaishou/spec.py | 3 | 连续打不开小说 → 结束 |
+| `max_minutes` / `max_pages` / `max_books` / `page_interval_*` / `target_minutes` / `fallback_minutes` / `goal_buffer_minutes` | 任务参数 | 同上 | 配置文件与 CLI 可覆盖 |
 
 ## 18. 2026-12 架构升级（多应用 / 断点 / 多设备 / 恢复 / 日志）
 

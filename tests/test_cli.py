@@ -110,7 +110,7 @@ class TaskParamMapTest(unittest.TestCase):
         text = format_task_list(self.parser)
         self.assertIn("--novel-minutes (max_minutes)", text)
         self.assertIn("--max-ads (max_rounds)", text)
-        self.assertIn("仅配置: no_progress_pages", text)
+        self.assertIn("仅配置: max_ad_failures", text)
         self.assertIn("仅配置: round_delay_min", text)
 
     def test_option_map_prefers_long_option(self):

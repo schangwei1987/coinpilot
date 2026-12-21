@@ -1147,7 +1147,10 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 | 选书 | **默认只选最近阅读**；部分版本有「排行榜/热门榜」等可点击标签，选书优先 `book_name` 并跳过榜单标签 |
 | 阅读页 Activity | `com.kuaishou.novel.home.read.ReaderActivityV2` |
 | 阅读页锚点 | `pageTitleTv`（章节标题）、`pageContentTextView`（正文）；底部「上一章/下一章/目录」工具栏会自动隐藏 |
-| 金币进度 | `growth_novel_plugin:id/coin_text`，文案形如 `260金币`，实测约每 17 秒 +10 |
+| 金币控件 | `growth_novel_plugin:id/coin_text`（仅识别信号，任务不再依赖金币进度） |
+| 顶部福利卡片 | 三张卡片（签到 / 时长 / 阅读）横向排列，顺序不固定、点击后重排、可左右滑动；容器 `task_item_root`、标题 `task_item_title`、副标题 `task_item_sub_title`、按钮 `task_item_button`、阶段 `stage_item_text` |
+| 卡片状态 | 签到 `今日签到领X金币`+`立即领取` → `明日签到领X金币`+`明日再来`；时长 `再看N分钟可领X金币`+`去阅读`（阶段 `已领/60分钟/120分钟`）→ `已看N分钟可领X金币`+`立即领取`；阅读 `边看小说边赚金币`+`立即领取` → 按钮变 `去阅读`（`累计获得N金币`） |
+| 卡片横向滑动 | 慢速拖动无惯性；**最左端大幅右滑会触发页面返回**，回滚按卡片剩余可见宽度小步进行，最左端 100px 小步过冲不会返回 |
 | 翻页 | 正文区域**左滑**（屏宽 85%→15%、屏高 55%）翻下一页；「下一章」按钮常驻，点了会跳章，不能用作翻页 |
 | 书籍介绍页 | 推荐小说可能先落在介绍页（`tv_intro_text`，无正文锚点）；左滑进入正文，最多 2 次 |
 | 中途广告 | `pageAdPageView` / `fl_ad_container` 卡片；整卡可点，关闭 X 是右上角 30×30 匿名 ImageView（实测 `[873,454][903,484]`） |
@@ -1161,29 +1164,36 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
   - `NovelModule.leave_step()`：处理退出确认 → 按返回；
   - `NovelView`：`open_book()`（默认只选最近阅读，推荐小说仅兜底；
     优先 `book_name`、跳过排行榜标签）、`enter_from_intro()`（介绍页左滑）、
-    `turn_page()`（正文左滑）、`coin_state()`（金币进度）、
-    `reading_progress()`（频道福利卡片服务端阅读进度：`已看N分钟`/`再看N分钟`）、
-    `settle_reading_progress()`（读不到时回顶/回滚轮播重试）、`finished()`；
+    `turn_page()`（正文左滑）、`finished()`，以及两个独立的卡片操作：
+    - `read_reading_progress()`：**只横向滑动、不点击卡片**，遍历三张卡片，
+      从「时长」卡片解析服务端已读分钟（`已看N分钟` 取 N；`再看N分钟` =
+      下一个未领取阶段分钟 - N）；
+    - `claim_ready_rewards()`：横向滑动读取每张卡片状态（签到是否已签到、
+      时长是否完成、阅读是否领取），逐个点击完整可见的「立即领取」，
+      点击后卡片重排/回到最左，每轮重新扫描直到没有可领取项；
+  - `scan_cards()` / `_move_to_leftmost()`：卡片是自由滚动的 RecyclerView
+    （不吸附），最左端大幅右滑会触发页面返回，因此按被裁切卡片的剩余可见
+    宽度右滑，必要时 100px 小步试探，卡片不再移动即到最左；
 - `tasks/watch_novel.py`（任务键 `watch-novel`）：
-  - `can_start`：已在小说页时若频道进度已完成则跳过；任务中心交给 `start()`
-    深滚动找入口；`is_done` 在频道页读到进度完成时返回 True；
-  - `run`：频道页先读服务端阅读进度并领取可达阶段；有 `再看N分钟` 时本次
-    只读 `N + goal_buffer_minutes` 分钟，读完回频道核对并继续领取，无待领取
-    阶段和下一阶段即 `DONE`；读不到进度先回顶/回滚轮播重试，连续
-    `NOVEL_PROGRESS_MISS_CYCLES` 轮仍读不到才按 `fallback_minutes` 兜底，
-    兜底期间读到进度就恢复按服务端进度走；
-    连续多轮进度无变化结束；阅读页每 5~10 秒翻页并比较金币进度，连续
-    `NOVEL_NO_PROGRESS_PAGES` 页无变化时退出当前书换一本；
+  - `can_start`：在小说页或任务中心都返回 True，由 `start()` 深滚动找入口；
+    `is_done` 需要横向滑动卡片才能判断，返回 None；
+  - `run`：循环「进入频道 → 读取已读分钟 → 是否完成」：
+    - 已读 ≥ 目标（默认 120 分钟）→ 反复调用领奖函数直到都领取 → `DONE`；
+    - 未完成 → 继续阅读 `目标 - 已读 + goal_buffer_minutes`（默认 3 分钟），
+      超过 `max_minutes` 时按 `max_minutes` 读；读完回频道重复上述逻辑；
+    - 读不到进度 → 按 `fallback_minutes`（默认 120 分钟）兜底读一轮，下一轮
+      仍读不到才结束；兜底期间读到进度就恢复按服务端进度走；
+    - 阅读页每 5~10 秒翻页；页面出现完成提示会提前回频道核对进度；
   - 阅读页广告覆盖：识别 `pageAdPageView`/`fl_ad_container` 广告卡片、
     跳过/关闭文案与中间大面积 WebView/VideoView，按「跳过/关闭文字 →
     右上角匿名 X → 广告下沿下方空白区域 → 返回 → 右上角」恢复；下方点击
     限制在广告下沿 +40px、不超过屏高 88%，避开底部进度跳转条。
     没有可读文字时，用正文指纹连续 `NOVEL_PAGE_STALL_CONFIRM` 次不变判断拦截；
-  - 结束：服务端阅读里程碑完成 / 页面完成提示 / 兜底时长 /
-    总安全上限 `NOVEL_MAX_MINUTES` / 连续多轮进度未推进 / 连续换书失败 /
-    调试参数 `--max-novel-pages`、`--max-novel-books`；`find_end_hint`
-    排除签到卡片（`task_item_title`/`stage_item_text`）的「明日再来」，
-    弱提示必须带「小说/阅读/金币/任务」上下文；
+  - 结束：已读达到目标并领完奖励 / 读不到进度且兜底读完 / 页面完成提示回频道
+    核对 / 调试参数 `--max-novel-pages`、`--max-novel-books` / 连续打不开小说 /
+    关不掉广告 / 不在小说页；`find_end_hint` 排除卡片
+    （`task_item_title`/`stage_item_text`）的「明日再来」，弱提示必须带
+    「小说/阅读/金币/任务」上下文；
 - `recognizer.detect_overlays`：小说页附加 `novel_page`，有金币文案时附加
   `novel_coin`（`--inspect` 可看）。
 
@@ -1195,9 +1205,8 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 | `NOVEL_TASK_TITLE_RULE` | apps/kuaishou/spec.py | `{"titles": (NOVEL_TASK_TITLE,)}` | 入口标题匹配规则 |
 | `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou/spec.py | 最近阅读、推荐小说… | 频道页锚点 |
 | `NOVEL_READER_HINTS/RIDS` | apps/kuaishou/spec.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
-| `NOVEL_READER_COIN_RID` | apps/kuaishou/spec.py | `...:id/coin_text` | 金币进度控件 |
-| `NOVEL_COIN_FRACTION_RE` | apps/kuaishou/spec.py | `(\d+)\s*/\s*(\d+)` | 优先解析 X/Y 进度 |
-| `NOVEL_COIN_NUMBER_RE` | apps/kuaishou/spec.py | 紧挨「金币」的数字 | 如 `+120金币` |
+| `NOVEL_READER_COIN_RID` | apps/kuaishou/spec.py | `...:id/coin_text` | 金币控件（仅识别信号） |
+| `NOVEL_CARD_*_RID` / `NOVEL_CARD_CLAIM_TEXT` / `NOVEL_CARD_GO_READ_TEXT` | apps/kuaishou/spec.py | `task_item_root` 等 / 立即领取 / 去阅读 | 三张福利卡片控件与按钮状态 |
 | `NOVEL_END_HINTS` | apps/kuaishou/spec.py | 今日已完成 / 明天再来… | 任务完成提示 |
 | `NOVEL_TURN_SWIPE_*` | apps/kuaishou/spec.py | x 0.85→0.15 / y 0.55 | 左滑翻页轨迹 |
 | `NOVEL_INTRO_RIDS/ATTEMPTS` | apps/kuaishou/spec.py | tv_intro_text… / 2 | 介绍页识别与进入正文 |
@@ -1207,9 +1216,10 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 | `NOVEL_AD_MAX_FAILURES` | apps/kuaishou/spec.py | 10 | 连续关不掉广告 → 结束 |
 | `NOVEL_PAGE_STALL_CONFIRM` | apps/kuaishou/spec.py | 3 | 正文指纹连续不变 → 被拦截 |
 | `NOVEL_PAGE_INTERVAL_MIN/MAX` | apps/kuaishou/spec.py | 5 / 10s | 翻页随机间隔 |
-| `NOVEL_NO_PROGRESS_PAGES` | apps/kuaishou/spec.py | 22 | 连续 N 页金币不变 → 换书 |
-| `NOVEL_MAX_MINUTES` | apps/kuaishou/spec.py | 0 | 总安全上限（0 = 不限，默认按服务端进度结束） |
-| `NOVEL_READING_DONE_RE` / `NOVEL_READING_REMAIN_RE` | apps/kuaishou/spec.py | `已看N分钟` / `再看N分钟` | 频道福利卡片服务端阅读进度 |
-| `NOVEL_READING_GOAL_BUFFER_MINUTES` | apps/kuaishou/spec.py | 1.0 | 剩余分钟之外的缓冲 |
-| `NOVEL_FALLBACK_MINUTES` | apps/kuaishou/spec.py | 60.0 | 读不到进度时的兜底阅读分钟数 |
-| `NOVEL_PROGRESS_MAX_STALLED_CYCLES` | apps/kuaishou/spec.py | 3 | 连续 N 轮阅读后进度无变化 → 结束 |
+| `NOVEL_CARD_SWIPE_*` / `NOVEL_CARD_RIGHT_PROBE_PX` | apps/kuaishou/spec.py | 0.31 / 0.40 / 0.8s / 1.2s / 100px | 卡片横向滑动与安全回滚 |
+| `NOVEL_MAX_MINUTES` | apps/kuaishou/spec.py | 0 | 单次阅读最大分钟数（0 = 不限） |
+| `NOVEL_READING_TARGET_MINUTES` | apps/kuaishou/spec.py | 120 | 每日阅读目标分钟数 |
+| `NOVEL_READING_DONE_RE` / `NOVEL_READING_REMAIN_RE` | apps/kuaishou/spec.py | `已看N分钟` / `再看N分钟` | 时长卡片服务端阅读进度 |
+| `NOVEL_READING_GOAL_BUFFER_MINUTES` | apps/kuaishou/spec.py | 3.0 | 目标分钟之外的缓冲 |
+| `NOVEL_FALLBACK_MINUTES` | apps/kuaishou/spec.py | 120.0 | 读不到进度时的兜底阅读分钟数 |
+| `NOVEL_FALLBACK_MAX_ROUNDS` | apps/kuaishou/spec.py | 1 | 兜底读一轮后仍读不到 → 结束 |

@@ -96,24 +96,24 @@ download_wait = 30.0          # 跳到应用商店后等待拉回的时间（秒
 round_delay_min = 1.0         # 轮间最短等待（秒）
 round_delay_max = 3.0         # 轮间最长等待（秒）
 
-# 3. 看小说领金币：按服务端阅读进度只补剩余分钟，定时翻页并领取阶段奖励。
+# 3. 看小说领金币：读服务端已读分钟，未读满 120 分钟就补剩余+缓冲；
+#    读满后横向滑动三张福利卡片领取奖励，直到都领完。
 [[tasks]]
 id = "ks-novel"
 app = "kuaishou"
 task = "watch-novel"
 [tasks.params]
-max_minutes = 0.0             # 总安全上限（分钟）；0 = 不限制
+max_minutes = 0.0             # 单次阅读最大分钟数；0 = 不限制
 max_pages = 0                 # 最多翻阅页数；0 = 不限制
-max_books = 0                 # 最多切换书籍数；0 = 不限制
+max_books = 0                 # 最多打开书籍数；0 = 不限制
 page_interval_min = 5.0       # 翻页最短间隔（秒）
 page_interval_max = 10.0      # 翻页最长间隔（秒）
-no_progress_pages = 22        # 连续多少页金币无变化后换书/结束
-max_dead_books = 3            # 连续多少本书无进展后结束
 max_ad_failures = 10          # 广告连续失败上限
 entry_scrolls = 30            # 查找入口最多上滑次数
 max_idle = 3                  # 连续多少次检查无可执行动作后结束
-fallback_minutes = 60.0       # 读不到服务端进度时的兜底阅读分钟数
-goal_buffer_minutes = 1.0     # 按剩余分钟阅读时额外多读的缓冲（分钟）
+target_minutes = 120          # 每日阅读目标（分钟）
+fallback_minutes = 120.0      # 读不到服务端进度时的兜底阅读分钟数
+goal_buffer_minutes = 3.0     # 目标之外额外多读的缓冲（分钟）
 
 # 4. 金币大挑战：自动识别报名、每日任务（看视频打卡/看1个广告/打卡任务）
 #    或领奖阶段（无参数）。

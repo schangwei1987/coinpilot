@@ -2,36 +2,33 @@
 """小说频道 / 小说阅读页（看小说领金币任务的基础模块）。
 
 入口与页面
-    任务中心「看小说领金币」→「领福利」进入小说频道。频道页按区块展示
-    「最近阅读」「推荐小说」等，点一本小说进入阅读页。频道页和阅读页的
-    具体控件文案随版本变化，全部收敛在 ``config.NOVEL_*`` 里，模块只做
-    「按配置锚点识别 + 统一交互」：
+    任务中心「看小说领金币」→「领福利」进入小说频道。频道页顶部横向排列
+    三张福利卡片（签到 / 时长 / 阅读），顺序不固定、点击后会重排，支持左右
+    滑动。模块提供两个独立操作：
 
-    - 频道页：``最近阅读`` / ``推荐小说`` / ``小说书城`` / ``猜你喜欢``；
-    - 阅读页：``上一章`` / ``下一章`` / ``目录`` / ``加入书架`` / ``本章完``，
-      或标题里的「第N章」；
-    - 金币进度：包含「金币」的文案，优先解析 ``X/Y`` 分数，其次解析
-      紧挨「金币」的数字（例如 ``已得 3/10 金币``、``本次 +120金币``）。
+    - ``NovelView.read_reading_progress()``：**只滑动不点击**，遍历三张卡片，
+      从「时长」卡片解析服务端已读分钟（``已读XX分钟``）；
+    - ``NovelView.claim_ready_rewards()``：横向滑动读取每张卡片状态（签到是否
+      已签到、时长是否完成、阅读是否领取），逐个点击「立即领取」直到领完。
+
+    卡片状态：
+      - 签到：标题「今日签到领X金币」+ 立即领取（未签）→「明日签到领X金币」+
+        明日再来（已签）；
+      - 时长：标题「再看N分钟可领X金币」+ 去阅读（未达阶段）→「已看N分钟可领
+        X金币」+ 立即领取（已达阶段）；阶段标签「已领 / 60分钟 / 120分钟」；
+      - 阅读：标题「边看小说边赚金币」，有金币可领取时按钮「立即领取」，领取后
+        变成「去阅读」，副标题变为「累计获得X金币」。
+
+    卡片在横向 RecyclerView 里自由滚动（不吸附），最左端再右滑会触发页面返回，
+    因此扫描时先按剩余可见宽度小步回滚到最左，再慢速左滑到最右，确保每张卡片
+    都完整经过屏幕。
 
 统一交互
     ``NovelView`` 提供：
       - ``open_book()``：优先最近阅读，其次推荐小说，点一本书并等待阅读页；
       - ``turn_page()``：正文区域左滑翻下一页（「下一章」常驻，点它会跳章）；
       - ``enter_from_intro()``：推荐小说落在书籍介绍页时，左滑进入正文；
-      - ``coin_state()``：读取金币进度 ``(value, 原始文案)``；
       - ``finished()``：页面出现「今日已完成 / 明天再来」等完成提示。
-
-    任务只负责「每 5~10 秒翻一页 + 监测金币变化」，页面识别与退出由
-    模块和 Navigator 负责。读不到金币进度时不强行判定结束，只在日志里
-    提示，继续按阅读目标阅读；连续多页金币不变时由任务换一本小说。
-
-    频道页顶部福利卡片暴露服务端阅读进度：未达阶段显示
-    「再看N分钟可领X金币」，已达阶段显示「已看N分钟可领X金币」。
-    ``find_reading_progress()`` / ``NovelView.reading_progress()`` 解析成
-    ``ReadingProgress``，任务据此只补剩余分钟并领取阶段奖励，重跑时天然
-    幂等；福利卡片在频道顶部横向轮播里，频道被下滑、轮播被横滑或刚从阅读页
-    返回的转场帧都会读不到进度，``NovelView.settle_reading_progress()`` 会先
-    回顶/回滚轮播再重试，仍读不到才交给任务回退到本地兜底时长。
 
     阅读中途可能出现盖住正文中间区域的大面积广告，左滑会被广告吞掉。
     ``NovelView.ad_visible()`` 通过「跳过/关闭」文案、广告标记和大面积
@@ -54,6 +51,11 @@ from ....modules.base import BaseModule, ModuleMatch
 from .ids import ModuleId
 
 log = logging.getLogger(__name__)
+
+CARD_KIND_SIGNIN = "signin"
+CARD_KIND_DURATION = "duration"
+CARD_KIND_READING = "reading"
+CARD_KIND_UNKNOWN = "unknown"
 
 
 def _screen_size(screen: Screen):
@@ -147,6 +149,224 @@ def is_novel_page(screen: Screen) -> bool:
             or is_intro_page(screen))
 
 
+# ---------- 频道页顶部三张福利卡片 ----------
+
+def _fully_visible(bounds, width: int) -> bool:
+    """节点是否完整落在屏幕内（左右边缘都未贴边裁切）。"""
+    if not bounds:
+        return False
+    x1, _, x2, _ = bounds
+    return x1 > 0 and x2 < width
+
+
+def _inside(node, root_bounds) -> bool:
+    """节点中心是否落在卡片容器内（无障碍树是扁平的，只能按几何归属）。"""
+    if not node.bounds or not root_bounds:
+        return False
+    x1, y1, x2, y2 = node.bounds
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    rx1, ry1, rx2, ry2 = root_bounds
+    return rx1 <= cx <= rx2 and ry1 <= cy <= ry2
+
+
+def _card_kind(title: str, subtitle: str, stages) -> str:
+    if any(hint in title for hint in config.NOVEL_CARD_SIGNIN_HINTS):
+        return CARD_KIND_SIGNIN
+    if (re.search(config.NOVEL_READING_DONE_RE, title)
+            or re.search(config.NOVEL_READING_REMAIN_RE, title)
+            or any("分钟" in s for s in stages)):
+        return CARD_KIND_DURATION
+    if (any(hint in title for hint in config.NOVEL_CARD_READING_HINTS)
+            or any(hint in subtitle
+                   for hint in config.NOVEL_CARD_READING_SUB_HINTS)):
+        return CARD_KIND_READING
+    return CARD_KIND_UNKNOWN
+
+
+@dataclass(frozen=True)
+class NovelCard:
+    """频道页一张福利卡片在某一帧里的状态。"""
+
+    kind: str = CARD_KIND_UNKNOWN
+    title: str = ""
+    subtitle: str = ""
+    button: str = ""
+    stages: tuple[str, ...] = ()
+    root_bounds: tuple | None = None
+    title_bounds: tuple | None = None
+    button_bounds: tuple | None = None
+    title_visible: bool = False
+    stages_visible: bool = False
+    button_visible: bool = False
+
+    @property
+    def key(self) -> str:
+        return self.kind if self.kind != CARD_KIND_UNKNOWN else self.title
+
+    @property
+    def claimable(self) -> bool:
+        return (self.button == config.NOVEL_CARD_CLAIM_TEXT
+                and self.button_visible)
+
+
+@dataclass(frozen=True)
+class NovelCardState:
+    """卡片语义状态：签到是否已签、时长是否完成、阅读是否已领。"""
+
+    kind: str
+    done: bool | None = None
+    claimable: bool = False
+    minutes: int | None = None
+    title: str = ""
+    button: str = ""
+
+
+def find_novel_cards(screen: Screen, width: int = 1080) -> list[NovelCard]:
+    """按卡片容器分组解析顶部三张福利卡片（按屏幕位置从左到右排序）。"""
+    roots = [n for n in screen.nodes
+             if n.rid == config.NOVEL_CARD_ROOT_RID and n.bounds]
+    cards = []
+    for root in roots:
+        title = subtitle = button = ""
+        title_node = button_node = None
+        stage_items = []
+        stage_nodes = []
+        for node in screen.nodes:
+            if node is root or not node.bounds:
+                continue
+            if not _inside(node, root.bounds):
+                continue
+            if node.rid == config.NOVEL_CARD_TITLE_RID:
+                title = node.text.strip()
+                title_node = node
+            elif node.rid == config.NOVEL_CARD_SUB_TITLE_RID:
+                subtitle = node.text.strip()
+            elif node.rid == config.NOVEL_CARD_BUTTON_RID:
+                button = node.text.strip()
+                button_node = node
+            elif node.rid == config.NOVEL_CARD_STAGE_RID:
+                stage_nodes.append(node)
+                stage_items.append((node.bounds[0], node.text.strip()))
+        stage_items.sort(key=lambda item: item[0])
+        stages = tuple(text for _, text in stage_items if text)
+        cards.append(NovelCard(
+            kind=_card_kind(title, subtitle, stages),
+            title=title,
+            subtitle=subtitle,
+            button=button,
+            stages=stages,
+            root_bounds=root.bounds,
+            title_bounds=title_node.bounds if title_node else None,
+            button_bounds=button_node.bounds if button_node else None,
+            title_visible=bool(title_node and title
+                               and _fully_visible(title_node.bounds, width)),
+            stages_visible=all(_fully_visible(n.bounds, width)
+                               for n in stage_nodes),
+            button_visible=bool(button_node and button
+                                and _fully_visible(button_node.bounds, width)),
+        ))
+    cards.sort(key=lambda c: c.root_bounds[0])
+    return cards
+
+
+def next_stage_minutes(stages) -> int | None:
+    """时长卡片下一个未领取阶段的分钟数（跳过「已领」）。"""
+    for label in stages:
+        if config.NOVEL_CARD_STAGE_CLAIMED_TEXT in label:
+            continue
+        m = re.search(config.NOVEL_CARD_STAGE_MINUTE_RE, label)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def parse_reading_minutes(card: NovelCard) -> int | None:
+    """从时长卡片解析服务端已读分钟数；解析不到返回 None。
+
+    - 标题「已看N分钟可领X金币 / 已看N分钟，明日再来」→ N；
+    - 标题「再看N分钟可领X金币」→ 下一个未领取阶段分钟 - N；
+    - 没有分钟数但已显示「明日再来/已领完」→ 视为达到每日目标。
+    """
+    if card.kind != CARD_KIND_DURATION:
+        return None
+    title = card.title
+    m = re.search(config.NOVEL_READING_DONE_RE, title)
+    if m:
+        return int(m.group(1))
+    m = re.search(config.NOVEL_READING_REMAIN_RE, title)
+    if m:
+        if not card.stages_visible:
+            return None
+        target = next_stage_minutes(card.stages)
+        if target is None:
+            return None
+        return max(0, target - int(m.group(1)))
+    if (any(hint in title for hint in config.NOVEL_CARD_DONE_HINTS)
+            and all(config.NOVEL_CARD_STAGE_CLAIMED_TEXT in s
+                    for s in card.stages)):
+        return config.NOVEL_READING_TARGET_MINUTES
+    return None
+
+
+def describe_card(card: NovelCard) -> NovelCardState:
+    """把卡片帧翻译成「签到是否已签 / 时长是否完成 / 阅读是否已领」。"""
+    claimable = card.claimable
+    if card.kind == CARD_KIND_SIGNIN:
+        done = ("明日签到" in card.title
+                or card.button in config.NOVEL_CARD_SIGNED_TEXTS)
+        return NovelCardState(card.kind, done=done, claimable=claimable,
+                              title=card.title, button=card.button)
+    if card.kind == CARD_KIND_DURATION:
+        minutes = parse_reading_minutes(card)
+        done = ((minutes is not None
+                 and minutes >= config.NOVEL_READING_TARGET_MINUTES)
+                or card.button in config.NOVEL_CARD_SIGNED_TEXTS
+                or any(hint in card.title
+                       for hint in config.NOVEL_CARD_DONE_HINTS))
+        return NovelCardState(card.kind, done=done, claimable=claimable,
+                              minutes=minutes, title=card.title,
+                              button=card.button)
+    if card.kind == CARD_KIND_READING:
+        done = (card.button == config.NOVEL_CARD_GO_READ_TEXT
+                or "累计获得" in card.subtitle)
+        return NovelCardState(card.kind, done=done, claimable=claimable,
+                              title=card.title, button=card.button)
+    return NovelCardState(card.kind, done=None, claimable=claimable,
+                          title=card.title, button=card.button)
+
+
+def _merge_card(acc: dict, card: NovelCard) -> None:
+    """把一帧里的卡片合并进扫描结果：标题取完整可见的帧，按钮取完整可见的帧。"""
+    if not card.title:
+        return
+    key = card.key
+    cur = acc.get(key)
+    if cur is None:
+        acc[key] = card
+        return
+    title_frame = cur
+    if (int(card.title_visible), int(card.stages_visible)) > (
+            int(cur.title_visible), int(cur.stages_visible)):
+        title_frame = card
+    button_frame = cur
+    if card.button_visible and not cur.button_visible:
+        button_frame = card
+    acc[key] = NovelCard(
+        kind=title_frame.kind,
+        title=title_frame.title,
+        subtitle=title_frame.subtitle or card.subtitle,
+        button=button_frame.button or title_frame.button,
+        stages=title_frame.stages,
+        root_bounds=card.root_bounds,
+        title_bounds=title_frame.title_bounds,
+        button_bounds=(button_frame.button_bounds
+                       if button_frame.button_visible else None),
+        title_visible=title_frame.title_visible,
+        stages_visible=title_frame.stages_visible,
+        button_visible=button_frame.button_visible,
+    )
+
+
 def find_section_header(screen: Screen, titles):
     """按区块标题找锚点节点（精确匹配优先，其次包含匹配）。"""
     for title in titles:
@@ -228,167 +448,25 @@ def _is_reader_chrome(node) -> bool:
 
 
 def find_coin_nodes(screen: Screen):
-    """所有包含「金币」的文案节点（用于读取金币进度）。
-
-    实测阅读页的进度控件是 ``coin_text``（「260金币」），放在最前面优先解析；
-    频道页的「今日已赚」「可领…金币」也一并保留，便于 --inspect 排查。
-    正文/简介节点排除，避免小说内容里的「金币」二字被当成进度。
-    """
+    """阅读页上的金币控件节点（仅用于识别页面的 ``novel_coin`` 信号）。"""
     result = []
     for node in screen.nodes:
         if node.rid == config.NOVEL_READER_COIN_RID:
             result.append(node)
-    for node in screen.nodes:
-        if node.rid == config.NOVEL_READER_COIN_RID or _is_content_node(node):
+            continue
+        if _is_content_node(node):
             continue
         if any(hint in _label(node) for hint in config.NOVEL_COIN_HINTS):
             result.append(node)
     return result
 
 
-@dataclass(frozen=True)
-class ReadingProgress:
-    """小说频道福利卡片里的服务端阅读进度。
-
-    - ``accumulated_minutes``：页面显示「已看N分钟」时的 N（已到达阶段）；
-    - ``remaining_minutes``：页面显示「再看N分钟」时的 N（距下一阶段）；
-    - ``claimable``：标题为「已看N分钟…」且未带「明日再来/已领完」等完成文案
-      的阶段卡片（可领取）；带完成文案时只计入 ``accumulated_minutes``，
-      ``done`` 随之为 True；
-    - ``seen``：页面上是否读到任何阅读进度信息。
-    """
-
-    accumulated_minutes: int | None = None
-    remaining_minutes: int | None = None
-    claimable: tuple[str, ...] = ()
-    seen: bool = False
-
-    @property
-    def done(self) -> bool:
-        """已读到进度且没有待领取阶段、也没有下一阶段 → 今日阅读里程碑完成。"""
-        return (self.seen and not self.claimable
-                and self.remaining_minutes is None)
-
-
-def find_reading_progress(screen: Screen) -> ReadingProgress:
-    """从频道页福利卡片解析阅读进度（只读，不点击）。"""
-    done_re = re.compile(config.NOVEL_READING_DONE_RE)
-    remain_re = re.compile(config.NOVEL_READING_REMAIN_RE)
-    accumulated = None
-    remaining = None
-    claimable: list[str] = []
-    seen = False
-    for node in screen.nodes:
-        if _is_content_node(node):
-            continue
-        text = (node.text or node.desc).strip()
-        if not text or len(text) > 40:
-            continue
-        m = done_re.search(text)
-        if m:
-            seen = True
-            value = int(m.group(1))
-            accumulated = (value if accumulated is None
-                           else max(accumulated, value))
-            # 「已看N分钟，明日再来」表示阶段已全部领完，不是可领取项
-            if not any(hint in text
-                       for hint in config.NOVEL_READING_DONE_TITLE_HINTS):
-                if text not in claimable:
-                    claimable.append(text)
-            continue
-        m = remain_re.search(text)
-        if m:
-            seen = True
-            value = int(m.group(1))
-            remaining = (value if remaining is None
-                         else min(remaining, value))
-    return ReadingProgress(
-        accumulated_minutes=accumulated,
-        remaining_minutes=remaining,
-        claimable=tuple(claimable),
-        seen=seen,
-    )
-
-
-def find_reward_cards(screen: Screen) -> list:
-    """频道页顶部福利卡片节点（用于判断卡片区是否在屏幕上/取轮播行位置）。
-
-    只凭卡片容器判断，不要求读到进度文案：容器在但进度卡不在，说明是
-    横向轮播被滑走了；容器本身不在，说明频道被下滑滚出了顶部。
-    """
-    return [node for node in screen.nodes
-            if node.rid in config.NOVEL_REWARD_CARD_RIDS and node.bounds]
-
-
-def find_reward_claim_button(screen: Screen, title_hints):
-    """只在最前面的小说福利卡片中找指定「立即领取」按钮。"""
-    cards = [
-        node for node in screen.nodes
-        if node.rid == config.NOVEL_REWARD_CLAIM_CARD_RID and node.bounds
-    ]
-    if not cards:
-        return None
-    card = min(cards, key=lambda node: node.bounds[0])
-    cx1, cy1, cx2, cy2 = card.bounds
-
-    def inside_front_card(node):
-        x1, y1, x2, y2 = node.bounds
-        return cx1 <= x1 and y1 >= cy1 and x2 <= cx2 and y2 <= cy2
-
-    titles = [
-        node for node in screen.nodes
-        if node.rid == config.NOVEL_REWARD_CLAIM_TITLE_RID
-        and node.bounds
-        and inside_front_card(node)
-        and any(hint in node.text.replace(" ", "")
-                for hint in title_hints)
-    ]
-    buttons = [
-        node for node in screen.nodes
-        if node.rid == config.NOVEL_REWARD_CLAIM_BUTTON_RID
-        and node.text.strip() == config.NOVEL_REWARD_CLAIM_BUTTON_TEXT
-        and node.bounds
-        and inside_front_card(node)
-    ]
-    for title in titles:
-        _, ty1, tx2, ty2 = title.bounds
-        for button in buttons:
-            bx1, by1, _, by2 = button.bounds
-            # 标题在对应按钮左侧且纵向对齐，排除相邻卡片露出的标题。
-            if tx2 <= bx1 and max(ty1, by1) <= min(ty2, by2):
-                return title, button
-    return None
-
-
-def parse_coin_value(texts):
-    """从金币文案里解析进度值；解析不到返回 None。
-
-    优先 `X/Y` 的 X（今日任务进度通常写成 3/10），否则取紧挨「金币」
-    的数字（如 ``+120金币``、``金币余额 1234``）。章节标题里的「金币」
-    没有相邻数字，不会误判。
-    """
-    fractions = []
-    numbers = []
-    for text in texts:
-        for m in re.finditer(config.NOVEL_COIN_FRACTION_RE, text):
-            fractions.append(int(m.group(1)))
-        for m in re.finditer(config.NOVEL_COIN_NUMBER_RE, text):
-            value = m.group(1) or m.group(2)
-            if value:
-                numbers.append(int(value))
-    if fractions:
-        return max(fractions)
-    if numbers:
-        return max(numbers)
-    return None
-
-
 def find_end_hint(screen: Screen) -> str | None:
     """页面出现**阅读任务完成**的界面提示时返回命中的文案。
 
-    不能只看「明日再来」这种泛文案：频道页的签到/任务卡片会显示它，
+    不能只看「明日再来」这种泛文案：频道页的签到/时长卡片也会显示它，
     但阅读任务并未完成。因此：
-      - 排除正文/简介和签到卡片 RID（``NOVEL_END_EXCLUDE_RIDS``）；
+      - 排除正文/简介和卡片 RID（``NOVEL_END_EXCLUDE_RIDS``）；
       - 「明日再来 / 已领完 / 已达上限」这类弱提示必须同时带
         「小说/阅读/金币/任务」上下文；
       - 「今日已完成 / 任务已完成 / 金币已达上限」视为强提示。
@@ -565,7 +643,7 @@ class NovelModule(BaseModule):
 
 
 class NovelView:
-    """小说页操作门面：频道识别、选书、翻页、金币进度。"""
+    """小说页操作门面：频道识别、卡片进度/领奖、选书、翻页。"""
 
     def __init__(self, device, nav):
         self.device = device
@@ -573,6 +651,12 @@ class NovelView:
 
     def snapshot(self) -> Screen:
         return Screen.capture(self.device)
+
+    def _window_size(self):
+        try:
+            return self.device.window_size()
+        except Exception:
+            return 1080, 2340
 
     # ---------- 识别 ----------
     def is_channel(self, screen: Screen = None) -> bool:
@@ -599,45 +683,218 @@ class NovelView:
         return timing.wait_until(self.is_reader, timeout, interval=0.5,
                                  desc="等待小说阅读页")
 
-    def claim_ready_rewards(self) -> set[str]:
-        """领取前置福利卡片中已完成的指定项目。"""
-        if not self.is_channel():
-            log.warning("当前不在小说频道，跳过福利领取")
-            return set()
+    # ---------- 频道页：三张福利卡片 ----------
+    def cards(self, screen: Screen = None) -> list[NovelCard]:
+        screen = screen or self.snapshot()
+        width, _ = self._window_size()
+        return find_novel_cards(screen, width=width)
 
-        claimed = set()
-        for pass_index in range(2):
-            for _ in config.NOVEL_REWARD_CLAIM_TARGETS:
-                screen = self.snapshot()
-                if not is_novel_channel(screen):
-                    log.warning("领取期间已离开小说频道，停止继续点击")
-                    break
+    def scroll_to_top(self) -> None:
+        """手指下拉把频道滚回顶部（福利卡片在顶部，滚出屏幕会读不到）。"""
+        w, h = self._window_size()
+        y1_ratio, y2_ratio = config.NOVEL_CHANNEL_PULL_TOP
+        self.device.swipe(w // 2, int(h * y1_ratio),
+                          w // 2, int(h * y2_ratio), duration=0.3)
+        time.sleep(0.8)
 
-                clicked = False
-                for name, hints in config.NOVEL_REWARD_CLAIM_TARGETS:
-                    if name in claimed:
-                        continue
-                    match = find_reward_claim_button(screen, hints)
-                    if match is None:
-                        continue
-                    title, button = match
-                    log.info("第 %d 轮领取小说福利「%s」(%s) @ %s",
-                             pass_index + 1, name, title.text, button.bounds)
-                    self.device.click_bounds(button.bounds)
-                    claimed.add(name)
-                    clicked = True
-                    time.sleep(1.0)
-                    break
-                if not clicked:
-                    log.info("第 %d 轮首卡没有新的目标“立即领取”项",
-                             pass_index + 1)
-                    break
-            if pass_index == 0:
-                log.info("第一轮完成，等待刷新后从首卡再检查一轮")
-                time.sleep(1.0)
+    def _ensure_cards_visible(self) -> bool:
+        """确保顶部福利卡片在屏幕上：被下滑滚出视口时先回顶再抓一帧。"""
+        for attempt in range(3):
+            screen = self.snapshot()
+            if not is_novel_channel(screen):
+                return False
+            if self.cards(screen):
+                return True
+            log.info("频道顶部福利卡片不在屏幕上，下拉回顶（%d/3）", attempt + 1)
+            self.scroll_to_top()
+        return bool(self.cards())
 
-        log.info("小说福利领取完成：%s",
-                 "、".join(sorted(claimed)) if claimed else "没有可领取项")
+    def _swipe_cards(self, direction: str, distance: int = None) -> None:
+        """在卡片行横向滑动：慢速拖动无惯性，避免滑过头。"""
+        w, h = self._window_size()
+        y = int(h * config.NOVEL_CARD_SWIPE_Y_RATIO)
+        if distance is None:
+            distance = int(w * config.NOVEL_CARD_SWIPE_DISTANCE_RATIO)
+        if direction == "left":
+            x1 = int(w * 0.70)
+            x2 = max(0, x1 - distance)
+        else:
+            x1 = int(w * 0.30)
+            x2 = min(w - 1, x1 + distance)
+        self.device.swipe(x1, y, x2, y,
+                          duration=config.NOVEL_CARD_SWIPE_DURATION)
+        time.sleep(config.NOVEL_CARD_SWIPE_SETTLE)
+
+    @staticmethod
+    def _cards_signature(cards) -> tuple:
+        return tuple((c.root_bounds, c.title, c.button) for c in cards)
+
+    def _move_to_leftmost(self) -> bool:
+        """安全地回滚到卡片列表最左端。
+
+        最左端再大幅右滑会触发小说页面的「右滑返回」，所以：
+          - 左侧卡片被裁切时，按被裁掉的宽度右滑（不越过剩余可滚动距离）；
+          - 最左卡片完整可见但 x1 比左侧留白更小，说明左侧还有完全在屏幕外的
+            卡片，用 100px 小步试探；卡片不再移动即到最左。
+        """
+        width, _ = self._window_size()
+        last_sig = None
+        for _ in range(config.NOVEL_CARD_ROLLBACK_MAX_SWIPES):
+            screen = self.snapshot()
+            if not is_novel_channel(screen):
+                return False
+            cards = self.cards(screen)
+            roots = [c.root_bounds for c in cards if c.root_bounds]
+            if not roots:
+                return True
+            sig = self._cards_signature(cards)
+            full = max((b[2] - b[0] for b in roots
+                        if b[0] > 0 and b[2] < width),
+                       default=int(width * config.NOVEL_CARD_WIDTH_RATIO))
+            clipped = [b for b in roots
+                       if b[0] <= 0 and b[2] > 0
+                       and (b[2] - b[0]) < full * 0.95]
+            if clipped:
+                left = min(clipped, key=lambda b: b[2])
+                hidden = max(0, full - left[2])
+                distance = min(
+                    int(width * config.NOVEL_CARD_RIGHT_MAX_DISTANCE_RATIO),
+                    max(config.NOVEL_CARD_MIN_SWIPE_PX, hidden + 20))
+                log.info("  卡片回滚到最左：右滑 %dpx（左侧卡片被裁 %dpx）",
+                         distance, hidden)
+                self._swipe_cards("right", distance)
+                last_sig = None
+                continue
+            if roots[0][0] < config.NOVEL_CARD_LEFT_PADDING_MIN_PX:
+                if last_sig == sig:
+                    return True
+                last_sig = sig
+                log.info("  卡片回滚到最左：小步右滑 %dpx",
+                         config.NOVEL_CARD_RIGHT_PROBE_PX)
+                self._swipe_cards("right", config.NOVEL_CARD_RIGHT_PROBE_PX)
+                continue
+            return True
+        return True
+
+    def scan_cards(self, max_swipes: int = None) -> list[NovelCard]:
+        """只滑动不点击，从最左扫到最右，返回每张卡片的最佳完整帧。"""
+        screen = self.snapshot()
+        if not is_novel_channel(screen):
+            log.warning("当前不在小说频道，无法读取卡片")
+            return []
+        if not self._ensure_cards_visible():
+            log.warning("小说频道未找到顶部福利卡片")
+            return []
+        if not self._move_to_leftmost():
+            return []
+        acc = {}
+
+        def collect(screen):
+            for card in self.cards(screen):
+                _merge_card(acc, card)
+
+        screen = self.snapshot()
+        collect(screen)
+        last_sig = self._cards_signature(self.cards(screen))
+        for _ in range(max_swipes if max_swipes is not None
+                       else config.NOVEL_CARD_MAX_SWIPES):
+            self._swipe_cards("left")
+            screen = self.snapshot()
+            if not is_novel_channel(screen):
+                log.warning("卡片滑动后离开了小说频道")
+                break
+            collect(screen)
+            sig = self._cards_signature(self.cards(screen))
+            if sig == last_sig:
+                break
+            last_sig = sig
+        return list(acc.values())
+
+    def read_reading_progress(self, max_swipes: int = None) -> int | None:
+        """读取服务端已读分钟数：只横向滑动，不点击任何卡片。
+
+        返回 ``已读XX分钟`` 的分钟数；读不到（没有时长卡片或阶段不完整）返回
+        ``None``，由任务按兜底分钟数处理。
+        """
+        cards = self.scan_cards(max_swipes=max_swipes)
+        for card in cards:
+            state = describe_card(card)
+            log.info("  卡片：%s 标题=%r 按钮=%r 阶段=%s 已领=%s 可领=%s",
+                     card.kind, card.title, card.button,
+                     "/".join(card.stages) or "-", state.done, state.claimable)
+        duration = next((c for c in cards if c.kind == CARD_KIND_DURATION),
+                        None)
+        if duration is None:
+            log.warning("未找到阅读时长卡片（已读卡片：%s）",
+                        "、".join(c.title for c in cards) or "无")
+            return None
+        minutes = parse_reading_minutes(duration)
+        if minutes is None:
+            log.warning("阅读时长卡片解析失败：标题=%r 阶段=%s 标题完整=%s "
+                        "阶段完整=%s", duration.title, duration.stages,
+                        duration.title_visible, duration.stages_visible)
+            return None
+        log.info("服务端阅读进度：%s（阶段 %s）→ 已读 %d 分钟",
+                 duration.title, "/".join(duration.stages) or "-", minutes)
+        return minutes
+
+    def _claim_one_pass(self):
+        """从最左扫到最右，点击第一个完整可见的「立即领取」。
+
+        返回 ``(命中的 (kind, bounds) 或 None, 本趟读到的卡片状态)``。
+        """
+        if not self._move_to_leftmost():
+            return None, {}
+        acc = {}
+        last_sig = None
+        for _ in range(config.NOVEL_CARD_MAX_SWIPES):
+            screen = self.snapshot()
+            if not is_novel_channel(screen):
+                break
+            cards = self.cards(screen)
+            for card in cards:
+                _merge_card(acc, card)
+            target = next((c for c in cards if c.claimable), None)
+            if target is not None:
+                kind = (target.kind if target.kind != CARD_KIND_UNKNOWN
+                        else target.title)
+                return (kind, target.button_bounds), acc
+            sig = self._cards_signature(cards)
+            if sig == last_sig:
+                break
+            last_sig = sig
+            self._swipe_cards("left")
+        return None, acc
+
+    def claim_ready_rewards(self, max_rounds: int = None) -> list[str]:
+        """横向滑动读取每张卡片状态，逐个点击「立即领取」直到领完。
+
+        每次点击后卡片会重排/重置到最左，所以每轮都重新扫描。返回已领取
+        的卡片类型列表；调用方可以多次调用直到返回空列表。
+        """
+        claimed = []
+        states = {}
+        if not self._ensure_cards_visible():
+            log.warning("小说频道未找到顶部福利卡片，跳过领奖")
+            return claimed
+        rounds = (config.NOVEL_CARD_CLAIM_MAX_ROUNDS
+                  if max_rounds is None else max_rounds)
+        for round_no in range(1, rounds + 1):
+            hit, acc = self._claim_one_pass()
+            states = acc or states
+            if hit is None:
+                break
+            kind, bounds = hit
+            log.info("领取小说福利「%s」@ %s（第 %d 次）", kind, bounds,
+                     round_no)
+            self.device.click_bounds(bounds)
+            claimed.append(kind)
+            time.sleep(config.NOVEL_CARD_CLAIM_WAIT)
+        for kind, card in states.items():
+            state = describe_card(card)
+            log.info("  卡片状态：%s 已领=%s 可领=%s 已读=%s（%s / %s）",
+                     kind, state.done, state.claimable, state.minutes,
+                     card.title, card.button)
         return claimed
 
     # ---------- 频道页：选书 ----------
@@ -740,99 +997,7 @@ class NovelView:
         parents.sort(key=lambda n: n.area)
         return parents[:2]
 
-    # ---------- 阅读页：金币进度 ----------
-    def coin_state(self, screen: Screen = None):
-        """返回 ``(进度值, 原始文案)``；页面没有「金币」文案时返回 ``(None, "")``。
-
-        阅读页有 ``coin_text`` 时只以它为准，避免页面上的其它金币提示
-        （如「阅读10分钟可得100金币」）把进度值带偏。
-        """
-        screen = screen or self.snapshot()
-        nodes = find_coin_nodes(screen)
-        primary = [n for n in nodes
-                   if n.rid == config.NOVEL_READER_COIN_RID]
-        texts = [_label(n) for n in (primary or nodes) if _label(n)]
-        if not texts:
-            return None, ""
-        return parse_coin_value(texts), " | ".join(texts)
-
-    def coin_progress(self, screen: Screen = None):
-        return self.coin_state(screen)[0]
-
-    def reading_progress(self, screen: Screen = None) -> ReadingProgress:
-        """频道页服务端阅读进度（已看/再看 N 分钟）。"""
-        return find_reading_progress(screen or self.snapshot())
-
-    def scroll_to_top(self, screen: Screen = None) -> None:
-        """手指下拉把频道滚回顶部（福利卡片在顶部，滚出屏幕会读不到进度）。"""
-        w, h = self._screen_size()
-        y1_ratio, y2_ratio = config.NOVEL_CHANNEL_PULL_TOP
-        self.device.swipe(w // 2, int(h * y1_ratio),
-                          w // 2, int(h * y2_ratio), duration=0.3)
-        time.sleep(0.8)
-
-    def rewind_reward_cards(self, screen: Screen = None) -> bool:
-        """把频道顶部福利卡片轮播往右滚回（进度卡可能被横滑出屏幕）。
-
-        只有看到卡片节点时才动手，避免在频道其它位置乱横滑；
-        找不到卡片行时返回 False。
-        """
-        screen = screen or self.snapshot()
-        cards = find_reward_cards(screen)
-        if cards:
-            _, y1, _, y2 = max(cards, key=lambda n: n.area).bounds
-            y = (y1 + y2) // 2
-        else:
-            _, h = self._screen_size()
-            y = int(h * config.NOVEL_CARD_REWIND_Y_RATIO)
-        w, _ = self._screen_size()
-        x1_ratio, x2_ratio = config.NOVEL_CARD_REWIND_X
-        self.device.swipe(int(w * x1_ratio), y,
-                          int(w * x2_ratio), y, duration=0.3)
-        time.sleep(0.6)
-        return bool(cards)
-
-    def settle_reading_progress(self, screen: Screen = None,
-                                attempts: int = None,
-                                interval: float = None) -> ReadingProgress:
-        """读频道页服务端进度；读不到时先恢复视图再多试几次。
-
-        福利卡片在频道顶部横向轮播里，实测三种情况都会让 ``seen=False``：
-        频道被下滑、轮播被横滑、刚从阅读页返回的转场帧。先尝试读一次；
-        读不到时每轮按当前状态恢复（卡片区不在 → 回顶；卡片区在但进度卡
-        不在 → 回滚轮播；其它 → 等待转场），等一会儿再读，直到读到或
-        尝试次数用完。
-        """
-        attempts = (config.NOVEL_PROGRESS_RETRY_ATTEMPTS
-                    if attempts is None else attempts)
-        interval = (config.NOVEL_PROGRESS_RETRY_INTERVAL
-                    if interval is None else interval)
-        screen = screen or self.snapshot()
-        progress = find_reading_progress(screen)
-        if progress.seen:
-            return progress
-        for attempt in range(1, attempts + 1):
-            if is_novel_channel(screen):
-                if find_reward_cards(screen):
-                    log.info("  进度卡片不在可见位置，回滚福利轮播（%d/%d）",
-                             attempt, attempts)
-                    self.rewind_reward_cards(screen)
-                else:
-                    log.info("  福利卡片区不在屏幕上，回顶频道（%d/%d）",
-                             attempt, attempts)
-                    self.scroll_to_top(screen)
-            time.sleep(interval)
-            screen = self.snapshot()
-            progress = find_reading_progress(screen)
-            if progress.seen:
-                return progress
-        cards = [(node.text or node.desc or "").strip()
-                 for node in find_reward_cards(screen)]
-        log.warning("  多次尝试仍未读到阅读进度（频道=%s，卡片=%s）",
-                    is_novel_channel(screen),
-                    "、".join(t for t in cards if t) or "无")
-        return progress
-
+    # ---------- 完成提示 ----------
     def finished(self, screen: Screen = None) -> bool:
         screen = screen or self.snapshot()
         return find_end_hint(screen) is not None
