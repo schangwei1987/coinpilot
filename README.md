@@ -72,16 +72,20 @@
     完成当日签到；行状态变为「已签到X/Y天」/按钮「查看日历」时跳过。行状态
     无法识别（按钮缺失、过渡快照、弹窗同标题等）时会重抓快照重试，不会误判
     为已完成。
-15. **河马剧场看剧**（应用 `hema`，任务键 `watch-drama`）：起点页为福利中心，
+15. **打开喜番看剧1分钟**（任务键 `open-xifan`）：任务中心「打开喜番看剧1分钟」→
+    「去看剧」跳转外部应用喜番短剧（`com.kwai.theater`），页面左侧倒计时
+    （「再看 00 : 59」）结束后拉回快手；读不到倒计时时兜底等待 90 秒后拉回，
+    返回后校验任务行变为「已完成」。
+16. **河马剧场看剧**（应用 `hema`，任务键 `watch-drama`）：起点页为福利中心，
     任务从福利中心按一次返回进入看剧页；每集随机看 30~45 秒后上滑下一集；
     窗口内多次采样金币环动画，连续 5 集角度不变或连续 5 次控件丢失时记录
     异常并结束；识别并关闭看剧页「青少年模式」弹窗（只点「我知道了」），
     测不到黄色像素时按遮挡/缺失处理而不计入“角度不变”；不点广告，详见
     [docs/HEMA_WATCH_DRAMA.md](docs/HEMA_WATCH_DRAMA.md)。
-16. **河马剧场今日签到**（应用 `hema`，任务键 `daily-signin`）：福利中心（起点页）→
+17. **河马剧场今日签到**（应用 `hema`，任务键 `daily-signin`）：福利中心（起点页）→
     日常任务「去签到」→「立即签到」；今日已签到则直接跳过，详见
     [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
-17. **河马剧场惊喜签到额外领**（应用 `hema`，任务键 `surprise-signin`）：
+18. **河马剧场惊喜签到额外领**（应用 `hema`，任务键 `surprise-signin`）：
     福利中心顶部「惊喜奖励」卡片 →「去领取」；基础奖励立即到账后快速关闭
     「看视频再领」「再看一个视频双倍金币」浮层（均带 3 秒自动进广告倒计时），
     不点追加视频；卡片消失或按钮变化即视为今日已领取，详见
@@ -587,7 +591,7 @@ python main.py -s 192.168.43.1:5555
 | `--start-lead SEC` | `15` | 同步启动前的准备时间（秒） |
 | `--require-all` | 关闭 | 任一设备预连接失败则整体退出 |
 | `--only-apps LIST` | — | 只执行指定应用；多设备请用 `devices.toml` 的 `apps` |
-| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `gold-challenge` / `watch-novel` / `search-coin` / `claim-chest` / `meal-subsidy` / `walk-coin` / `continuous-signin` / `all`，也接受中文名；与 `--config` 二选一 |
+| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `gold-challenge` / `watch-novel` / `search-coin` / `claim-chest` / `meal-subsidy` / `walk-coin` / `continuous-signin` / `open-xifan` / `all`，也接受中文名；与 `--config` 二选一 |
 | `--app APP` | `kuaishou` | 应用键或别名（`ks` / `快手`）；只能与 `--tasks` 一起使用 |
 | `--list-apps` | 关闭 | 列出可用应用后退出 |
 | `--list-tasks` | 关闭 | 列出可用任务、每个参数对应的命令行选项（括号内为配置文件参数名），以及仅能在 `--config` 中设置的参数后退出 |
@@ -1084,6 +1088,24 @@ X == Y（所有今日任务已完成）→ 返回任务中心，结束
   `CHECKIN_POPUP_*`（弹窗按钮与关闭点）；任务构造参数 `ad_max_ads` /
   `ad_max_failures` / `video_*` / `download_wait` 可在配置文件里覆盖。
 
+## 打开喜番看剧1分钟任务（open-xifan）
+
+任务中心「打开喜番看剧1分钟」行（描述「看1分钟立领888金币」）→ 右侧
+「去看剧」按钮跳转外部应用喜番短剧（`com.kwai.theater`）。外部应用左侧
+倒计时控件 `reward_count_info` 显示「再看 00 : 59」，读到倒计时后等待
+归零即拉回快手；如果一直读不到倒计时（页面未加载/结构变化），兜底等待
+90 秒（`fallback_seconds`）后拉回快手。
+
+拉回统一走 `tasks/base.py` 的 `bring_app_back()`：拉起快手并导航回任务
+中心；随后校验任务行变为「已完成」（完成后任务行会改名为「看喜番短剧赚
+金币」，描述「继续看短剧赚更多」）。结果证据包含 `countdown`（是否读到
+倒计时）、`fallback`（是否走兜底）、`package`（外部应用包名）与
+`wait_reason`。
+
+相关配置：`XIFAN_*`（标题规则、倒计时控件与正则、兜底等待、采样间隔、
+跳转/校验超时）；任务构造参数 `fallback_seconds` / `sample_interval` /
+`entry_scrolls` / `launch_timeout` 可在配置文件里覆盖。
+
 ## 看小说领金币任务（watch-novel）
 
 「小说」是一个独立的基础模块（`modules/novel.py`）：模块负责识别频道页/
@@ -1327,6 +1349,7 @@ coinpilot/
     claim_chest.py      领取宝箱任务
     meal_subsidy.py     到饭点领饭补任务
     walk_coin.py        走路赚金币任务
+    open_xifan.py       打开喜番看剧1分钟任务
   runner.py             单项任务调度（可插入任务间隔回调）
   runtime/              运行基础设施：日志 / 事件 / 状态 / 卡死检测 / 事故包
     context.py          日志上下文（设备/应用/任务）

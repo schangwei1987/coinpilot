@@ -136,6 +136,7 @@
 | `watch-continuous-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；`can_start` 只确认任务中心，入口由 `start()` 回顶逐屏查找（`CONTINUOUS_AD_ENTRY_SCROLLS`）；后续复核页面形态切换 |
 | `watch-short-drama` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；任务中心入口改为 `start()` 回顶逐屏查找（`entry_scrolls`），`can_start` 不再因当前屏看不到行而跳过；后续复核“离开任务中心未识别控件”的瞬态处理 |
 | `watch-hot-drama` | 🚧 | 第二批：入口缺失/今日已完成改 `TaskUnavailableError`；后续复核入口奖励视频流程 |
+| `open-xifan` | ✅ | 任务中心「打开喜番看剧1分钟」→「去看剧」跳转喜番短剧，读取外部倒计时结束后拉回快手；读不到倒计时兜底 90 秒；完成后任务行改名「看喜番短剧赚金币」按钮「已完成」；真机验证倒计时与完成态 |
 | `watch-video` | 🚧 | 第三批：连续无产出且挂件全程缺失返回 `BLOCKED`，不再误判 `DONE`；`run` 统一返回 `TaskResult` |
 | `claim-chest` | 🚧 | 第三批：`run` 清除裸 `return`，无宝箱返回 `DONE`、回不了任务中心返回 `BLOCKED`，带轮次证据 |
 | `gold-challenge` | 🚧 | 第三批：`GoldChallengeStageError` 改为 `TaskFailedError`；入口缺失 `TaskUnavailableError`；入口按钮未定义/多行歧义终态失败；`run` 返回 `UNAVAILABLE/DONE` |

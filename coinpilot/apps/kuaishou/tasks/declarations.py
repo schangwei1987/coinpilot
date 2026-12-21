@@ -169,6 +169,12 @@ _META = {
     "download_wait": _meta(
         "float", "下载等待时间", "跳转到应用商店后等待多久再拉回快手。",
         minimum=0, advanced=True, unit="秒"),
+    "launch_timeout": _meta(
+        "float", "跳转等待", "点击任务入口后等待跳转到外部应用的时间。",
+        minimum=0, advanced=True, unit="秒"),
+    "fallback_seconds": _meta(
+        "float", "兜底等待", "读不到外部应用倒计时时的兜底等待时间。",
+        minimum=0, unit="秒"),
     "max_pages": _meta(
         "int", "最多页数", "最多翻阅多少页；0 表示不限制。",
         minimum=0, advanced=True, unit="页"),
@@ -441,6 +447,23 @@ TASK_DECLARATIONS = {
             P("max_attempts", 2),
             P("poll_interval", 0.5),
             P("state_retries", 2),
+        ),
+    ),
+    "open-xifan": TaskDeclaration(
+        key="open-xifan",
+        label="打开喜番看剧1分钟",
+        description="进入任务中心「打开喜番看剧1分钟」，点击「去看剧」跳转喜番短剧，"
+                    "等待外部应用倒计时结束后拉回快手；读不到倒计时时兜底等待"
+                    " 90 秒后拉回并校验任务完成。",
+        resume_policy="auto",
+        estimate_minutes=(1, 3),
+        params=(
+            P("entry_scrolls", 30),
+            P("launch_timeout", 12.0),
+            P("fallback_seconds", 90.0),
+            P("sample_interval", 2.0),
+            P("action_timeout", 10.0),
+            P("poll_interval", 0.5),
         ),
     ),
     "coin-balance": TaskDeclaration(

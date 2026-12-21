@@ -270,6 +270,36 @@ HOT_DRAMA_MAX_MINUTES = 0.0                  # 调试用总时长上限；0 = �
 HOT_DRAMA_MINUTES_PER_POINT = 20.0
 HOT_DRAMA_AD_SKIP_WAIT = 10.0                # 倒计时消失且命中广告时等待秒数
 
+# ---- 打开喜番看剧1分钟（open-xifan）----
+# 入口：任务中心行标题「打开喜番看剧1分钟」，描述「看1分钟立领888金币」，
+# 右侧按钮「去看剧」。点击后跳转外部 APP 喜番短剧（com.kwai.theater），
+# 页面左侧出现倒计时控件 reward_count_info（文案「再看 00 : 59」）；
+# 倒计时结束后任务完成，需要把快手拉回前台。完成后任务行会改名为
+# 「看喜番短剧赚金币」（描述「继续看短剧赚更多」）且按钮变为「已完成」。
+XIFAN_TASK_TITLE = "打开喜番看剧1分钟"
+XIFAN_DONE_TITLE = "看喜番短剧赚金币"
+XIFAN_TASK_TITLE_RULE = {
+    "patterns": (r"^打开喜番看剧\d+分钟$", r"^看喜番短剧.*$"),
+}
+XIFAN_PENDING_BUTTONS = ("去看剧", "去观看", "去打开")
+XIFAN_DONE_BUTTONS = ("已完成", "已领取", "已查看")
+XIFAN_DONE_HINTS = ("已完成", "已领取")
+XIFAN_APP_PACKAGE = "com.kwai.theater"
+XIFAN_APP_NAME = "喜番短剧"
+XIFAN_COUNTDOWN_RID = "com.kwai.theater:id/reward_count_info"
+XIFAN_COUNTDOWN_RE = r"(\d{1,2})\s*[:：]\s*(\d{2})"
+XIFAN_COUNTDOWN_DONE_HINTS = ("已完成", "已领取", "领取成功", "已到账", "可返回")
+XIFAN_DESCRIPTION_RE = r"看\s*(\d+)\s*分钟"
+XIFAN_ENTRY_SCROLLS = 30               # 任务中心入口最多下滑查找屏数
+XIFAN_LAUNCH_TIMEOUT = 12.0            # 点击后等待跳转外部 APP
+XIFAN_FALLBACK_SECONDS = 90.0          # 读不到倒计时时的兜底等待秒数
+XIFAN_SAMPLE_INTERVAL = 2.0            # 外部 APP 倒计时采样间隔
+XIFAN_POLL_INTERVAL = 0.5              # 返回任务中心后校验行状态的轮询间隔
+XIFAN_ACTION_TIMEOUT = 10.0            # 等待任务行变为已完成
+XIFAN_COUNTDOWN_GRACE = 15.0           # 倒计时归零后的额外缓冲
+XIFAN_LEFT_CONFIRM = 3                 # 连续 N 次读不到倒计时控件才认定结束
+XIFAN_MAX_WAIT = 300.0                 # 单次等待安全上限
+
 # ---- 连续打卡白拿好礼（checkin-phone）----
 # 入口：任务中心行标题，通配匹配「连续打卡…白拿…」（兼容新旧标题与运营改名）；
 # 点击标题进入 KwaiYodaWebViewActivity 打卡 H5。
@@ -756,6 +786,7 @@ TASK_TITLE_RULES = {
     "watch-continuous-ad": CONTINUOUS_AD_TASK_TITLE_RULE,
     "watch-short-drama": SHORT_DRAMA_TASK_TITLE_RULE,
     "watch-hot-drama": HOT_DRAMA_TASK_TITLE_RULE,
+    "open-xifan": XIFAN_TASK_TITLE_RULE,
     "checkin-phone": CHECKIN_TASK_TITLE_RULE,
     "gold-challenge": GOLD_CHALLENGE_TASK_TITLE_RULE,
     "watch-novel": NOVEL_TASK_TITLE_RULE,

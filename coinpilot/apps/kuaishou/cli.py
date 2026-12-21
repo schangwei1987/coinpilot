@@ -85,6 +85,12 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
     "meal-subsidy": {},
     "walk-coin": {},
     "continuous-signin": {},
+    "open-xifan": {
+        "fallback_seconds": "xifan_fallback_seconds",
+        "sample_interval": "xifan_sample_interval",
+        "entry_scrolls": "xifan_entry_scrolls",
+        "launch_timeout": "xifan_launch_timeout",
+    },
     "coin-balance": {},
 }
 
@@ -228,4 +234,22 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    default=config.NOVEL_PAGE_INTERVAL_MAX,
                    help=f"两次翻页之间最长随机间隔，"
                         f"默认 {config.NOVEL_PAGE_INTERVAL_MAX:g}s")
+
+    x = p.add_argument_group("打开喜番看剧1分钟")
+    x.add_argument("--xifan-fallback-seconds", type=float,
+                   default=config.XIFAN_FALLBACK_SECONDS,
+                   help=f"读不到喜番倒计时时的兜底等待秒数，"
+                        f"默认 {config.XIFAN_FALLBACK_SECONDS:g}")
+    x.add_argument("--xifan-sample-interval", type=float,
+                   default=config.XIFAN_SAMPLE_INTERVAL,
+                   help=f"外部应用倒计时采样间隔秒数，"
+                        f"默认 {config.XIFAN_SAMPLE_INTERVAL:g}")
+    x.add_argument("--xifan-entry-scrolls", type=int,
+                   default=config.XIFAN_ENTRY_SCROLLS,
+                   help=f"查找任务入口最多下滑屏数，"
+                        f"默认 {config.XIFAN_ENTRY_SCROLLS}")
+    x.add_argument("--xifan-launch-timeout", type=float,
+                   default=config.XIFAN_LAUNCH_TIMEOUT,
+                   help=f"点击后等待跳转外部应用的秒数，"
+                        f"默认 {config.XIFAN_LAUNCH_TIMEOUT:g}")
 

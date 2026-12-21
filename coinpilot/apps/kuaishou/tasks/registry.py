@@ -10,6 +10,7 @@ from .coin_balance import CoinBalanceTask
 from .continuous_signin import ContinuousSigninTask
 from .gold_challenge import GoldChallengeTask
 from .meal_subsidy import MealSubsidyTask
+from .open_xifan import OpenXifanTask
 from .search_coin import SearchCoinTask
 from .walk_coin import WalkCoinTask
 from .watch_ad import WatchAdTask
@@ -79,6 +80,10 @@ TASK_SPECS: dict[str, TaskSpec] = {
                           "continuous_checkin", "signin-reward",
                           "连续签到", "连续签到任务", "连续签到得现金",
                           "连续签到X天得X元")),
+        TaskSpec("open-xifan", "打开喜番看剧1分钟", OpenXifanTask,
+                 aliases=("open_xifan", "xifan", "xifan-drama", "喜番",
+                          "喜番看剧", "喜番短剧", "打开喜番看剧",
+                          "打开喜番看剧1分钟", "看喜番短剧", "去看剧")),
         TaskSpec("coin-balance", "读取金币余额", CoinBalanceTask,
                  aliases=("coin_balance", "balance", "读取金币余额",
                           "金币余额"),

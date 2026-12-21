@@ -7,6 +7,7 @@ from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
 from coinpilot.apps.kuaishou.tasks.continuous_signin import ContinuousSigninTask
 from coinpilot.apps.kuaishou.tasks.gold_challenge import GoldChallengeTask
 from coinpilot.apps.kuaishou.tasks.meal_subsidy import MealSubsidyTask
+from coinpilot.apps.kuaishou.tasks.open_xifan import OpenXifanTask
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
 from coinpilot.apps.kuaishou.tasks.search_coin import SearchCoinTask
 from coinpilot.apps.kuaishou.tasks.walk_coin import WalkCoinTask
@@ -37,7 +38,7 @@ class RegistryTest(unittest.TestCase):
              "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
              "checkin-phone", "gold-challenge", "watch-novel",
              "search-coin", "claim-chest", "meal-subsidy", "walk-coin",
-             "continuous-signin", "coin-balance"])
+             "continuous-signin", "open-xifan", "coin-balance"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(self.parse_tasks(None), list(TASK_SPECS))
@@ -125,6 +126,13 @@ class RegistryTest(unittest.TestCase):
         self.assertIsInstance(signin, ContinuousSigninTask)
         self.assertEqual(signin.max_attempts, 1)
         self.assertEqual(self.resolve_key("\u8fde\u7eed\u7b7e\u5230"), "continuous-signin")
+
+        xifan = self.build_task("open-xifan", {"fallback_seconds": 45})
+        self.assertIsInstance(xifan, OpenXifanTask)
+        self.assertEqual(xifan.fallback_seconds, 45)
+        self.assertEqual(self.resolve_key("\u559c\u756a"), "open-xifan")
+        self.assertEqual(self.resolve_key("\u6253\u5f00\u559c\u756a\u770b\u52671\u5206\u949f"),
+                         "open-xifan")
 
     def test_build_task_rejects_unknown_param(self):
         with self.assertRaisesRegex(TaskRegistryError, "不支持参数"):

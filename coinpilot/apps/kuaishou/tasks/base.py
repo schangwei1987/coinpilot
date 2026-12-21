@@ -3,9 +3,34 @@ import logging
 
 from .... import timing
 from ..interact import VideoInteractor
-from ....tasks.base import BaseTask, TaskContext, TaskUnavailableError
+from ....tasks.base import (BaseTask, TaskContext, TaskUnavailableError,
+                           resolve_home_module)
 
 log = logging.getLogger(__name__)
+
+
+def bring_app_back(ctx, target=None, timeout: float = None) -> bool:
+    """把快手拉回前台并导航到目标模块（默认起点页任务中心）。
+
+    跳转外部 APP 后返回时统一走这里：Navigator.ensure 在前台不是本应用
+    时会重新启动应用，再恢复到目标模块；没有 Navigator 的测试/旧路径
+    退回任务中心 ``ensure``。
+    """
+    nav = getattr(ctx, "nav", None)
+    if nav is not None:
+        if target is None:
+            try:
+                target = resolve_home_module(ctx)
+            except Exception:
+                target = None
+        try:
+            return bool(nav.ensure(target, timeout=timeout))
+        except TypeError:
+            return bool(nav.ensure(target))
+    center = getattr(ctx, "center", None)
+    if center is None:
+        return False
+    return bool(center.ensure())
 
 
 def require_task_entry(ctx, task_key: str, label: str, *, scrolls: int = 0):

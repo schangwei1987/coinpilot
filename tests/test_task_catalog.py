@@ -25,7 +25,7 @@ class TaskCatalogTest(unittest.TestCase):
         self.assertEqual(len(catalog["version"]), 64)
         apps = {app["key"]: app for app in catalog["apps"]}
         self.assertEqual(set(apps), {"kuaishou", "hema"})
-        self.assertEqual(len(apps["kuaishou"]["tasks"]), 15)
+        self.assertEqual(len(apps["kuaishou"]["tasks"]), 16)
         self.assertEqual(len(apps["hema"]["tasks"]), 5)
 
         for profile in list_apps():
