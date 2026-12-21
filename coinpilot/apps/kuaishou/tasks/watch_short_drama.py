@@ -65,6 +65,7 @@ class WatchShortDramaTask(BaseTask):
                  rotate_minutes_min: float = None,
                  rotate_minutes_max: float = None,
                  ad_skip_wait: float = None,
+                 entry_scrolls: int = None,
                  swipe_delay_min: float = None,
                  swipe_delay_max: float = None):
         """
@@ -76,6 +77,7 @@ class WatchShortDramaTask(BaseTask):
         episode_seconds_min / episode_seconds_max: 每集观看多少秒后上滑下一集
         rotate_minutes_min / rotate_minutes_max: 一部短剧看多少分钟后换下一部
         ad_skip_wait: 看到广告多少秒后尝试上滑跳过
+        entry_scrolls: 任务中心入口最多下滑查找多少屏
         swipe_delay_min / swipe_delay_max: 上滑前的随机延时
         """
         self.max_minutes = (config.SHORT_DRAMA_MAX_MINUTES
@@ -106,6 +108,8 @@ class WatchShortDramaTask(BaseTask):
                 self.rotate_minutes_max, self.rotate_minutes_min)
         self.ad_skip_wait = (config.SHORT_DRAMA_AD_SKIP_WAIT
                              if ad_skip_wait is None else ad_skip_wait)
+        self.entry_scrolls = (config.SHORT_DRAMA_ENTRY_SCROLLS
+                              if entry_scrolls is None else entry_scrolls)
         self.swipe_delay_min = (config.SWIPE_DELAY_MIN
                                 if swipe_delay_min is None else swipe_delay_min)
         self.swipe_delay_max = (config.SWIPE_DELAY_MAX
@@ -127,13 +131,10 @@ class WatchShortDramaTask(BaseTask):
         feed = ctx.nav.view(ModuleId.VIDEO_FEED)
         if feed.is_visible() and page.has_entry():
             return True
-        if not ctx.center.is_task_center():
-            return False
-        if ctx.center.find_task_row(
-                "watch-short-drama", clear_popups=False) is not None:
-            return True
-        log.info("任务中心未找到「%s」入口，跳过", config.SHORT_DRAMA_TASK_TITLE)
-        return False
+        # 任务中心列表很长且懒加载，入口经常不在当前屏；这里只确认在任务
+        # 中心，具体入口由 start() 回顶后逐屏查找（找不到会抛
+        # TaskUnavailableError），避免瞬时看不到行就误判任务不可用。
+        return ctx.center.is_task_center()
 
     def is_done(self, ctx) -> bool | None:
         """短剧页左上角变成「查看收益」= 已完成；任务中心行进度兜底。"""
@@ -165,7 +166,8 @@ class WatchShortDramaTask(BaseTask):
             return page.enter_entry()
 
         entry = require_task_entry(
-            ctx, "watch-short-drama", config.SHORT_DRAMA_TASK_TITLE)
+            ctx, "watch-short-drama", config.SHORT_DRAMA_TASK_TITLE,
+            scrolls=self.entry_scrolls)
         if entry is None:
             return False
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,

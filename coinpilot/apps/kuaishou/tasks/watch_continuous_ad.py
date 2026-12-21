@@ -52,11 +52,9 @@ class WatchContinuousAdTask(BaseTask):
             return True
         if not ctx.center.is_task_center():
             return False
-        if ctx.center.find_task_row(
-                "watch-continuous-ad", clear_popups=False) is not None:
-            return True
-        log.info("任务中心未找到「%s」入口，跳过", config.CONTINUOUS_AD_TASK_TITLE)
-        return False
+        # 任务中心列表懒加载，入口可能不在当前屏；交给 start() 回顶逐屏
+        # 查找，确实找不到再按「未找到任务入口」处理。
+        return True
 
     def is_done(self, ctx) -> bool | None:
         """任务中心行进度达到 X/Y 时视为今天已完成。"""
@@ -73,7 +71,8 @@ class WatchContinuousAdTask(BaseTask):
         if page.form() == "feed":
             return True
         entry = require_task_entry(
-            ctx, "watch-continuous-ad", config.CONTINUOUS_AD_TASK_TITLE)
+            ctx, "watch-continuous-ad", config.CONTINUOUS_AD_TASK_TITLE,
+            scrolls=config.CONTINUOUS_AD_ENTRY_SCROLLS)
         if entry is None:
             return False
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,

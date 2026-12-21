@@ -299,6 +299,7 @@ TASK_DECLARATIONS = {
             P("rotate_minutes_max", 40.0,
               label="最长换剧时间", description="同一部短剧最多观看的时间。"),
             P("ad_skip_wait", 10.0),
+            P("entry_scrolls", 30),
             P("swipe_delay_min", 1.0),
             P("swipe_delay_max", 5.0),
         ),

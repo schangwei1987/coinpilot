@@ -131,10 +131,10 @@
 | `walk-coin` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；后续复核领取按钮文案 |
 | `search-coin` | 🚧 | 第一批：入口缺失/已完成按钮改 `TaskUnavailableError`；后续复核搜索页异常状态 |
 | `watch-novel` | 🚧 | 第一批：入口缺失改 `TaskUnavailableError`；结束条件改为按频道福利卡片服务端阅读进度（`已看N分钟`/`再看N分钟`）只补剩余分钟并领取阶段奖励；后续复核真机卡片领取后的文案变化 |
-| `watch-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核入口消失/已完成区分与按钮状态 |
-| `watch-ad-video` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核入口按钮文案 |
-| `watch-continuous-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核页面形态切换 |
-| `watch-short-drama` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；后续复核“离开任务中心未识别控件”的瞬态处理 |
+| `watch-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；`can_start` 只确认任务中心，入口由 `start()` 回顶逐屏查找（`AD_ENTRY_SCROLLS`）；后续复核入口消失/已完成区分与按钮状态 |
+| `watch-ad-video` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；`can_start` 只确认任务中心，入口由 `start()` 回顶逐屏查找（`AD_VIDEO_ENTRY_SCROLLS`）；后续复核入口按钮文案 |
+| `watch-continuous-ad` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；`can_start` 只确认任务中心，入口由 `start()` 回顶逐屏查找（`CONTINUOUS_AD_ENTRY_SCROLLS`）；后续复核页面形态切换 |
+| `watch-short-drama` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；任务中心入口改为 `start()` 回顶逐屏查找（`entry_scrolls`），`can_start` 不再因当前屏看不到行而跳过；后续复核“离开任务中心未识别控件”的瞬态处理 |
 | `watch-hot-drama` | 🚧 | 第二批：入口缺失/今日已完成改 `TaskUnavailableError`；后续复核入口奖励视频流程 |
 | `watch-video` | 🚧 | 第三批：连续无产出且挂件全程缺失返回 `BLOCKED`，不再误判 `DONE`；`run` 统一返回 `TaskResult` |
 | `claim-chest` | 🚧 | 第三批：`run` 清除裸 `return`，无宝箱返回 `DONE`、回不了任务中心返回 `BLOCKED`，带轮次证据 |
