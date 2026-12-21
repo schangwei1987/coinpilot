@@ -30,6 +30,12 @@ class FakePage:
     def is_drama_page(self):
         return self._visible
 
+    def in_detail(self):
+        return False
+
+    def entry_kind(self, entry=None):
+        return "cta"
+
     def has_full_series(self):
         return self._full_series
 

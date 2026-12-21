@@ -8,7 +8,8 @@ from coinpilot.apps.kuaishou import spec as config
 from coinpilot.device import Device
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.modules.short_drama import (ShortDramaView, find_episode,
-                                        find_inline_ad, find_share_panel)
+                                        find_inline_ad, find_share_panel,
+                                        find_drama_cta, entry_kind)
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.watch_short_drama import (
     _DramaState, WatchShortDramaTask)
@@ -19,10 +20,10 @@ def make_screen(*nodes, activity="com.kuaishou.nebula.app.activity.PhotoDetailAc
     return Screen("com.kuaishou.nebula", activity, xml, parse_nodes(xml))
 
 
-def node(text="", rid="", bounds="[0,0][100,100]", desc=""):
+def node(text="", rid="", bounds="[0,0][100,100]", desc="", clickable=False):
     return (f'<node text="{text}" resource-id="{rid}" '
             f'class="android.widget.TextView" content-desc="{desc}" '
-            f'clickable="false" bounds="{bounds}"/>')
+            f'clickable="{"true" if clickable else "false"}" bounds="{bounds}"/>')
 
 
 def fake_node(text):
@@ -62,6 +63,42 @@ class ShortDramaParsingTest(unittest.TestCase):
             node("看全集", bounds="[560,2092][695,2158]"))
         self.assertFalse(self.view().in_detail(screen))
 
+    def test_feed_panel_without_episode_rid_is_not_detail(self):
+        # 新版信息流：第N集/全M集在 tube_tk_info_panel 里且没有 rid，
+        # 还有「看全集」入口，不能当成详情页（真机 3146612633000U6 实测）
+        screen = make_screen(
+            node("", rid=config.SHORT_DRAMA_FEED_PANEL_RID,
+                 bounds="[33,1953][712,2235]"),
+            node("第1集", bounds="[110,2115][200,2226]"),
+            node("全120集", bounds="[239,2115][374,2226]"),
+            node("看全集", bounds="[560,2137][695,2204]"),
+            activity="com.yxcorp.gifshow.HomeActivity")
+        self.assertFalse(self.view().in_detail(screen))
+
+    def test_feed_panel_without_entry_is_not_detail(self):
+        # 任务进行中入口换成「完整短剧」CTA、面板内仍有无 rid 集数
+        screen = make_screen(
+            node("", rid=config.SHORT_DRAMA_FEED_PANEL_RID,
+                 bounds="[33,1953][712,2235]"),
+            node("第1集", bounds="[110,2115][200,2226]"),
+            node("全120集", bounds="[239,2115][374,2226]"),
+            node("观看完整短剧，继续领金币", bounds="[300,2000][800,2100]"),
+            activity="com.yxcorp.gifshow.HomeActivity")
+        self.assertFalse(self.view().in_detail(screen))
+
+    def test_detail_caption_without_title_rid_is_detail(self):
+        # 新版详情页没有标题 rid，靠 element_caption_label + 选集栏集数
+        screen = make_screen(
+            node("第2集｜女儿新生别样人生",
+                 rid=config.SHORT_DRAMA_CAPTION_RID,
+                 bounds="[33,2193][513,2242]"),
+            node("选集 · 全120集",
+                 rid="com.kuaishou.nebula:id/nasa_similar_photo_bottom_bar_title",
+                 bounds="[72,2302][378,2320]"),
+            activity="com.yxcorp.gifshow.detail.PhotoDetailActivity")
+        self.assertTrue(self.view().in_detail(screen))
+        self.assertEqual(find_episode(screen), (2, 120))
+
     def test_detail_title_is_detail(self):
         screen = make_screen(
             node("挖断那根杆，全村求我别走",
@@ -89,6 +126,44 @@ class ShortDramaParsingTest(unittest.TestCase):
         self.assertTrue(view.has_entry(full))
         self.assertTrue(view.has_entry(cta))
         self.assertFalse(view.has_entry(make_screen(node("普通视频"))))
+        self.assertEqual(entry_kind(view.entry(full)), "full_series")
+        self.assertEqual(entry_kind(view.entry(cta)), "cta")
+        self.assertEqual(entry_kind(None), "")
+
+    def test_cta_prefers_clickable_container(self):
+        # 真机按钮文字节点 clickable=false，包住它的按钮容器才是可点击节点
+        screen = make_screen(
+            node("", clickable=True, bounds="[0,0][1080,2268]"),
+            node("观看完整短剧，继续领金币", clickable=False,
+                 bounds="[119,2115][582,2226]"),
+            node("", clickable=True, bounds="[33,2115][712,2226]"))
+        hit = find_drama_cta(screen)
+        self.assertIsNotNone(hit)
+        self.assertTrue(hit.clickable)
+        self.assertEqual(hit.bounds, (33, 2115, 712, 2226))
+
+    def test_cta_real_snapshot_non_clickable_text(self):
+        # 真机 3146612633000U6 快照：面板内 CTA 文字节点无 rid、不可点击
+        screen = make_screen(
+            node("", rid=config.SHORT_DRAMA_FEED_PANEL_RID,
+                 bounds="[33,1953][712,2235]"),
+            node("观看完整短剧，继续领金币",
+                 bounds="[119,2115][582,2226]"),
+            activity="com.yxcorp.gifshow.HomeActivity")
+        hit = find_drama_cta(screen)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.bounds, (119, 2115, 582, 2226))
+        self.assertEqual(entry_kind(hit), "cta")
+        self.assertFalse(ShortDramaParsingTest.view().in_detail(screen))
+
+    def test_cta_ignores_offscreen_node(self):
+        screen = make_screen(
+            node("观看完整短剧，继续领金币",
+                 bounds="[2000,2000][3000,2100]"),
+            node("查看完整短剧继续计时", bounds="[300,2000][800,2100]"))
+        hit = find_drama_cta(screen)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.text, "查看完整短剧继续计时")
 
     def test_share_panel_detected(self):
         panel = make_screen(node("分享给朋友",
@@ -147,6 +222,8 @@ class FakePage:
         self.dismiss_calls = 0
         self.episode_calls = 0
         self.swipe_grants_entry = True
+        self.reward_after_step_out = False
+        self.entry_after_step_out = None
 
     # 快照与识别
     def snapshot(self):
@@ -205,6 +282,12 @@ class FakePage:
     def entry_label(self, entry):
         return entry.text
 
+    def entry_kind(self, entry):
+        if entry is None:
+            return ""
+        return ("full_series"
+                if entry.text == config.SHORT_DRAMA_FULL_SERIES_TEXT else "cta")
+
     def enter_entry(self, screen=None):
         self.enter_calls += 1
         if self.entry() is None:
@@ -251,6 +334,12 @@ class FakeNav:
         self.step_out_calls += 1
         self.page.detail = False
         self.page.visible = True
+        if self.page.reward_after_step_out:
+            self.page.reward_done = True
+        if self.page.entry_after_step_out == "full_series":
+            self.page.full_series = True
+        elif self.page.entry_after_step_out == "cta":
+            self.page.cta = True
         return True
 
 
@@ -304,7 +393,7 @@ class WatchShortDramaRunTest(unittest.TestCase):
         for p in patches:
             p.start()
         try:
-            task.run(ctx)
+            return task.run(ctx)
         finally:
             for p in patches:
                 p.stop()
@@ -458,6 +547,56 @@ class WatchShortDramaRunTest(unittest.TestCase):
         page.current = 2
         self.assertEqual(task._check(page, page, state), "episode")
         self.assertEqual(state.episodes, 1)
+
+    def test_status_check_returns_to_feed_and_ends_when_done(self):
+        # 详情页看不到红包控件：周期回信息流读到「查看收益」→ 任务完成
+        page = FakePage(detail=True, current=1, total=100)
+        page.reward_after_step_out = True
+        ctx = FakeCtx(page)
+
+        result = self.run_task(self.task(status_check_interval=0,
+                                         status_check_episodes=1), ctx)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(ctx.nav.step_out_calls, 1)
+        self.assertEqual(page.enter_calls, 0)
+
+    def test_status_check_reenters_whichever_entry_appears(self):
+        # 周期检查未完成：按返回后入口变成 CTA，也要能重新点进去继续看
+        page = FakePage(detail=True, current=1, total=100)
+        page.entry_after_step_out = "cta"
+        ctx = FakeCtx(page)
+
+        result = self.run_task(self.task(max_episodes=2,
+                                         status_check_interval=0,
+                                         status_check_episodes=1), ctx)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(ctx.nav.step_out_calls, 1)
+        self.assertEqual(page.enter_calls, 1)
+        self.assertEqual(page.current, 3)
+
+    def test_ensure_feed_returns_home_from_task_center(self):
+        # 返回后先落到 GrowthRnActivity：按返回回首页，不把任务中心当信息流
+        page = FakePage(visible=False)
+        ctx = FakeCtx(page)
+        calls = {"n": 0}
+
+        class Center:
+            def is_task_center(self):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    page.full_series = True
+                    return True
+                return False
+
+        ctx.center = Center()
+        task = self.task()
+
+        self.assertTrue(task._ensure_feed(ctx, page))
+        self.assertEqual(ctx.device.backs, 1)
+        self.assertTrue(page.full_series)
 
 
 class DeviceGestureTest(unittest.TestCase):

@@ -1068,8 +1068,10 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 | 完成态 | 左上角红包变成 `text="查看收益"`（无进度弧）→ 任务完成，得分 70 |
 | 详情页锚点 | `nasa_detail_title_serial_info`，得分 68 |
 | 集数锚点 | `element_caption_label` 的「第N集」+ `nasa_continue_title`「全M集」，66 |
-| 入口按钮 | 「看全集」/「观看完整短剧，继续领金币」（旧版「查看完整短剧继续计时」），62 |
-| 信息流排除 | 底部「第N集」用 `tube_panel_episode_name` 排除，避免误判详情页 |
+| 入口按钮 | 「看全集」（无 rid、clickable）/「观看完整短剧，继续领金币」（文字不可点击，按钮容器可点击），62；`find_drama_cta` 优先返回包住文字的可点击容器 |
+| 信息流排除 | 旧版用 `tube_panel_episode_name`；新版「第N集/全M集」在 `tube_tk_info_panel` 内且无 rid，按面板 bounds 排除；有「看全集」入口也判为非详情页 |
+| 新版详情页 | 标题 `nasa_detail_title_serial_info` 可能不存在，靠 `element_caption_label`「第N集｜剧名」；总集数从「选集 · 全M集」兜底 |
+| 返回落点 | 详情页返回通常回 `HomeActivity`（入口仍在，可再次进入），有时先落 `GrowthRnActivity`，再返回一次回首页 |
 | 冲突 | 短剧页同样有「暂停视频/未点赞/评论/分享」→ 必须压过 `VIDEO_FEED`(52) |
 | 退出 | 频道返回 → 「确定要离开吗」→「狠心离开」；详情页返回直接回信息流 |
 | 分享浮层 | `text="分享给朋友"` / `share_to_layout`：长按或 u2 注入式上滑触发，按返回关闭后继续看 |
@@ -1109,7 +1111,11 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
   `AwardVideoPlayActivity`）等待 10 秒后尝试上滑跳过；详情页常驻广告容器
   不作为广告依据；
 - 分享浮层（`分享给朋友` / `share_to_layout`）会盖住同样的锚点，先按返回
-  关闭再继续，不能被当成离开详情页。
+  关闭再继续，不能被当成离开详情页；
+- 详情页里没有左上角红包控件（「查看收益」只在信息流出现）：任务每
+  `SHORT_DRAMA_STATUS_CHECK_INTERVAL`（180 秒）或每
+  `SHORT_DRAMA_STATUS_CHECK_EPISODES`（5 集）按返回回信息流确认一次，
+  未完成则重新点击当前出现的入口（看全集 / 完整短剧 CTA）。
 
 ### 15.3 真机回归
 

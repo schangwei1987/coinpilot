@@ -29,6 +29,14 @@ _META = {
     "sample_interval": _meta(
         "float", "采样间隔", "读取进度或页面状态的间隔时间。",
         minimum=0, advanced=True, unit="秒"),
+    "status_check_interval": _meta(
+        "float", "状态确认间隔",
+        "详情页内每隔多少秒回信息流确认红包控件；0 表示不检查。",
+        minimum=0, advanced=True, unit="秒"),
+    "status_check_episodes": _meta(
+        "int", "状态确认集数",
+        "每看多少集回信息流确认一次红包控件；0 表示不检查。",
+        minimum=0, advanced=True, unit="集"),
     "epsilon": _meta(
         "float", "进度变化阈值", "进度角度变化小于该值时视为没有进展。",
         minimum=0, advanced=True, unit="度"),
@@ -308,6 +316,8 @@ TASK_DECLARATIONS = {
             P("entry_scrolls", 30),
             P("swipe_delay_min", 1.0),
             P("swipe_delay_max", 5.0),
+            P("status_check_interval", 180.0),
+            P("status_check_episodes", 5),
         ),
     ),
     "watch-hot-drama": TaskDeclaration(

@@ -1004,14 +1004,41 @@ award_shopping_count_text_view      -> (done, total)
   上滑跳过；仍不行再按返回或交给广告模块退出。详情页常驻的
   `ad_serial_*` / 相似推荐容器不作为广告依据，避免正常剧集被误判。
 
+### 14.2.2 两种信息流入口与新版页面（2026-12-21 真机 3146612633000U6，1080×2400）
+
+- **入口 1「看全集」**（普通短剧信息流）：`text="看全集"` 无 rid、
+  `clickable=true`，实测 `[560,2137][695,2204]`，位于 `tube_tk_info_panel`
+  内；adb tap 中心 `(627,2170)` 后 1~4 秒进入 `PhotoDetailActivity`。
+- **入口 2「观看完整短剧，继续领金币」**（任务进行中的变体）：粉色整行
+  按钮，文字节点无 rid、`clickable=false`（`[119,2115][582,2226]`），
+  包住文字的按钮容器 `[33,2115][712,2226]` 才是 `clickable=true`；
+  `find_drama_cta()` 优先返回这个可点击容器（面积 ≤ 文字节点 4 倍），
+  没有容器时返回最小文字节点；adb tap 中心后同样进入 `PhotoDetailActivity`。
+- **新版信息流集数没有 rid**：`tube_panel_episode_name` 不存在，
+  「第1集 / 全120集」是 `tube_tk_info_panel` 内的无 rid 文本；
+  `has_episode_info()` 排除面板内节点，并在存在「看全集」入口时直接判为
+  非详情页，避免把信息流误判成详情页。
+- **新版详情页**：标题锚点 `nasa_detail_title_serial_info` 可能不存在
+  （标题是 `username_group` 下无 rid 文本）；详情页判定靠
+  `element_caption_label`「第N集｜剧名」，总集数从底部
+  `nasa_similar_photo_bottom_bar_title`「选集 · 全M集」兜底解析。
+- **返回落点**：按返回通常回 `HomeActivity` 且入口仍在（可再次进入）；
+  有时先落 `GrowthRnActivity`（任务中心），再按一次返回才回首页。
+  `_ensure_feed()` 处理这种情况，避免把任务中心当信息流上滑。
+- **详情页看不到红包控件**：「查看收益/查收益」只在信息流出现，任务每
+  `SHORT_DRAMA_STATUS_CHECK_INTERVAL`（默认 180 秒）或每
+  `SHORT_DRAMA_STATUS_CHECK_EPISODES`（默认 5 集）回信息流确认一次；
+  未完成时重新点击当前出现的入口（看全集或 CTA，哪个出现点哪个）。
+
 ### 14.3 任务流程（2026-12 更新：按片段观看 + 整部刷新）
 
 ```
 start:
-  already SHORT_DRAMA / 详情页? → 直接执行
-  信息流当前视频有入口（看全集/完整短剧）? → 直接点进详情页
+  already 详情页? → 直接执行
+  信息流/短剧频道当前视频有入口（看全集 或 完整短剧 CTA）? → 直接点进详情页
+  已在短剧频道但当前视频没入口? → 交给 run() 上滑找
   ensure(TASK_CENTER) → 找「看短剧领金币 + 去领取」→ 点击
-  等待领金币控件或短剧详情页（先出现入口就点它）
+  等待详情页或领金币控件（先出现入口就点它）
   超时但已离开任务中心 → 认定为广告页，交给 run()
 
 run:
@@ -1020,14 +1047,16 @@ run:
   不在详情页:
       广告 → 等 10s 上滑跳过
       有「看全集」或「观看完整短剧，继续领金币」→ 点击进入详情页
+      落在任务中心（GrowthRnActivity）→ 按返回回首页信息流
       都没有 → 连续无入口 +1；上滑；达到 max_dead → return
   在详情页:
       每 5s 轮询「第N集/全M集」、完成状态和广告
       出现「分享给朋友」浮层 → 按返回关闭，继续看（不算离开）
-      本剧累计 30~40 分钟 → 退出详情页 + 上滑刷新到下一部
+      本剧累计 30~40 分钟 → 退出详情页 + 回信息流 + 上滑刷新到下一部
       每集看 30~45 秒 → 上滑下一集，确认集数变化
+      每 180 秒或每 5 集 → 回信息流确认红包控件；未完成则重新点入口
       广告 → 等 10s 上滑跳过
-  退出详情页/本剧结束 → 上滑下一条视频 → 回到开头
+  退出详情页/本剧结束 → 回信息流/处理任务中心落点 → 上滑下一条视频 → 回到开头
 
 finish:
   nav.ensure(TASK_CENTER)
@@ -1052,6 +1081,9 @@ finish:
 | `SHORT_DRAMA_CAPTION_RID` | apps/kuaishou/spec.py | element_caption_label | 详情页「第N集」 |
 | `SHORT_DRAMA_TOTAL_RID` | apps/kuaishou/spec.py | nasa_continue_title | 「全M集」 |
 | `SHORT_DRAMA_FEED_EPISODE_RID` | apps/kuaishou/spec.py | tube_panel_episode_name | 信息流「第N集」，用于排除 |
+| `SHORT_DRAMA_FEED_PANEL_RID` | apps/kuaishou/spec.py | tube_tk_info_panel | 信息流短剧信息面板，面板内无 rid 的集数也排除 |
+| `SHORT_DRAMA_STATUS_CHECK_INTERVAL` | apps/kuaishou/spec.py | 180s | 详情页内回信息流确认完成状态的间隔（0 = 不检查） |
+| `SHORT_DRAMA_STATUS_CHECK_EPISODES` | apps/kuaishou/spec.py | 5 | 每看 N 集回信息流确认一次（0 = 不检查） |
 | `SHORT_DRAMA_SHARE_PANEL_TEXT` | apps/kuaishou/spec.py | 分享给朋友 | 详情页分享浮层锚点（关闭后继续） |
 | `SHORT_DRAMA_SHARE_PANEL_RID` | apps/kuaishou/spec.py | share_to_layout | 分享浮层 rid |
 | `SHORT_DRAMA_LEFT_CONFIRM` | apps/kuaishou/spec.py | 3 | 连续 N 次读不到锚点才认定页面切换 |

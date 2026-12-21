@@ -204,7 +204,7 @@ SHORT_DRAMA_WIDGET_TEXT = "看短剧"           # 左上角领金币控件文案
 SHORT_DRAMA_EARNINGS_TEXT = "查看收益"       # 红包控件变成该文案 → 任务完成
 SHORT_DRAMA_EARNINGS_TEXTS = ("查看收益", "查收益")
 SHORT_DRAMA_CTA_HINT = "完整短剧"            # 兼容「查看/观看完整短剧…」
-SHORT_DRAMA_CTA_EXTRA_HINTS = ("继续", "领金币", "计时")  # CTA 谓语，防误判
+SHORT_DRAMA_CTA_EXTRA_HINTS = ("继续", "领金币", "计时", "观看")  # CTA 谓语，防误判
 SHORT_DRAMA_FULL_SERIES_TEXT = "看全集"      # 信息流左下角全集入口
 SHORT_DRAMA_DETAIL_TITLE_RID = (
     "com.kuaishou.nebula:id/nasa_detail_title_serial_info")
@@ -212,6 +212,10 @@ SHORT_DRAMA_CAPTION_RID = (
     "com.kuaishou.nebula:id/element_caption_label")
 SHORT_DRAMA_FEED_EPISODE_RID = (
     "com.kuaishou.nebula:id/tube_panel_episode_name")
+# 信息流左下角短剧信息面板；新版把「第N集 / 全M集」放这里且没有 rid，
+# 面板内的集数标签不能当成详情页锚点。
+SHORT_DRAMA_FEED_PANEL_RID = (
+    "com.kuaishou.nebula:id/tube_tk_info_panel")
 SHORT_DRAMA_TOTAL_RID = (
     "com.kuaishou.nebula:id/nasa_continue_title")
 SHORT_DRAMA_EPISODE_RE = r"第\s*(\d+)\s*集"
@@ -229,6 +233,11 @@ SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 集数/完成状态轮询间隔�
 SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 上滑后等待下一集/下一部出现的时间
 SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有可看的短剧 → 结束
 SHORT_DRAMA_MAX_MINUTES = 0.0                # 调试用总时长上限；0 = 不限，只按「查看收益」结束
+# 详情页里看不到左上角红包控件（「查看收益」只在信息流出现），因此每隔
+# 一段时间或看完 N 集回信息流确认一次任务是否完成；0 = 不检查。
+SHORT_DRAMA_STATUS_CHECK_INTERVAL = 180.0    # 秒
+SHORT_DRAMA_STATUS_CHECK_EPISODES = 5        # 每看 N 集
+SHORT_DRAMA_FEED_RETURN_TIMEOUT = 10.0       # 离开详情后等待信息流/入口出现
 # 每集看 30~45 秒上滑下一集；一部看 30~40 分钟换下一部（奖励计时会衰减）。
 SHORT_DRAMA_EPISODE_SECONDS_MIN = 30.0
 SHORT_DRAMA_EPISODE_SECONDS_MAX = 45.0

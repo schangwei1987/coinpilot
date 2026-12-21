@@ -67,7 +67,9 @@ class WatchShortDramaTask(BaseTask):
                  ad_skip_wait: float = None,
                  entry_scrolls: int = None,
                  swipe_delay_min: float = None,
-                 swipe_delay_max: float = None):
+                 swipe_delay_max: float = None,
+                 status_check_interval: float = None,
+                 status_check_episodes: int = None):
         """
         max_minutes: 调试用累计观看上限（分钟，0 = 不限，默认 0）
         max_episodes: 调试用，最多看多少集后结束（0 = 按结束条件）
@@ -79,6 +81,8 @@ class WatchShortDramaTask(BaseTask):
         ad_skip_wait: 看到广告多少秒后尝试上滑跳过
         entry_scrolls: 任务中心入口最多下滑查找多少屏
         swipe_delay_min / swipe_delay_max: 上滑前的随机延时
+        status_check_interval: 详情页内每隔多少秒回信息流确认红包控件（0 = 不检查）
+        status_check_episodes: 每看多少集回信息流确认一次（0 = 不检查）
         """
         self.max_minutes = (config.SHORT_DRAMA_MAX_MINUTES
                             if max_minutes is None else max_minutes)
@@ -117,6 +121,12 @@ class WatchShortDramaTask(BaseTask):
         if self.swipe_delay_min > self.swipe_delay_max:
             self.swipe_delay_min, self.swipe_delay_max = (
                 self.swipe_delay_max, self.swipe_delay_min)
+        self.status_check_interval = (
+            config.SHORT_DRAMA_STATUS_CHECK_INTERVAL
+            if status_check_interval is None else status_check_interval)
+        self.status_check_episodes = (
+            config.SHORT_DRAMA_STATUS_CHECK_EPISODES
+            if status_check_episodes is None else status_check_episodes)
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
@@ -156,14 +166,26 @@ class WatchShortDramaTask(BaseTask):
             log.info("红包已变成「%s」，今日短剧任务已完成，跳过「%s」",
                      config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
             return False
-        if page.is_drama_page():
+        if page.in_detail():
+            log.info("已在短剧详情页")
             return True
 
-        # 已经在信息流，且当前视频有剧集入口：直接进入详情页
+        # 信息流/短剧频道当前视频有剧集入口：看全集或任务进行中的
+        # 「观看完整短剧，继续领金币」，遇到哪个点哪个，直接进入剧集。
         feed = ctx.nav.view(ModuleId.VIDEO_FEED)
-        if feed.is_visible() and page.has_entry():
-            log.info("当前信息流有短剧入口，直接进入剧集")
-            return page.enter_entry()
+        if page.has_entry() and (feed.is_visible() or page.is_visible()):
+            entry = page.entry()
+            label = page.entry_label(entry) if entry is not None else ""
+            log.info("当前信息流有短剧入口「%s」（%s），直接进入剧集",
+                     label, page.entry_kind(entry))
+            if page.enter_entry():
+                return True
+            log.warning("点击「%s」后未进入详情页，交由任务主循环重试", label)
+            return True
+        if page.is_visible():
+            # 在短剧频道但当前视频没有入口：交给 run() 上滑找下一部
+            log.info("已在短剧频道，当前视频没有剧集入口，交由主循环查找")
+            return True
 
         entry = require_task_entry(
             ctx, "watch-short-drama", config.SHORT_DRAMA_TASK_TITLE,
@@ -175,7 +197,7 @@ class WatchShortDramaTask(BaseTask):
         ctx.device.click_bounds(entry.title_click_bounds)
 
         if self._wait_ready(page, config.SHORT_DRAMA_ENTER_TIMEOUT):
-            log.info("已进入短剧频道")
+            log.info("已进入短剧页")
             return True
 
         # 点击可能先落到广告/非短剧内容（没有领金币控件）。只要已经
@@ -198,6 +220,8 @@ class WatchShortDramaTask(BaseTask):
         drama_watched = 0.0
         rotate_after = self._rotate_seconds()
         limit = self.max_minutes * 60.0 if self.max_minutes else 0.0
+        checked_watched = 0.0
+        checked_episodes = 0
 
         while True:
             task_progress(ctx, "短剧观看")
@@ -245,7 +269,8 @@ class WatchShortDramaTask(BaseTask):
                 entry = page.entry(screen)
                 if entry is not None:
                     label = page.entry_label(entry)
-                    log.info("点击「%s」进入剧集", label)
+                    log.info("点击「%s」（%s）进入剧集", label,
+                             page.entry_kind(entry))
                     if page.enter_entry(screen):
                         dead = 0
                     else:
@@ -260,6 +285,22 @@ class WatchShortDramaTask(BaseTask):
                                 dead=dead, episodes=episodes,
                                 dramas=dramas)
                         self._next_video(ctx, page)
+                    continue
+
+                # 离开详情后可能先落在任务中心（GrowthRnActivity），
+                # 此时按返回回首页信息流，不能把任务中心当成信息流上滑。
+                if ctx.center is not None and ctx.center.is_task_center():
+                    dead += 1
+                    if dead >= self.max_dead:
+                        log.info("连续 %d 次停留在任务中心，结束「%s」",
+                                 self.max_dead, self.name)
+                        return TaskResult.blocked(
+                            "停留在任务中心", dead=dead,
+                            episodes=episodes, dramas=dramas)
+                    log.info("当前在任务中心（连续 %d/%d），返回首页信息流",
+                             dead, self.max_dead)
+                    ctx.device.press_back()
+                    time.sleep(1.5)
                     continue
 
                 dead += 1
@@ -299,6 +340,22 @@ class WatchShortDramaTask(BaseTask):
                 current_title = None
                 drama_watched = 0.0
                 rotate_after = self._rotate_seconds()
+                continue
+
+            # 详情页没有左上角红包控件（「查看收益」只在信息流出现）：
+            # 按时间/集数周期回信息流确认任务是否已完成。
+            if self._status_check_due(watched, episodes, checked_watched,
+                                      checked_episodes):
+                checked_watched = watched
+                checked_episodes = episodes
+                log.info("回信息流确认任务状态（累计 %.1f 分钟，%d 集）",
+                         watched / 60.0, episodes)
+                if self._check_status_on_feed(ctx, page):
+                    log.info("红包已变成「%s」，今日短剧任务完成，结束「%s」",
+                             page.earnings_label(), self.name)
+                    return TaskResult.done(
+                        "红包已变成查看收益",
+                        watched_seconds=round(watched, 1))
                 continue
 
             state = _DramaState(title, *page.episode(screen))
@@ -358,15 +415,21 @@ class WatchShortDramaTask(BaseTask):
         """等待短剧页出现；若先出现「看全集/完整短剧」入口则点进去。"""
 
         def step():
-            if page.is_drama_page():
+            if page.in_detail():
                 return "page"
             if page.has_entry():
                 return "entry"
+            if page.is_drama_page():
+                return "page"
             return None
 
         result = timing.poll(step, timeout, interval=0.5,
                              desc="进入短剧频道")
         if result == "entry":
+            entry = page.entry()
+            label = page.entry_label(entry) if entry is not None else ""
+            log.info("点击「%s」（%s）进入剧集", label,
+                     page.entry_kind(entry))
             return page.enter_entry()
         return result == "page"
 
@@ -510,6 +573,64 @@ class WatchShortDramaTask(BaseTask):
         return not self._ad_active(page)
 
     # ---------- 切换 ----------
+    def _status_check_due(self, watched, episodes, checked_watched,
+                          checked_episodes) -> bool:
+        if (self.status_check_interval
+                and watched - checked_watched >= self.status_check_interval):
+            return True
+        if (self.status_check_episodes
+                and episodes - checked_episodes >= self.status_check_episodes):
+            return True
+        return False
+
+    def _check_status_on_feed(self, ctx, page) -> bool:
+        """回短剧信息流读红包控件：已变成「查看收益」返回 True。
+
+        未完成时重新点击当前出现的入口（看全集或完整短剧 CTA）回到详情页。
+        """
+        self._leave_detail(ctx, page)
+        self._ensure_feed(ctx, page)
+        screen = page.snapshot()
+        if page.reward_finished(screen):
+            return True
+        entry = page.entry(screen)
+        if entry is not None:
+            label = page.entry_label(entry)
+            log.info("任务未完成，点击「%s」（%s）继续观看", label,
+                     page.entry_kind(entry))
+            if not page.enter_entry(screen):
+                log.warning("点击「%s」后未进入详情页，交由主循环重试", label)
+        return False
+
+    def _ensure_feed(self, ctx, page, max_steps: int = 4) -> bool:
+        """离开详情后把设备带到短剧信息流/首页视频流。
+
+        实测按返回有时直接回 HomeActivity 短剧信息流（入口还在），有时先
+        落 GrowthRnActivity（任务中心），需要再返回一次。返回 True 表示
+        已有入口或在普通信息流上，可以继续找入口/上滑。
+        """
+        for _ in range(max_steps):
+            screen = page.snapshot()
+            if page.in_detail(screen):
+                ctx.device.press_back()
+                time.sleep(1.5)
+                continue
+            if page.entry(screen) is not None:
+                return True
+            if ctx.center is not None and ctx.center.is_task_center():
+                log.info("离开详情后落在任务中心，返回首页信息流")
+                ctx.device.press_back()
+                time.sleep(1.5)
+                continue
+            feed = ctx.nav.view(ModuleId.VIDEO_FEED)
+            try:
+                if feed is not None and feed.is_visible():
+                    return True
+            except Exception:
+                pass
+            return False
+        return False
+
     def _leave_detail(self, ctx, page) -> bool:
         """退出短剧详情页，回到信息流/短剧频道。"""
         for _ in range(2):
@@ -542,4 +663,5 @@ class WatchShortDramaTask(BaseTask):
     def _leave_and_next(self, ctx, page) -> None:
         """退出当前详情页并上滑刷新到下一条视频。"""
         self._leave_detail(ctx, page)
+        self._ensure_feed(ctx, page)
         self._next_video(ctx, page)

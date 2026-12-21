@@ -238,6 +238,18 @@ class RecognizerTest(unittest.TestCase):
             node(desc="暂停视频", clickable=True))
         self.assertIs(match.module, ModuleId.VIDEO_FEED)
 
+    def test_feed_panel_episode_without_rid_is_not_detail_page(self):
+        # 新版信息流：tube_tk_info_panel 内的「第1集/全120集」没有 rid
+        match = self.identify(
+            node(rid="com.kuaishou.nebula:id/tube_tk_info_panel",
+                 bounds="[33,1953][712,2235]"),
+            node(text="第1集", bounds="[110,2115][200,2226]"),
+            node(text="全120集", bounds="[239,2115][374,2226]"),
+            node(text="看全集", clickable=True,
+                 bounds="[560,2137][695,2204]"),
+            node(desc="暂停视频", clickable=True))
+        self.assertIs(match.module, ModuleId.VIDEO_FEED)
+
     def test_task_center_short_drama_entry_is_not_drama_page(self):
         # 任务中心里的「看短剧领金币」入口不是短剧播放页
         match = self.identify(

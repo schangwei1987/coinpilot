@@ -100,19 +100,57 @@ def find_earnings_widget(screen: Screen):
     return _find_top_left_texts(screen, config.SHORT_DRAMA_EARNINGS_TEXTS)
 
 
+def _contains(outer, inner) -> bool:
+    """inner 是否完全落在 outer 矩形内。"""
+    if not outer or not inner:
+        return False
+    return (outer[0] <= inner[0] and outer[1] <= inner[1]
+            and outer[2] >= inner[2] and outer[3] >= inner[3])
+
+
 def find_drama_cta(screen: Screen):
     """「查看完整短剧继续计时」/「观看完整短剧，继续领金币」按钮节点。
 
-    文案里必须同时出现「完整短剧」和「继续/领金币/计时」，避免把
-    详情页里普通的「完整短剧」描述误当成入口。
+    文案里必须同时出现「完整短剧」和「继续/领金币/计时」等谓语，避免把
+    详情页里普通的「完整短剧」描述误当成入口。真机上的按钮文字节点
+    可能不可点击，可点击的是包住文字的按钮容器（如 [33,2115][712,2226]），
+    因此优先返回包含匹配文字的 clickable 容器（面积不超过文字节点 4 倍，
+    排除整屏容器）；否则返回面积最小的匹配文字节点。
     """
+    w, h = _screen_size(screen)
+    matched = []
     for node in screen.nodes:
         label = node.text + " " + node.desc
-        if (config.SHORT_DRAMA_CTA_HINT in label
-                and any(h in label for h in config.SHORT_DRAMA_CTA_EXTRA_HINTS)
+        if not (config.SHORT_DRAMA_CTA_HINT in label
+                and any(hint in label
+                        for hint in config.SHORT_DRAMA_CTA_EXTRA_HINTS)
                 and node.bounds):
-            return node
-    return None
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if x2 <= x1 or y2 <= y1:
+            continue
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        if not (0 <= cx <= w and 0 <= cy <= h):
+            continue
+        matched.append(node)
+    if not matched:
+        return None
+    clickable = []
+    for node in screen.nodes:
+        if not node.clickable or not node.bounds:
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if x2 <= x1 or y2 <= y1:
+            continue
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        if not (0 <= cx <= w and 0 <= cy <= h):
+            continue
+        if any(_contains(node.bounds, m.bounds)
+               and node.area <= m.area * 4 for m in matched):
+            clickable.append(node)
+    if clickable:
+        return min(clickable, key=lambda n: n.area)
+    return min(matched, key=lambda n: n.area)
 
 
 def find_share_panel(screen: Screen):
@@ -136,6 +174,16 @@ def find_full_series(screen: Screen):
         if node.text.strip() == config.SHORT_DRAMA_FULL_SERIES_TEXT and node.bounds:
             return node
     return None
+
+
+def entry_kind(node) -> str:
+    """剧集入口类型：``full_series``（看全集）/ ``cta``（完整短剧）/ ``""``。"""
+    if node is None:
+        return ""
+    label = (getattr(node, "text", "") or getattr(node, "desc", "") or "").strip()
+    if label == config.SHORT_DRAMA_FULL_SERIES_TEXT:
+        return "full_series"
+    return "cta"
 
 
 def find_inline_ad(screen: Screen) -> bool:
@@ -168,21 +216,39 @@ def find_episode_node(screen: Screen):
     return None
 
 
+def _feed_panel_bounds(screen: Screen):
+    """信息流左下角短剧信息面板的 bounds；不在短剧信息流返回 None。"""
+    node = screen.find_rid(config.SHORT_DRAMA_FEED_PANEL_RID)
+    return node.bounds if node is not None and node.area > 0 else None
+
+
 def has_episode_info(screen: Screen) -> bool:
     """是否有详情页集数锚点（无 rid 的换肤/转场用双锚点兜底）。
 
-    信息流底部也有「第N集 / 全M集」（``tube_panel_episode_name``），
-    必须先排除，否则会把信息流误判成详情页。
+    信息流底部也有「第N集 / 全M集」（旧版 ``tube_panel_episode_name``，
+    新版在 ``tube_tk_info_panel`` 里且没有 rid），必须先排除，否则会把
+    信息流误判成详情页。信息流才有「看全集」入口，详情页没有。
     """
     if screen.find_rid(config.SHORT_DRAMA_FEED_EPISODE_RID) is not None:
         return False
     if find_episode_node(screen) is not None:
         return True
-    has_episode = any(re.search(config.SHORT_DRAMA_EPISODE_RE, n.text)
-                      for n in screen.nodes)
-    has_total = any(re.search(config.SHORT_DRAMA_TOTAL_RE, n.text)
-                    for n in screen.nodes)
-    return has_episode and has_total
+    if find_full_series(screen) is not None:
+        return False
+    panel = _feed_panel_bounds(screen)
+    has_episode = False
+    has_total = False
+    for node in screen.nodes:
+        if panel is not None and _contains(panel, node.bounds):
+            continue
+        if not has_episode and re.search(config.SHORT_DRAMA_EPISODE_RE,
+                                        node.text):
+            has_episode = True
+        if not has_total and re.search(config.SHORT_DRAMA_TOTAL_RE, node.text):
+            has_total = True
+        if has_episode and has_total:
+            return True
+    return False
 
 
 def _episode_number(text: str):
@@ -430,6 +496,14 @@ class ShortDramaView:
         screen = screen or self.snapshot()
         return self.is_visible(screen) or self.in_detail(screen)
 
+    def is_channel(self, screen: Screen = None) -> bool:
+        """短剧频道信息流页：HomeActivity 上出现「看短剧」控件或剧集入口。"""
+        screen = screen or self.snapshot()
+        if screen.pkg != config.APP_PACKAGE \
+                or "HomeActivity" not in screen.activity:
+            return False
+        return self.is_visible(screen) or self.entry(screen) is not None
+
     # ---------- 看热门短剧得海量金币 ----------
     def hot_countdown(self, screen: Screen = None):
         """左上角倒计时剩余秒数；不是热门短剧页返回 None。"""
@@ -513,6 +587,11 @@ class ShortDramaView:
         label = (node.text or node.desc or "").strip()
         return label or config.SHORT_DRAMA_CTA_HINT
 
+    @staticmethod
+    def entry_kind(node) -> str:
+        """入口类型：``full_series``（看全集）/ ``cta``（完整短剧）。"""
+        return entry_kind(node)
+
     # ---------- 进度 ----------
     def bounds(self, screen: Screen = None):
         return self.ring.bounds(screen)
@@ -535,7 +614,8 @@ class ShortDramaView:
             node = self.entry()
         if node is None:
             return False
-        log.info("点击「%s」@ %s", self.entry_label(node), node.bounds)
+        log.info("点击「%s」（%s）@ %s", self.entry_label(node),
+                 self.entry_kind(node), node.bounds)
         self.device.click_bounds(node.bounds)
         time.sleep(1.5)
         return self.wait_detail()
