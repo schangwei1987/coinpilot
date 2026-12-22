@@ -370,13 +370,13 @@ class WatchHotDramaTask(BaseTask):
             log.debug("关闭任务中心弹窗失败（忽略）: %s", e)
 
     def _verify(self, ctx):
-        """退出到任务中心，回顶后读取任务行 X/Y；读不到返回 None。"""
+        """退出到任务中心，滚动查找任务行并读取 X/Y；读不到返回 None。"""
         log.info("本轮结束，退出到任务中心核对进度")
         if not ctx.nav.ensure(ModuleId.TASK_CENTER):
             return None
         self._dismiss_blockers(ctx)
-        ctx.center.scroll_to_top(times=3)
-        progress = ctx.center.daily_task_progress(config.HOT_DRAMA_TASK_TITLE)
+        progress = ctx.center.find_task_progress(
+            config.HOT_DRAMA_TASK_TITLE, scrolls=self.entry_scrolls)
         if progress is None:
             log.warning("任务中心未读到「%s」的进度",
                         config.HOT_DRAMA_TASK_TITLE)

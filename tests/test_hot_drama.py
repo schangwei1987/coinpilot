@@ -221,12 +221,15 @@ class FakePage:
 
 class FakeCenter:
     def __init__(self, progress=(0, 5), in_center=False, entry=(0, 0, 10, 10),
-                 progress_seq=None):
+                 progress_seq=None, progress_offscreen=False):
         self._progress = progress
         self.progress_seq = list(progress_seq or [])
         self.in_center = in_center
         self.entry = entry
+        self.progress_offscreen = progress_offscreen
         self.progress_calls = 0
+        self.progress_search_calls = 0
+        self.progress_search_scrolls = []
         self.find_calls = 0
 
     def is_task_center(self):
@@ -234,6 +237,15 @@ class FakeCenter:
 
     def daily_task_progress(self, title):
         self.progress_calls += 1
+        if self.progress_offscreen:
+            return None
+        if self.progress_seq:
+            return self.progress_seq.pop(0)
+        return self._progress
+
+    def find_task_progress(self, title, scrolls=0):
+        self.progress_search_calls += 1
+        self.progress_search_scrolls.append(scrolls)
         if self.progress_seq:
             return self.progress_seq.pop(0)
         return self._progress
@@ -341,7 +353,7 @@ class HotDramaRunTest(unittest.TestCase):
 
         self.run_task(task, ctx)
 
-        self.assertGreaterEqual(center.progress_calls, 1)
+        self.assertGreaterEqual(center.progress_search_calls, 1)
         self.assertEqual(ctx.device.swipes, 0)
 
     def test_completed_widget_marks_point(self):
@@ -353,7 +365,21 @@ class HotDramaRunTest(unittest.TestCase):
         self.run_task(task, ctx)
 
         self.assertTrue(page.completed)
-        self.assertGreaterEqual(center.progress_calls, 1)
+        self.assertGreaterEqual(center.progress_search_calls, 1)
+
+    def test_verify_searches_for_offscreen_progress(self):
+        page = FakePage([])
+        center = FakeCenter(progress=(2, 5), in_center=True,
+                            progress_offscreen=True)
+        ctx = self.ctx(page, center)
+        task = self.task(entry_scrolls=3)
+
+        progress = task._verify(ctx)
+
+        self.assertEqual(progress, (2, 5))
+        self.assertEqual(center.progress_calls, 0)
+        self.assertEqual(center.progress_search_calls, 1)
+        self.assertEqual(center.progress_search_scrolls, [3])
 
     def test_five_points_completes(self):
         page = FakePage(seq_for(5))
@@ -365,7 +391,7 @@ class HotDramaRunTest(unittest.TestCase):
 
         self.run_task(task, ctx)
 
-        self.assertEqual(center.progress_calls, 5)
+        self.assertEqual(center.progress_search_calls, 5)
 
     def test_stall_swipes_and_stops_after_max_dead(self):
         page = FakePage([100, 100, 100, 100, 100])
