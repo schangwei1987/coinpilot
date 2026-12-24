@@ -482,6 +482,11 @@ NOVEL_CARD_CLAIM_TEXT = "立即领取"       # 可领取
 NOVEL_CARD_GO_READ_TEXT = "去阅读"       # 阅读卡领取后 / 时长未达阶段
 NOVEL_CARD_SIGNED_TEXTS = ("明日再来", "已签到", "已领完")
 NOVEL_CARD_SIGNIN_HINTS = ("签到",)
+# 听小说卡片：标题「再听N分钟可领X金币 / 已听N分钟可领X金币」，按钮「去听书」，
+# 阶段「1分钟 / 5分钟 / 15分钟」。它与阅读时长卡片都有「分钟」阶段，必须先按
+# 文案识别成独立类型，否则会被误当成阅读时长卡片，覆盖掉真实看书进度。
+NOVEL_CARD_LISTEN_HINTS = ("听小说", "边听小说", "听书", "再听", "已听")
+NOVEL_CARD_LISTEN_BUTTON_HINTS = ("去听书",)
 NOVEL_CARD_READING_HINTS = ("边看小说边赚金币",)
 NOVEL_CARD_READING_SUB_HINTS = ("金币可领取", "累计获得")
 NOVEL_CARD_STAGE_CLAIMED_TEXT = "已领"
@@ -609,6 +614,19 @@ NOVEL_AD_FALLBACK_CLOSE_X_RATIO = 0.95   # 找不到控件时点右上角
 NOVEL_AD_FALLBACK_CLOSE_Y_RATIO = 0.06
 NOVEL_EXIT_CONFIRM_HINTS = ("退出阅读", "确定要退出", "退出小说")
 NOVEL_EXIT_CONFIRM_BUTTONS = ("确定", "退出", "狠心退出")
+# 小说页阻断弹窗守卫（规则表见 overlays/novel_popups.py）：
+# 识别（XML 标题锚点 + 确认按钮）→ 按策略关闭 → 轮询验证消失。
+# 实测首次进入频道的「内容公示」是系统 AlertDialog，确认按钮 resource-id
+# 为 com.kuaishou.nebula:id/positive；弹窗盖住频道页时背景节点仍在无障碍树
+# 里，点书/滑卡片会被拦截。新增弹窗只需在规则表加一条 NovelPopupRule。
+NOVEL_POPUP_CONTENT_NOTICE_TITLE = "内容公示"
+NOVEL_POPUP_CONTENT_NOTICE_CONFIRM_TEXTS = ("我知道了", "知道了", "好的")
+NOVEL_POPUP_POSITIVE_RID = "com.kuaishou.nebula:id/positive"
+NOVEL_POPUP_CLICK_WAIT = 0.8             # 点击关闭控件后等待界面反应
+NOVEL_POPUP_VERIFY_TIMEOUT = 2.0         # 单次关闭策略后等待弹窗消失
+NOVEL_POPUP_POLL_INTERVAL = 0.4
+NOVEL_POPUP_CLEAR_TIMEOUT = 6.0          # 一轮弹窗清理的总上限
+NOVEL_POPUP_MAX_ROUNDS = 3               # 连续关闭弹窗的个数上限
 NOVEL_ENTER_TIMEOUT = 15.0               # 点击入口后等待小说页
 NOVEL_READER_TIMEOUT = 12.0              # 点击一本书后等待阅读页
 NOVEL_OPEN_SETTLE = 2.0                  # 点书后等待页面稳定（介绍页/正文页切换）
@@ -617,6 +635,23 @@ NOVEL_PAGE_INTERVAL_MAX = 10.0
 NOVEL_MAX_MINUTES = 0.0                  # 单次阅读最大分钟数（0 = 不限）
 NOVEL_MAX_IDLE = 3                       # 连续 N 次不在小说页 → 尝试重进/结束
 NOVEL_MAX_OPEN_FAILURES = 3              # 连续 N 次打不开小说 → 结束
+# 小说连载看完结束页（202 实测 ReaderActivityV2：「未完待续..」+
+# 「作者努力更新中，明天再来看吧」+「加入书架/去书城」按钮；页面仍有
+# pageTitleTv 但不是正文阅读页，左滑不翻页，服务端也不计阅读时长）。
+# 看完后用返回键回频道，往下翻到「推荐小说」随机换一本。
+NOVEL_BOOK_END_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/tv_serial",
+    "com.kuaishou.nebula.growth_novel_plugin:id/tv_serial_desc",
+    "com.kuaishou.nebula.growth_novel_plugin:id/tv_goto_store",
+)
+NOVEL_BOOK_END_HINTS = ("未完待续", "作者努力更新中")
+NOVEL_BOOK_TITLE_RID = \
+    "com.kuaishou.nebula.growth_novel_plugin:id/pageTitleTv"
+NOVEL_OPEN_NO_BOOK_REASON = "找不到可以阅读的小说"
+NOVEL_RECOMMEND_SCROLL_MAX = 5           # 往下翻找推荐小说的最多屏数
+NOVEL_CHANNEL_SCROLL_UP = (0.78, 0.32)   # 上滑往下翻的起止 y 比例
+NOVEL_CHANNEL_SCROLL_DURATION = 0.4
+NOVEL_CHANNEL_SCROLL_SETTLE = 0.8
 
 # ---- 搜索赚金币（search-coin）----
 # 入口：任务中心行标题；右侧按钮「去搜索」完成后变「已完成」。

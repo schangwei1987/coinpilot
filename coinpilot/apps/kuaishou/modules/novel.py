@@ -14,10 +14,18 @@
     卡片状态：
       - 签到：标题「今日签到领X金币」+ 立即领取（未签）→「明日签到领X金币」+
         明日再来（已签）；
+      - 听小说：标题「再听N分钟可领X金币 / 已听N分钟可领X金币」，按钮「去听书」，
+        阶段「1分钟 / 5分钟 / 15分钟」。也带「分钟」阶段，必须与阅读时长卡片
+        分开识别，否则会覆盖掉真实看书进度；
       - 时长：标题「再看N分钟可领X金币」+ 去阅读（未达阶段）→「已看N分钟可领
         X金币」+ 立即领取（已达阶段）；阶段标签「已领 / 60分钟 / 120分钟」；
       - 阅读：标题「边看小说边赚金币」，有金币可领取时按钮「立即领取」，领取后
         变成「去阅读」，副标题变为「累计获得X金币」。
+
+    首次进入频道可能盖一层「内容公示」公告弹窗（确认按钮「我知道了」），
+    背景节点仍在无障碍树里但点击/滑动会被拦截，弹窗识别与关闭交给
+    ``overlays/novel_popups.py`` 的规则守卫，``NovelView.clear_popups()``
+    在卡片扫描和选书前自动清理。
 
     卡片在横向 RecyclerView 里自由滚动（不吸附），最左端再右滑会触发页面返回，
     因此扫描时先按剩余可见宽度小步回滚到最左，再慢速左滑到最右，确保每张卡片
@@ -40,6 +48,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import random
 import re
 import time
 from dataclasses import dataclass
@@ -48,11 +57,13 @@ from .. import spec as config
 from .... import timing
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
+from ..overlays.novel_popups import NovelPopupGuard
 from .ids import ModuleId
 
 log = logging.getLogger(__name__)
 
 CARD_KIND_SIGNIN = "signin"
+CARD_KIND_LISTEN = "listen"
 CARD_KIND_DURATION = "duration"
 CARD_KIND_READING = "reading"
 CARD_KIND_UNKNOWN = "unknown"
@@ -169,9 +180,15 @@ def _inside(node, root_bounds) -> bool:
     return rx1 <= cx <= rx2 and ry1 <= cy <= ry2
 
 
-def _card_kind(title: str, subtitle: str, stages) -> str:
+def _card_kind(title: str, subtitle: str, stages, button: str = "") -> str:
     if any(hint in title for hint in config.NOVEL_CARD_SIGNIN_HINTS):
         return CARD_KIND_SIGNIN
+    # 听小说卡片也带「N分钟」阶段，必须先于时长卡片识别，避免把听书卡片
+    # 当成阅读时长卡片（key 相同还会互相合并，覆盖掉真实看书进度）
+    if (any(hint in title for hint in config.NOVEL_CARD_LISTEN_HINTS)
+            or any(hint in button
+                   for hint in config.NOVEL_CARD_LISTEN_BUTTON_HINTS)):
+        return CARD_KIND_LISTEN
     if (re.search(config.NOVEL_READING_DONE_RE, title)
             or re.search(config.NOVEL_READING_REMAIN_RE, title)
             or any("分钟" in s for s in stages)):
@@ -267,7 +284,7 @@ def find_novel_cards(screen: Screen, width: int = 1080) -> list[NovelCard]:
         stage_items.sort(key=lambda item: item[0])
         stages = tuple(text for _, text in stage_items if text)
         cards.append(NovelCard(
-            kind=_card_kind(title, subtitle, stages),
+            kind=_card_kind(title, subtitle, stages, button),
             title=title,
             subtitle=subtitle,
             button=button,
@@ -331,6 +348,12 @@ def describe_card(card: NovelCard) -> NovelCardState:
     if card.kind == CARD_KIND_SIGNIN:
         done = ("明日签到" in card.title
                 or card.button in config.NOVEL_CARD_SIGNED_TEXTS)
+        return NovelCardState(card.kind, done=done, claimable=claimable,
+                              title=card.title, button=card.button)
+    if card.kind == CARD_KIND_LISTEN:
+        done = (card.button in config.NOVEL_CARD_SIGNED_TEXTS
+                or any(hint in card.title
+                       for hint in config.NOVEL_CARD_DONE_HINTS))
         return NovelCardState(card.kind, done=done, claimable=claimable,
                               title=card.title, button=card.button)
     if card.kind == CARD_KIND_DURATION:
@@ -413,16 +436,16 @@ def _is_book_label(label: str) -> bool:
     return bool(re.search(r"[一-鿿A-Za-z]", label))
 
 
-def find_section_book(screen: Screen, titles):
-    """在指定区块标题下方找一本可点的小说，返回 ``(header, node)``。
+def find_section_books(screen: Screen, titles):
+    """在指定区块标题下方找所有可点的小说，返回 ``(header, [node, ...])``。
 
     Android 无障碍树是扁平的，无法可靠区分「书名文字」和「可点击卡片」：
-    优先取可点击节点；如果书名文字本身不可点击，点击文字中心通常也能
-    命中父卡片，因此同样作为候选。
+    有 ``book_name`` RID 的书名节点最可靠（排行榜书名用的是另一个 RID，
+    不会混进最近阅读/推荐小说）；没有时退回「可点击节点 + 其它短文案」。
     """
     header = find_section_header(screen, titles)
     if header is None or not header.bounds:
-        return None, None
+        return None, []
 
     _, _, _, header_y2 = header.bounds
     _, height = _screen_size(screen)
@@ -441,7 +464,12 @@ def find_section_book(screen: Screen, titles):
         candidates.append(node)
 
     if not candidates:
-        return header, None
+        return header, []
+
+    book_name_nodes = [n for n in candidates
+                       if n.rid == config.NOVEL_BOOK_NAME_RID]
+    if book_name_nodes:
+        candidates = book_name_nodes
 
     def priority(node):
         # 书名节点最可靠；其次是点击态节点；最后才是其它短文案。
@@ -452,7 +480,51 @@ def find_section_book(screen: Screen, titles):
         return 1 if node.clickable else 2
 
     candidates.sort(key=lambda n: (priority(n), n.bounds[1], n.bounds[0]))
-    return header, candidates[0]
+    result = []
+    seen = set()
+    for node in candidates:
+        label = (node.text or node.desc).strip()
+        if label in seen:
+            continue
+        seen.add(label)
+        result.append(node)
+    return header, result
+
+
+def find_section_book(screen: Screen, titles):
+    """在指定区块标题下方找第一本可点的小说，返回 ``(header, node)``。"""
+    header, books = find_section_books(screen, titles)
+    return header, books[0] if books else None
+
+
+def is_book_end_page(screen: Screen) -> bool:
+    """是否是小说连载看完的结束页（「未完待续..」）。
+
+    实测 202 结束页仍有 ``pageTitleTv``，会被 ``is_novel_reader`` 当成
+    正常阅读页，但左滑不翻页、服务端也不计阅读时长；必须单独识别。
+    """
+    if screen.pkg != config.APP_PACKAGE:
+        return False
+    if any(rid in screen.xml for rid in config.NOVEL_BOOK_END_RIDS):
+        return True
+    for node in screen.nodes:
+        if node.rid in config.NOVEL_CONTENT_RIDS:
+            continue
+        text = (node.text or node.desc).strip()
+        if text and len(text) <= 40 and any(
+                hint in text for hint in config.NOVEL_BOOK_END_HINTS):
+            return True
+    return False
+
+
+def find_book_title(screen: Screen) -> str | None:
+    """阅读页/结束页顶部书名（``pageTitleTv``），没有返回 None。"""
+    node = screen.find_rid(config.NOVEL_BOOK_TITLE_RID)
+    if node is not None:
+        text = (node.text or node.desc).strip()
+        if text:
+            return text
+    return None
 
 
 def _is_content_node(node) -> bool:
@@ -665,6 +737,10 @@ class NovelView:
     def __init__(self, device, nav):
         self.device = device
         self.nav = nav
+        self.last_open_error = ""
+        overlays = getattr(nav, "overlays", None) if nav is not None else None
+        guard = getattr(overlays, "novel_popups", None)
+        self._popups = guard if guard is not None else NovelPopupGuard(device)
 
     def snapshot(self) -> Screen:
         return Screen.capture(self.device)
@@ -700,6 +776,15 @@ class NovelView:
         return timing.wait_until(self.is_reader, timeout, interval=0.5,
                                  desc="等待小说阅读页")
 
+    # ---------- 弹窗守卫 ----------
+    def clear_popups(self, screen: Screen = None) -> bool:
+        """关闭当前页面上的阻断弹窗；返回 False 表示有弹窗但关不掉。"""
+        return self._popups.clear(screen=screen)
+
+    def popups_cleared(self) -> int:
+        """最近一次 ``clear_popups`` 关闭的弹窗个数（调用方据此刷新快照）。"""
+        return self._popups.last_cleared_count
+
     # ---------- 频道页：三张福利卡片 ----------
     def cards(self, screen: Screen = None) -> list[NovelCard]:
         screen = screen or self.snapshot()
@@ -714,10 +799,24 @@ class NovelView:
                           w // 2, int(h * y2_ratio), duration=0.3)
         time.sleep(0.8)
 
+    def scroll_down(self) -> None:
+        """手指上滑把频道往下翻（推荐小说在最近阅读/排行榜下方）。"""
+        w, h = self._window_size()
+        y1_ratio, y2_ratio = config.NOVEL_CHANNEL_SCROLL_UP
+        self.device.swipe(w // 2, int(h * y1_ratio),
+                          w // 2, int(h * y2_ratio),
+                          duration=config.NOVEL_CHANNEL_SCROLL_DURATION)
+        time.sleep(config.NOVEL_CHANNEL_SCROLL_SETTLE)
+
     def _ensure_cards_visible(self) -> bool:
         """确保顶部福利卡片在屏幕上：被下滑滚出视口时先回顶再抓一帧。"""
         for attempt in range(3):
             screen = self.snapshot()
+            if not self.clear_popups(screen):
+                log.warning("小说弹窗无法关闭，暂停频道操作")
+                return False
+            if self.popups_cleared():
+                screen = self.snapshot()
             if not is_novel_channel(screen):
                 return False
             if self.cards(screen):
@@ -939,39 +1038,87 @@ class NovelView:
         return find_section_book(screen or self.snapshot(),
                                  config.NOVEL_RECOMMEND_SECTIONS)
 
-    def open_book(self, screen: Screen = None,
-                  prefer_recent: bool = True) -> bool:
-        """默认只点「最近阅读」里的一本；没有最近阅读时才回退推荐小说。
+    @staticmethod
+    def _book_label(node) -> str:
+        return (node.text or node.desc).strip()
 
-        实测两台设备都有「最近阅读」，推荐小说在部分版本还会先落到书籍
-        介绍页，因此主流程保持简单：最近阅读优先。
+    def _recommend_candidates(self, screen: Screen, exclude) -> list:
+        _, books = find_section_books(screen, config.NOVEL_RECOMMEND_SECTIONS)
+        return [b for b in books if self._book_label(b) not in exclude]
+
+    def open_book(self, screen: Screen = None,
+                  prefer_recent: bool = True,
+                  exclude=()) -> bool:
+        """选一本小说并打开。
+
+        - 平常进入：``prefer_recent=True`` 优先点「最近阅读」；
+        - 看完换书：``prefer_recent=False`` 直接往下翻找「推荐小说」，
+          从可见候选里随机选一本；
+        - ``exclude``：本次任务已看完/不再选的书名，选书时跳过；
+        - 找不到任何可读候选时设置 ``last_open_error`` 为
+          「找不到可以阅读的小说」并返回 False。
         """
+        self.last_open_error = ""
         screen = screen or self.snapshot()
+        if not self.clear_popups(screen):
+            log.warning("小说弹窗无法关闭，无法选书")
+            self.last_open_error = "小说弹窗无法关闭"
+            return False
+        if self.popups_cleared():
+            screen = self.snapshot()
         # 推荐小说点进去有时先落在书籍介绍页：左滑进入正文即可
         if is_intro_page(screen):
             return self.enter_from_intro(screen)
-        groups = [
-            ("最近阅读", config.NOVEL_RECENT_SECTIONS),
-            ("推荐小说", config.NOVEL_RECOMMEND_SECTIONS),
-        ]
-        if not prefer_recent:
-            groups.reverse()
-        for label, titles in groups:
-            _, book = find_section_book(screen, titles)
-            if book is None:
-                continue
-            if self._open_book_node(book, label):
-                return True
-            # 点击后页面可能已变化，重新抓一帧再试下一个区块
-            screen = self.snapshot()
+        exclude = {str(name).strip() for name in (exclude or ())
+                   if str(name).strip()}
 
-        for text in config.NOVEL_CONTINUE_TEXTS:
-            node = screen.find_text(text)
-            if node is not None and node.bounds:
-                if self._open_book_node(node, f"「{text}」"):
+        if prefer_recent:
+            _, recent = find_section_books(
+                screen, config.NOVEL_RECENT_SECTIONS)
+            recent = [b for b in recent if self._book_label(b) not in exclude]
+            if recent:
+                if self._open_book_node(recent[0], "最近阅读"):
                     return True
+                screen = self.snapshot()
+            else:
+                log.info("最近阅读没有可用的书，改从推荐小说选")
 
-        log.warning("小说频道未找到「最近阅读」或「推荐小说」里可点的小说")
+        candidates = self._recommend_candidates(screen, exclude)
+        if not candidates:
+            for attempt in range(config.NOVEL_RECOMMEND_SCROLL_MAX):
+                self.scroll_down()
+                screen = self.snapshot()
+                if not is_novel_channel(screen):
+                    break
+                candidates = self._recommend_candidates(screen, exclude)
+                if candidates:
+                    break
+                log.info("往下翻找推荐小说（%d/%d）",
+                         attempt + 1, config.NOVEL_RECOMMEND_SCROLL_MAX)
+
+        if candidates:
+            book = random.choice(candidates)
+            label = self._book_label(book)
+            log.info("从「推荐小说」随机选一本：「%s」@ %s",
+                     label, book.bounds)
+            if self._open_book_node(book, "推荐小说"):
+                return True
+            # 第一本点不开时，从剩余候选里再随机换一本
+            screen = self.snapshot()
+            rest = [b for b in self._recommend_candidates(screen, exclude)
+                    if self._book_label(b) != label]
+            if rest:
+                book = random.choice(rest)
+                log.info("换一本推荐小说重试：「%s」@ %s",
+                         self._book_label(book), book.bounds)
+                if self._open_book_node(book, "推荐小说"):
+                    return True
+            self.last_open_error = "打开小说失败"
+            return False
+
+        log.warning("小说频道找不到可以阅读的小说（已排除：%s）",
+                    "、".join(sorted(exclude)) or "无")
+        self.last_open_error = config.NOVEL_OPEN_NO_BOOK_REASON
         return False
 
     def _open_book_node(self, node, source: str) -> bool:
@@ -1027,6 +1174,14 @@ class NovelView:
                 parents.append(other)
         parents.sort(key=lambda n: n.area)
         return parents[:2]
+
+    # ---------- 看完结束页 ----------
+    def book_finished(self, screen: Screen = None) -> bool:
+        """当前是否停在小说连载看完的结束页（「未完待续..」）。"""
+        return is_book_end_page(screen or self.snapshot())
+
+    def book_title(self, screen: Screen = None):
+        return find_book_title(screen or self.snapshot())
 
     # ---------- 完成提示 ----------
     def finished(self, screen: Screen = None) -> bool:

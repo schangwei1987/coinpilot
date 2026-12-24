@@ -29,6 +29,8 @@ from ....tasks.base import BaseTask, TaskResult, task_progress
 
 log = logging.getLogger(__name__)
 
+_BOOK_FINISHED = object()      # 内部信号：小说连载看完，需要回频道换书
+
 
 class WatchNovelTask(BaseTask):
     name = "看小说领金币"
@@ -111,6 +113,8 @@ class WatchNovelTask(BaseTask):
 
         if page.wait_visible(config.NOVEL_ENTER_TIMEOUT):
             log.info("已进入小说页")
+            if not page.clear_popups():
+                log.warning("小说弹窗无法关闭")
             return True
         log.warning("点击后未识别到小说页")
         return False
@@ -121,6 +125,8 @@ class WatchNovelTask(BaseTask):
 
         counters = {"pages": 0, "books": 0, "ad_failures": 0,
                     "open_failures": 0, "session_started": started}
+        finished_books = set()       # 本次任务已看完的书名，选书时排除
+        prefer_recent = True         # 平常优先最近阅读；看完后改从推荐小说随机选
         idle = 0
         fallback_rounds = 0
         last_claim_state = None
@@ -167,6 +173,15 @@ class WatchNovelTask(BaseTask):
                         "无法回到小说频道", pages=counters["pages"],
                         books=counters["books"])
                 continue
+
+            # ---- 1.5 清理阻断弹窗（如首次进入的「内容公示」）----
+            if not page.clear_popups(screen):
+                log.warning("小说弹窗无法关闭，结束「%s」", self.name)
+                return TaskResult.blocked(
+                    "小说弹窗无法关闭", pages=counters["pages"],
+                    books=counters["books"])
+            if page.popups_cleared():
+                screen = page.snapshot()
 
             # ---- 2. 读取服务端已读分钟（只滑动，不点击卡片）----
             state = page.read_reading_state()
@@ -243,7 +258,18 @@ class WatchNovelTask(BaseTask):
             counters["session_started"] = time.monotonic()
 
             # ---- 5. 阅读本次目标 ----
-            result = self._read_goal(ctx, page, goal_seconds, counters)
+            result = self._read_goal(
+                ctx, page, goal_seconds, counters,
+                finished_books=finished_books,
+                prefer_recent=prefer_recent)
+            if result is _BOOK_FINISHED:
+                log.info("小说已看完，返回小说频道重新选书")
+                if not self._back_to_channel(ctx, page):
+                    return TaskResult.blocked(
+                        "小说看完后无法回到小说频道",
+                        pages=counters["pages"], books=counters["books"])
+                prefer_recent = False
+                continue
             if isinstance(result, TaskResult):
                 return result
 
@@ -266,8 +292,23 @@ class WatchNovelTask(BaseTask):
             time.sleep(0.5)
         return claimed
 
-    def _read_goal(self, ctx, page, goal_seconds, counters):
-        """阅读到目标时长后返回 None；被阻塞/达到调试上限时返回 TaskResult。"""
+    def _on_book_finished(self, page, screen, finished_books):
+        """记录看完的书名并返回内部信号，由外层循环回频道重新选书。"""
+        title = page.book_title(screen)
+        if title:
+            finished_books.add(title)
+        log.info("检测到小说看完（%s），按返回回频道换书",
+                 title or "未知书名")
+        return _BOOK_FINISHED
+
+    def _read_goal(self, ctx, page, goal_seconds, counters,
+                   finished_books=None, prefer_recent=True):
+        """阅读到目标时长后返回 None；被阻塞/达到调试上限时返回 TaskResult。
+
+        遇到小说看完结束页返回内部信号 ``_BOOK_FINISHED``。
+        """
+        if finished_books is None:
+            finished_books = set()
         pages = counters["pages"]
         books = counters["books"]
         ad_failures = counters["ad_failures"]
@@ -281,16 +322,34 @@ class WatchNovelTask(BaseTask):
             # 进入阅读页：频道 → 开书；介绍页 → 左滑进入正文
             while not page.is_reader():
                 screen = page.snapshot()
+                if not page.clear_popups(screen):
+                    log.warning("小说弹窗无法关闭，结束「%s」", self.name)
+                    return TaskResult.blocked(
+                        "小说弹窗无法关闭", pages=pages, books=books)
+                if page.popups_cleared():
+                    screen = page.snapshot()
+                if page.book_finished(screen):
+                    return self._on_book_finished(
+                        page, screen, finished_books)
                 if page.is_intro_page(screen):
                     ok = page.enter_from_intro(screen)
                 elif page.is_channel(screen):
-                    ok = self._open_book(page, screen)
+                    ok = self._open_book(
+                        page, screen, exclude=finished_books,
+                        prefer_recent=prefer_recent)
                 else:
                     # 不在小说页：交给外层重新定位/返回
                     break
                 if ok:
                     open_failures = 0
                     break
+                if (getattr(page, "last_open_error", "")
+                        == config.NOVEL_OPEN_NO_BOOK_REASON):
+                    log.warning("小说频道找不到可以阅读的小说，结束「%s」",
+                                self.name)
+                    return TaskResult.blocked(
+                        config.NOVEL_OPEN_NO_BOOK_REASON,
+                        pages=pages, books=books)
                 open_failures += 1
                 log.warning("未能进入小说正文（连续 %d/%d）",
                             open_failures, config.NOVEL_MAX_OPEN_FAILURES)
@@ -324,6 +383,16 @@ class WatchNovelTask(BaseTask):
                     return TaskResult.limited("达到调试上限", books=books)
 
                 screen = page.snapshot()
+                if not page.clear_popups(screen):
+                    log.warning("小说弹窗无法关闭，结束「%s」", self.name)
+                    return TaskResult.blocked(
+                        "小说弹窗无法关闭", pages=pages, books=books)
+                if page.popups_cleared():
+                    screen = page.snapshot()
+
+                if page.book_finished(screen):
+                    return self._on_book_finished(
+                        page, screen, finished_books)
 
                 if page.finished(screen):
                     log.info("页面出现「%s」，回频道核对阅读进度",
@@ -400,7 +469,16 @@ class WatchNovelTask(BaseTask):
 
                 # 频道页（例如被返回）：重新选一本进入正文
                 if not page.is_reader(screen):
-                    if not self._open_book(page, screen):
+                    if not self._open_book(
+                            page, screen, exclude=finished_books,
+                            prefer_recent=prefer_recent):
+                        if (getattr(page, "last_open_error", "")
+                                == config.NOVEL_OPEN_NO_BOOK_REASON):
+                            log.warning("小说频道找不到可以阅读的小说，"
+                                        "结束「%s」", self.name)
+                            return TaskResult.blocked(
+                                config.NOVEL_OPEN_NO_BOOK_REASON,
+                                pages=pages, books=books)
                         open_failures += 1
                         log.warning("未能打开小说（连续 %d/%d）",
                                     open_failures,
@@ -463,13 +541,19 @@ class WatchNovelTask(BaseTask):
 
     # ---------- 选书 / 回频道 ----------
     @staticmethod
-    def _open_book(page, screen=None) -> bool:
-        log.info("小说频道：从「最近阅读」或「推荐小说」选一本")
-        if page.open_book(screen):
-            return True
-        # 频道被下滑时「最近阅读」可能不在屏幕上：回顶后再试一次
-        page.scroll_to_top()
-        return page.open_book()
+    def _open_book(page, screen=None, exclude=(), prefer_recent=True) -> bool:
+        if prefer_recent:
+            log.info("小说频道：优先从「最近阅读」选一本")
+            if page.open_book(screen, prefer_recent=True, exclude=exclude):
+                return True
+            if (getattr(page, "last_open_error", "")
+                    == config.NOVEL_OPEN_NO_BOOK_REASON):
+                return False
+            # 频道被下滑时「最近阅读」可能不在屏幕上：回顶后再试一次
+            page.scroll_to_top()
+            return page.open_book(prefer_recent=True, exclude=exclude)
+        log.info("小说频道：往下翻找「推荐小说」随机选一本")
+        return page.open_book(screen, prefer_recent=False, exclude=exclude)
 
     def _back_to_channel(self, ctx, page) -> bool:
         """退出阅读页/介绍页回到小说频道；中途退回任务中心则重新进入。"""
