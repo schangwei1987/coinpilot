@@ -7,9 +7,10 @@ from unittest import mock
 from coinpilot.apps.kuaishou import spec as config
 from coinpilot.device import Device
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
-from coinpilot.apps.kuaishou.modules.short_drama import (ShortDramaView, find_episode,
-                                        find_inline_ad, find_share_panel,
-                                        find_drama_cta, entry_kind)
+from coinpilot.apps.kuaishou.modules.short_drama import (
+    ShortDramaModule, ShortDramaView, find_continue_hint, find_episode,
+    find_inline_ad, find_leave_button, find_share_panel, find_drama_cta,
+    entry_kind)
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.watch_short_drama import (
     _DramaState, WatchShortDramaTask)
@@ -171,6 +172,42 @@ class ShortDramaParsingTest(unittest.TestCase):
         self.assertIsNotNone(find_share_panel(panel))
         self.assertIsNone(find_share_panel(make_screen(node("普通视频"))))
 
+    def test_continue_hint_detected(self):
+        view = self.view()
+        hint = make_screen(node(config.SHORT_DRAMA_CONTINUE_HINT,
+                                bounds="[300,2000][800,2100]"))
+        self.assertIsNotNone(find_continue_hint(hint))
+        self.assertTrue(view.has_continue_hint(hint))
+        self.assertFalse(view.has_continue_hint(make_screen(node("普通视频"))))
+
+    def test_leave_button_supports_text_variants(self):
+        # 不同版本挽留弹窗按钮文案：狠心离开 / 直接退出 / 坚持离开
+        for text in config.SHORT_DRAMA_LEAVE_TEXTS:
+            screen = make_screen(node(text, bounds="[200,1200][800,1300]"))
+            hit, label = find_leave_button(screen)
+            self.assertIsNotNone(hit, text)
+            self.assertEqual(label, text)
+            self.assertEqual(hit.bounds, (200, 1200, 800, 1300))
+        self.assertEqual(find_leave_button(make_screen(node("普通视频"))),
+                         (None, ""))
+
+    def test_leave_step_clicks_any_dialog_variant(self):
+        class _Nav:
+            def __init__(self, screen):
+                self._screen = screen
+                self.device = FakeDevice()
+
+            def snapshot(self):
+                return self._screen
+
+        for text in config.SHORT_DRAMA_LEAVE_TEXTS:
+            screen = make_screen(node(text, bounds="[200,1200][800,1300]"))
+            nav = _Nav(screen)
+            with mock.patch("coinpilot.apps.kuaishou.modules.short_drama.time.sleep"):
+                self.assertTrue(ShortDramaModule().leave_step(nav))
+            self.assertEqual(nav.device.clicks, 1, text)
+            self.assertEqual(nav.device.backs, 0, text)
+
     def test_inline_ad_detection(self):
         # 普通详情页常驻的广告/推荐容器不能当成广告
         normal = make_screen(
@@ -205,7 +242,8 @@ class FakePage:
     def __init__(self, visible=False, detail=False, full_series=False,
                  cta=False, title="测试短剧", current=1, total=10,
                  reward_done=False, ad=False,
-                 reward_after_snapshots=None):
+                 reward_after_snapshots=None, continue_hint=False,
+                 channel=True):
         self.visible = visible
         self.detail = detail
         self.full_series = full_series
@@ -216,6 +254,8 @@ class FakePage:
         self.reward_done = reward_done
         self.ad = ad
         self.reward_after_snapshots = reward_after_snapshots
+        self.continue_hint = continue_hint
+        self.channel = channel
         self._snapshots = 0
         self.enter_calls = 0
         self.share_panel = False
@@ -266,6 +306,12 @@ class FakePage:
         self.share_panel = False
         return True
 
+    def has_continue_hint(self, screen=None):
+        return self.continue_hint
+
+    def is_channel(self, screen=None):
+        return self.channel
+
     # 入口
     def entry(self, screen=None):
         if self.detail:
@@ -303,6 +349,8 @@ class FakePage:
         """上滑：详情页切下一集；信息流则回到「看全集」入口。"""
         if self.ad:
             self.ad = False
+        if self.continue_hint:
+            self.continue_hint = False
         if self.detail:
             self.current += 1
             if self.current > self.total:
@@ -344,8 +392,9 @@ class FakeNav:
 
 
 class FakeDevice:
-    def __init__(self, page=None):
+    def __init__(self, page=None, on_click=None):
         self.page = page
+        self.on_click = on_click
         self.swipes = 0
         self.clicks = 0
         self.backs = 0
@@ -357,6 +406,8 @@ class FakeDevice:
 
     def click_bounds(self, bounds):
         self.clicks += 1
+        if self.on_click is not None:
+            self.on_click(bounds)
 
     def press_back(self):
         self.backs += 1
@@ -366,6 +417,43 @@ class FakeDevice:
 
     def window_size(self):
         return (1080, 2340)
+
+
+class FakeTaskCenter:
+    """任务中心替身：提供 ensure / is_task_center / find_task_row。"""
+
+    def __init__(self, entry=True, ensure_ok=True, in_center=False):
+        self.has_entry = entry
+        self.ensure_ok = ensure_ok
+        self.in_center = in_center
+        self.ensure_calls = 0
+        self.scrolls = None
+
+    def ensure(self, timeout=None, restarts=None):
+        self.ensure_calls += 1
+        return self.ensure_ok
+
+    def is_task_center(self):
+        return self.in_center
+
+    def find_task_row(self, task_key, scrolls=0, clear_popups=True):
+        self.scrolls = scrolls
+        if not self.has_entry:
+            return None
+        return types.SimpleNamespace(
+            task_key=task_key,
+            display_name=config.SHORT_DRAMA_TASK_TITLE,
+            title=config.SHORT_DRAMA_TASK_TITLE,
+            title_bounds=(10, 10, 200, 60),
+            title_click_bounds=(10, 10, 200, 60),
+            description="",
+            button_text="去领取",
+            button_bounds=(800, 10, 1000, 60),
+            button_clickable=True,
+        )
+
+    def scroll_to_top(self, times=1):
+        pass
 
 
 class FakeCtx:
@@ -597,6 +685,136 @@ class WatchShortDramaRunTest(unittest.TestCase):
         self.assertTrue(task._ensure_feed(ctx, page))
         self.assertEqual(ctx.device.backs, 1)
         self.assertTrue(page.full_series)
+
+    @staticmethod
+    def _enter_detail_on_click(page):
+        def click(bounds):
+            page.detail = True
+            page.visible = False
+            page.full_series = False
+            page.cta = False
+            page.continue_hint = False
+        return click
+
+    def test_continue_hint_swipes_immediately_without_dead_count(self):
+        # 底部提示「上滑继续观看短剧」：直接上滑继续，不计入无入口次数
+        page = FakePage(visible=False, continue_hint=True)
+        ctx = FakeCtx(page)
+        task = self.task(max_episodes=1, max_dead=2)
+
+        result = self.run_task(task, ctx)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.status.value, "limit")
+        self.assertFalse(page.continue_hint)
+        self.assertEqual(page.enter_calls, 1)
+        self.assertGreaterEqual(ctx.device.swipes, 2)
+
+    def test_continue_hint_is_left_without_confirmation(self):
+        page = FakePage(detail=False, continue_hint=True)
+        state = _DramaState("测试短剧", 1, 10)
+        task = self.task()
+
+        self.assertEqual(task._check(page, page, state), "left")
+        self.assertEqual(state.left_marks, 0)
+
+    def test_reenters_channel_via_task_entry_before_giving_up(self):
+        page = FakePage(visible=True, channel=True)
+        page.swipe_grants_entry = False
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter()
+        ctx.device.on_click = self._enter_detail_on_click(page)
+        task = self.task(max_dead=2, max_reentries=1, max_episodes=1)
+
+        result = self.run_task(task, ctx)
+
+        self.assertEqual(result.status.value, "limit")
+        self.assertGreaterEqual(ctx.center.ensure_calls, 1)
+        self.assertEqual(ctx.device.clicks, 1)
+        self.assertEqual(page.current, 2)
+
+    def test_reentry_exhausted_blocks(self):
+        page = FakePage(visible=True, channel=True)
+        page.swipe_grants_entry = False
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter()
+        task = self.task(max_dead=2, max_reentries=0)
+
+        result = self.run_task(task, ctx)
+
+        self.assertEqual(result.status.value, "blocked")
+        self.assertEqual(result.reason, "连续信息流没有短剧入口")
+        self.assertEqual(ctx.center.ensure_calls, 0)
+
+    def test_reentry_unavailable_entry_falls_back_to_blocked(self):
+        page = FakePage(visible=True, channel=True)
+        page.swipe_grants_entry = False
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter(entry=False)
+        task = self.task(max_dead=2, max_reentries=1)
+
+        result = self.run_task(task, ctx)
+
+        self.assertEqual(result.status.value, "blocked")
+        self.assertEqual(ctx.center.ensure_calls, 1)
+
+    def test_not_in_channel_reenters_without_dead_swipes(self):
+        # 落到通用信息流（不在短剧频道）：不盲滑 5 次，直接回任务入口重进
+        page = FakePage(visible=False, channel=False)
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter()
+        ctx.device.on_click = self._enter_detail_on_click(page)
+        task = self.task(max_episodes=1, max_dead=5, max_reentries=1)
+
+        result = self.run_task(task, ctx)
+
+        self.assertEqual(result.status.value, "limit")
+        self.assertEqual(ctx.device.clicks, 1)
+        self.assertEqual(ctx.device.swipes, 1)  # 只有详情页切集那一次
+        self.assertEqual(page.current, 2)
+
+    def test_leave_and_next_stays_in_channel_when_entry_present(self):
+        page = FakePage(detail=True, visible=False, full_series=True)
+        ctx = FakeCtx(page)
+        task = self.task()
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.time.sleep"), \
+             mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.pause"), \
+             mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.wait_until",
+                        return_value=True):
+            task._leave_and_next(ctx, page)
+        self.assertEqual(ctx.device.swipes, 1)
+        self.assertEqual(ctx.device.clicks, 0)
+        self.assertFalse(page.detail)
+
+    def test_leave_and_next_reenters_when_no_entry(self):
+        page = FakePage(detail=True, visible=False)
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter()
+        ctx.device.on_click = self._enter_detail_on_click(page)
+        task = self.task()
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.time.sleep"), \
+             mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.pause"), \
+             mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.wait_until",
+                        return_value=True):
+            task._leave_and_next(ctx, page)
+        self.assertEqual(ctx.device.clicks, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertTrue(page.detail)
+
+    def test_leave_and_next_reenters_from_task_center(self):
+        page = FakePage(detail=True, visible=False)
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter(in_center=True)
+        ctx.device.on_click = self._enter_detail_on_click(page)
+        task = self.task()
+        with mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.time.sleep"), \
+             mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.pause"), \
+             mock.patch("coinpilot.apps.kuaishou.tasks.watch_short_drama.timing.wait_until",
+                        return_value=True):
+            task._leave_and_next(ctx, page)
+        self.assertEqual(ctx.device.clicks, 1)
+        self.assertEqual(ctx.device.swipes, 0)
+        self.assertEqual(ctx.device.backs, 0)
 
 
 class DeviceGestureTest(unittest.TestCase):

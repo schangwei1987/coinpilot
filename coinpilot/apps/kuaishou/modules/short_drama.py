@@ -176,6 +176,36 @@ def find_full_series(screen: Screen):
     return None
 
 
+def find_continue_hint(screen: Screen):
+    """底部「上滑继续观看短剧」提示节点；没有返回 None。
+
+    剧集播完/上滑落到推荐视频（仍是 PhotoDetailActivity）时详情页锚点
+    消失、底部出现该提示，直接上滑即可继续下一集/下一部，不需要按
+    「无入口」计数。
+    """
+    for node in screen.nodes:
+        for label in (node.text, node.desc):
+            if (label or "").strip() == config.SHORT_DRAMA_CONTINUE_HINT:
+                return node
+    return None
+
+
+def find_leave_button(screen: Screen):
+    """挽留弹窗上的离开按钮，返回 ``(node, 文案)``；没有返回 ``(None, "")``。
+
+    不同版本弹窗按钮文案不同（「狠心离开」/「直接退出」/「坚持离开」），
+    统一按 ``SHORT_DRAMA_LEAVE_TEXTS`` 匹配。
+    """
+    for node in screen.nodes:
+        if not node.bounds:
+            continue
+        label = (node.text or "") + " " + (node.desc or "")
+        for text in config.SHORT_DRAMA_LEAVE_TEXTS:
+            if text in label:
+                return node, text
+    return None, ""
+
+
 def entry_kind(node) -> str:
     """剧集入口类型：``full_series``（看全集）/ ``cta``（完整短剧）/ ``""``。"""
     if node is None:
@@ -404,19 +434,15 @@ class ShortDramaModule(BaseModule):
     def leave_step(self, nav) -> bool:
         """退出短剧页：挽留弹窗 → 顶部返回 → 返回键。
 
-        返回时会弹「确定要离开吗」；必须点「狠心离开」，否则会一直停在
+        返回时会弹「确定要离开吗」；必须点弹窗里的离开按钮（兼容
+        「狠心离开」/「直接退出」/「坚持离开」），否则会一直停在
         短剧频道。弹窗文字在无障碍树里，可直接按 bounds 点击。
         """
         screen = nav.snapshot()
 
-        leave = None
-        for node in screen.nodes:
-            label = node.text + " " + node.desc
-            if config.SHORT_DRAMA_LEAVE_TEXT in label and node.bounds:
-                leave = node
-                break
+        leave, leave_text = find_leave_button(screen)
         if leave is not None:
-            log.info("短剧页挽留弹窗：点击「%s」", config.SHORT_DRAMA_LEAVE_TEXT)
+            log.info("短剧页挽留弹窗：点击「%s」", leave_text)
             nav.device.click_bounds(leave.bounds)
             time.sleep(1.5)
             return True
@@ -580,6 +606,10 @@ class ShortDramaView:
 
     def has_entry(self, screen: Screen = None) -> bool:
         return self.entry(screen) is not None
+
+    def has_continue_hint(self, screen: Screen = None) -> bool:
+        """底部是否出现「上滑继续观看短剧」提示。"""
+        return find_continue_hint(screen or self.snapshot()) is not None
 
     @staticmethod
     def entry_label(node) -> str:

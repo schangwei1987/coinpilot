@@ -43,6 +43,10 @@ _META = {
     "max_dead": _meta(
         "int", "连续无进展上限", "连续多少次没有检测到进展后结束或切换下一个。",
         minimum=0, advanced=True, unit="次"),
+    "max_reentries": _meta(
+        "int", "重新进入次数上限",
+        "连续没有短剧入口时，回任务中心入口重新进入短剧频道的最大次数。",
+        minimum=0, advanced=True, unit="次"),
     "max_watch_per_video": _meta(
         "float", "单视频最长观看", "单个视频最长观看时间。",
         minimum=0, advanced=True, unit="秒"),
@@ -304,6 +308,7 @@ TASK_DECLARATIONS = {
             P("max_dramas", 0),
             P("sample_interval", 5.0),
             P("max_dead", 5),
+            P("max_reentries", 2),
             P("episode_seconds_min", 30.0,
               label="每集最短观看", description="每集至少观看的时间。"),
             P("episode_seconds_max", 45.0,

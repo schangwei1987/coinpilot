@@ -25,7 +25,9 @@
     1. **左上角红包控件从「看短剧」变成「查看收益/查收益」→ 任务完成**，
        立即结束。这是唯一的正常结束条件；累计时长默认不限，不会因为
        「时间到了」提前退出；
-    2. 连续 ``max_dead``（默认 5）条信息流既没有入口也找不到短剧；
+    2. 连续 ``max_dead``（默认 5）条信息流既没有入口也找不到短剧；在此之前
+       会先回任务中心「看短剧领金币」入口重新进入短剧频道刷新内容
+       （最多 ``max_reentries`` 次），仍无入口才结束；
     3. 调试参数 ``max_minutes`` / ``max_dramas`` / ``max_episodes`` 达到上限。
 """
 import logging
@@ -36,7 +38,8 @@ from .. import spec as config
 from .... import timing
 from ..modules.ids import ModuleId
 from .base import require_task_entry
-from ....tasks.base import BaseTask, TaskResult, task_progress
+from ....tasks.base import (BaseTask, TaskResult, TaskUnavailableError,
+                           task_progress)
 
 log = logging.getLogger(__name__)
 
@@ -69,13 +72,15 @@ class WatchShortDramaTask(BaseTask):
                  swipe_delay_min: float = None,
                  swipe_delay_max: float = None,
                  status_check_interval: float = None,
-                 status_check_episodes: int = None):
+                 status_check_episodes: int = None,
+                 max_reentries: int = None):
         """
         max_minutes: 调试用累计观看上限（分钟，0 = 不限，默认 0）
         max_episodes: 调试用，最多看多少集后结束（0 = 按结束条件）
         max_dramas: 调试用，最多看多少部短剧后结束（0 = 按结束条件）
         sample_interval: 集数/完成状态轮询间隔（秒）
         max_dead: 连续多少次找不到短剧入口后结束
+        max_reentries: 连续无入口时回任务中心入口重进短剧频道的次数上限
         episode_seconds_min / episode_seconds_max: 每集观看多少秒后上滑下一集
         rotate_minutes_min / rotate_minutes_max: 一部短剧看多少分钟后换下一部
         ad_skip_wait: 看到广告多少秒后尝试上滑跳过
@@ -92,6 +97,9 @@ class WatchShortDramaTask(BaseTask):
                                 if sample_interval is None else sample_interval)
         self.max_dead = (config.SHORT_DRAMA_MAX_DEAD
                          if max_dead is None else max_dead)
+        self.max_reentries = (
+            config.SHORT_DRAMA_MAX_REENTRIES
+            if max_reentries is None else max_reentries)
         self.episode_seconds_min = (
             config.SHORT_DRAMA_EPISODE_SECONDS_MIN
             if episode_seconds_min is None else episode_seconds_min)
@@ -222,6 +230,7 @@ class WatchShortDramaTask(BaseTask):
         limit = self.max_minutes * 60.0 if self.max_minutes else 0.0
         checked_watched = 0.0
         checked_episodes = 0
+        reentries = 0
 
         while True:
             task_progress(ctx, "短剧观看")
@@ -266,6 +275,15 @@ class WatchShortDramaTask(BaseTask):
                                 episodes=episodes, dramas=dramas)
                     continue
 
+                if page.has_continue_hint(screen):
+                    # 剧集播完/上滑落到推荐视频：底部提示「上滑继续观看短剧」，
+                    # 直接上滑继续，不计入「无入口」次数。
+                    log.info("出现「%s」提示，上滑继续观看",
+                             config.SHORT_DRAMA_CONTINUE_HINT)
+                    if self._next_video(ctx, page):
+                        dead = 0
+                    continue
+
                 entry = page.entry(screen)
                 if entry is not None:
                     label = page.entry_label(entry)
@@ -287,9 +305,14 @@ class WatchShortDramaTask(BaseTask):
                         self._next_video(ctx, page)
                     continue
 
-                # 离开详情后可能先落在任务中心（GrowthRnActivity），
-                # 此时按返回回首页信息流，不能把任务中心当成信息流上滑。
+                # 离开详情后可能先落在任务中心（GrowthRnActivity）：
+                # 优先点任务入口重新进入短剧频道，不把任务中心当信息流上滑。
                 if ctx.center is not None and ctx.center.is_task_center():
+                    if (reentries < self.max_reentries
+                            and self._reenter_channel(ctx, page)):
+                        reentries += 1
+                        dead = 0
+                        continue
                     dead += 1
                     if dead >= self.max_dead:
                         log.info("连续 %d 次停留在任务中心，结束「%s」",
@@ -303,10 +326,29 @@ class WatchShortDramaTask(BaseTask):
                     time.sleep(1.5)
                     continue
 
+                # 不在短剧频道信息流（例如通用「发现」信息流）：不要盲滑，
+                # 直接回任务中心入口重新进入短剧频道。
+                if (not page.is_channel()
+                        and reentries < self.max_reentries
+                        and self._reenter_channel(ctx, page)):
+                    log.info("不在短剧频道信息流，已通过任务入口重新进入")
+                    reentries += 1
+                    dead = 0
+                    continue
+
                 dead += 1
                 log.warning("当前信息流没有短剧入口（连续 %d/%d）",
                             dead, self.max_dead)
                 if dead >= self.max_dead:
+                    # 连续无入口：先回任务中心入口重进短剧频道刷新内容，
+                    # 重试次数用尽后才结束，避免在信息流里直接放弃。
+                    if (reentries < self.max_reentries
+                            and self._reenter_channel(ctx, page)):
+                        log.info("连续 %d 条信息流没有入口，已通过任务入口"
+                                 "重新进入短剧频道", dead)
+                        reentries += 1
+                        dead = 0
+                        continue
                     log.info("连续 %d 条信息流没有「%s」/「%s」，结束「%s」",
                              self.max_dead,
                              config.SHORT_DRAMA_FULL_SERIES_TEXT,
@@ -494,6 +536,10 @@ class WatchShortDramaTask(BaseTask):
             # 不能当成「正在播放广告」，否则正常剧集会被反复跳过。
             if page.is_ad(screen):
                 return "ad"
+            # 底部出现「上滑继续观看短剧」：剧集播完/落到推荐视频，直接
+            # 判定离开详情页，由主循环上滑继续，不再等连续 N 次确认。
+            if page.has_continue_hint(screen):
+                return "left"
             # 转场、切集、浮层都可能让锚点短暂消失；连续 N 次读不到
             # 才认定本集播完/页面已切换，避免把正常播放误判成离开。
             state.left_marks += 1
@@ -660,8 +706,49 @@ class WatchShortDramaTask(BaseTask):
             config.SHORT_DRAMA_NEXT_TIMEOUT, interval=0.5,
             desc="等待下一部短剧")
 
+    def _reenter_channel(self, ctx, page) -> bool:
+        """回任务中心「看短剧领金币」入口重新进入短剧频道。
+
+        换剧后落到通用信息流，或连续多条信息流没有入口时，用任务入口
+        重新进入短剧频道刷新到短剧内容，而不是在信息流里继续盲滑或直接
+        放弃。入口缺失/进入失败返回 False，由调用方按原逻辑兜底。
+        """
+        center = getattr(ctx, "center", None)
+        if center is None:
+            return False
+        try:
+            entry = require_task_entry(
+                ctx, "watch-short-drama", config.SHORT_DRAMA_TASK_TITLE,
+                scrolls=self.entry_scrolls)
+        except TaskUnavailableError as e:
+            log.warning("重新进入短剧频道失败：%s", e.reason or e)
+            return False
+        if entry is None:
+            log.warning("重新进入短剧频道失败：未能进入任务中心")
+            return False
+        log.info("重新进入短剧频道：点击「%s」标题（按钮=%r）",
+                 entry.display_name, entry.button_text)
+        ctx.device.click_bounds(entry.title_click_bounds)
+        if self._wait_ready(page, config.SHORT_DRAMA_ENTER_TIMEOUT):
+            log.info("已重新进入短剧页")
+            return True
+        log.warning("点击任务入口后未进入短剧页")
+        return False
+
     def _leave_and_next(self, ctx, page) -> None:
-        """退出当前详情页并上滑刷新到下一条视频。"""
+        """退出当前详情页并刷新到下一部短剧。
+
+        优先留在短剧频道信息流里上滑刷新；退出后落到任务中心或没有入口
+        的通用信息流时，回任务中心入口重新进入短剧频道。
+        """
         self._leave_detail(ctx, page)
+        if ctx.center is not None and ctx.center.is_task_center():
+            if self._reenter_channel(ctx, page):
+                return
         self._ensure_feed(ctx, page)
+        if page.is_channel() and page.entry() is not None:
+            self._next_video(ctx, page)
+            return
+        if self._reenter_channel(ctx, page):
+            return
         self._next_video(ctx, page)

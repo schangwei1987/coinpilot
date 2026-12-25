@@ -54,6 +54,7 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_dramas": "max_dramas",
         "sample_interval": "drama_interval",
         "max_dead": "drama_max_dead",
+        "max_reentries": "drama_max_reentries",
         "episode_seconds_min": "drama_episode_min",
         "episode_seconds_max": "drama_episode_max",
         "rotate_minutes_min": "drama_rotate_min",
@@ -185,6 +186,10 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    default=config.SHORT_DRAMA_MAX_DEAD,
                    help=f"连续多少条信息流没有短剧入口后结束，"
                         f"默认 {config.SHORT_DRAMA_MAX_DEAD}")
+    d.add_argument("--drama-max-reentries", type=int,
+                   default=config.SHORT_DRAMA_MAX_REENTRIES,
+                   help=f"连续没有短剧入口时回任务中心入口重新进入短剧频道"
+                        f"的最大次数，默认 {config.SHORT_DRAMA_MAX_REENTRIES}")
 
     h = p.add_argument_group("看热门短剧得海量金币")
     h.add_argument("--hot-drama-minutes", type=float,

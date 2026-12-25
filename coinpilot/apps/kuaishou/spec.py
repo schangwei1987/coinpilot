@@ -206,6 +206,7 @@ SHORT_DRAMA_EARNINGS_TEXTS = ("查看收益", "查收益")
 SHORT_DRAMA_CTA_HINT = "完整短剧"            # 兼容「查看/观看完整短剧…」
 SHORT_DRAMA_CTA_EXTRA_HINTS = ("继续", "领金币", "计时", "观看")  # CTA 谓语，防误判
 SHORT_DRAMA_FULL_SERIES_TEXT = "看全集"      # 信息流左下角全集入口
+SHORT_DRAMA_CONTINUE_HINT = "上滑继续观看短剧"  # 剧集播完/推荐视频底部提示，上滑继续下一集
 SHORT_DRAMA_DETAIL_TITLE_RID = (
     "com.kuaishou.nebula:id/nasa_detail_title_serial_info")
 SHORT_DRAMA_CAPTION_RID = (
@@ -225,13 +226,15 @@ SHORT_DRAMA_SHARE_PANEL_RID = "com.kuaishou.nebula:id/share_to_layout"
 # 连续 N 次轮询读不到详情页锚点才认定切集，避免转场/浮层瞬时缺失误判。
 SHORT_DRAMA_LEFT_CONFIRM = 3
 SHORT_DRAMA_LEAVE_CONFIRM = "确定要离开吗"   # 返回时的挽留弹窗
-SHORT_DRAMA_LEAVE_TEXT = "狠心离开"          # 挽留弹窗的离开按钮
+# 挽留弹窗的离开按钮（不同版本文案不同：狠心离开 / 直接退出 / 坚持离开）
+SHORT_DRAMA_LEAVE_TEXTS = ("狠心离开", "直接退出", "坚持离开")
 SHORT_DRAMA_ENTER_TIMEOUT = 15.0             # 点击入口后等待短剧页
 SHORT_DRAMA_FULL_ENTER_TIMEOUT = 10.0        # 点击「看全集」/「完整短剧」后等待详情页
 SHORT_DRAMA_ENTRY_SCROLLS = 30               # 任务中心入口最多下滑查找屏数
 SHORT_DRAMA_SAMPLE_INTERVAL = 5.0            # 集数/完成状态轮询间隔（秒）
 SHORT_DRAMA_NEXT_TIMEOUT = 12.0              # 上滑后等待下一集/下一部出现的时间
 SHORT_DRAMA_MAX_DEAD = 5                     # 连续 5 次没有可看的短剧 → 结束
+SHORT_DRAMA_MAX_REENTRIES = 2                # 连续无入口时回任务入口重进短剧频道的次数上限
 SHORT_DRAMA_MAX_MINUTES = 0.0                # 调试用总时长上限；0 = 不限，只按「查看收益」结束
 # 详情页里看不到左上角红包控件（「查看收益」只在信息流出现），因此每隔
 # 一段时间或看完 N 集回信息流确认一次任务是否完成；0 = 不检查。
