@@ -332,15 +332,8 @@ class WatchShortDramaTask(BaseTask):
                 # 连续 max_dead 次仍没有锚点，退出当前短剧换下一部。
                 log.info("未识别到短剧详情页，等待 %.0f 秒后上滑",
                          self.ad_skip_wait)
-                waited = 0.0
-                while waited < self.ad_skip_wait:
-                    time.sleep(min(1.0, self.ad_skip_wait - waited))
-                    waited += 1.0
-                    screen = page.snapshot()
-                    if (page.reward_finished(screen)
-                            or page.in_detail(screen)
-                            or page.has_entry(screen)):
-                        break
+                time.sleep(self.ad_skip_wait)
+                screen = page.snapshot()
                 if (page.reward_finished(screen)
                         or page.in_detail(screen)
                         or page.has_entry(screen)):
@@ -438,9 +431,9 @@ class WatchShortDramaTask(BaseTask):
 
             episodes += 1
             if outcome == "left":
-                # 详情页锚点读不到（广告/推荐视频/转场），下一轮等待确认后
+                # 详情页锚点读不到（广告/推荐视频/转场等），下一轮等待确认后
                 # 上滑继续。
-                log.info("本集结束/离开详情页（本段 %.1f 分钟，本剧 %.1f 分钟，"
+                log.info("详情页锚点消失（本段 %.1f 分钟，本剧 %.1f 分钟，"
                          "累计 %.1f 分钟）", seconds / 60.0,
                          drama_watched / 60.0, watched / 60.0)
                 continue
