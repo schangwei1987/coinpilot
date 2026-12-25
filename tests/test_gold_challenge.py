@@ -398,7 +398,9 @@ class GoldChallengeTaskTest(unittest.TestCase):
         bottom_screen = Screen(
             spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
             "<hierarchy>任务中心 "
-            f"{spec.TASK_CENTER_BOTTOM_HINT}</hierarchy>", ())
+            f"{spec.TASK_CENTER_BOTTOM_HINT}</hierarchy>",
+            (Node(text=spec.TASK_CENTER_BOTTOM_HINT,
+                  bounds=(165, 2100, 500, 2160)),))
         ctx = make_context(
             task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
             serial="192.168.0.16:5555",

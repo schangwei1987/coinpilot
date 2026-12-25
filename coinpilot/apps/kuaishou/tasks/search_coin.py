@@ -107,7 +107,7 @@ class SearchCoinTask(BaseTask):
         if entry.button_text == config.SEARCH_DONE_TEXT:
             log.info("今日搜索任务已完成（按钮「%s」），跳过",
                      entry.button_text)
-            ctx.center.scroll_to_top(times=3)
+            ctx.center.scroll_to_top()
             raise TaskUnavailableError(
                 "今日搜索任务已完成",
                 {"title": entry.title, "button": entry.button_text})

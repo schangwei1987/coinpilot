@@ -7,8 +7,8 @@ import time
 from .. import spec as config
 from ..modules.ad_video import AdSession, AdVideoView
 from ..modules.ids import ModuleId
-from ..modules.task_center import is_task_center_bottom
 from ..overlays.daily_task_entry import DailyTaskEntryOverlay
+from .base import search_task_entry
 from ....tasks.base import (BaseTask, TaskBlockedError, TaskFailedError,
                            TaskResult, TaskUnavailableError, task_progress)
 
@@ -245,27 +245,10 @@ class GoldChallengeTask(BaseTask):
             self._stage_attempts["video"] = 0
 
     def _find_entry(self, ctx):
-        screen = ctx.nav.snapshot()
-        entry = self._entry_on_screen(ctx, screen)
-        if entry is not None:
-            return entry
-
-        for _ in range(3):
-            ctx.center.scroll_to_top()
-            screen = ctx.nav.snapshot()
-            entry = self._entry_on_screen(ctx, screen)
-            if entry is not None:
-                return entry
-
-        for _ in range(config.GOLD_CHALLENGE_ENTRY_SCROLLS):
-            ctx.center.scroll_up_once()
-            screen = ctx.nav.snapshot()
-            entry = self._entry_on_screen(ctx, screen)
-            if entry is not None:
-                return entry
-            if is_task_center_bottom(screen):
-                break
-        return None
+        """统一入口查找：当前屏 → 回顶到顶 → 逐屏下滑。"""
+        return search_task_entry(
+            ctx, lambda screen: self._entry_on_screen(ctx, screen),
+            scrolls=config.GOLD_CHALLENGE_ENTRY_SCROLLS, label=self.name)
 
     def _entry_on_screen(self, ctx, screen):
         # 标题用于确认任务身份；按钮只用于确定当前挑战环节。

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from .. import spec as config
@@ -21,10 +22,106 @@ from .ids import ModuleId
 
 log = logging.getLogger(__name__)
 
+_DIGITS_RE = re.compile(r"\d+")
+
+
+def _visible_nodes(screen: Screen):
+    for node in getattr(screen, "nodes", ()) or ():
+        if node.bounds and node.area > 0:
+            yield node
+
+
+def _node_text(node) -> str:
+    return f"{node.text or ''} {node.desc or ''}"
+
 
 def is_task_center_bottom(screen: Screen) -> bool:
-    """任务中心列表是否已滑到底（底部锚点「查看活动规则」出现）。"""
-    return screen.contains_text(config.TASK_CENTER_BOTTOM_HINT)
+    """任务中心列表是否已滑到底（底部锚点「查看活动规则」在可见节点中）。"""
+    hint = config.TASK_CENTER_BOTTOM_HINT
+    return any(hint in _node_text(node) for node in _visible_nodes(screen))
+
+
+def is_task_center_top(screen: Screen) -> bool:
+    """任务中心列表是否已回到顶部（顶部区域锚点可见）。"""
+    hints = config.TASK_CENTER_TOP_HINTS
+    return any(any(hint in _node_text(node) for hint in hints)
+               for node in _visible_nodes(screen))
+
+
+def screen_signature(screen: Screen) -> tuple:
+    """界面稳定指纹：节点位置 + 文本形态（数字归一化，忽略倒计时/余额跳动）。
+
+    用于判断一次滚动是否真的让画面移动了：画面移动时节点 bounds 会变，
+    指纹不同；到顶 / 到底 / 滑不动时指纹相同。
+    """
+    parts = []
+    for node in _visible_nodes(screen):
+        parts.append((node.bounds,
+                      _DIGITS_RE.sub("#", node.text or ""),
+                      _DIGITS_RE.sub("#", node.desc or "")))
+    return tuple(sorted(parts))
+
+
+def _capture_stuck(incident, label: str, screens: int) -> None:
+    """只在异常卡住（滚动后画面仍无变化）时采证，正常找不到入口不截屏。"""
+    if incident is None:
+        return
+    try:
+        incident.capture("任务中心列表滑不动", task=label or "task_center",
+                         suffix="stuck", extra={"screens": screens})
+    except Exception as e:
+        log.debug("保存卡住现场失败（忽略）: %s", e)
+
+
+def search_task_center(center, snapshot, finder, scrolls: int = None,
+                       *, label: str = "", incident=None):
+    """APP 级统一任务入口查找：当前屏 → 回顶到真正顶部 → 逐屏下滑。
+
+    - ``center`` 提供 ``scroll_to_top()`` / ``scroll_up_once()``；
+    - ``snapshot()`` 返回一次 ``Screen``；
+    - ``finder(screen)`` 返回命中结果或 ``None``；
+    - 回顶由 ``center.scroll_to_top`` 保证一直拉到顶部；
+    - 下滑时遇到底部锚点、达到 ``scrolls`` 上限、或连续
+      ``TASK_SCROLL_STUCK_LIMIT`` 次画面无变化（异常卡住）即停止。
+      正常到底/找不到入口不截屏，只有异常卡住才通过 ``incident`` 采证。
+    """
+    scrolls = config.TASK_ENTRY_SCROLLS if scrolls is None else scrolls
+    screen = snapshot()
+    result = finder(screen)
+    if result is not None or scrolls <= 0:
+        return result
+
+    center.scroll_to_top()
+    screen = snapshot()
+    result = finder(screen)
+    if result is not None:
+        return result
+
+    prev_sig = screen_signature(screen)
+    stuck = 0
+    scanned = 1
+    for _ in range(scrolls):
+        center.scroll_up_once()
+        screen = snapshot()
+        scanned += 1
+        result = finder(screen)
+        if result is not None:
+            return result
+        if is_task_center_bottom(screen):
+            log.info("已到任务中心列表底部（%s），停止查找", label or "入口")
+            break
+        sig = screen_signature(screen)
+        if sig and sig == prev_sig:
+            stuck += 1
+            if stuck >= config.TASK_SCROLL_STUCK_LIMIT:
+                log.warning("任务中心列表滑不动（连续 %d 次画面无变化），"
+                            "停止查找「%s」", stuck, label or "入口")
+                _capture_stuck(incident, label, scanned)
+                break
+        else:
+            stuck = 0
+        prev_sig = sig
+    return None
 
 
 class TaskCenterModule(BaseModule):
@@ -132,7 +229,7 @@ class TaskCenter:
                 return None
             return self._settle_title(row.title, find, screen, row)
 
-        return self._search_entry(centered, scrolls=scrolls)
+        return self.search_entry(centered, scrolls=scrolls, label=task_key)
 
     def daily_task_progress(self, title: str, screen: Screen = None):
         """读指定日常任务行描述里的 ``(X, Y)`` 进度（不滚动）。"""
@@ -223,30 +320,16 @@ class TaskCenter:
 
         return check
 
-    def _search_entry(self, finder, scrolls: int = 0):
-        """当前屏查找；找不到时回顶后逐屏下滑。
+    def search_entry(self, finder, scrolls: int = None, *, label: str = ""):
+        """APP 级统一入口查找：当前屏 → 回顶到真正顶部 → 逐屏下滑。
 
-        ``finder(screen)`` 返回结果或 ``None``；需要居中的调用方自己用
-        ``_centered`` 包装。
+        ``finder(screen)`` 返回命中结果或 ``None``。滚动/到底/卡住判定统一由
+        :func:`search_task_center` 处理，所有快手任务共用这一条查找路径。
         """
-        result = finder(Screen.capture(self.device))
-        if result is not None or scrolls <= 0:
-            return result
-        # 先快速回到顶部（列表可能很长），回顶途中也可能顺手找到
-        for _ in range(3):
-            self.scroll_to_top()
-            result = finder(Screen.capture(self.device))
-            if result is not None:
-                return result
-        for _ in range(scrolls):
-            self.scroll_up_once()
-            screen = Screen.capture(self.device)
-            result = finder(screen)
-            if result is not None:
-                return result
-            if is_task_center_bottom(screen):
-                break
-        return None
+        incident = getattr(self.nav, "incident", None)
+        return search_task_center(
+            self, lambda: Screen.capture(self.device), finder,
+            scrolls=scrolls, label=label, incident=incident)
 
     def find_task_progress(self, title: str, scrolls: int = 0):
         """读任务行 ``X/Y`` 进度；当前屏没有时回顶后逐屏下滑查找。
@@ -259,7 +342,7 @@ class TaskCenter:
         finder = lambda screen: self.daily_task_progress(title, screen=screen)
         if scrolls > 0:
             finder = self._centered(title, finder)
-        return self._search_entry(finder, scrolls=scrolls)
+        return self.search_entry(finder, scrolls=scrolls, label=title)
 
     def find_task_progress_any(self, titles, scrolls: int = 0):
         """按多个候选标题读任务行 ``X/Y`` 进度（兼容任务行改名）。
@@ -275,7 +358,7 @@ class TaskCenter:
                     return progress
             return None
 
-        return self._search_entry(find, scrolls=scrolls)
+        return self.search_entry(find, scrolls=scrolls, label="入口进度")
 
     def _drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
         """无惯性拖拽滚动；优先走 Device.scroll_drag，假设备回退 swipe。"""
@@ -289,16 +372,33 @@ class TaskCenter:
                               duration=config.TASK_SCROLL_DRAG_DURATION
                               + config.TASK_SCROLL_DRAG_HOLD)
 
-    def scroll_to_top(self, times: int = 1) -> None:
-        """手指下拉 = 页面回到顶部。
+    def scroll_to_top(self, times: int = None) -> bool:
+        """手指下拉回到页面顶部：一直拖到真正到顶（顶部锚点可见或画面不再
+        变化）或达到上限，返回是否确认到顶。
 
-        任务中心可能很长（实测连续打卡入口在列表底部），``times`` 控制
-        最多下滑几次；每次用无惯性拖拽跨约半屏，保证能真正回到顶部。
+        ``times`` 为最多下拉次数，默认 ``TASK_SCROLL_TOP_MAX``。
         """
+        limit = (config.TASK_SCROLL_TOP_MAX if times is None
+                 else max(1, times))
         w, h = self.device.window_size()
-        for _ in range(max(1, times)):
+        screen = Screen.capture(self.device)
+        if is_task_center_top(screen):
+            return True
+        prev = screen_signature(screen)
+        for _ in range(limit):
             self._drag(w // 2, int(h * 0.30), w // 2, int(h * 0.82))
-            time.sleep(1.0)
+            time.sleep(config.TASK_SCROLL_WAIT)
+            screen = Screen.capture(self.device)
+            if is_task_center_top(screen):
+                return True
+            sig = screen_signature(screen)
+            # 签名非空才比较：无障碍树为空（WebView 区域未暴露节点）时
+            # 看不出画面是否移动，不能据此提前判定到顶。
+            if sig and sig == prev:
+                return True
+            prev = sig
+        log.warning("回顶达到上限 %d 次仍未确认到顶", limit)
+        return False
 
     def scroll_up_once(self) -> None:
         """手指上滑 = 内容向上，露出更下方的「日常任务」列表。
@@ -307,4 +407,4 @@ class TaskCenter:
         """
         w, h = self.device.window_size()
         self._drag(w // 2, int(h * 0.72), w // 2, int(h * 0.34))
-        time.sleep(1.0)
+        time.sleep(config.TASK_SCROLL_WAIT)

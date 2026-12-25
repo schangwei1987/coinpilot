@@ -189,7 +189,7 @@ class OpenXifanTask(BaseTask):
             log.info("「%s」今日已完成（按钮=%r），跳过",
                      entry.title, entry.button_text)
             try:
-                ctx.center.scroll_to_top(times=3)
+                ctx.center.scroll_to_top()
             except Exception:
                 pass
             raise TaskUnavailableError("今日已完成", evidence)

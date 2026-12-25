@@ -138,7 +138,7 @@ class WatchHotDramaTask(BaseTask):
                     and self._initial_progress[0] >= self._initial_progress[1]):
                 log.info("「%s」今日已完成 %d/%d，跳过",
                          config.HOT_DRAMA_TASK_TITLE, *self._initial_progress)
-                ctx.center.scroll_to_top(times=3)
+                ctx.center.scroll_to_top()
                 raise TaskUnavailableError(
                     "今日已完成",
                     {"title": config.HOT_DRAMA_TASK_TITLE,

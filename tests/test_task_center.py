@@ -2,9 +2,11 @@
 """任务中心入口查找测试：标题左侧点击范围 + 标题居中滚动。"""
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from coinpilot.apps.kuaishou import spec as config
-from coinpilot.apps.kuaishou.modules.task_center import TaskCenter
+from coinpilot.apps.kuaishou.modules.task_center import (
+    TaskCenter, is_task_center_bottom)
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
     DailyTaskEntryOverlay)
 from coinpilot.apps.kuaishou.task_matching import task_title_rule
@@ -314,6 +316,130 @@ class TitleClickTest(unittest.TestCase):
         self.assertIsNone(row)
         up_swipes = [s for s in device.drags if s[1] > s[3]]
         self.assertEqual(len(up_swipes), 1)
+
+
+class LongListDevice:
+    """模拟可滚动的任务中心长列表：内容坐标 - scroll 偏移。"""
+
+    def __init__(self, rows=(), scroll=0, content_height=8000,
+                 top_hint="我的金币", scrollable=True):
+        self.rows = list(rows)  # [(title, button, content_y)]
+        self.scroll = scroll
+        self.content_height = content_height
+        self.top_hint = top_hint
+        self.scrollable = scrollable
+        self.size = (WIDTH, HEIGHT)
+        self.drags = []
+        self.up_drags = 0
+        self.screenshots = 0
+
+    def app_current(self):
+        return PKG, HOME
+
+    def window_size(self):
+        return self.size
+
+    def _add(self, parts, text, desc, clickable, content_y, height,
+             x1, x2):
+        y = content_y - self.scroll
+        if -height < y < HEIGHT:
+            parts.append(node(text=text, desc=desc, clickable=clickable,
+                              bounds=f"[{x1},{y}][{x2},{y + height}]"))
+
+    def dump(self):
+        parts = []
+        if self.top_hint:
+            self._add(parts, self.top_hint, "", False, 0, 59, 165, 429)
+        for title, button, content_y in self.rows:
+            self._add(parts, title, "", False, content_y, 59, 165, 429)
+            self._add(parts, "", button, True, content_y + 13, 93, 852, 1039)
+        return "<hierarchy>" + "".join(parts) + "</hierarchy>"
+
+    def screenshot(self):
+        self.screenshots += 1
+        raise AssertionError("正常查找流程不应截图")
+
+    def scroll_drag(self, x1, y1, x2, y2, duration=0.35, hold=0.18):
+        self.drags.append((x1, y1, x2, y2, duration, hold))
+        if y1 > y2:
+            self.up_drags += 1
+        if not self.scrollable:
+            return
+        max_scroll = max(0, self.content_height - HEIGHT)
+        self.scroll = max(0, min(max_scroll,
+                                 self.scroll + (y1 - y2)))
+
+
+class UnifiedSearchTest(unittest.TestCase):
+    def _center(self, device, nav=None):
+        return TaskCenter(device, nav=nav, overlays=FakeOverlays(device))
+
+    def test_scroll_to_top_reaches_top_on_long_list_and_finds_entry(self):
+        # 起点在列表下方 6000px（约 5 屏）：固定 3 次回顶到不了顶部，
+        # 会漏掉顶部入口；统一查找必须一直回顶到真正顶部再往下找。
+        device = LongListDevice(
+            rows=[(config.AD_TASK_TITLE, config.AD_CLAIM_TEXT, 750)],
+            scroll=6000)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.modules.task_center.time.sleep"):
+            row = self._center(device).find_task_row("watch-ad", scrolls=30)
+
+        self.assertIsNotNone(row)
+        self.assertEqual(device.scroll, 0)
+        self.assertEqual(device.screenshots, 0)
+
+    def test_scroll_to_top_stops_at_top_anchor(self):
+        device = LongListDevice(scroll=3000, top_hint="我的金币")
+        with mock.patch(
+                "coinpilot.apps.kuaishou.modules.task_center.time.sleep"):
+            reached = self._center(device).scroll_to_top()
+
+        self.assertTrue(reached)
+        self.assertEqual(device.scroll, 0)
+        self.assertEqual(device.screenshots, 0)
+
+    def test_missing_entry_does_not_screenshot_in_normal_flow(self):
+        device = LongListDevice(rows=(), scroll=0, content_height=5000)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.modules.task_center.time.sleep"):
+            row = self._center(device).find_task_row("watch-ad", scrolls=30)
+
+        self.assertIsNone(row)
+        self.assertEqual(device.screenshots, 0)
+
+    def test_scroll_stuck_stops_early_and_captures_incident(self):
+        device = LongListDevice(rows=(), scroll=0, scrollable=False,
+                                top_hint="我的金币")
+        captures = []
+
+        class FakeIncident:
+            def capture(self, reason, **kwargs):
+                captures.append((reason, kwargs))
+
+        nav = SimpleNamespace(incident=FakeIncident())
+        with mock.patch(
+                "coinpilot.apps.kuaishou.modules.task_center.time.sleep"):
+            row = self._center(device, nav=nav).find_task_row(
+                "watch-ad", scrolls=30)
+
+        self.assertIsNone(row)
+        self.assertEqual(device.up_drags, config.TASK_SCROLL_STUCK_LIMIT)
+        self.assertEqual(len(captures), 1)
+        self.assertEqual(captures[0][0], "任务中心列表滑不动")
+        self.assertEqual(captures[0][1].get("suffix"), "stuck")
+        self.assertEqual(device.screenshots, 0)
+
+    def test_bottom_hint_requires_visible_node(self):
+        hidden_xml = (
+            '<hierarchy><node text="查看活动规则" '
+            'bounds="[0,0][0,0]"/></hierarchy>')
+        self.assertFalse(is_task_center_bottom(
+            Screen(PKG, HOME, hidden_xml, parse_nodes(hidden_xml))))
+        visible_xml = (
+            '<hierarchy><node text="查看活动规则" '
+            'bounds="[165,2100][500,2160]"/></hierarchy>')
+        self.assertTrue(is_task_center_bottom(
+            Screen(PKG, HOME, visible_xml, parse_nodes(visible_xml))))
 
 
 if __name__ == "__main__":

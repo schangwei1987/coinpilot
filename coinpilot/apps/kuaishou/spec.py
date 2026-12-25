@@ -36,6 +36,13 @@ TASK_TITLE_CENTER_WAIT = 1.0
 # 避免 adb input swipe 的 fling 惯性把标题冲过目标或跳过入口行。
 TASK_SCROLL_DRAG_DURATION = 0.35
 TASK_SCROLL_DRAG_HOLD = 0.18
+TASK_SCROLL_WAIT = 1.0                 # 每次滚动后的稳定等待（秒）
+TASK_SCROLL_TOP_MAX = 30               # 回顶最多下拉次数（到顶即停）
+TASK_SCROLL_STUCK_LIMIT = 2            # 连续 N 次下滑画面无变化 → 判定异常卡住
+TASK_ENTRY_SCROLLS = 30                # 统一入口查找默认最多下滑屏数
+# 回顶到顶判定：这些顶部锚点可见时不再继续下拉（「我的金币」等是当前版本
+# 顶部卡片文案，「日常任务」是旧版列表标题）。
+TASK_CENTER_TOP_HINTS = ("我的金币", "我的现金", "日常任务")
 TASK_ACTION_MIN_X_RATIO = 0.75         # 行右侧按钮区起点（屏宽比例），排除标题旁奖励角标
 TASK_ACTION_ROW_PAD = 24               # 行内按钮允许超出标题上下界的像素（排除底栏等跨行容器）
 

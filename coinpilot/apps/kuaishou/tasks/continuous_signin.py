@@ -53,6 +53,7 @@ from .. import spec as config
 from ..modules.ids import ModuleId
 from ..overlays.daily_task_entry import title_click_bounds
 from ..task_matching import task_title_rule
+from .base import search_task_entry
 from .... import timing
 from ....tasks.base import (BaseTask, TaskFailedError, TaskResult,
                            TaskUnavailableError, task_progress)
@@ -148,10 +149,10 @@ class ContinuousSigninTask(BaseTask):
                 return True
             if self._saw_unknown:
                 log.warning("连续签到行状态无法确认，不判定为已完成")
-                ctx.center.scroll_to_top(times=3)
+                ctx.center.scroll_to_top()
                 return False
             log.warning("未找到任务入口「%s」", self.name)
-            ctx.center.scroll_to_top(times=3)
+            ctx.center.scroll_to_top()
             raise TaskUnavailableError("未找到任务入口",
                                        {"task": self.name})
         self._row = row
@@ -200,9 +201,9 @@ class ContinuousSigninTask(BaseTask):
             attempts=self.max_attempts)
 
     # ---------- 查找与状态 ----------
-    def _rows_on_screen(self, ctx):
+    def _rows_on_screen(self, ctx, screen=None):
         return ctx.center.find_task_rows(
-            "continuous-signin", screen=ctx.nav.snapshot())
+            "continuous-signin", screen=screen or ctx.nav.snapshot())
 
     @staticmethod
     def _is_candidate(row) -> bool:
@@ -295,13 +296,13 @@ class ContinuousSigninTask(BaseTask):
                       "button": row.button_text, "state": STATE_UNSUPPORTED},
         )
 
-    def _evaluate(self, ctx):
-        rows = self._rows_on_screen(ctx)
+    def _evaluate(self, ctx, screen=None):
+        rows = self._rows_on_screen(ctx, screen)
         return self._screen_state(rows)
 
-    def _evaluate_settled(self, ctx):
+    def _evaluate_settled(self, ctx, screen=None):
         """状态未知时等待并重抓快照，避免滚动/懒加载过渡态误判。"""
-        state, row = self._evaluate(ctx)
+        state, row = self._evaluate(ctx, screen)
         retries = max(0, int(self.state_retries))
         for attempt in range(1, retries + 1):
             if state != STATE_UNKNOWN:
@@ -314,44 +315,33 @@ class ContinuousSigninTask(BaseTask):
         return state, row
 
     def _find_pending_row(self, ctx):
+        """统一入口查找：当前屏 → 回顶到顶 → 逐屏下滑，命中或遇到终态即停。"""
         terminal = (STATE_DONE, STATE_UNKNOWN, STATE_UNSUPPORTED)
+        stop = object()
 
-        def handle(state, row):
+        def finder(screen):
+            state, row = self._evaluate_settled(ctx, screen)
             if state in (STATE_PENDING, STATE_PENDING_VIDEO):
                 self._saw_rows = True
                 return row
+            if state not in terminal:
+                return None
+            self._saw_rows = True
             if state == STATE_DONE:
-                self._saw_rows = True
                 self._saw_done = True
                 self._done_title = row.title
                 log.info("连续签到任务已签到（%s | %s | %s）",
                          row.title, row.description, row.button_text)
             elif state == STATE_UNSUPPORTED:
-                self._saw_rows = True
                 self._unsupported_row = row
-            elif state == STATE_UNKNOWN:
-                self._saw_rows = True
+            else:
                 self._saw_unknown = True
                 self._log_unknown(row, "查找连续签到入口")
-            return None
+            return stop
 
-        state, row = self._evaluate_settled(ctx)
-        found = handle(state, row)
-        if found is not None or state in terminal:
-            return found
-        for _ in range(3):
-            ctx.center.scroll_to_top()
-            state, row = self._evaluate_settled(ctx)
-            found = handle(state, row)
-            if found is not None or state in terminal:
-                return found
-        for _ in range(self.entry_scrolls):
-            ctx.center.scroll_up_once()
-            state, row = self._evaluate_settled(ctx)
-            found = handle(state, row)
-            if found is not None or state in terminal:
-                return found
-        return None
+        result = search_task_entry(
+            ctx, finder, scrolls=self.entry_scrolls, label=self.name)
+        return None if result is stop else result
 
     def _find_same_row(self, ctx, row):
         for candidate in self._rows_on_screen(ctx):
@@ -361,26 +351,14 @@ class ContinuousSigninTask(BaseTask):
 
     def _locate_row(self, ctx, title: str):
         """在当前屏或回顶/逐屏下滑后查找同一标题行。"""
-        def find():
-            for candidate in self._rows_on_screen(ctx):
+        def finder(screen):
+            for candidate in self._rows_on_screen(ctx, screen):
                 if candidate.title == title:
                     return candidate
             return None
 
-        row = find()
-        if row is not None:
-            return row
-        for _ in range(3):
-            ctx.center.scroll_to_top()
-            row = find()
-            if row is not None:
-                return row
-        for _ in range(self.entry_scrolls):
-            ctx.center.scroll_up_once()
-            row = find()
-            if row is not None:
-                return row
-        return None
+        return search_task_entry(
+            ctx, finder, scrolls=self.entry_scrolls, label=self.name)
 
     # ---------- 看视频领取 ----------
     @staticmethod

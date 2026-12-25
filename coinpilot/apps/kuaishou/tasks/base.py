@@ -3,10 +3,23 @@ import logging
 
 from .... import timing
 from ..interact import VideoInteractor
+from ..modules.task_center import search_task_center
 from ....tasks.base import (BaseTask, TaskContext, TaskUnavailableError,
                            resolve_home_module)
 
 log = logging.getLogger(__name__)
+
+
+def search_task_entry(ctx, finder, *, scrolls: int = None, label: str = ""):
+    """APP 级统一任务入口查找（所有快手任务共用）。
+
+    当前屏 → 回顶到真正顶部 → 逐屏下滑，直到 ``finder(screen)`` 命中、
+    到达列表底部、达到 ``scrolls`` 上限或异常滑不动。
+    """
+    incident = getattr(ctx, "incident", None)
+    return search_task_center(
+        ctx.center, ctx.nav.snapshot, finder,
+        scrolls=scrolls, label=label, incident=incident)
 
 
 def bring_app_back(ctx, target=None, timeout: float = None) -> bool:
@@ -47,7 +60,7 @@ def require_task_entry(ctx, task_key: str, label: str, *, scrolls: int = 0):
     entry = ctx.center.find_task_row(task_key, scrolls=scrolls)
     if entry is None:
         try:
-            ctx.center.scroll_to_top(times=3)
+            ctx.center.scroll_to_top()
         except Exception:
             pass
         log.warning("未找到任务入口「%s」（%s）", label, task_key)

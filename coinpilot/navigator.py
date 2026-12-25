@@ -144,7 +144,7 @@ class Navigator:
             return True
 
         # 起点页可能被滚动到下方，锚点和「日常任务」都不在屏幕内：
-        # 先尝试回到顶部再重试一次，仍失败才重启应用。
+        # 先一直回顶到顶部再重试一次，仍失败才重启应用。
         if target == self.home_module:
             log.info("导航超时，尝试回到页面顶部后重试")
             try:
