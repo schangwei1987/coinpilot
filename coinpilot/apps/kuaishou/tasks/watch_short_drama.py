@@ -25,9 +25,10 @@
     1. **左上角红包控件从「看短剧」变成「查看收益/查收益」→ 任务完成**，
        立即结束。这是唯一的正常结束条件；累计时长默认不限，不会因为
        「时间到了」提前退出；
-    2. 连续 ``max_dead``（默认 5）条信息流既没有入口也找不到短剧；在此之前
-       会先回任务中心「看短剧领金币」入口重新进入短剧频道刷新内容
-       （最多 ``max_reentries`` 次），仍无入口才结束；
+    2. 识别不到详情页锚点（广告/推荐视频/转场等）时等 ``ad_skip_wait``
+       （默认 10 秒）后上滑；连续 ``max_dead``（默认 5）次仍没有锚点，
+       退出当前短剧换下一部（回任务中心重进最多 ``max_reentries`` 次），
+       重进次数用尽仍无锚点才结束；
     3. 调试参数 ``max_minutes`` / ``max_dramas`` / ``max_episodes`` 达到上限。
 """
 import logging
@@ -326,36 +327,42 @@ class WatchShortDramaTask(BaseTask):
                     time.sleep(1.5)
                     continue
 
-                # 不在短剧频道信息流（例如通用「发现」信息流）：不要盲滑，
-                # 直接回任务中心入口重新进入短剧频道。
-                if (not page.is_channel()
-                        and reentries < self.max_reentries
-                        and self._reenter_channel(ctx, page)):
-                    log.info("不在短剧频道信息流，已通过任务入口重新进入")
-                    reentries += 1
+                # 识别不到短剧详情页锚点（广告、继续观看提示、推荐视频、转场等）：
+                # 先等 ad_skip_wait 秒再确认，仍没有锚点/入口才上滑继续；
+                # 连续 max_dead 次仍没有锚点，退出当前短剧换下一部。
+                log.info("未识别到短剧详情页，等待 %.0f 秒后上滑",
+                         self.ad_skip_wait)
+                waited = 0.0
+                while waited < self.ad_skip_wait:
+                    time.sleep(min(1.0, self.ad_skip_wait - waited))
+                    waited += 1.0
+                    screen = page.snapshot()
+                    if (page.reward_finished(screen)
+                            or page.in_detail(screen)
+                            or page.has_entry(screen)):
+                        break
+                if (page.reward_finished(screen)
+                        or page.in_detail(screen)
+                        or page.has_entry(screen)):
                     dead = 0
                     continue
-
                 dead += 1
-                log.warning("当前信息流没有短剧入口（连续 %d/%d）",
-                            dead, self.max_dead)
+                log.info("连续 %d/%d 次未识别到短剧详情页，上滑继续",
+                         dead, self.max_dead)
                 if dead >= self.max_dead:
-                    # 连续无入口：先回任务中心入口重进短剧频道刷新内容，
-                    # 重试次数用尽后才结束，避免在信息流里直接放弃。
-                    if (reentries < self.max_reentries
-                            and self._reenter_channel(ctx, page)):
-                        log.info("连续 %d 条信息流没有入口，已通过任务入口"
-                                 "重新进入短剧频道", dead)
-                        reentries += 1
-                        dead = 0
-                        continue
-                    log.info("连续 %d 条信息流没有「%s」/「%s」，结束「%s」",
-                             self.max_dead,
-                             config.SHORT_DRAMA_FULL_SERIES_TEXT,
-                             config.SHORT_DRAMA_CTA_HINT, self.name)
-                    return TaskResult.blocked(
-                        "连续信息流没有短剧入口", dead=dead,
-                        episodes=episodes, dramas=dramas)
+                    # 连续无锚点：退出当前短剧换下一部；重进次数用尽才结束。
+                    if reentries >= self.max_reentries:
+                        log.info("连续 %d 次未识别到短剧详情页，且重进 %d 次"
+                                 "仍失败，结束「%s」", dead, reentries, self.name)
+                        return TaskResult.blocked(
+                            "连续未识别到短剧详情页", dead=dead,
+                            episodes=episodes, dramas=dramas)
+                    reentries += 1
+                    log.info("连续 %d 次未识别到短剧详情页，退出当前短剧换下一部",
+                             dead)
+                    self._leave_and_next(ctx, page)
+                    dead = 0
+                    continue
                 self._next_video(ctx, page)
                 continue
 
@@ -431,7 +438,8 @@ class WatchShortDramaTask(BaseTask):
 
             episodes += 1
             if outcome == "left":
-                # 本集上滑后落到广告/推荐视频，下一轮重新找入口
+                # 详情页锚点读不到（广告/推荐视频/转场），下一轮等待确认后
+                # 上滑继续。
                 log.info("本集结束/离开详情页（本段 %.1f 分钟，本剧 %.1f 分钟，"
                          "累计 %.1f 分钟）", seconds / 60.0,
                          drama_watched / 60.0, watched / 60.0)

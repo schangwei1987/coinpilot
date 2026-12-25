@@ -262,6 +262,7 @@ class FakePage:
         self.dismiss_calls = 0
         self.episode_calls = 0
         self.swipe_grants_entry = True
+        self.swipe_enters_detail = False
         self.reward_after_step_out = False
         self.entry_after_step_out = None
 
@@ -357,6 +358,11 @@ class FakePage:
                 self.detail = False
                 self.visible = True
                 self.full_series = True
+        elif self.swipe_enters_detail:
+            self.detail = True
+            self.full_series = False
+            self.cta = False
+            self.continue_hint = False
         elif self.swipe_grants_entry:
             self.full_series = True
 
@@ -604,9 +610,11 @@ class WatchShortDramaRunTest(unittest.TestCase):
         page.swipe_grants_entry = False
         ctx = FakeCtx(page)
 
-        self.run_task(self.task(max_dead=3), ctx)
+        result = self.run_task(self.task(max_dead=3, max_reentries=0), ctx)
 
         self.assertEqual(ctx.device.swipes, 2)
+        self.assertEqual(result.status.value, "blocked")
+        self.assertEqual(result.reason, "连续未识别到短剧详情页")
 
     def test_share_panel_is_dismissed_not_left(self):
         page = FakePage(detail=True)
@@ -743,7 +751,7 @@ class WatchShortDramaRunTest(unittest.TestCase):
         result = self.run_task(task, ctx)
 
         self.assertEqual(result.status.value, "blocked")
-        self.assertEqual(result.reason, "连续信息流没有短剧入口")
+        self.assertEqual(result.reason, "连续未识别到短剧详情页")
         self.assertEqual(ctx.center.ensure_calls, 0)
 
     def test_reentry_unavailable_entry_falls_back_to_blocked(self):
@@ -758,19 +766,54 @@ class WatchShortDramaRunTest(unittest.TestCase):
         self.assertEqual(result.status.value, "blocked")
         self.assertEqual(ctx.center.ensure_calls, 1)
 
-    def test_not_in_channel_reenters_without_dead_swipes(self):
-        # 落到通用信息流（不在短剧频道）：不盲滑 5 次，直接回任务入口重进
+    def test_not_in_channel_waits_then_swipes_to_entry(self):
+        # 落到通用信息流（不在短剧频道）：等 10 秒后上滑找入口，不立刻回任务中心
         page = FakePage(visible=False, channel=False)
         ctx = FakeCtx(page)
         ctx.center = FakeTaskCenter()
-        ctx.device.on_click = self._enter_detail_on_click(page)
         task = self.task(max_episodes=1, max_dead=5, max_reentries=1)
 
         result = self.run_task(task, ctx)
 
         self.assertEqual(result.status.value, "limit")
+        self.assertEqual(page.enter_calls, 1)
+        self.assertEqual(ctx.device.swipes, 2)  # 无入口上滑 + 详情页切集
+        self.assertEqual(page.current, 2)
+        self.assertEqual(ctx.center.ensure_calls, 0)
+
+    def test_missing_anchor_waits_then_swipes_without_reentry(self):
+        # 复现详情页内嵌广告：识别不到详情页锚点 → 等 10 秒后上滑，
+        # 不把它当成「不在短剧频道」立刻回任务中心重进。
+        page = FakePage(detail=False, visible=False, channel=False)
+        page.swipe_grants_entry = False
+        page.swipe_enters_detail = True
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter()
+        task = self.task(max_episodes=1, max_dead=5, max_reentries=2,
+                         ad_skip_wait=10.0)
+
+        result = self.run_task(task, ctx)
+
+        self.assertEqual(result.status.value, "limit")
+        self.assertEqual(ctx.center.ensure_calls, 0)
+        self.assertEqual(ctx.device.clicks, 0)
+        self.assertEqual(page.enter_calls, 0)
+        self.assertEqual(page.current, 2)
+
+    def test_missing_anchor_leaves_and_next_after_max_dead(self):
+        # 连续 max_dead 次都识别不到详情页锚点：退出当前短剧换下一部
+        page = FakePage(detail=False, visible=False, channel=False)
+        page.swipe_grants_entry = False
+        ctx = FakeCtx(page)
+        ctx.center = FakeTaskCenter()
+        ctx.device.on_click = self._enter_detail_on_click(page)
+        task = self.task(max_episodes=1, max_dead=2, max_reentries=1)
+
+        result = self.run_task(task, ctx)
+
+        self.assertEqual(result.status.value, "limit")
+        self.assertEqual(ctx.center.ensure_calls, 1)
         self.assertEqual(ctx.device.clicks, 1)
-        self.assertEqual(ctx.device.swipes, 1)  # 只有详情页切集那一次
         self.assertEqual(page.current, 2)
 
     def test_leave_and_next_stays_in_channel_when_entry_present(self):
