@@ -687,15 +687,15 @@ class Device:
 
     # ---------- 应用 ----------
     def app_current(self):
-        """返回 (package, activity)，拿不到时返回 ('', '')。"""
-        self._touch_io()
-        if self._u2 is not None:
-            try:
-                cur = self._u2.app_current() or {}
-                return cur.get("package", ""), cur.get("activity", "")
-            except Exception:
-                self._u2 = None
-        out = self._adb_shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+        """返回 (package, activity)，拿不到时返回 ('', '')。
+
+        统一走 ``_adb_shell``（30 秒超时 + 断线重连一次）：uiautomator2 的
+        ``app_current()`` 内部是 adbutils 的 ``dumpsys window``，默认 socket
+        超时 600 秒，无线 adb 抖动时会把任务卡住 10 分钟（watchdog 只能在
+        下一次设备操作前发现，无法中断阻塞中的调用）。
+        """
+        out = self._adb_shell(
+            "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
         m = re.search(r"([\w.]+)/([\w.$]+)", out)
         return (m.group(1), m.group(2)) if m else ("", "")
 

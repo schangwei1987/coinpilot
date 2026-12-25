@@ -211,7 +211,7 @@ max_points = 0                # 调试用：最多完成进度点次数；0 = �
 sample_interval = 5.0         # 进度采样间隔（秒）
 stall_seconds = 90.0          # 进度长时间不变判定停滞（秒）
 max_dead = 5                  # 连续无进展上限
-entry_scrolls = 3             # 查找入口最多上滑次数
+entry_scrolls = 30            # 查找入口最多上滑次数
 entry_attempts = 3            # 尝试进入入口的最大次数
 minutes_per_point = 20.0      # 每累计多少分钟增加一个进度点
 ad_skip_wait = 10.0           # 遇到广告等待多久再尝试跳过（秒）

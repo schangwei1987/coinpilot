@@ -81,6 +81,25 @@ def _make_device(u2=None, adb_dump="Killed"):
     return device
 
 
+class AppCurrentTimeoutTest(unittest.TestCase):
+    """app_current 必须走带短超时的 adb shell，不能走 u2/adbutils 默认 600 秒。"""
+
+    def test_app_current_uses_bounded_adb_shell(self):
+        fake = _FakeU2()
+        fake.app_current = mock.Mock(
+            side_effect=AssertionError("不应走 u2.app_current 的 600 秒超时"))
+        device = _make_device(fake)
+        device._adb_shell = mock.Mock(return_value=(
+            "  mCurrentFocus=Window{1 u0 com.kuaishou.nebula/"
+            "com.yxcorp.gifshow.HomeActivity}"))
+
+        self.assertEqual(
+            device.app_current(),
+            ("com.kuaishou.nebula", "com.yxcorp.gifshow.HomeActivity"))
+        device._adb_shell.assert_called_once_with(
+            "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+
+
 class ScreenshotFallbackTest(unittest.TestCase):
     def _pull_writes(self, payload: bytes):
         def pull(remote, local):

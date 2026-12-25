@@ -47,7 +47,7 @@ class WatchHotDramaTask(BaseTask):
                  sample_interval: float = None,
                  stall_seconds: float = None,
                  max_dead: int = None,
-                 entry_scrolls: int = 3,
+                 entry_scrolls: int = None,
                  entry_attempts: int = None,
                  minutes_per_point: float = None,
                  ad_skip_wait: float = None):
@@ -72,7 +72,8 @@ class WatchHotDramaTask(BaseTask):
                               if stall_seconds is None else stall_seconds)
         self.max_dead = (config.HOT_DRAMA_MAX_DEAD
                          if max_dead is None else max_dead)
-        self.entry_scrolls = entry_scrolls
+        self.entry_scrolls = (config.HOT_DRAMA_ENTRY_SCROLLS
+                              if entry_scrolls is None else entry_scrolls)
         self.entry_attempts = (config.HOT_DRAMA_ENTRY_ATTEMPTS
                                if entry_attempts is None else entry_attempts)
         self.minutes_per_point = (
@@ -126,9 +127,7 @@ class WatchHotDramaTask(BaseTask):
             # 「关闭弹窗」），先关掉再找入口。
             self._dismiss_blockers(ctx)
 
-            entry = require_task_entry(
-                ctx, "watch-hot-drama", config.HOT_DRAMA_TASK_TITLE,
-                scrolls=self.entry_scrolls)
+            entry = self._require_entry(ctx)
             if entry is None:
                 return False
 
@@ -166,6 +165,29 @@ class WatchHotDramaTask(BaseTask):
         log.warning("连续 %d 次入口都未进入热门短剧页，结束启动",
                     self.entry_attempts)
         return False
+
+    def _require_entry(self, ctx):
+        """定位任务入口；入口行缺失但进度已满时按「今日已完成」处理。
+
+        任务完成后快手可能把任务行改名或从列表移除，标题规则匹配不到；
+        此时再用宽松的进度解析兜底确认 X/Y，避免把已完成误报成
+        「未找到任务入口」。
+        """
+        try:
+            return require_task_entry(
+                ctx, "watch-hot-drama", config.HOT_DRAMA_TASK_TITLE,
+                scrolls=self.entry_scrolls)
+        except TaskUnavailableError:
+            progress = ctx.center.find_task_progress(
+                config.HOT_DRAMA_TASK_TITLE, scrolls=self.entry_scrolls)
+            if progress is not None and progress[0] >= progress[1]:
+                log.info("「%s」今日已完成 %d/%d，跳过",
+                         config.HOT_DRAMA_TASK_TITLE, *progress)
+                raise TaskUnavailableError(
+                    "今日已完成",
+                    {"title": config.HOT_DRAMA_TASK_TITLE,
+                     "progress": list(progress)}) from None
+            raise
 
     def _wait_entry(self, ctx, page) -> str:
         """点击后等待：page / left / ad / timeout。"""

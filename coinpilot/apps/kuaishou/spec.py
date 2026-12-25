@@ -272,6 +272,7 @@ HOT_DRAMA_ENTER_TIMEOUT = 20.0               # 点击入口后等待倒计时出
 HOT_DRAMA_SAMPLE_INTERVAL = 5.0              # 倒计时采样间隔（秒）
 # 倒计时可能一分钟才跳一次，普通停帧阈值放宽；最后一集另有 3s 确认。
 HOT_DRAMA_STALL_SECONDS = 90.0
+HOT_DRAMA_ENTRY_SCROLLS = 30                 # 任务中心入口最多下滑查找屏数
 HOT_DRAMA_ENTRY_ATTEMPTS = 3                 # 入口可能先播奖励视频，最多重试几次
 HOT_DRAMA_ENTRY_AD_WAIT = 45.0               # 入口奖励视频最多等多久领取完成
 HOT_DRAMA_STALL_CONFIRM = 3.0                # 最后一集 + 倒计时 3 秒不动才上滑

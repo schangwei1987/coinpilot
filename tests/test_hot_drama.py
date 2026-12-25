@@ -21,6 +21,7 @@ from coinpilot.apps.kuaishou.overlays.detection import detect_overlays
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.tasks.entry import TaskEntry
+from coinpilot.tasks.base import TaskUnavailableError
 from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
 
 
@@ -459,6 +460,43 @@ class CanStartTest(unittest.TestCase):
     @staticmethod
     def task():
         return WatchHotDramaTask(sample_interval=0.0)
+
+
+class HotDramaEntryTest(unittest.TestCase):
+    """入口查找：滚动预算要覆盖长列表，入口缺失时先按进度区分是否已完成。"""
+
+    @staticmethod
+    def page():
+        page = FakePage([])
+        page.is_hot_page = lambda screen=None: False
+        return page
+
+    @staticmethod
+    def ctx(center):
+        page = HotDramaEntryTest.page()
+        return FakeCtx(page, center, FakeDeviceCtl(page))
+
+    def test_default_entry_scrolls_matches_config(self):
+        task = WatchHotDramaTask()
+        self.assertEqual(task.entry_scrolls, config.HOT_DRAMA_ENTRY_SCROLLS)
+        self.assertGreaterEqual(task.entry_scrolls, 30)
+
+    def test_missing_entry_with_full_progress_reports_done(self):
+        center = FakeCenter(progress=(5, 5), entry=None)
+        task = WatchHotDramaTask(entry_scrolls=7)
+        with self.assertRaises(TaskUnavailableError) as raised:
+            task.start(self.ctx(center))
+        self.assertEqual(raised.exception.reason, "今日已完成")
+        self.assertEqual(raised.exception.evidence.get("progress"), [5, 5])
+        self.assertEqual(center.progress_search_scrolls, [7])
+
+    def test_missing_entry_with_partial_progress_keeps_missing_reason(self):
+        center = FakeCenter(progress=(4, 5), entry=None)
+        task = WatchHotDramaTask(entry_scrolls=7)
+        with self.assertRaises(TaskUnavailableError) as raised:
+            task.start(self.ctx(center))
+        self.assertEqual(raised.exception.reason, "未找到任务入口")
+        self.assertEqual(center.progress_search_scrolls, [7])
 
 
 if __name__ == "__main__":

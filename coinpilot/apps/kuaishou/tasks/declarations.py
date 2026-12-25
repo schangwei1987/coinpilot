@@ -337,7 +337,7 @@ TASK_DECLARATIONS = {
             P("sample_interval", 5.0),
             P("stall_seconds", 90.0),
             P("max_dead", 5),
-            P("entry_scrolls", 3),
+            P("entry_scrolls", 30),
             P("entry_attempts", 3),
             P("minutes_per_point", 20.0),
             P("ad_skip_wait", 10.0),
