@@ -215,7 +215,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(task.recover_calls, 1)
         self.assertEqual(ctx.nav.ensures, 0)
 
-    def test_keyboard_interrupt_finishes_and_raises(self):
+    def test_keyboard_interrupt_skips_finish_and_raises(self):
         class InterruptTask(FakeTask):
             def run(self, ctx):
                 self.runs += 1
@@ -226,7 +226,8 @@ class RecoveryTest(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             TaskExecutor(ctx, self.settings(),
                          FakeIncident()).execute(task)
-        self.assertEqual(task.finishes, 1)
+        # 取消/中断时跳过收尾导航，尽快让上层写 result.json
+        self.assertEqual(task.finishes, 0)
         self.assertEqual(ctx.nav.ensures, 0)
 
     def test_capture_on_start_end(self):

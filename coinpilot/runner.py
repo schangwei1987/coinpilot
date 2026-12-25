@@ -221,9 +221,15 @@ class TaskRunner:
                         outcome = STEP_FAILED
                         error = reason or result.status.value
                 finally:
-                    log.info("收尾：回到起点页")
-                    task.finish(self.ctx)
-                    log.info("任务结束：%s", task.name)
+                    if outcome == STEP_INTERRUPTED:
+                        # 取消/中断时不做收尾导航：收尾可能耗时超过代理的
+                        # 取消宽限，进程被强杀会导致 result.json 缺失、
+                        # 作业变成结果未知。下次作业启动会自己回起点页。
+                        log.info("用户中断，跳过收尾")
+                    else:
+                        log.info("收尾：回到起点页")
+                        task.finish(self.ctx)
+                        log.info("任务结束：%s", task.name)
             finally:
                 notify(self.observer, "on_step_end", ref, outcome,
                        attempted=entered, entered=entered, reason=reason,

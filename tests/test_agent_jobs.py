@@ -296,7 +296,7 @@ class AgentJobsTest(unittest.TestCase):
                 "att-offline", job_id="job-offline"))
         self.assertEqual(ctx.exception.code, "device_unavailable")
 
-    def test_cancel_uses_grace_and_forced_kill_reports_unknown(self):
+    def test_cancel_uses_grace_and_forced_kill_reports_cancelled(self):
         client = self.make_client(cancel_grace_seconds=0.3)
         self.server.start_job("a1", self.payload(
             "att-cancel", mode="cancel", job_id="job-cancel"))
@@ -317,8 +317,11 @@ class AgentJobsTest(unittest.TestCase):
             lambda: client.jobs.active_count() == 1))
         self.server.cancel_job("a1", "att-ignore", reason="强制停止")
         result = self.wait_result("att-ignore")
-        self.assertEqual(result["outcome"], "unknown")
+        # 取消宽限到期被强杀、没写出 result.json：仍按取消上报，
+        # 不再进入「结果未知」等人工处理
+        self.assertEqual(result["outcome"], "cancelled")
         self.assertTrue(result["result_missing"])
+        self.assertEqual(result["error"], "用户中断")
         self.assertTrue(wait_until(lambda: client.jobs.active_count() == 0))
 
     def test_disconnect_resumes_ordered_logs_without_duplicates(self):

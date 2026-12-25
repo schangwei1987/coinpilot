@@ -332,6 +332,7 @@ class StatefulTaskRunner(TaskRunner):
         item, task, spec = execution.item, execution.task, execution.spec
         log.info("=" * 56)
         log.info("检查任务：%s", task.name)
+        interrupted = False
 
         record = self.state.item(self.round_no, item.item_id)
         status = record.get("status", STATUS_PENDING)
@@ -407,6 +408,7 @@ class StatefulTaskRunner(TaskRunner):
                            "app": item.app, "task_key": item.key},
                     spec=spec)
             except KeyboardInterrupt:
+                interrupted = True
                 self.state.mark_finished(
                     self.round_no, item.item_id, STATUS_INTERRUPTED,
                     reason="用户中断", error="KeyboardInterrupt",
@@ -442,6 +444,7 @@ class StatefulTaskRunner(TaskRunner):
         try:
             started = task.start(self.ctx)
         except KeyboardInterrupt:
+            interrupted = True
             self.state.mark_finished(
                 self.round_no, item.item_id, STATUS_INTERRUPTED,
                 reason="用户中断", error="KeyboardInterrupt", entered=False)
@@ -490,6 +493,7 @@ class StatefulTaskRunner(TaskRunner):
             value = task.run(self.ctx)
             result = normalize_task_result(value)
         except KeyboardInterrupt:
+            interrupted = True
             self.state.mark_finished(
                 self.round_no, item.item_id, STATUS_INTERRUPTED,
                 reason="用户中断", error="KeyboardInterrupt", entered=True)
@@ -531,12 +535,16 @@ class StatefulTaskRunner(TaskRunner):
                 reason=result.reason or "", evidence=result.evidence,
                 entered=True)
         finally:
-            log.info("收尾：回到起点页")
-            try:
-                task.finish(self.ctx)
-            except Exception as e:
-                log.warning("任务收尾失败（忽略）: %s", e)
-            log.info("任务结束：%s", task.name)
+            if interrupted:
+                # 取消/中断时跳过收尾导航，避免进程被强杀导致结果文件缺失
+                log.info("用户中断，跳过收尾")
+            else:
+                log.info("收尾：回到起点页")
+                try:
+                    task.finish(self.ctx)
+                except Exception as e:
+                    log.warning("任务收尾失败（忽略）: %s", e)
+                log.info("任务结束：%s", task.name)
 
     def _probe_done(self, execution: TaskExecution) -> bool | None:
         spec = execution.spec

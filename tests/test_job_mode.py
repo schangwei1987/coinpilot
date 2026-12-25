@@ -31,6 +31,7 @@ class JobTask:
         self.behavior = behavior
         self.starts = 0
         self.runs = 0
+        self.finishes = 0
         type(self).instances.append(self)
 
     def can_start(self, ctx):
@@ -54,7 +55,7 @@ class JobTask:
             return TaskResult.blocked("弹窗挡路", popup="x")
 
     def finish(self, ctx):
-        pass
+        self.finishes += 1
 
 
 FAKE_APP = AppProfile(
@@ -375,6 +376,8 @@ class JobModeTest(unittest.TestCase):
         self.assertEqual(step["outcome"], "interrupted")
         self.assertTrue(step["attempted"])
         self.assertTrue(step["may_have_side_effects"])
+        # 取消时跳过收尾导航，保证 result.json 能在代理宽限内写出
+        self.assertEqual(JobTask.instances[-1].finishes, 0)
 
     def test_invalid_jobs_fail_before_device_or_outputs(self):
         cases = {

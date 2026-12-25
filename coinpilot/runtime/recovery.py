@@ -230,8 +230,9 @@ class TaskExecutor:
                               restart_first=restart_first)
             except KeyboardInterrupt:
                 watchdog.reset()
-                if started:
-                    self._finish(task)
+                # 中断时不执行收尾导航：收尾可能耗时超过代理取消宽限，
+                # 进程被强杀会导致 result.json 缺失、作业变成结果未知。
+                log.info("用户中断，跳过收尾")
                 raise
             except TaskError as e:
                 watchdog.reset()

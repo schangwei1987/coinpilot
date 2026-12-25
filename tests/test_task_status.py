@@ -142,6 +142,22 @@ class TaskRecordStoreTest(TaskStatusTestBase):
         self.assertTrue(all(r["reason"] == "结果文件缺失"
                             for r in records))
 
+    def test_cancelled_with_missing_result_records_interrupted(self):
+        # 取消宽限到期被强杀、结果文件缺失：作业按 cancelled 结束，
+        # 任务记录按中断（interrupted）合成，而不是「结果未知」。
+        job, attempt = self._start_attempt(
+            job_id="job-cancelled-missing", snapshot=PLAN_PAIR)
+        self.store.finish_attempt(
+            attempt["id"], attempt["lease_token"], "cancelled",
+            result={"result": None, "result_missing": True, "events": []},
+            error="用户中断", now=BASE + timedelta(minutes=5))
+        records = self.store.list_task_records(day="2026-12-18")
+        self.assertEqual(len(records), 2)
+        self.assertEqual({r["outcome"] for r in records}, {"interrupted"})
+        self.assertTrue(all(r["reason"] == "用户中断" for r in records))
+        self.assertEqual(self.store.get_job(job["id"])["status"],
+                         "cancelled")
+
     def test_missing_result_uses_events_for_plan_task_outcomes(self):
         snapshot = {"plan": {
             "version": 2, "name": "日常", "default_app": "kuaishou",

@@ -136,6 +136,27 @@ class TaskRunnerObserverTest(unittest.TestCase):
                 TaskRunner(ctx, [task], observer=Broken()).run())
         self.assertEqual(task.runs, 1)
 
+    def test_interrupt_skips_finish(self):
+        class InterruptTask(_FakeTask):
+            def __init__(self):
+                super().__init__()
+                self.finishes = 0
+
+            def run(self, ctx):
+                super().run(ctx)
+                raise KeyboardInterrupt()
+
+            def finish(self, ctx):
+                self.finishes += 1
+
+        ctx = _Ctx()
+        task = InterruptTask()
+        with self.assertRaises(KeyboardInterrupt):
+            TaskRunner(ctx, [task]).run()
+        # 取消/中断时跳过收尾导航，尽快让上层写 result.json
+        self.assertEqual(task.runs, 1)
+        self.assertEqual(task.finishes, 0)
+
 
 class CheckpointObserverTest(unittest.TestCase):
     def setUp(self):

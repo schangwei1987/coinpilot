@@ -630,6 +630,13 @@ class JobExecution:
             if self._reader_thread is not None:
                 self._reader_thread.join(timeout=2.0)
             outcome, result, error = self._read_result()
+            if outcome == "unknown" and self.cancel_requested:
+                # 取消宽限到期后进程被强杀，来不及写 result.json：按取消
+                # 上报，不让作业进入「结果未知」等人工处理。
+                log.warning("取消后未拿到结果文件，按 cancelled 上报: %s",
+                            error or "结果文件缺失")
+                outcome = "cancelled"
+                error = "用户中断"
             self.outcome = outcome
             payload = {
                 "job_id": self.spec.job_id,

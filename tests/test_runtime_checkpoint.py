@@ -111,6 +111,19 @@ class CheckpointTest(unittest.TestCase):
         self.assertTrue(self.run_one(self.execution(second)))
         self.assertEqual(second.runs, 1)
 
+    def test_interrupt_skips_finish_and_marks_interrupted(self):
+        class InterruptTask(FakeTask):
+            def run(self, ctx):
+                self.runs += 1
+                raise KeyboardInterrupt()
+
+        task = InterruptTask()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_one(self.execution(task))
+        self.assertEqual(task.finishes, 0)
+        self.assertEqual(self.state.item(1, "item-1")["status"],
+                         STATUS_INTERRUPTED)
+
     def test_verify_done_false_trusts_state(self):
         self.assertTrue(self.run_one(self.execution(FakeTask())))
         second = FakeTask(done=False)

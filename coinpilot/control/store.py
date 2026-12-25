@@ -1516,7 +1516,10 @@ class ControlStore:
         # 其他终态没有步骤时按作业状态合成对应结果，避免统计漏项。
         if not plan_tasks:
             return
-        unknown_or_missing = outcome == ATTEMPT_UNKNOWN or missing
+        # 结果缺失且不是「取消」才按未知处理；取消后进程被强杀来不及写
+        # result.json 时仍按中断记录，不记成结果未知。
+        unknown_or_missing = (outcome == ATTEMPT_UNKNOWN
+                              or (missing and outcome != ATTEMPT_CANCELLED))
         if unknown_or_missing:
             synth_outcome = "unknown"
             entered = False
