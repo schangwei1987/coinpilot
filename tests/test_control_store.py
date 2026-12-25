@@ -369,6 +369,53 @@ class ControlStoreTest(unittest.TestCase):
         dispatched = self._dispatch("d1", now=BASE + timedelta(seconds=13))
         self.assertEqual(dispatched["job"]["id"], "j2")
 
+    def test_device_disable_blocks_dispatch_schedule_jobs_and_inventory(self):
+        self._job("d1", job_id="j1")
+        self.store.set_device_connection("d1", "online", now=BASE)
+        device = self.store.set_device_disabled(
+            "d1", True, reason="带手机出门", actor="admin", now=BASE)
+        self.assertIsNotNone(device["disabled_at"])
+        self.assertEqual(device["disabled_reason"], "带手机出门")
+        self.assertEqual(device["connection_status"], "offline")
+        # 排队中的作业保留但不下发
+        self.assertIsNone(self._dispatch("d1", now=BASE))
+        with self.assertRaises(ControlError):
+            self._job("d1", job_id="j2")
+        # 定时触发跳过并记录原因
+        self.store.create_schedule(
+            "daily", "0 8 * * *", "Asia/Shanghai", "device", "d1",
+            PLAN, schedule_id="s1", busy_policy="skip", now=BASE)
+        slot = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+        result = self.store.trigger_schedule_occurrence(
+            "s1", slot, "d1", now=BASE)
+        self.assertTrue(result["created"])
+        self.assertEqual(result["occurrence"]["outcome"], "skipped")
+        self.assertEqual(result["occurrence"]["reason"], "device_disabled")
+        self.assertIsNone(result["job"])
+        # 清单上报不会把已下线设备改回在线
+        results = self.store.apply_inventory("a1", [{
+            "kind": "device", "address": "192.0.2.10:5555",
+            "identity": "d1", "connection_status": "online",
+        }])
+        self.assertEqual(results[0]["outcome"], "ignored")
+        self.assertEqual(
+            self.store.get_device("d1")["connection_status"], "offline")
+        # 恢复上线后可继续派发排队作业
+        self.store.set_device_disabled("d1", False, actor="admin", now=BASE)
+        dispatched = self._dispatch("d1", now=BASE)
+        self.assertEqual(dispatched["job"]["id"], "j1")
+        kinds = [e["kind"] for e in self.store.list_events(device_id="d1")]
+        self.assertIn("device_disabled", kinds)
+        self.assertIn("device_enabled", kinds)
+
+    def test_device_disable_rejected_with_active_job(self):
+        self._job("d1", job_id="j1")
+        self._active("d1")
+        with self.assertRaises(ControlError):
+            self.store.set_device_disabled(
+                "d1", True, now=BASE + timedelta(seconds=3))
+        self.assertIsNone(self.store.get_device("d1")["disabled_at"])
+
     def test_restart_reconciliation_is_read_only(self):
         self._job("d1", job_id="j1")
         _, attempt = self._active("d1", now=BASE)

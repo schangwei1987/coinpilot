@@ -189,6 +189,240 @@
     return null;
   }
 
+  // ---- 数值参数的结构化填写（固定值 / 随机范围 / 手动表达式） ----
+  function parseRangeExpression(value) {
+    if (typeof value !== "string") return null;
+    var text = value.trim();
+    var m = /^(random|randint|uniform)\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,~\-]\s*(-?\d+(?:\.\d+)?)\s*\)$/i.exec(text);
+    if (!m) return null;
+    var lo = m[2], hi = m[3];
+    if (m[1].toLowerCase() === "randint" && (lo.indexOf(".") >= 0 || hi.indexOf(".") >= 0)) return null;
+    return { lo: lo, hi: hi, fn: m[1].toLowerCase() };
+  }
+
+  function rangeExpressionFor(spec, lo, hi) {
+    var fn = spec.type === "float" ? "uniform" : "random";
+    return fn + "(" + lo + ", " + hi + ")";
+  }
+
+  function structuredState(spec, value) {
+    var base = value;
+    if (base === undefined || base === null || base === "") {
+      base = spec.default;
+    }
+    if (isExpression(base)) {
+      var range = parseRangeExpression(base);
+      if (range) {
+        return { mode: "range", lo: range.lo, hi: range.hi, raw: displayValue(base) };
+      }
+      return { mode: "manual", raw: displayValue(base), lo: "", hi: "" };
+    }
+    var text = displayValue(base);
+    if (/^-?\d+(?:\.\d+)?$/.test(text)) {
+      return { mode: "fixed", fixed: text, raw: text, lo: text, hi: text };
+    }
+    return { mode: "manual", raw: text, lo: "", hi: "" };
+  }
+
+  function numericInputMode(spec) {
+    return spec.type === "int" ? "numeric" : "decimal";
+  }
+
+  function rangeExplain(spec, lo, hi) {
+    var unit = spec.unit ? " " + spec.unit : "";
+    return "每次执行时在 " + lo + "–" + hi + unit + " 之间随机";
+  }
+
+  function structuredEditorHtml(spec, params, prefix) {
+    var id = prefix + "-" + spec.name;
+    var value = valueOf(params, spec);
+    var st = structuredState(spec, value);
+    var inputMode = numericInputMode(spec);
+    var unit = spec.unit ? '<span class="plan-unit">' + escapeHtml(spec.unit) + "</span>" : "";
+    var rawValue = displayValue(value);
+    var fixedValue = st.mode === "fixed" ? st.fixed : (st.mode === "range" ? st.lo : rawValue);
+    var seg = '<div class="plan-mode-seg" role="group" aria-label="取值方式">' +
+      '<button type="button" class="' + (st.mode === "fixed" ? "active" : "") +
+      '" data-action="param-mode" data-mode="fixed">固定值</button>' +
+      '<button type="button" class="' + (st.mode === "range" ? "active" : "") +
+      '" data-action="param-mode" data-mode="range">随机范围</button>' +
+      (st.mode === "manual" ? '<span class="plan-fx-tag">手动表达式</span>' : "") +
+      "</div>";
+    var fixedPane = '<div class="plan-range-single" data-mode-pane="fixed"' +
+      (st.mode === "fixed" ? "" : " hidden") + ">" +
+      '<input type="text" id="' + escapeAttr(id) + '" class="plan-value-input' +
+      (st.mode === "fixed" ? "" : " is-default") + '" inputmode="' + inputMode +
+      '" autocomplete="off" data-param-fixed value="' + escapeAttr(fixedValue) +
+      '" aria-label="' + escapeAttr(paramLabel(spec)) + '">' + unit + "</div>";
+    var rangePane = '<div class="plan-range-pair" data-mode-pane="range"' +
+      (st.mode === "range" ? "" : " hidden") + ">" +
+      '<input type="text" class="plan-range-input" inputmode="' + inputMode +
+      '" autocomplete="off" data-param-min value="' + escapeAttr(st.lo) +
+      '" placeholder="最小" aria-label="' + escapeAttr(spec.label) + '最小值">' +
+      '<span class="plan-range-dash">–</span>' +
+      '<input type="text" class="plan-range-input" inputmode="' + inputMode +
+      '" autocomplete="off" data-param-max value="' + escapeAttr(st.hi) +
+      '" placeholder="最大" aria-label="' + escapeAttr(spec.label) + '最大值">' + unit + "</div>";
+    var composed = st.mode === "range" ? rangeExpressionFor(spec, st.lo, st.hi) : rawValue;
+    var fxLine = '<div class="plan-fx-line" data-fx-line' +
+      (st.mode === "range" ? "" : " hidden") + ">" +
+      '<span class="plan-fx-code" data-fx-code>' + escapeHtml(composed) + "</span>" +
+      '<span class="plan-fx-explain" data-fx-explain>' +
+      escapeHtml(st.mode === "range" ? rangeExplain(spec, st.lo, st.hi) : "") + "</span>" +
+      '<button type="button" class="link plan-fx-manual" data-action="param-mode" data-mode="manual">手动编辑</button>' +
+      "</div>";
+    var manualPane = '<div class="plan-manual" data-mode-pane="manual"' +
+      (st.mode === "manual" ? "" : " hidden") + ">" +
+      '<input type="text" class="plan-value-input mono" data-param-raw value="' + escapeAttr(st.raw) +
+      '" placeholder="random(4, 9)" aria-label="' + escapeAttr(paramLabel(spec)) + '表达式">' +
+      '<div class="plan-fx-line">' +
+      '<span class="plan-fx-explain">支持 random / randint / uniform / choice</span>' +
+      '<button type="button" class="link plan-fx-manual" data-action="param-mode" data-mode="fixed">切回结构化</button>' +
+      "</div></div>";
+    var hidden = '<input type="hidden" data-plan-param="' + escapeAttr(spec.name) +
+      '" data-plan-kind="' + escapeAttr(spec.type) + '" value="' + escapeAttr(rawValue) + '">';
+    return '<div class="plan-value-editor" data-value-editor data-mode="' + st.mode +
+      '" data-param-name="' + escapeAttr(spec.name) + '" data-kind="' + escapeAttr(spec.type) + '">' +
+      seg + fixedPane + rangePane + fxLine + manualPane + hidden + "</div>";
+  }
+
+  function lookupSpecForInput(input) {
+    var editor = input.closest("[data-value-editor]") || input.closest("[data-param-row]");
+    var row = input.closest("[data-param-row]");
+    if (!row) return null;
+    var panel = input.closest("[data-param-panel]");
+    var taskKey = panel ? panel.dataset.taskKey : "";
+    var foundEntry = taskLookup ? taskLookup(taskKey) : null;
+    var specs = (foundEntry && foundEntry.task && foundEntry.task.params) || [];
+    var name = row.dataset.paramRow;
+    for (var i = 0; i < specs.length; i += 1) {
+      if (specs[i].name === name) return specs[i];
+    }
+    return null;
+  }
+
+  function explainRawExpression(spec, raw) {
+    var range = parseRangeExpression(raw);
+    if (!range) return "";
+    return rangeExplain(spec, range.lo, range.hi);
+  }
+
+  /* 结构化输入变化后，把结果写回隐藏的 data-plan-param 输入并刷新校验。 */
+  function syncStructured(target) {
+    var editor = target.closest("[data-value-editor]");
+    if (!editor) return;
+    var hidden = editor.querySelector("[data-plan-param]");
+    if (!hidden) return;
+    var spec = lookupSpecForInput(hidden);
+    var mode = editor.dataset.mode;
+    var error = "";
+    if (mode === "manual") {
+      var rawInput = editor.querySelector("[data-param-raw]");
+      hidden.value = rawInput ? rawInput.value.trim() : "";
+    } else if (mode === "fixed") {
+      var fixedInput = editor.querySelector("[data-param-fixed]");
+      hidden.value = fixedInput ? fixedInput.value.trim() : "";
+    } else if (mode === "range") {
+      var minInput = editor.querySelector("[data-param-min]");
+      var maxInput = editor.querySelector("[data-param-max]");
+      var lo = minInput ? minInput.value.trim() : "";
+      var hi = maxInput ? maxInput.value.trim() : "";
+      if (lo === "" || hi === "") {
+        error = "请填写最小值和最大值";
+        hidden.value = "";
+      } else if (!/^-?\d+(?:\.\d+)?$/.test(lo) || !/^-?\d+(?:\.\d+)?$/.test(hi)) {
+        error = "最小值和最大值必须是数字";
+        hidden.value = "";
+      } else if (spec && spec.type === "int" && (lo.indexOf(".") >= 0 || hi.indexOf(".") >= 0)) {
+        error = "整数参数不能填写小数";
+        hidden.value = "";
+      } else if (Number(lo) > Number(hi)) {
+        error = "最小值不能大于最大值";
+        hidden.value = "";
+      } else {
+        hidden.value = rangeExpressionFor(spec || { type: "int" }, lo, hi);
+      }
+      var codeEl = editor.querySelector("[data-fx-code]");
+      var explainEl = editor.querySelector("[data-fx-explain]");
+      if (codeEl) codeEl.textContent = hidden.value || (spec ? rangeExpressionFor(spec, lo || "?", hi || "?") : "");
+      if (explainEl) explainEl.textContent = error ? error : (spec ? rangeExplain(spec, lo, hi) : "");
+    }
+    hidden.dataset.paramError = error;
+    refreshField(hidden);
+  }
+
+  /* 在「固定值 / 随机范围 / 手动表达式」之间切换。 */
+  function setStructuredMode(button) {
+    var editor = button.closest("[data-value-editor]");
+    if (!editor) return;
+    var mode = button.dataset.mode;
+    var hidden = editor.querySelector("[data-plan-param]");
+    var spec = lookupSpecForInput(hidden);
+    if (!hidden || !spec) return;
+    var current = editor.dataset.mode;
+    var raw = hidden.value;
+    if (mode === current) return;
+    if (mode === "manual") {
+      var rawInput = editor.querySelector("[data-param-raw]");
+      if (rawInput) rawInput.value = raw;
+    } else if (mode === "fixed") {
+      var fixedInput = editor.querySelector("[data-param-fixed]");
+      if (fixedInput) {
+        var numeric = /^-?\d+(?:\.\d+)?$/.test(raw) ? raw : "";
+        if (!numeric) {
+          var st = structuredState(spec, raw);
+          numeric = st.mode === "fixed" ? st.fixed : (/^-?\d+(?:\.\d+)?$/.test(displayValue(spec.default)) ? displayValue(spec.default) : "");
+        }
+        fixedInput.value = numeric;
+      }
+    } else if (mode === "range") {
+      var minInput = editor.querySelector("[data-param-min]");
+      var maxInput = editor.querySelector("[data-param-max]");
+      var range = parseRangeExpression(raw);
+      var lo = range ? range.lo : "";
+      var hi = range ? range.hi : "";
+      if (!range) {
+        var fixed = /^-?\d+(?:\.\d+)?$/.test(raw) ? raw : (/^-?\d+(?:\.\d+)?$/.test(displayValue(spec.default)) ? displayValue(spec.default) : "");
+        lo = fixed; hi = fixed;
+      }
+      if (minInput) minInput.value = lo;
+      if (maxInput) maxInput.value = hi;
+    }
+    editor.dataset.mode = mode;
+    editor.querySelectorAll("[data-action=\"param-mode\"][data-mode]").forEach(function (btn) {
+      var target = btn.dataset.mode;
+      if (target === "fixed" || target === "range") {
+        btn.classList.toggle("active", target === mode);
+      }
+    });
+    editor.querySelectorAll("[data-mode-pane]").forEach(function (pane) {
+      pane.hidden = pane.dataset.modePane !== mode;
+    });
+    var fxLine = editor.querySelector("[data-fx-line]");
+    if (fxLine) fxLine.hidden = mode !== "range";
+    var tag = editor.querySelector(".plan-fx-tag");
+    if (mode === "manual" && !tag) {
+      var seg = editor.querySelector(".plan-mode-seg");
+      if (seg) {
+        tag = document.createElement("span");
+        tag.className = "plan-fx-tag";
+        tag.textContent = "手动表达式";
+        seg.appendChild(tag);
+      }
+    } else if (mode !== "manual" && tag) {
+      tag.remove();
+    }
+    if (mode === "manual") {
+      var rawEl = editor.querySelector("[data-param-raw]");
+      if (rawEl) { syncStructured(rawEl); rawEl.focus(); return; }
+    }
+    var primary = mode === "range" ? editor.querySelector("[data-param-min]") : editor.querySelector("[data-param-fixed]");
+    syncStructured(primary || hidden);
+    if (primary && typeof primary.focus === "function") {
+      try { primary.focus(); } catch (e) {}
+    }
+  }
+
   function fieldHtml(spec, params, prefix, inAllView) {
     var id = prefix + "-" + spec.name;
     var value = valueOf(params, spec);
@@ -214,9 +448,10 @@
       }).join("");
       control = '<select id="' + id + '" data-plan-param="' + escapeAttr(spec.name) +
         '" data-plan-kind="string">' + options + "</select>";
+    } else if (spec.type === "int" || spec.type === "float") {
+      control = structuredEditorHtml(spec, params, prefix);
     } else {
-      var inputMode = spec.type === "int" ? "numeric" :
-        (spec.type === "float" ? "decimal" : "text");
+      var inputMode = "text";
       var cls = modified ? "" : " is-default";
       if (expr) cls += " mono";
       control = '<input type="text" id="' + id + '" class="' + cls.trim() + '"' +
@@ -311,7 +546,8 @@
       var name = input.dataset.planParam;
       var spec = findSpec(task, name);
       if (!spec) return;
-      var result = parseInput(spec, input);
+      var result = input.dataset.paramError
+        ? { error: input.dataset.paramError } : parseInput(spec, input);
       if (result.error) {
         errors[name] = result.error;
         if (!firstError) firstError = result.error;
@@ -338,7 +574,8 @@
       if (spec[i].name === name) { found = spec[i]; break; }
     }
     if (!found) return;
-    var result = parseInput(found, input);
+    var result = input.dataset.paramError
+      ? { error: input.dataset.paramError } : parseInput(found, input);
     var errorEl = row.querySelector("[data-param-error]");
     if (result.error) {
       if (errorEl) errorEl.textContent = result.error;
@@ -498,6 +735,8 @@
     renderParamPanel: renderParamPanel,
     collectParams: collectParams,
     refreshField: refreshField,
+    syncStructured: syncStructured,
+    setStructuredMode: setStructuredMode,
     summarizeStep: summarizeStep,
     renderStepList: renderStepList,
     estimateOf: estimateOf,

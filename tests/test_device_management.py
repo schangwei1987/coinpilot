@@ -5,6 +5,7 @@ import json
 import re
 import tempfile
 import threading
+import time
 import unittest
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -261,6 +262,67 @@ class DeviceManagementTest(unittest.TestCase):
         self.assertIn("device_resumed", kinds)
         paused_event = next(e for e in events if e["kind"] == "device_paused")
         self.assertEqual(paused_event["actor"], "admin")
+
+    def test_disable_and_enable_device_syncs_agent(self):
+        address = "192.0.2.80:5555"
+        self.backend.states[address] = "device"
+        self.backend.identities[address] = "serial:OFF1"
+        status, _ = self.web.request(
+            "POST", "/api/devices/register",
+            {"agent_id": "a1", "address": address})
+        self.assertEqual(status, 201)
+        self.client.sync_inventory()
+        device_id = "serial:OFF1"
+        self.assertIn(address, self.client.device_addresses())
+
+        status, data = self.web.request(
+            "POST", f"/api/devices/{device_id}/disable",
+            {"reason": "带手机出门"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["device"]["disabled_at"])
+        self.assertEqual(data["device"]["disabled_reason"], "带手机出门")
+        self.assertEqual(data["device"]["connection_status"], "offline")
+        deadline = time.time() + 3.0
+        while time.time() < deadline and address in self.client.device_addresses():
+            time.sleep(0.05)
+        self.assertNotIn(address, self.client.device_addresses())
+        registry_path = self.state_root / "control-devices.json"
+        deadline = time.time() + 3.0
+        registry = {}
+        while time.time() < deadline:
+            try:
+                registry = json.loads(registry_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                registry = {}
+            if address in (registry.get("control_disabled") or []):
+                break
+            time.sleep(0.05)
+        self.assertIn(address, registry["control_disabled"])
+        self.assertNotIn(address, self.backend.states)
+        # 已下线设备拒绝重连与控制
+        status, _ = self.web.request(
+            "POST", f"/api/devices/{device_id}/reconnect", {})
+        self.assertEqual(status, 400)
+        status, _ = self.web.request(
+            "POST", f"/api/devices/{device_id}/control",
+            {"action": "wake"})
+        self.assertEqual(status, 400)
+
+        status, data = self.web.request(
+            "POST", f"/api/devices/{device_id}/enable", {})
+        self.assertEqual(status, 200, data)
+        self.assertIsNone(data["device"]["disabled_at"])
+        deadline = time.time() + 3.0
+        while time.time() < deadline and address not in self.client.device_addresses():
+            time.sleep(0.05)
+        self.assertIn(address, self.client.device_addresses())
+        deadline = time.time() + 3.0
+        while time.time() < deadline and address not in self.backend.states:
+            time.sleep(0.05)
+        self.assertIn(address, self.backend.states)
+        kinds = [e["kind"] for e in self.store.list_events(device_id=device_id)]
+        self.assertIn("device_disabled", kinds)
+        self.assertIn("device_enabled", kinds)
 
     def test_change_address_and_reconnect(self):
         old_address = "192.0.2.10:5555"

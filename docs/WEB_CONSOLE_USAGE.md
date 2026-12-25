@@ -109,6 +109,8 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `POST /api/devices/{id}/address` | 修改连接地址，不改变设备身份 |
 | `POST /api/devices/{id}/reconnect` | 重新连接当前地址 |
 | `POST /api/devices/{id}/pause` | 暂停或恢复派发，不影响当前作业 |
+| `POST /api/devices/{id}/disable` | 下线设备（带离/停用）：停止派发、定时触发与余额采集，通知代理停止重连；有进行中或结果未知作业时拒绝；排队作业保留 |
+| `POST /api/devices/{id}/enable` | 恢复上线：重新纳入派发与定时，并通知代理立即重连 |
 | `POST /api/devices/{id}/delete` | 软删除设备（有未完成作业时拒绝；从列表隐藏、停止派发、移出设备组，历史作业保留） |
 | `POST /api/devices/{id}/restore` | 恢复已删除设备 |
 | `GET /api/users` | 登录用户列表与活动会话数 |

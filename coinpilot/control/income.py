@@ -130,8 +130,8 @@ def enqueue_balance_jobs(store, device_ids: Iterable[str] | None = None,
 
     计划快照优先取内置「余额快照」模板（与定时规则使用同一份计划，保证
     手动与定时行为一致）。``skipped`` 传入列表时记录每台跳过设备及原因
-    （archived / dispatch_paused / pending_balance / device_busy /
-    not_found / error），供手动触发接口返回。
+    （archived / device_disabled / dispatch_paused / pending_balance /
+    device_busy / not_found / error），供手动触发接口返回。
     """
     snapshot = None
     template_id = None
@@ -164,6 +164,11 @@ def enqueue_balance_jobs(store, device_ids: Iterable[str] | None = None,
         if device.get("archived_at"):
             if skipped is not None:
                 skipped.append({"device_id": device_id, "reason": "archived"})
+            continue
+        if device.get("disabled_at"):
+            if skipped is not None:
+                skipped.append({"device_id": device_id,
+                                "reason": "device_disabled"})
             continue
         if device.get("dispatch_paused"):
             if skipped is not None:

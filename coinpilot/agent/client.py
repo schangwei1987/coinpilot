@@ -82,8 +82,8 @@ class AgentClient:
         self._last_heartbeat = float("-inf")
         self._last_inbound = float("-inf")
         self._device_registry_lock = threading.Lock()
-        (self._registered_devices, self._disabled_devices) = (
-            self._load_device_registry())
+        (self._registered_devices, self._disabled_devices,
+         self._control_disabled) = self._load_device_registry()
 
     def capabilities(self) -> dict:
         if self._capabilities_cache is None:
@@ -101,6 +101,7 @@ class AgentClient:
                 "screen": True,
                 "device_management": True,
                 "device_control": True,
+                "device_disable": True,
                 "attachments": True,
                 "catalog_version": catalog_version,
             }
@@ -227,6 +228,10 @@ class AgentClient:
                     threading.Thread(
                         target=self._handle_device_control,
                         args=(wire, message), daemon=True).start()
+                elif kind == "device_registry_sync":
+                    threading.Thread(
+                        target=self._handle_device_registry_sync,
+                        args=(message,), daemon=True).start()
                 elif kind == "job_start":
                     threading.Thread(
                         target=self._handle_job_start,
@@ -341,14 +346,15 @@ class AgentClient:
         return (Path(self.config.state_root).expanduser().resolve()
                 / "control-devices.json")
 
-    def _load_device_registry(self) -> tuple[dict[str, str], set[str]]:
+    def _load_device_registry(
+            self) -> tuple[dict[str, str], set[str], set[str]]:
         path = self._device_registry_path()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {}, set()
+            return {}, set(), set()
         if not isinstance(data, dict):
-            return {}, set()
+            return {}, set(), set()
         items = data.get("devices")
         if not isinstance(items, list):
             items = []
@@ -361,13 +367,18 @@ class AgentClient:
                 continue
             name = item.get("name")
             result[address.strip()] = name.strip() if isinstance(name, str) else ""
-        disabled_raw = data.get("disabled")
-        disabled = set()
-        if isinstance(disabled_raw, list):
-            for item in disabled_raw:
+        disabled = self._address_set(data.get("disabled"))
+        control_disabled = self._address_set(data.get("control_disabled"))
+        return result, disabled, control_disabled
+
+    @staticmethod
+    def _address_set(raw) -> set[str]:
+        result = set()
+        if isinstance(raw, list):
+            for item in raw:
                 if isinstance(item, str) and item.strip():
-                    disabled.add(item.strip())
-        return result, disabled
+                    result.add(item.strip())
+        return result
 
     def _save_device_registry(self) -> None:
         path = self._device_registry_path()
@@ -379,6 +390,7 @@ class AgentClient:
                     for address, name in sorted(self._registered_devices.items())
                 ],
                 "disabled": sorted(self._disabled_devices),
+                "control_disabled": sorted(self._control_disabled),
             }
         temp = path.with_name(
             f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
@@ -391,8 +403,10 @@ class AgentClient:
 
     def device_addresses(self) -> list[str]:
         with self._device_registry_lock:
-            registered = list(self._registered_devices)
-            disabled = set(self._disabled_devices)
+            disabled = (set(self._disabled_devices)
+                        | set(self._control_disabled))
+            registered = [address for address in self._registered_devices
+                          if address not in disabled]
         configured = [address for address in self.config.devices
                       if address not in disabled]
         return list(dict.fromkeys(configured + registered))
@@ -429,6 +443,7 @@ class AgentClient:
         old_address = old_address.strip()
         with self._device_registry_lock:
             self._disabled_devices.discard(address)
+            self._control_disabled.discard(address)
             if old_address and old_address != address:
                 self._registered_devices.pop(old_address, None)
                 if old_address in self.config.devices:
@@ -451,6 +466,35 @@ class AgentClient:
             "state": result.get("state", ""),
             "message": result.get("message", ""),
         }, request_id)
+
+    def _handle_device_registry_sync(self, message: dict) -> None:
+        """控制面下发已下线/已归档设备地址：停止重连并断开连接。"""
+        payload = message.get("payload") or {}
+        if not isinstance(payload, dict):
+            return
+        raw = payload.get("disabled")
+        if not isinstance(raw, list):
+            return
+        addresses = {item.strip() for item in raw
+                     if isinstance(item, str) and item.strip()}
+        with self._device_registry_lock:
+            before = set(self._control_disabled)
+            self._control_disabled = addresses
+        try:
+            self._save_device_registry()
+        except OSError as e:
+            log.warning("保存下线设备清单失败: %s", e)
+        for address in sorted(addresses - before):
+            self.device_links.reset(address)
+            disconnect = getattr(self.backend, "disconnect", None)
+            if callable(disconnect):
+                try:
+                    disconnect(address)
+                except Exception:
+                    pass
+        for address in sorted(before - addresses):
+            self.device_links.reset(address)
+            self.device_links.trigger(address)
 
     def _handle_device_reconnect(self, wire: JsonLineSocket,
                                  message: dict) -> None:

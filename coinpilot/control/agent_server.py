@@ -322,6 +322,10 @@ class AgentServer:
                     self.agent_connected_handler(agent_id)
                 except Exception:
                     log.exception("代理连接回调处理失败")
+            try:
+                self.sync_disabled_devices(agent_id)
+            except Exception:
+                log.exception("同步下线设备清单失败")
 
             while not self._stop.is_set():
                 try:
@@ -550,6 +554,36 @@ class AgentServer:
             "pairing_port": pairing_port,
             "pairing_code": pairing_code.strip(),
         }, timeout=timeout)
+
+    def sync_disabled_devices(self, agent_id: str) -> bool:
+        """把该代理名下已下线/已归档设备的地址同步给代理，让它停止重连。
+
+        同一地址上仍有在线（未归档未下线）设备时不下发为禁用。
+        """
+        with self._lock:
+            conn = self._connections.get(agent_id)
+        if conn is None:
+            return False
+        devices = self.store.list_devices(include_archived=True)
+        active_addresses = {
+            d["address"] for d in devices
+            if d.get("agent_id") == agent_id and d.get("address")
+            and not d.get("disabled_at") and not d.get("archived_at")
+        }
+        disabled = sorted({
+            d["address"] for d in devices
+            if d.get("agent_id") == agent_id and d.get("address")
+            and (d.get("disabled_at") or d.get("archived_at"))
+            and d["address"] not in active_addresses
+        })
+        try:
+            conn.send(make_message("device_registry_sync", {
+                "disabled": disabled,
+            }))
+            return True
+        except Exception:
+            log.warning("向代理 %s 同步下线设备失败", agent_id, exc_info=True)
+            return False
 
     def add_device(self, agent_id: str, address: str, *, name: str = "",
                    replace_address: str = "", timeout: float = 12.0) -> dict:

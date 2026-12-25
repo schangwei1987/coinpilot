@@ -822,6 +822,52 @@ class ControlStore:
                         detail={"reason": reason})
             return dict(self._device_row(conn, device_id))
 
+    def set_device_disabled(self, device_id: str, disabled: bool, *,
+                            reason: str = "", actor: str = "",
+                            now=None) -> dict[str, Any]:
+        """人工下线 / 恢复上线。
+
+        下线后不参与派发、定时触发与余额采集，并由代理停止重连；已有排队作业
+        保留但不下发。运行中、已分配或结果未知的作业存在时不允许下线。
+        """
+        ts = _stamp(now)
+        clean_reason = (reason or "").strip()[:200]
+        with self._write() as conn:
+            device = self._device_row(conn, device_id)
+            if device["archived_at"]:
+                raise ControlError("设备已删除，不能变更上线状态")
+            if disabled:
+                if device["disabled_at"]:
+                    return dict(device)
+                busy = conn.execute(
+                    "SELECT 1 FROM jobs WHERE device_id = ? AND status IN "
+                    "(?, ?, ?) LIMIT 1",
+                    (device_id, JOB_LEASED, JOB_RUNNING,
+                     JOB_UNKNOWN)).fetchone()
+                if busy is not None:
+                    raise ControlError("设备还有进行中或结果未知的作业，不能下线")
+                reason_text = clean_reason or "人工下线"
+                conn.execute(
+                    "UPDATE devices SET disabled_at = ?, disabled_reason = ?, "
+                    "connection_status = 'offline', reconnect_info = '{}', "
+                    "updated_at = ? WHERE id = ?",
+                    (ts, reason_text, ts, device_id))
+                self._event(conn, "device_disabled", ts, device_id=device_id,
+                            agent_id=device["agent_id"], actor=actor,
+                            detail={"name": device["name"],
+                                    "reason": reason_text})
+            else:
+                if not device["disabled_at"]:
+                    return dict(device)
+                conn.execute(
+                    "UPDATE devices SET disabled_at = NULL, "
+                    "disabled_reason = NULL, updated_at = ? WHERE id = ?",
+                    (ts, device_id))
+                self._event(conn, "device_enabled", ts, device_id=device_id,
+                            agent_id=device["agent_id"], actor=actor,
+                            detail={"name": device["name"]})
+            return dict(self._device_row(conn, device_id))
+
     def apply_inventory(self, agent_id: str, entries: list[dict[str, Any]],
                         *, now=None) -> list[dict[str, Any]]:
         """应用代理上报的设备清单，返回逐项处理结果。"""
@@ -946,6 +992,9 @@ class ControlStore:
 
         device = conn.execute(
             "SELECT * FROM devices WHERE id = ?", (identity,)).fetchone()
+        if device is not None and device["disabled_at"]:
+            return {"outcome": "ignored", "device_id": identity,
+                    "address": address, "reason": "device_disabled"}
         other = conn.execute(
             "SELECT * FROM devices WHERE address = ? AND id <> ? "
             "AND address <> '' LIMIT 1", (address, identity)).fetchone()
@@ -1305,7 +1354,7 @@ class ControlStore:
             idempotency_key = None
         ts = _stamp(now)
         with self._write() as conn:
-            self._device_row(conn, device_id)
+            device = self._device_row(conn, device_id)
             if idempotency_key is not None:
                 existing = conn.execute(
                     "SELECT * FROM jobs WHERE idempotency_key = ?",
@@ -1318,6 +1367,8 @@ class ControlStore:
                         raise IdempotencyConflict(
                             f"幂等键 {idempotency_key} 对应了不同的作业请求")
                     return job
+            if device["disabled_at"]:
+                raise ControlError("设备已下线，不能提交作业")
             identifier = self._insert_job(
                 conn, device_id=device_id, snapshot_json=snapshot_json,
                 resume=resume, catalog_version=catalog_version, source=source,
@@ -1753,6 +1804,9 @@ class ControlStore:
             if job["status"] not in (JOB_FAILED, JOB_CANCELLED):
                 raise InvalidTransition(
                     f"只有失败或已取消的作业可以人工重试，当前 {job['status']}")
+            device = self._device_row(conn, job["device_id"])
+            if device["disabled_at"]:
+                raise ControlError("设备已下线，不能重新执行")
             conn.execute(
                 "UPDATE jobs SET status = ?, result = NULL, error = NULL, "
                 "started_at = NULL, finished_at = NULL, "
@@ -1863,7 +1917,7 @@ class ControlStore:
                 "SELECT j.* FROM jobs j "
                 "JOIN devices d ON d.id = j.device_id "
                 "WHERE j.status = ? AND d.agent_id = ? "
-                "AND d.archived_at IS NULL "
+                "AND d.archived_at IS NULL AND d.disabled_at IS NULL "
                 "AND d.dispatch_paused = 0 AND d.blocked_by_job_id IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM jobs a "
                 "WHERE a.device_id = j.device_id AND a.status IN (?, ?, ?)) "
@@ -2360,13 +2414,23 @@ class ControlStore:
                    if occurrence["job_id"] else None)
             return {"created": False, "occurrence": occurrence, "job": job}
 
-        if skip_reason is not None:
+        effective_skip = skip_reason
+        if effective_skip is None:
+            device_row = conn.execute(
+                "SELECT archived_at, disabled_at FROM devices WHERE id = ?",
+                (device_id,)).fetchone()
+            if device_row is not None:
+                if device_row["archived_at"]:
+                    effective_skip = "device_archived"
+                elif device_row["disabled_at"]:
+                    effective_skip = "device_disabled"
+        if effective_skip is not None:
             cursor = conn.execute(
                 "INSERT INTO schedule_occurrences(schedule_id, "
                 "scheduled_for, device_id, outcome, reason, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (schedule_id, scheduled, device_id, "skipped",
-                 skip_reason, ts))
+                 effective_skip, ts))
             occurrence = dict(conn.execute(
                 "SELECT * FROM schedule_occurrences WHERE id = ?",
                 (cursor.lastrowid,)).fetchone())

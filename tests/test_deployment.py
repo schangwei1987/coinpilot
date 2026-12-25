@@ -152,7 +152,7 @@ class MigrationBackupTest(unittest.TestCase):
                 pass
             self.assertIsNone(
                 _backup_before_migration(latest_db, root / "backups"))
-            self.assertEqual(LATEST_SCHEMA_VERSION, 10)
+            self.assertEqual(LATEST_SCHEMA_VERSION, 11)
 
 
 class AgentCompatibilityTest(unittest.TestCase):
@@ -201,8 +201,11 @@ class DeploymentFilesTest(unittest.TestCase):
         compose = (self.deploy / "docker-compose.yml").read_text(
             encoding="utf-8")
         self.assertNotIn("8765:8765", compose)
-        self.assertIn("127.0.0.1:${COINPILOT_WEB_PORT:-8080}:8080", compose)
-        self.assertIn("agent-data:/var/lib/coinpilot", compose)
+        self.assertIn(
+            "${COINPILOT_WEB_BIND:-127.0.0.1}:${COINPILOT_WEB_PORT:-8080}:8080",
+            compose)
+        self.assertIn("${COINPILOT_DATA_DIR:-./data}/agent:/var/lib/coinpilot",
+                      compose)
         tls = (self.deploy / "docker-compose.tls.yml").read_text(
             encoding="utf-8")
         self.assertIn("--agent-tls-cert", tls)

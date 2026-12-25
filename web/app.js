@@ -4,7 +4,16 @@
   const state = {
     user: null,
     csrf: null,
-    view: "devices",
+    view: "stats",
+    deviceFilter: "all",
+    statsSheetOpen: false,
+    moreSheetOpen: false,
+    logQuery: "",
+    logFollow: true,
+    logUnseen: 0,
+    logStepOnly: false,
+    logStepOpen: {},
+    jobFolds: {},
     catalog: null,
     devices: [],
     pendingDevices: [],
@@ -115,6 +124,11 @@
   let confirmState = null;
   let attachmentPreview = null;
   let uidSeq = 0;
+  let overlayStack = [];
+  let pendingOverlayBack = null;
+  let historySuppress = false;
+  let routeReady = false;
+  let logScrollBound = false;
 
   const $ = (id) => document.getElementById(id);
 
@@ -136,6 +150,7 @@
       return [device.id, device.name, device.address, device.transport,
         device.model, device.android_version, device.connection_status,
         device.dispatch_paused, device.paused_reason, device.archived_at,
+        device.disabled_at, device.disabled_reason,
         device.agent_upgrade_required, device.control_supported,
         device.active_job ? device.active_job.id + ":" + device.active_job.status : "",
         device.queued_jobs || 0,
@@ -198,6 +213,281 @@
         location.reload();
       }
     }, 2000);
+  }
+
+  // ------------------------------------------------------------ 路由与历史
+  // 视图状态映射到 location.hash；浏览器前进/后退、安卓返回键与页内返回共用同一套栈。
+  function routeState() {
+    const st = { view: state.view, runFilter: state.runFilter || "" };
+    if (state.view === "stats" && state.statsDay) st.statsDay = state.statsDay;
+    if (state.view === "runs" && state.selectedJobId) {
+      st.jobId = state.selectedJobId;
+      st.jobOrigin = state.jobOrigin || "runs";
+    }
+    if (state.view === "plans") {
+      st.plansTab = state.plansTab || "templates";
+      if (state.templateEditor) st.templateId = state.templateEditor.id || "new";
+      else if (state.groupEditor) st.groupId = state.groupEditor.id || "new";
+      else if (state.scheduleEditor) st.scheduleId = state.scheduleEditor.id || "new";
+      else if (state.occurrencesScheduleId) st.occurrences = state.occurrencesScheduleId;
+    }
+    return st;
+  }
+
+  function routeHash(st) {
+    const r = st || routeState();
+    if (r.view === "runs" && r.jobId) {
+      return "#/runs/" + encodeURIComponent(r.jobId);
+    }
+    if (r.view === "plans") {
+      const tab = r.plansTab || "templates";
+      if (r.templateId) {
+        return "#/plans/templates/" + (r.templateId === "new" ? "new" : encodeURIComponent(r.templateId)) + "/edit";
+      }
+      if (r.groupId) {
+        return "#/plans/groups/" + (r.groupId === "new" ? "new" : encodeURIComponent(r.groupId)) + "/edit";
+      }
+      if (r.scheduleId) {
+        return "#/plans/schedules/" + (r.scheduleId === "new" ? "new" : encodeURIComponent(r.scheduleId)) + "/edit";
+      }
+      if (r.occurrences) {
+        return "#/plans/schedules/" + encodeURIComponent(r.occurrences) + "/occurrences";
+      }
+      return "#/plans/" + tab;
+    }
+    return "#/" + (r.view || "stats");
+  }
+
+  function parseHash(hash) {
+    const raw = String(hash || "").replace(/^#\/?/, "");
+    const parts = raw.split("/").filter(Boolean).map((part) => {
+      try { return decodeURIComponent(part); } catch (e) { return part; }
+    });
+    if (!parts.length) return null;
+    const head = parts[0];
+    if (head === "runs" && parts[1]) return { view: "runs", jobId: parts[1] };
+    if (head === "plans") {
+      const tab = parts[1] === "groups" ? "groups" : (parts[1] === "schedules" ? "schedules" : "templates");
+      const st = { view: "plans", plansTab: tab };
+      if (tab === "templates" && parts[2] && parts[3] === "edit") st.templateId = parts[2];
+      if (tab === "groups" && parts[2] && parts[3] === "edit") st.groupId = parts[2];
+      if (tab === "schedules" && parts[2]) {
+        if (parts[3] === "edit") st.scheduleId = parts[2];
+        else if (parts[3] === "occurrences") st.occurrences = parts[2];
+      }
+      return st;
+    }
+    const views = ["stats", "devices", "tasks", "runs", "pending", "users", "system", "about"];
+    if (views.includes(head)) {
+      return { view: head, runFilter: head === "pending" ? "unknown" : "" };
+    }
+    return null;
+  }
+
+  function routeKey(st) {
+    return routeHash(st);
+  }
+
+  function pushRoute(options) {
+    if (historySuppress || !routeReady) return;
+    const opts = options || {};
+    const st = routeState();
+    const hash = routeHash(st);
+    try {
+      if (opts.replace || (history.state && history.state.overlay)) {
+        history.replaceState(st, "", hash);
+      } else {
+        history.pushState(st, "", hash);
+      }
+    } catch (e) {}
+    saveUiState();
+  }
+
+  function overlayPush(kind) {
+    if (historySuppress) return;
+    overlayStack.push(kind);
+    const st = Object.assign({}, routeState(), { overlay: kind });
+    try { history.pushState(st, "", location.hash || routeHash()); } catch (e) {}
+  }
+
+  function overlayClosed(kind) {
+    const idx = overlayStack.lastIndexOf(kind);
+    if (idx >= 0) overlayStack.splice(idx, 1);
+    if (historySuppress) return;
+    if (history.state && history.state.overlay) {
+      historySuppress = true;
+      pendingOverlayBack = kind;
+      try { history.back(); } catch (e) { historySuppress = false; pendingOverlayBack = null; }
+      setTimeout(() => { historySuppress = false; pendingOverlayBack = null; }, 400);
+    }
+  }
+
+  function closeOverlayDirect(kind) {
+    if (kind === "confirm") {
+      if (confirmState) confirmState.finish(false);
+      return;
+    }
+    if (kind === "attachment") {
+      closeAttachmentPreview();
+      return;
+    }
+    if (kind === "dialog") {
+      closeDialogs();
+      return;
+    }
+    if (kind === "planSheet") {
+      state.planSheetOpen = false;
+      if (state.view === "plans") renderPlansContent();
+      return;
+    }
+    if (kind === "statsSheet") {
+      state.statsSheetOpen = false;
+      closeStatsSheetDirect();
+      return;
+    }
+    if (kind === "more") {
+      closeMoreSheetDirect();
+    }
+  }
+
+  function resetOverlays() {
+    const prev = historySuppress;
+    historySuppress = true;
+    overlayStack = [];
+    if (confirmState) confirmState.finish(false);
+    closeAttachmentPreview();
+    closeDialogs();
+    state.planSheetOpen = false;
+    state.statsSheetOpen = false;
+    closeStatsSheetDirect();
+    closeMoreSheetDirect();
+    historySuppress = prev;
+  }
+
+  function onPopState() {
+    historySuppress = true;
+    try {
+      if (pendingOverlayBack) {
+        pendingOverlayBack = null;
+        return;
+      }
+      if (overlayStack.length) {
+        const kind = overlayStack.pop();
+        closeOverlayDirect(kind);
+        return;
+      }
+      const target = history.state && history.state.view
+        ? history.state : parseHash(location.hash);
+      if (!target) return;
+      if (routeKey(target) === routeKey(routeState())) return;
+      restoreRoute(target);
+    } finally {
+      historySuppress = false;
+    }
+  }
+
+  function scheduleEditorFrom(schedule) {
+    return {
+      id: schedule.id, name: schedule.name,
+      templateId: schedule.template_id || "",
+      targetType: schedule.target_type,
+      targetId: schedule.target_id,
+      cron: schedule.cron, timezone: schedule.timezone,
+      resume: schedule.resume || "continue",
+      busyPolicy: schedule.busy_policy,
+      misfirePolicy: schedule.misfire_policy,
+      graceSeconds: schedule.grace_seconds,
+      priority: schedule.priority,
+      enabled: Boolean(schedule.enabled),
+    };
+  }
+
+  async function loadScheduleOccurrencesDirect(scheduleId) {
+    const data = await api(
+      "/api/schedules/" + encodeURIComponent(scheduleId) +
+      "/occurrences?limit=50");
+    state.occurrencesScheduleId = scheduleId;
+    state.scheduleOccurrences = data.occurrences || [];
+  }
+
+  async function restoreRoute(st) {
+    if (!st || !st.view) return;
+    const prevSuppress = historySuppress;
+    historySuppress = true;
+    try {
+      if (st.runFilter) state.runFilter = st.runFilter;
+      if (st.view === "runs" && st.jobId) {
+        openJob(st.jobId, st.jobOrigin || "runs", { skipHistory: true });
+        return;
+      }
+      if (st.view === "plans") {
+        state.view = "plans";
+        state.selectedJobId = null;
+        state.jobOrigin = null;
+        state.plansTab = st.plansTab || "templates";
+        state.templateEditor = null;
+        state.groupEditor = null;
+        state.scheduleEditor = null;
+        state.schedulePreviewTimes = [];
+        state.occurrencesScheduleId = null;
+        state.scheduleOccurrences = null;
+        state.planSheetOpen = false;
+        resetOverlays();
+        saveUiState();
+        updateNav();
+        await renderPlans();
+        if (st.templateId) {
+          if (st.templateId === "new") state.templateEditor = newTemplateEditor();
+          else {
+            const template = state.templates.find((item) => item.id === st.templateId);
+            if (template) state.templateEditor = editorFromTemplate(template);
+          }
+        } else if (st.groupId) {
+          if (st.groupId === "new") state.groupEditor = { id: null, name: "", deviceIds: [] };
+          else {
+            const group = state.groups.find((item) => item.id === st.groupId);
+            if (group) state.groupEditor = { id: group.id, name: group.name, deviceIds: group.device_ids.slice() };
+          }
+        } else if (st.scheduleId) {
+          if (st.scheduleId === "new") {
+            const firstTemplate = state.templates[0];
+            const firstDevice = state.devices[0];
+            const firstGroup = state.groups[0];
+            const targetType = firstDevice ? "device" : "group";
+            state.scheduleEditor = {
+              id: null, name: "",
+              templateId: firstTemplate ? firstTemplate.id : "",
+              targetType,
+              targetId: targetType === "device"
+                ? (firstDevice ? firstDevice.id : "")
+                : (firstGroup ? firstGroup.id : ""),
+              cron: "0 8 * * *", timezone: "Asia/Shanghai",
+              resume: "continue", busyPolicy: "skip", misfirePolicy: "skip",
+              graceSeconds: 300, priority: 0, enabled: true,
+            };
+          } else {
+            const schedule = state.schedules.find((item) => item.id === st.scheduleId);
+            if (schedule) state.scheduleEditor = scheduleEditorFrom(schedule);
+          }
+        } else if (st.occurrences) {
+          await loadScheduleOccurrencesDirect(st.occurrences).catch(() => {
+            state.occurrencesScheduleId = null;
+            state.scheduleOccurrences = null;
+          });
+        }
+        renderPlansContent();
+        updateBreadcrumb();
+        return;
+      }
+      if (st.view === "stats") {
+        state.statsDay = st.statsDay || null;
+        setView("stats", { skipHistory: true, keepStatsDay: true });
+        return;
+      }
+      setView(st.view, { skipHistory: true });
+    } finally {
+      historySuppress = prevSuppress;
+    }
   }
 
   function saveUiState() {
@@ -302,9 +592,16 @@
   function setOnline(ok) {
     state.online = ok;
     const el = $("connection-state");
-    if (!el) return;
-    el.textContent = ok ? "已连接" : "连接中断";
-    el.classList.toggle("offline", !ok);
+    if (el) {
+      el.textContent = ok ? "已连接" : "连接中断";
+      el.classList.toggle("offline", !ok);
+    }
+    const dot = $("topbar-conn");
+    if (dot) dot.classList.toggle("hidden", !ok);
+    const moreDot = $("more-conn-dot");
+    if (moreDot) moreDot.classList.toggle("offline", !ok);
+    const moreText = $("more-conn-text");
+    if (moreText) moreText.textContent = ok ? "已连接" : "连接中断";
   }
 
   let toastTimer = null;
@@ -335,6 +632,7 @@
     okBtn.classList.toggle("danger-solid", danger);
     const previousFocus = document.activeElement;
     root.classList.remove("hidden");
+    overlayPush("confirm");
     return new Promise((resolve) => {
       let settled = false;
       function onKeydown(event) {
@@ -370,6 +668,7 @@
         cancelBtn.removeEventListener("click", onCancel);
         root.classList.add("hidden");
         if (confirmState && confirmState.finish === finish) confirmState = null;
+        overlayClosed("confirm");
         if (previousFocus && typeof previousFocus.focus === "function") {
           try { previousFocus.focus(); } catch (e) {}
         }
@@ -554,7 +853,113 @@
   function showApp() {
     $("login-view").classList.add("hidden");
     $("app-view").classList.remove("hidden");
-    $("current-user").textContent = state.user ? state.user.username : "";
+    const username = state.user ? state.user.username : "";
+    $("current-user").textContent = username;
+    const moreName = $("more-username");
+    if (moreName) moreName.textContent = username || "-";
+    const avatar = $("more-avatar");
+    if (avatar) avatar.textContent = (username || "?").slice(0, 1).toUpperCase();
+  }
+
+  function openMoreSheet() {
+    if (state.moreSheetOpen) return;
+    state.moreSheetOpen = true;
+    const el = $("more-sheet");
+    if (el) el.classList.remove("hidden");
+    overlayPush("more");
+  }
+
+  function closeMoreSheetDirect() {
+    state.moreSheetOpen = false;
+    const el = $("more-sheet");
+    if (el) el.classList.add("hidden");
+  }
+
+  function closeMoreSheet() {
+    if (!state.moreSheetOpen) return;
+    closeMoreSheetDirect();
+    overlayClosed("more");
+  }
+
+  function refreshCurrentView() {
+    const view = state.view;
+    if (view === "stats") {
+      state.statsDay = null;
+      state.statsLastFetch = 0;
+      refreshStats().then(() => toast("已刷新")).catch((e) => toast(e.message));
+      return;
+    }
+    if (view === "devices") {
+      refreshDevices().then(() => toast("已刷新")).catch((e) => toast(e.message));
+      return;
+    }
+    if (view === "runs" && state.selectedJobId) {
+      Promise.all([refreshJobDetail(), refreshLogs()]).then(() => toast("已刷新"))
+        .catch((e) => toast(e.message));
+      return;
+    }
+    if (view === "runs" || view === "pending") {
+      refreshJobs().then(() => toast("已刷新")).catch((e) => toast(e.message));
+      return;
+    }
+    if (view === "tasks") { renderTasks(); return; }
+    if (view === "plans") { renderPlans(); return; }
+    if (view === "users") {
+      refreshUsers().then(() => toast("已刷新")).catch((e) => toast(e.message));
+      return;
+    }
+    if (view === "system") { loadSystem(); return; }
+    if (view === "about") { loadAbout(); }
+  }
+
+  function closePlanSubpage(clearFn) {
+    const st = history.state || {};
+    if (st.view === "plans" && (st.templateId || st.groupId || st.scheduleId || st.occurrences)) {
+      history.back();
+      return;
+    }
+    clearFn();
+    renderPlansContent();
+    updateBreadcrumb();
+    pushRoute({ replace: true });
+  }
+
+  function closePlanSheet() {
+    if (!state.planSheetOpen) return;
+    if (overlayStack.lastIndexOf("planSheet") >= 0) {
+      overlayClosed("planSheet");
+      return;
+    }
+    state.planSheetOpen = false;
+    renderPlansContent();
+  }
+
+  function goPlansRoot() {
+    state.templateEditor = null;
+    state.groupEditor = null;
+    state.scheduleEditor = null;
+    state.schedulePreviewTimes = [];
+    state.occurrencesScheduleId = null;
+    state.scheduleOccurrences = null;
+    state.planSheetOpen = false;
+    renderPlansContent();
+    updateBreadcrumb();
+    pushRoute({ replace: true });
+  }
+
+  async function doLogout() {
+    try { await api("/api/logout", { method: "POST" }); } catch (e) {}
+    resetOverlays();
+    clearScreen();
+    clearUiState();
+    state.user = null;
+    state.csrf = null;
+    state.selectedJobId = null;
+    state.jobOrigin = null;
+    state.view = "stats";
+    routeReady = false;
+    try { history.replaceState({}, "", location.pathname); } catch (e) {}
+    showLogin();
   }
 
   // ------------------------------------------------------------ 数据刷新
@@ -721,9 +1126,12 @@
 
   function updatePendingBadge() {
     const count = state.jobs.filter((job) => job.status === "unknown").length;
-    const el = $("pending-badge");
-    el.textContent = String(count);
-    el.classList.toggle("hidden", count === 0);
+    ["pending-badge", "runs-badge"].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = String(count);
+      el.classList.toggle("hidden", count === 0);
+    });
   }
 
   // ------------------------------------------------------------ 设备
@@ -765,26 +1173,41 @@
   }
 
   function controlSupported(device) {
-    return Boolean(device.control_supported) && !device.archived_at;
+    return Boolean(device.control_supported) && !device.archived_at &&
+      !device.disabled_at;
+  }
+
+  function deviceMatchesFilter(device) {
+    const filter = state.deviceFilter || "all";
+    if (filter === "disabled") return Boolean(device.disabled_at);
+    if (device.disabled_at) return filter === "all";
+    if (filter === "online") return device.connection_status === "online";
+    if (filter === "running") return Boolean(device.active_job);
+    if (filter === "offline") return device.connection_status === "offline";
+    if (filter === "conflict") return device.connection_status === "identity_conflict";
+    if (filter === "paused") return Boolean(device.dispatch_paused);
+    return true;
   }
 
   function renderSummary() {
     const list = state.devices.filter((device) => !device.archived_at);
-    const online = list.filter((d) => d.connection_status === "online").length;
+    const disabled = list.filter((d) => d.disabled_at);
+    const usable = list.filter((d) => !d.disabled_at);
+    const online = usable.filter((d) => d.connection_status === "online").length;
     const running = list.filter((d) => d.active_job).length;
-    const offline = list.filter((d) => d.connection_status === "offline").length;
-    const unauthorized = state.pendingDevices.filter(
-      (item) => item.connection_status === "unauthorized").length;
-    const conflict = list.filter(
+    const offline = usable.filter((d) => d.connection_status === "offline").length;
+    const conflict = usable.filter(
       (d) => d.connection_status === "identity_conflict").length;
-    const paused = list.filter((d) => d.dispatch_paused).length;
+    const paused = usable.filter((d) => d.dispatch_paused).length;
+    const active = state.deviceFilter || "all";
     const items = [
-      ["green", "在线", online], ["blue", "运行中", running],
-      ["amber", "离线", offline], ["amber", "等待授权", unauthorized],
-      ["red", "身份冲突", conflict], ["gray", "已暂停", paused],
+      ["all", "全部", list.length], ["online", "在线", online],
+      ["running", "运行中", running], ["offline", "离线", offline],
+      ["conflict", "身份冲突", conflict], ["paused", "已暂停", paused],
+      ["disabled", "已下线", disabled.length],
     ];
-    return `<div class="summary-bar">${items.map(([color, label, count]) =>
-      `<span class="stat"><i class="${color}"></i>${label} <b>${count}</b></span>`
+    return `<div class="dev-filter-row" role="group" aria-label="按状态筛选设备">${items.map(([key, label, count]) =>
+      `<button type="button" class="dev-filter-chip${active === key ? " active" : ""}" data-action="device-filter" data-filter="${key}">${label} <b>${count}</b></button>`
     ).join("")}</div>`;
   }
 
@@ -807,6 +1230,7 @@
 
   function deviceDot(device) {
     if (device.archived_at) return "offline";
+    if (device.disabled_at) return "disabled";
     const status = device.connection_status || "offline";
     if (status === "identity_conflict") return "bad";
     if (status === "offline") {
@@ -819,7 +1243,8 @@
   function deviceFlags(device, selected) {
     const flags = [];
     if (device.archived_at) flags.push(`<span class="badge status-cancelled">已删除</span>`);
-    if (device.dispatch_paused) flags.push(`<span class="badge status-paused">已暂停</span>`);
+    if (device.disabled_at) flags.push(`<span class="badge status-cancelled">已下线</span>`);
+    if (device.dispatch_paused && !device.disabled_at) flags.push(`<span class="badge status-paused">已暂停</span>`);
     if (device.active_job) flags.push(`<span class="badge status-${esc(device.active_job.status)}">运行中</span>`);
     if (device.blocked_by_job_id) flags.push(`<span class="badge status-unknown">结果未知封锁</span>`);
     if (device.agent_upgrade_required) flags.push(`<span class="badge status-unknown">代理需升级</span>`);
@@ -831,6 +1256,9 @@
     const parts = [];
     if (device.archived_at) {
       parts.push(`删除于 ${fmtTime(device.archived_at)}`);
+    } else if (device.disabled_at) {
+      parts.push(`下线于 ${fmtTime(device.disabled_at)}`);
+      if (device.disabled_reason) parts.push(`原因：${device.disabled_reason}`);
     } else if (device.active_job) {
       parts.push(`<button type="button" class="job-link" data-action="open-job" data-job-id="${esc(device.active_job.id)}">${badge(device.active_job.status)} ${esc(device.active_job.id.slice(0, 8))}</button>`);
     } else if (device.queued_jobs) {
@@ -846,6 +1274,9 @@
   }
 
   function renderDeviceBanner(device) {
+    if (device.disabled_at) {
+      return `<div class="dev-banner muted-banner">设备已下线：代理停止重连，不再派发作业；恢复上线后自动重新连接。</div>`;
+    }
     const info = reconnectInfo(device);
     if (info && info.active) {
       const attempt = info.attempt ? ` · 第 ${info.attempt} 次` : "";
@@ -866,6 +1297,16 @@
   function renderDeviceActions(device, selected) {
     if (device.archived_at) {
       return `<button type="button" class="primary small" data-action="restore-device" data-device-id="${esc(device.id)}">恢复设备</button>`;
+    }
+    if (device.disabled_at) {
+      return `
+        <button type="button" class="primary small" data-action="enable-device" data-device-id="${esc(device.id)}">恢复上线</button>
+        <details class="menu">
+          <summary aria-label="更多操作" title="更多操作">⋯</summary>
+          <div class="menu-pop">
+            <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
+          </div>
+        </details>`;
     }
     const screenLabel = selected ? "收起控制" : "屏幕与控制";
     const screenButton = `<button type="button" class="small" data-action="view-screen" data-device-id="${esc(device.id)}">${screenLabel}</button>`;
@@ -889,6 +1330,7 @@
           <summary aria-label="更多操作" title="更多操作">⋯</summary>
           <div class="menu-pop">
             <button type="button" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
+            <button type="button" data-action="disable-device" data-device-id="${esc(device.id)}" data-name="${esc(device.name || device.id)}">下线设备</button>
             <div class="sep"></div>
             <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
           </div>
@@ -903,6 +1345,7 @@
           <button type="button" data-action="toggle-device-pause" data-device-id="${esc(device.id)}" data-paused="${device.dispatch_paused ? "0" : "1"}">${device.dispatch_paused ? "恢复派发" : "暂停派发"}</button>
           <button type="button" data-action="reconnect-device" data-device-id="${esc(device.id)}">重新连接</button>
           <button type="button" data-action="edit-device-address" data-device-id="${esc(device.id)}">修改地址</button>
+          <button type="button" data-action="disable-device" data-device-id="${esc(device.id)}" data-name="${esc(device.name || device.id)}">下线设备</button>
           <div class="sep"></div>
           <button type="button" class="danger" data-action="delete-device" data-device-id="${esc(device.id)}">删除设备</button>
         </div>
@@ -938,12 +1381,12 @@
     const connection = device.connection_status || "offline";
     const meta = deviceMeta(device);
     return `
-      <article class="dev-row ${selected ? "selected" : ""} ${device.archived_at ? "archived" : ""}" data-device-id="${esc(device.id)}">
+      <article class="dev-row ${selected ? "selected" : ""} ${device.archived_at ? "archived" : ""} ${device.disabled_at && !device.archived_at ? "disabled" : ""}" data-device-id="${esc(device.id)}">
         <div class="dev-main">
           <div class="dev-top">
             <span class="dot ${deviceDot(device)}" aria-hidden="true"></span>
             <button type="button" class="dev-name name-button" data-action="edit-device-name" data-device-id="${esc(device.id)}" title="重命名设备">${esc(device.name || device.id)}</button>
-            ${badge(connection)}
+            ${device.disabled_at ? "" : badge(connection)}
             ${deviceFlags(device, selected)}
             ${device.name && device.name !== device.id ? `<span class="dev-id">${esc(device.id)}</span>` : ""}
           </div>
@@ -959,7 +1402,8 @@
     const main = $("main");
     if (!main) return;
     const list = state.devices.filter(
-      (device) => state.showArchivedDevices || !device.archived_at);
+      (device) => (state.showArchivedDevices || !device.archived_at) &&
+        deviceMatchesFilter(device));
     const rows = list.map((device) => {
       const selected = state.screenDeviceId === device.id;
       const panel = selected ? renderDevicePanel(device) : "";
@@ -977,7 +1421,7 @@
       ${renderSummary()}
       ${renderDeviceWizard()}
       ${renderPendingDevices()}
-      ${rows ? `<div class="dev-list">${rows}</div>` : `<div class="card empty-state"><b>还没有登记设备</b>在手机上启动代理后，这里会出现待确认设备。</div>`}`;
+      ${rows ? `<div class="dev-list">${rows}</div>` : `<div class="card empty-state"><b>${state.deviceFilter && state.deviceFilter !== "all" ? "该状态下没有设备" : "还没有登记设备"}</b>${state.deviceFilter && state.deviceFilter !== "all" ? "切换上方筛选查看其他设备。" : "在手机上启动代理后，这里会出现待确认设备。"}</div>`}`;
     devicesRenderKey = devicesDataKey();
   }
 
@@ -1046,7 +1490,8 @@
   function openScreen(deviceId) {
     clearScreen();
     state.screenDeviceId = deviceId;
-    state.screenPreviewOpen = false;
+    state.screenPreviewOpen = Boolean(window.matchMedia &&
+      window.matchMedia("(max-width: 720px)").matches);
     if (state.view === "devices") renderDevices();
     fetchScreenshot(deviceId);
     refreshDeviceStatus(deviceId, false).catch(() => {});
@@ -1329,7 +1774,9 @@
     if (state.screenLive) subParts.push("实时画面");
 
     let controls = "";
-    if (online && supported) {
+    if (device.disabled_at) {
+      controls = `<div class="ctrl-tip">设备已下线，画面与控制已停用。点击「恢复上线」后会自动重新连接。</div>`;
+    } else if (online && supported) {
       controls = `
         <div class="state-chips">${renderStateChips(status)}</div>
         <div class="ctrl-btns preview-toggle-row">
@@ -2070,8 +2517,9 @@
   function jobRow(job) {
     const source = job.source_label || job.source || "手动";
     const error = job.error ? String(job.error) : "";
+    const statusCls = job.status === "unknown" ? " unknown" : (job.status === "failed" ? " failed" : "");
     return `
-      <button type="button" class="job-row" data-action="open-job" data-job-id="${esc(job.id)}">
+      <button type="button" class="job-row${statusCls}" data-action="open-job" data-job-id="${esc(job.id)}">
         <span class="job-status">${badge(job.status)}</span>
         <span class="job-main"><strong>${esc(jobTitle(job))}</strong><span class="job-title-sub">${esc(jobExecBrief(job))}</span></span>
         ${jobProgressHtml(job)}
@@ -2082,6 +2530,7 @@
         <span class="job-time">${esc(fmtTime(job.created_at))}</span>
         <span class="job-duration">${esc(jobDuration(job))}</span>
         <span class="job-result${error ? " has-error" : ""}" title="${esc(error)}">${error ? esc(error.slice(0, 60)) : "—"}</span>
+        ${job.status === "unknown" ? `<span class="job-go-btn">去处理 ›</span>` : ""}
       </button>`;
   }
 
@@ -2135,11 +2584,17 @@
 
   function renderRunsList() {
     const main = $("main");
-    const chips = FILTERS.map(([value, label]) =>
-      `<button type="button" data-action="set-run-filter" data-filter="${value}" class="${value === state.runFilter ? "active" : ""}">${label}</button>`).join("");
+    const unknownCount = state.jobs.filter((job) => job.status === "unknown").length;
+    const chips = FILTERS.map(([value, label]) => {
+      const suffix = value === "unknown" && unknownCount ? ` ${unknownCount}` : "";
+      return `<button type="button" data-action="set-run-filter" data-filter="${value}" class="${value === state.runFilter ? "active" : ""}${value === "unknown" && unknownCount ? " alert" : ""}">${label}${suffix}</button>`;
+    }).join("");
     const rows = filteredJobs().map(jobRow).join("");
     const more = state.runsCursor
       ? `<div class="list-more"><button type="button" class="small" data-action="load-more-jobs" ${state.runsLoadingMore ? "disabled" : ""}>${state.runsLoadingMore ? "加载中…" : "加载更多"}</button></div>`
+      : "";
+    const unknownNotice = state.runFilter === "unknown" && unknownCount
+      ? `<div class="panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>`
       : "";
     main.innerHTML = `
       <div class="page-head">
@@ -2148,7 +2603,8 @@
         <span class="spacer"></span>
         <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
-      <div class="tabs">${chips}</div>
+      <div class="runs-filter-bar"><div class="tabs">${chips}</div></div>
+      ${unknownNotice}
       ${rows ? jobListHtml(filteredJobs()) : `<div class="card empty-state"><b>暂无作业</b>在设备管理页选择一台设备即可提交任务。</div>`}
       ${more}`;
     runsRenderKey = JSON.stringify([state.jobs, state.runFilter]);
@@ -2171,19 +2627,25 @@
     pendingRenderKey = JSON.stringify(pending);
   }
 
-  function openJob(jobId, origin) {
+  function openJob(jobId, origin, options) {
+    const opts = options || {};
     // 记住来源页，详情页的面包屑和「返回」才能回到用户刚才所在的位置。
     const from = origin || (state.selectedJobId && state.jobOrigin
       ? state.jobOrigin : state.view);
+    resetOverlays();
     state.jobOrigin = VIEW_META[from] ? from : "runs";
     state.view = "runs";
     state.selectedJobId = jobId;
-    saveUiState();
     state.currentJob = null;
     state.logAttemptId = null;
     state.logCursor = 0;
     state.logEntries = [];
     state.logGaps = [];
+    state.logQuery = "";
+    state.logFollow = true;
+    state.logUnseen = 0;
+    state.logStepOnly = false;
+    state.logStepOpen = {};
     state.resolveNote = "";
     state.actionsKey = "";
     state.attachmentOpen = {};
@@ -2191,12 +2653,23 @@
     state.logLevelFilter = "all";
     state.eventsShowAll = false;
     state.eventsShowRaw = false;
-    closeAttachmentPreview();
+    saveUiState();
     updateNav();
     renderRuns();
+    if (!opts.skipHistory) pushRoute();
   }
 
-  function closeJob() {
+  function goBackToJobOrigin() {
+    const st = history.state;
+    if (st && st.view === "runs" && st.jobId === state.selectedJobId) {
+      history.back();
+      return;
+    }
+    closeJob();
+  }
+
+  function closeJob(options) {
+    const opts = options || {};
     const origin = state.jobOrigin || "runs";
     state.selectedJobId = null;
     state.currentJob = null;
@@ -2205,6 +2678,8 @@
     state.logCursor = 0;
     state.logEntries = [];
     state.logGaps = [];
+    state.logQuery = "";
+    state.logUnseen = 0;
     state.attachmentOpen = {};
     state.attachmentSeen = {};
     state.logLevelFilter = "all";
@@ -2215,6 +2690,7 @@
     if (origin === "runs") {
       updateNav();
       renderRuns();
+      if (!opts.skipHistory) pushRoute({ replace: true });
       return;
     }
     // 从统计页点进作业时保留所选日期和矩阵选中项，不回到「今天」。
@@ -2224,9 +2700,11 @@
       renderStats();
       state.statsLastFetch = 0;
       refreshStats().catch((e) => toast(e.message));
+      if (!opts.skipHistory) pushRoute({ replace: true });
       return;
     }
-    setView(VIEW_META[origin] ? origin : "runs");
+    setView(VIEW_META[origin] ? origin : "runs", { skipHistory: opts.skipHistory });
+    if (!opts.skipHistory) pushRoute({ replace: true });
   }
 
   function resultSteps(job) {
@@ -2635,7 +3113,7 @@
 
   function renderAttachmentsHtml(job) {
     const groups = buildAttachmentGroups(job);
-    if (!groups.length) return `<div class="muted">没有失败附件</div>`;
+    if (!groups.length) return `<div class="muted">没有现场附件</div>`;
     // 默认全部折叠；只保留用户手动展开的状态，轮询重绘不丢。
     groups.forEach((group) => {
       if (!state.attachmentOpen[group.key]) {
@@ -2710,6 +3188,7 @@
     else preview.previousFocus = attachmentPreview.previousFocus;
     attachmentPreview = preview;
     root.classList.remove("hidden");
+    overlayPush("attachment");
     renderAttachmentPreview();
     const closeBtn = $("attachment-modal-close");
     if (closeBtn) closeBtn.focus();
@@ -2723,6 +3202,7 @@
     if (root) root.classList.add("hidden");
     const body = $("attachment-modal-body");
     if (body) body.innerHTML = "";
+    overlayClosed("attachment");
     if (previousFocus && typeof previousFocus.focus === "function") {
       try { previousFocus.focus(); } catch (e) {}
     }
@@ -2891,7 +3371,7 @@
       bits.push(fmtBytes(item.size));
       return {
         dot: "attach",
-        title: `收到 ${item.files.length} 个失败附件`,
+        title: `收到 ${item.files.length} 个现场附件`,
         sub: bits.join(" · "),
         raw: JSON.stringify({
           kind: "attachment_received", attempt_id: item.attemptId,
@@ -3069,7 +3549,7 @@
   function renderSnapshotCard(job) {
     const snapshot = job.plan_snapshot;
     const head = `<div class="snapshot-head">
-      <h3>计划快照</h3>
+      <h3>执行计划</h3>
       <span class="sub muted">提交时的实际参数</span>
       <span class="spacer"></span>
       <div class="seg" role="tablist">
@@ -3148,26 +3628,40 @@
     return parts.join(" ");
   }
 
+  function snapshotSummaryText(job) {
+    const plan = planOfSnapshot(job && job.plan_snapshot);
+    if (!plan) return "提交时的实际参数";
+    const tasks = Array.isArray(plan.tasks) ? plan.tasks.length : 0;
+    const rounds = plan.rounds != null ? plan.rounds : 1;
+    return `${tasks} 个步骤 · ${rounds} 轮`;
+  }
+
   function renderJobDetail(job) {
     const main = $("main");
     const attempts = job.attempts || [];
     const latest = attempts.length ? attempts[attempts.length - 1] : null;
     if (!state.logAttemptId && latest) state.logAttemptId = latest.id;
     state.logChromeSig = "";
+    const isMobile = window.matchMedia && window.matchMedia("(max-width: 720px)").matches;
+    const foldOpen = (id) => {
+      const explicit = state.jobFolds[id];
+      if (typeof explicit === "boolean") return explicit;
+      return !isMobile;
+    };
+    const foldChev = `<svg class="fold-chev" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.5 10.7 8l-4.5 4.5"/></svg>`;
+    const fold = (id, title, sub, bodyHtml, opts) => {
+      const o = opts || {};
+      return `<details class="card job-fold${o.cls ? " " + o.cls : ""}"${o.id ? ` id="${o.id}"` : ""} data-job-fold="${esc(id)}"${foldOpen(id) ? " open" : ""}>
+        <summary><h3>${title}</h3><span class="sub">${sub}</span>${foldChev}</summary>
+        <div class="fold-body"${o.bodyId ? ` id="${o.bodyId}"` : ""}>${bodyHtml}</div>
+      </details>`;
+    };
     const actionsKey = JSON.stringify([job.status, job.cancel_requested_at,
       job.updated_at, attempts.length]);
     const previousNoteFocused = document.activeElement &&
       document.activeElement.id === "resolve-note";
     const existingNote = $("resolve-note") ? $("resolve-note").value : null;
-    main.innerHTML = `
-      <div class="page-head">
-        <button type="button" class="small page-back" data-action="back-runs" title="${esc(jobBackLabel())}" aria-label="${esc(jobBackLabel())}">${esc(jobBackShort())}</button>
-        <span class="spacer"></span>
-        <button type="button" class="small" data-action="refresh-view">刷新</button>
-      </div>
-      <div id="job-actions" class="actions-row">${jobActionsHtml(job)}</div>
-      <div class="card">
-        <h3>基本信息</h3>
+    const infoBody = `
         <dl class="kv">
           <dt>作业编号</dt><dd>${esc(job.id)}</dd>
           <dt>设备</dt><dd title="${esc(deviceLabel(job.device_id, job.device_name))}">${esc(jobDeviceName(job))}</dd>
@@ -3177,25 +3671,35 @@
           <dt>开始时间</dt><dd>${esc(fmtTime(job.started_at))}</dd>
           <dt>结束时间</dt><dd>${esc(fmtTime(job.finished_at))}</dd>
           ${job.error ? `<dt>错误</dt><dd class="error">${esc(job.error)}</dd>` : ""}
-        </dl>
+        </dl>`;
+    const eventsBody = `
+          <div class="event-tools job-fold-tools"><label><input type="checkbox" data-role="events-raw" ${state.eventsShowRaw ? "checked" : ""}>显示原始字段</label></div>
+          <div id="job-events">${renderEventsHtml(job)}</div>`;
+    const logSub = latest ? `第 ${esc(latest.number)} 次尝试 · ${esc(STATUS_LABELS[latest.status] || latest.status)}` : "暂无尝试";
+    const actionsHtml = jobActionsHtml(job);
+    const hasActions = Boolean(String(actionsHtml).trim());
+    main.innerHTML = `
+      <div class="page-head">
+        <button type="button" class="small page-back" data-action="back-runs" title="${esc(jobBackLabel())}" aria-label="${esc(jobBackLabel())}">${esc(jobBackShort())}</button>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
-      <div class="card" id="section-snapshot">${renderSnapshotCard(job)}</div>
+      <div id="job-actions" class="actions-row${hasActions && job.status !== "unknown" ? " job-actions-sticky" : ""}${hasActions ? "" : " hidden"}">${actionsHtml}</div>
+      ${fold("info", "作业信息", "编号 · 设备 · 来源 · 时间", infoBody)}
+      ${fold("snapshot", "执行计划", esc(snapshotSummaryText(job)), renderSnapshotCard(job), { bodyId: "section-snapshot" })}
       <div class="card">
         <div class="card-head"><h3>步骤结果</h3><span class="sub">最近一次尝试${latest ? `（第 ${esc(latest.number)} 次）` : ""} · 每步结束即追加</span></div>
         <div id="job-steps">${renderStepsHtml(job)}</div>
       </div>
       <div class="card"><h3>执行尝试</h3><div id="job-attempts">${renderAttemptsHtml(job)}</div></div>
-      <div class="card" id="section-log">${renderLogCardHtml(job)}</div>
-      <div class="card" id="section-attachments"><h3>失败附件</h3><div id="job-attachments">${renderAttachmentsHtml(job)}</div></div>
-      <div class="card events${state.eventsShowRaw ? " show-raw" : ""}" id="section-events">
-        <div class="card-head">
-          <h3>设备与操作事件</h3>
-          <span class="sub">按时间倒序 · 附件事件已按事故现场合并</span>
-          <span class="spacer"></span>
-          <div class="event-tools"><label><input type="checkbox" data-role="events-raw" ${state.eventsShowRaw ? "checked" : ""}>显示原始字段</label></div>
-        </div>
-        <div id="job-events">${renderEventsHtml(job)}</div>
-      </div>`;
+      ${fold("log", "执行日志", logSub, renderLogCardHtml(job), { id: "section-log" })}
+      ${fold("attachments", "现场附件", "按事故现场分组", `<div id="job-attachments">${renderAttachmentsHtml(job)}</div>`, { id: "section-attachments" })}
+      ${fold("events", "运行事件", `按时间倒序 · 附件事件已合并 · ${(job.events || []).length} 条`, eventsBody, { id: "section-events", cls: `events${state.eventsShowRaw ? " show-raw" : ""}` })}`;
+    main.querySelectorAll("[data-job-fold]").forEach((el) => {
+      el.addEventListener("toggle", () => {
+        state.jobFolds[el.dataset.jobFold] = el.open;
+      });
+    });
     markJobSections(job);
     state.actionsKey = actionsKey;
     if (existingNote !== null) {
@@ -3210,6 +3714,7 @@
       if (note) note.focus();
     }
     updateBreadcrumb();
+    bindLogScroll();
     renderLogs(true);
   }
 
@@ -3244,7 +3749,11 @@
     const noteValue = note ? note.value : state.resolveNote;
     const noteFocused = document.activeElement === note;
     if (actions && actionsKey !== state.actionsKey) {
-      actions.innerHTML = jobActionsHtml(job);
+      const nextActions = jobActionsHtml(job);
+      const hasNext = Boolean(String(nextActions).trim());
+      actions.innerHTML = nextActions;
+      actions.classList.toggle("hidden", !hasNext);
+      actions.classList.toggle("job-actions-sticky", hasNext && job.status !== "unknown");
       state.actionsKey = actionsKey;
       const newNote = $("resolve-note");
       if (newNote) newNote.value = noteValue;
@@ -3401,34 +3910,99 @@
 
   function renderLogFilterButtons() {
     const counts = logLevelCounts();
-    return LOG_FILTERS.map(([key, label]) =>
-      `<button type="button" data-action="log-filter" data-level="${key}" class="${state.logLevelFilter === key ? "active" : ""}">${esc(label)}<i>${esc(counts[key])}</i></button>`).join("");
+    const labels = { all: "全部", warn: "告警", error: "错误" };
+    return LOG_FILTERS.map(([key]) =>
+      `<button type="button" class="log-chip${state.logLevelFilter === key ? " active" : ""}${key === "warn" ? " warn" : ""}${key === "error" ? " err" : ""}" data-action="log-filter" data-level="${key}">${esc(labels[key] || key)} <b>${esc(counts[key])}</b></button>`).join("") +
+      `<button type="button" class="log-chip${state.logStepOnly ? " active" : ""}" data-action="log-step-only" aria-pressed="${state.logStepOnly ? "true" : "false"}">仅当前步骤</button>`;
+  }
+
+  function formatLogDuration(seconds) {
+    if (seconds == null || !Number.isFinite(seconds)) return "";
+    if (seconds < 60) return `${seconds} 秒`;
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    if (minutes < 60) return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+    return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`;
+  }
+
+  function logStepInfo(job, attempt) {
+    if (!job || !attempt) return [];
+    return attemptStepSpans(job, attempt.id).map((span, index) => {
+      const hasTask = Boolean(span.app && span.task);
+      const taskName = hasTask ? (taskLabelFor(span.app, span.task) || span.task) : `步骤 ${index + 1}`;
+      return {
+        index, start: span.start, end: span.end,
+        app: span.app || "", task: span.task || "",
+        label: taskName,
+        fullLabel: hasTask ? `${appLabel(span.app)} · ${taskName}` : taskName,
+        done: Number.isFinite(span.end),
+        duration: Number.isFinite(span.end)
+          ? Math.max(0, Math.round((span.end - span.start) / 1000)) : null,
+      };
+    });
+  }
+
+  function entryStepIndex(entry, spans) {
+    const ts = entry.ts ? Date.parse(entry.ts) : NaN;
+    if (!Number.isNaN(ts)) {
+      for (let i = 0; i < spans.length; i += 1) {
+        const span = spans[i];
+        const end = Number.isFinite(span.end) ? span.end + 2000 : Infinity;
+        if (ts >= span.start - 500 && ts <= end) return i;
+      }
+    }
+    const info = logAttribution(entry, spans);
+    if (info.app && info.task) {
+      for (let i = 0; i < spans.length; i += 1) {
+        if (spans[i].app === info.app && spans[i].task === info.task) return i;
+      }
+    }
+    return -1;
+  }
+
+  function logStatusHtml(job, attempt) {
+    if (!attempt) {
+      return `<div class="log-status"><span class="muted">还没有可查看的日志</span></div>`;
+    }
+    const running = ["offered", "accepted", "running", "leased"].includes(attempt.status);
+    const steps = displaySteps(job);
+    let stepText = "—";
+    if (steps.length) {
+      const last = steps[steps.length - 1];
+      const app = appLabel(last.app);
+      const name = last.name || taskLabelFor(last.app, last.task) || last.item_id || "步骤";
+      stepText = `${steps.length}/${steps.length} ${app ? app + " · " : ""}${name}`;
+    }
+    const entries = state.logEntries || [];
+    const lastEntry = entries.length ? entries[entries.length - 1] : null;
+    const duration = attemptDuration(attempt);
+    return `<div class="log-status">
+      <div class="log-status-top">${badge(attempt.status)}
+        <span class="log-status-line">${running ? "已运行" : "耗时"} <b>${esc(duration)}</b></span>
+        ${running ? '<span class="log-status-live">实时更新</span>' : ""}
+      </div>
+      <div class="log-status-line">当前步骤 <b>${esc(stepText)}</b> · 最后日志 <b>${esc(lastEntry ? logTimeOf(lastEntry) : "—")}</b> · 共 <b>${entries.length}</b> 行</div>
+      <div class="log-chips" id="log-level-filter" role="group" aria-label="按日志级别筛选">${renderLogFilterButtons()}</div>
+    </div>`;
   }
 
   function updateLogChrome(job, attempt) {
     const attempts = (job && job.attempts) || [];
     const counts = logLevelCounts();
+    const entries = state.logEntries || [];
+    const lastSeq = entries.length ? entries[entries.length - 1].seq : 0;
+    const stepsSig = JSON.stringify(displaySteps(job || {}));
     const sig = JSON.stringify([
       state.logAttemptId,
       attempts.map((a) => [a.id, a.number, a.status, a.started_at, a.finished_at]),
-      state.logLevelFilter, counts,
+      state.logLevelFilter, state.logStepOnly, counts, entries.length, lastSeq, stepsSig,
     ]);
     if (sig === state.logChromeSig) return;
     state.logChromeSig = sig;
     const tabsEl = $("log-attempt-tabs");
     if (tabsEl && job) tabsEl.innerHTML = renderLogAttemptTabs(job);
-    const filterEl = $("log-level-filter");
-    if (filterEl) filterEl.innerHTML = renderLogFilterButtons();
-    const metaEl = $("log-meta");
-    if (!metaEl) return;
-    if (!attempt) {
-      metaEl.innerHTML = `<span class="muted">还没有可查看的日志</span>`;
-      return;
-    }
-    const filter = state.logLevelFilter || "all";
-    const filterText = filter === "all" ? "" : ` · 已筛选 ${counts[filter]} 行`;
-    metaEl.innerHTML = `<span>第 ${esc(attempt.number)} 次尝试 · ${esc(STATUS_LABELS[attempt.status] || attempt.status)} · ${esc(fmtTime(attempt.started_at || attempt.accepted_at))} – ${esc(fmtTime(attempt.finished_at))} · 共 ${esc(counts.all)} 行${esc(filterText)}</span>` +
-      `<span class="spacer"></span><span class="log-legend"><span class="lvl-warn">[WARNING]</span> 告警</span><span class="log-legend"><span class="lvl-err">[ERROR]</span> 错误</span>`;
+    const statusEl = $("log-status");
+    if (statusEl) statusEl.innerHTML = logStatusHtml(job, attempt);
   }
 
   function renderLogCardHtml(job) {
@@ -3436,28 +4010,36 @@
     const latest = attempts.length ? attempts[attempts.length - 1] : null;
     if (!state.logAttemptId && latest) state.logAttemptId = latest.id;
     return `<div class="card-head log-card-head">
-        <h3>任务日志</h3>
+        <h3>执行日志</h3>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="copy-log">复制日志</button>
         <button type="button" class="small" data-action="download-log">下载日志</button>
       </div>
       <div class="log-toolbar">
         <div class="log-attempt-tabs" id="log-attempt-tabs" role="tablist">${renderLogAttemptTabs(job)}</div>
-        <span class="spacer"></span>
-        <div class="seg log-seg" id="log-level-filter" role="tablist" aria-label="按日志级别筛选">${renderLogFilterButtons()}</div>
       </div>
-      <div class="log-meta" id="log-meta"></div>
+      <div id="log-status"></div>
+      <div class="log-search-row">
+        <input id="log-query" type="search" placeholder="搜索日志关键字" value="${esc(state.logQuery || "")}" autocomplete="off" aria-label="搜索日志关键字">
+        <span class="muted small">任务名 / 报错</span>
+      </div>
+      <div class="log-follow-row">
+        <span>日志实时追加，滚动到底部时自动跟随</span>
+        <span class="log-follow-pill" id="log-follow-pill">跟随最新</span>
+      </div>
       <div id="job-log-gaps" class="log-gap"></div>
-      <div id="job-logs" class="log-box"></div>`;
+      <div id="job-logs" class="log-box"></div>
+      <button type="button" class="log-float-latest hidden" id="log-float-latest" data-action="log-jump-latest">回到底部</button>`;
   }
 
   function renderLogRow(entry, spans) {
     const info = logAttribution(entry, spans);
-    let taskHtml = `<span class="task-chip" title="未绑定任务">准备</span>`;
+    let taskHtml = `<span class="task-chip cn rt" title="未绑定任务">准备</span>`;
     if (info.app && info.task) {
       const label = appLabel(info.app);
-      const taskName = taskLabelFor(info.app, info.task);
-      taskHtml = `<span class="task-chip" title="${esc(label + " · " + taskName)}">${esc(info.app + " · " + info.task)}</span>`;
+      const taskName = taskLabelFor(info.app, info.task) || info.task;
+      const appCls = info.app === "hema" ? " hm" : "";
+      taskHtml = `<span class="task-chip cn${appCls}" title="${esc(label + " · " + taskName + " (" + info.app + "/" + info.task + ")")}">${esc(taskName)}</span>`;
     }
     const msg = esc(info.text)
       .replace(/\[WARNING\]/g, '<span class="lvl-warn">[WARNING]</span>')
@@ -3467,13 +4049,44 @@
     return `<div class="log-row${rowCls}"><span class="log-seq">#${esc(entry.seq)}</span><span class="log-time">${esc(logTimeOf(entry))}</span><span class="log-task">${taskHtml}</span><span class="log-msg">${msg}</span></div>`;
   }
 
+  function bindLogScroll() {
+    const box = $("job-logs");
+    if (!box || box.dataset.scrollBound === "1") return;
+    box.dataset.scrollBound = "1";
+    box.addEventListener("scroll", () => {
+      const near = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      if (near !== state.logFollow) {
+        state.logFollow = near;
+        if (near) state.logUnseen = 0;
+        updateLogFollowUi();
+      }
+    });
+  }
+
+  function updateLogFollowUi() {
+    const pill = $("log-follow-pill");
+    if (pill) {
+      pill.textContent = state.logFollow ? "跟随最新" : "已暂停跟随";
+      pill.classList.toggle("paused", !state.logFollow);
+    }
+    const button = $("log-float-latest");
+    if (button) {
+      const show = !state.logFollow;
+      button.classList.toggle("hidden", !show);
+      if (show) {
+        button.textContent = state.logUnseen
+          ? `回到底部 · 新 ${state.logUnseen} 条` : "回到底部";
+      }
+    }
+  }
+
   function renderLogs(force) {
     const box = $("job-logs");
     if (!box) return;
+    bindLogScroll();
     const job = state.currentJob;
     const attempt = currentLogAttempt();
     updateLogChrome(job, attempt);
-    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     const gapEl = $("job-log-gaps");
     if (gapEl) {
       gapEl.textContent = state.logGaps.length
@@ -3482,74 +4095,85 @@
     }
     if (!state.logEntries.length) {
       box.innerHTML = `<div class="log-empty">暂无日志</div>`;
+      state.logRenderedCount = 0;
+      updateLogFollowUi();
       return;
     }
     const filter = state.logLevelFilter || "all";
-    const filtered = state.logEntries.filter((entry) => logMatchesFilter(entry, filter));
+    const query = String(state.logQuery || "").trim().toLowerCase();
+    const spans = job && attempt ? attemptStepSpans(job, attempt.id) : [];
+    const stepInfos = logStepInfo(job, attempt);
+    const lastStepIndex = stepInfos.length - 1;
+    const filtering = filter !== "all" || Boolean(query) || Boolean(state.logStepOnly);
+    const filtered = state.logEntries.filter((entry) => {
+      if (!logMatchesFilter(entry, filter)) return false;
+      if (query && String(entry.text || "").toLowerCase().indexOf(query) < 0) return false;
+      if (state.logStepOnly) {
+        if (lastStepIndex < 0) return false;
+        if (entryStepIndex(entry, spans) !== lastStepIndex) return false;
+      }
+      return true;
+    });
     if (!filtered.length) {
       box.innerHTML = `<div class="log-empty">当前筛选下没有日志</div>`;
+      state.logRenderedCount = 0;
+      updateLogFollowUi();
       return;
     }
-    const spans = job && attempt ? attemptStepSpans(job, attempt.id) : [];
-    box.innerHTML = filtered.map((entry) => renderLogRow(entry, spans)).join("");
-    if (force || nearBottom) box.scrollTop = box.scrollHeight;
-  }
-
-  function logExportLines(filter, withHeader) {
-    const job = state.currentJob;
-    const attempt = currentLogAttempt();
-    const spans = job && attempt ? attemptStepSpans(job, attempt.id) : [];
-    const lines = [];
-    if (withHeader && job && attempt) {
-      lines.push(`作业：${jobTitle(job)}（${job.id}）`);
-      lines.push(`设备：${jobDeviceName(job)}`);
-      lines.push(`尝试：第 ${attempt.number} 次 / 状态：${STATUS_LABELS[attempt.status] || attempt.status} / ${fmtTime(attempt.started_at || attempt.accepted_at)} → ${fmtTime(attempt.finished_at)}`);
-      lines.push(`尝试编号：${attempt.id}`);
-      lines.push(`级别筛选：${logFilterLabel(filter)}`);
-      lines.push("---- 日志 ----");
-    }
-    state.logEntries.filter((entry) => logMatchesFilter(entry, filter)).forEach((entry) => {
-      const info = logAttribution(entry, spans);
-      const tag = info.app && info.task ? `${info.app}/${info.task}` : "runtime";
-      lines.push(`#${entry.seq} [${logTimeOf(entry)}] [${tag}] ${info.text}`);
+    const groups = new Map();
+    filtered.forEach((entry) => {
+      const key = entryStepIndex(entry, spans);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(entry);
     });
-    return lines.join("\n");
-  }
-
-  async function copyToClipboard(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      try {
-        await navigator.clipboard.writeText(text);
-        return true;
-      } catch (e) {}
+    const orderedKeys = Array.from(groups.keys()).sort((a, b) => a - b);
+    const attemptId = attempt ? attempt.id : "";
+    let html = "";
+    orderedKeys.forEach((key) => {
+      const entries = groups.get(key);
+      if (key < 0) {
+        html += entries.map((entry) => renderLogRow(entry, spans)).join("");
+        return;
+      }
+      const info = stepInfos[key];
+      const isLast = key === lastStepIndex;
+      const openKey = `${attemptId}:${key}`;
+      const open = filtering || (typeof state.logStepOpen[openKey] === "boolean"
+        ? state.logStepOpen[openKey] : isLast);
+      const durText = info.duration != null ? formatLogDuration(info.duration) : "";
+      if (info.done && !isLast) {
+        html += `<button type="button" class="log-step-fold" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
+          `<span class="st">完成</span><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
+          `<span>${esc(durText)} · ${entries.length} 行${open ? "" : "已折叠"}</span>` +
+          `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
+        if (open) html += entries.map((entry) => renderLogRow(entry, spans)).join("");
+        return;
+      }
+      let stClass = "unknown";
+      let stLabel = "未知";
+      if (info.done) { stClass = "done"; stLabel = "完成"; }
+      else if (attempt && ["offered", "accepted", "running", "leased"].includes(attempt.status)) {
+        stClass = "run"; stLabel = "运行中";
+      } else if (attempt && attempt.status === "succeeded") { stClass = "done"; stLabel = "完成"; }
+      else if (attempt && attempt.status === "failed") { stClass = "failed"; stLabel = "失败"; }
+      html += `<div class="log-step-sep"><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
+        `<span class="st ${stClass}">${stLabel}${durText ? " · " + esc(durText) : ""}</span></div>`;
+      html += entries.map((entry) => renderLogRow(entry, spans)).join("");
+    });
+    const prevCount = state.logRenderedCount || 0;
+    if (!force && !state.logFollow && filtered.length > prevCount) {
+      state.logUnseen = (state.logUnseen || 0) + (filtered.length - prevCount);
     }
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    let ok = false;
-    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
-    area.remove();
-    return ok;
-  }
-
-  function safeFilePart(text) {
-    return String(text || "").replace(/[\\/:*?"<>|\s]+/g, "-")
-      .replace(/^-+|-+$/g, "").slice(0, 40) || "作业";
-  }
-
-  function downloadTextFile(filename, text, mime) {
-    const blob = new Blob([text], { type: (mime || "text/plain") + ";charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    state.logRenderedCount = filtered.length;
+    const prevScroll = box.scrollTop;
+    box.innerHTML = html;
+    if (force || state.logFollow) {
+      box.scrollTop = box.scrollHeight;
+      state.logUnseen = 0;
+    } else {
+      box.scrollTop = prevScroll;
+    }
+    updateLogFollowUi();
   }
 
   async function refreshLogs() {
@@ -3615,11 +4239,11 @@
         <span class="spacer"></span>
         <button type="button" class="small" data-action="plans-refresh">刷新</button>
       </div>
-      <div class="tabs">
+      <div class="plans-tabs-sticky"><div class="tabs">
         <button type="button" class="small ${state.plansTab === "templates" ? "active" : ""}" data-action="plans-tab" data-tab="templates">模板</button>
         <button type="button" class="small ${state.plansTab === "groups" ? "active" : ""}" data-action="plans-tab" data-tab="groups">设备组</button>
         <button type="button" class="small ${state.plansTab === "schedules" ? "active" : ""}" data-action="plans-tab" data-tab="schedules">定时</button>
-      </div>
+      </div></div>
       <div id="plans-content"><div class="card empty">加载中…</div></div>`;
     try {
       await loadPlanData();
@@ -3642,6 +4266,7 @@
       box.innerHTML = state.scheduleEditor
         ? renderScheduleEditor() : renderScheduleList();
     }
+    if (state.view === "plans") updateBreadcrumb();
   }
 
   function taskByKey(key) {
@@ -3864,7 +4489,7 @@
     return `
       <form id="template-form" novalidate>
         <div class="page-head">
-          <button type="button" class="small only-desktop" data-action="template-back">← 模板列表</button>
+          <button type="button" class="small page-back" data-action="template-back" aria-label="返回模板列表">← 模板列表</button>
           <h2>${editor.id ? "编辑模板" : "新建模板"}</h2>
           <input id="template-name" class="plan-name-input" type="text" value="${esc(editor.name)}" placeholder="模板名称" required aria-label="模板名称">
           ${editor.id ? `<span class="badge">修订 ${esc(editor.revision)}</span>` : ""}
@@ -4070,6 +4695,8 @@
       state.planSheetOpen = false;
       await loadPlanData();
       renderPlansContent();
+      updateBreadcrumb();
+      pushRoute({ replace: true });
     } catch (e) {
       fail(e.message);
     }
@@ -4170,7 +4797,10 @@
       </label>`).join("");
     return `
       <form id="group-form" class="card" novalidate>
-        <div class="page-head"><h3>${editor.id ? "编辑设备组" : "新建设备组"}</h3></div>
+        <div class="page-head">
+          <button type="button" class="small page-back" data-action="group-cancel" aria-label="返回设备组列表">← 设备组列表</button>
+          <h3>${editor.id ? "编辑设备组" : "新建设备组"}</h3>
+        </div>
         <label class="field">名称
           <input id="group-name" type="text" value="${esc(editor.name)}" required>
         </label>
@@ -4210,6 +4840,8 @@
       state.groupEditor = null;
       await loadPlanData();
       renderPlansContent();
+      updateBreadcrumb();
+      pushRoute({ replace: true });
     } catch (e) {
       errorEl.textContent = e.message;
     }
@@ -4226,7 +4858,7 @@
   function renderScheduleList() {
     const templateName = (id) => {
       const found = state.templates.find((item) => item.id === id);
-      return found ? found.name : (id || "计划快照");
+      return found ? found.name : (id || "执行计划");
     };
     let occurrencesHtml = "";
     if (state.occurrencesScheduleId && state.scheduleOccurrences) {
@@ -4313,7 +4945,7 @@
 
   function renderScheduleEditor() {
     const editor = state.scheduleEditor;
-    const templateOptions = [`<option value="">保留当前计划快照</option>`].concat(
+    const templateOptions = [`<option value="">保留当前执行计划</option>`].concat(
       state.templates.map((template) =>
         `<option value="${esc(template.id)}" ${template.id === editor.templateId ? "selected" : ""}>${esc(template.name)} · r${esc(template.revision)}</option>`)
     ).join("");
@@ -4323,7 +4955,10 @@
       : "";
     return `
       <form id="schedule-form" class="card" novalidate>
-        <div class="page-head"><h3>${editor.id ? "编辑定时规则" : "新建定时规则"}</h3></div>
+        <div class="page-head">
+          <button type="button" class="small page-back" data-action="schedule-cancel" aria-label="返回定时规则列表">← 定时列表</button>
+          <h3>${editor.id ? "编辑定时规则" : "新建定时规则"}</h3>
+        </div>
         <div class="form-grid">
           <label class="field">名称
             <input id="schedule-name" type="text" value="${esc(editor.name)}" required>
@@ -4458,6 +5093,8 @@
       state.schedulePreviewTimes = [];
       await loadPlanData();
       renderPlansContent();
+      updateBreadcrumb();
+      pushRoute({ replace: true });
     } catch (e) {
       errorEl.textContent = e.message;
     }
@@ -4577,6 +5214,44 @@
           body: { paused, reason: paused ? "人工暂停派发" : "" },
         });
         toast(paused ? "已暂停派发，当前作业继续" : "已恢复派发");
+        await refreshDevices();
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
+      return;
+    }
+    if (action === "disable-device") {
+      const deviceId = target.dataset.deviceId;
+      const name = target.dataset.name || deviceId;
+      const confirmed = await confirmDialog({
+        title: "下线设备",
+        message: `确认下线「${name}」？下线后代理停止重连，也不再派发定时任务；已排队的作业保留，恢复上线后继续。`,
+        confirmLabel: "下线设备",
+      });
+      if (!confirmed) return;
+      target.disabled = true;
+      try {
+        await api("/api/devices/" + encodeURIComponent(deviceId) + "/disable", {
+          method: "POST", body: { reason: "人工下线（设备带离）" },
+        });
+        toast("设备已下线，代理已停止重连");
+        if (state.screenDeviceId === deviceId) clearScreen();
+        await refreshDevices();
+      } catch (e) {
+        toast(e.message);
+        target.disabled = false;
+      }
+      return;
+    }
+    if (action === "enable-device") {
+      const deviceId = target.dataset.deviceId;
+      target.disabled = true;
+      try {
+        await api("/api/devices/" + encodeURIComponent(deviceId) + "/enable", {
+          method: "POST", body: {},
+        });
+        toast("设备已恢复上线，正在重新连接");
         await refreshDevices();
       } catch (e) {
         toast(e.message);
@@ -4716,8 +5391,11 @@
       state.scheduleEditor = null;
       state.schedulePreviewTimes = [];
       state.occurrencesScheduleId = null;
+      state.scheduleOccurrences = null;
       state.templateSubmitId = null;
       renderPlansContent();
+      updateBreadcrumb();
+      pushRoute();
       const tabs = document.querySelectorAll("[data-action=plans-tab]");
       tabs.forEach((button) => button.classList.toggle(
         "active", button.dataset.tab === state.plansTab));
@@ -4728,6 +5406,8 @@
       state.templateSubmitId = null;
       state.planSheetOpen = false;
       renderPlansContent();
+      updateBreadcrumb();
+      pushRoute();
       return;
     }
     if (action === "template-edit") {
@@ -4738,13 +5418,16 @@
         state.templateSubmitId = null;
         state.planSheetOpen = false;
         renderPlansContent();
+        updateBreadcrumb();
+        pushRoute();
       }
       return;
     }
     if (action === "template-back" || action === "template-cancel") {
-      state.templateEditor = null;
-      state.planSheetOpen = false;
-      renderPlansContent();
+      closePlanSubpage(() => {
+        state.templateEditor = null;
+        state.planSheetOpen = false;
+      });
       return;
     }
     if (action === "template-copy") {
@@ -4765,7 +5448,7 @@
       const name = target.dataset.name || templateId;
       const confirmed = await confirmDialog({
         title: "删除模板",
-        message: `确认删除模板「${name}」？历史作业会保留计划快照。`,
+        message: `确认删除模板「${name}」？历史作业会保留执行计划。`,
         confirmLabel: "删除模板",
         danger: true,
       });
@@ -4855,6 +5538,10 @@
       loadExportContent(templateId, format);
       return;
     }
+    if (action === "param-mode") {
+      window.CoinpilotPlan.setStructuredMode(target);
+      return;
+    }
     if (action === "plan-step-select" || action === "plan-step-move" ||
         action === "plan-step-toggle" || action === "plan-step-duplicate" ||
         action === "plan-step-remove" || action === "param-view" ||
@@ -4863,8 +5550,7 @@
       return;
     }
     if (action === "plan-sheet-close") {
-      state.planSheetOpen = false;
-      renderPlansContent();
+      closePlanSheet();
       return;
     }
     if (action === "task-group-toggle") {
@@ -5091,6 +5777,7 @@
           updateNav();
           await refreshJobs();
           renderRuns();
+          pushRoute();
         }
       } catch (e) {
         if (errorEl) errorEl.textContent = e.message;
@@ -5101,6 +5788,8 @@
     if (action === "group-new") {
       state.groupEditor = { id: null, name: "", deviceIds: [] };
       renderPlansContent();
+      updateBreadcrumb();
+      pushRoute();
       return;
     }
     if (action === "group-edit") {
@@ -5112,12 +5801,13 @@
           deviceIds: group.device_ids.slice(),
         };
         renderPlansContent();
+        updateBreadcrumb();
+        pushRoute();
       }
       return;
     }
     if (action === "group-cancel") {
-      state.groupEditor = null;
-      renderPlansContent();
+      closePlanSubpage(() => { state.groupEditor = null; });
       return;
     }
     if (action === "group-delete") {
@@ -5162,6 +5852,8 @@
       };
       state.schedulePreviewTimes = [];
       renderPlansContent();
+      updateBreadcrumb();
+      pushRoute();
       return;
     }
     if (action === "schedule-edit") {
@@ -5183,13 +5875,16 @@
         };
         state.schedulePreviewTimes = [];
         renderPlansContent();
+        updateBreadcrumb();
+        pushRoute();
       }
       return;
     }
     if (action === "schedule-cancel") {
-      state.scheduleEditor = null;
-      state.schedulePreviewTimes = [];
-      renderPlansContent();
+      closePlanSubpage(() => {
+        state.scheduleEditor = null;
+        state.schedulePreviewTimes = [];
+      });
       return;
     }
     if (action === "schedule-preview") {
@@ -5248,13 +5943,16 @@
         state.occurrencesScheduleId = scheduleId;
         state.scheduleOccurrences = data.occurrences || [];
         renderPlansContent();
+        updateBreadcrumb();
+        pushRoute();
       } catch (e) { toast(e.message); }
       return;
     }
     if (action === "schedule-occurrences-close") {
-      state.occurrencesScheduleId = null;
-      state.scheduleOccurrences = null;
-      renderPlansContent();
+      closePlanSubpage(() => {
+        state.occurrencesScheduleId = null;
+        state.scheduleOccurrences = null;
+      });
       return;
     }
     if (action === "user-password-open") {
@@ -5295,6 +5993,12 @@
       state.runFilter = target.dataset.filter || "all";
       saveUiState();
       renderRunsList();
+      pushRoute({ replace: true });
+      return;
+    }
+    if (action === "device-filter") {
+      state.deviceFilter = target.dataset.filter || "all";
+      renderDevices();
       return;
     }
     if (action === "refresh-view") {
@@ -5349,7 +6053,7 @@
           waitForIncomeJobs((data.jobs || []).map((job) => job.id));
         } else {
           toast(skipped
-            ? `没有可采集的设备（${skipped} 台跳过：设备忙或已有待执行快照）`
+            ? `没有可采集的设备（${skipped} 台跳过：设备忙、已下线或已有待执行快照）`
             : "没有可采集的设备");
         }
       } catch (e) { toast(e.message); }
@@ -5379,6 +6083,19 @@
       try { await refreshStatsRecords(); }
       catch (e) { state.statsRecords = []; toast(e.message); }
       renderStatsDetail();
+      if (window.matchMedia && window.matchMedia("(max-width: 720px)").matches) {
+        if (!state.statsSheetOpen) {
+          state.statsSheetOpen = true;
+          renderStatsSheet();
+          overlayPush("statsSheet");
+        } else {
+          renderStatsSheet();
+        }
+      }
+      return;
+    }
+    if (action === "stats-sheet-close") {
+      closeStatsSheet();
       return;
     }
     if (action === "stats-open-job") {
@@ -5433,7 +6150,7 @@
       return;
     }
     if (action === "back-runs") {
-      closeJob();
+      goBackToJobOrigin();
       return;
     }
     if (action === "toggle-incident") {
@@ -5502,7 +6219,33 @@
     if (action === "log-filter") {
       state.logLevelFilter = target.dataset.level || "all";
       state.logChromeSig = "";
-      renderLogs(true);
+      renderLogs(false);
+      return;
+    }
+    if (action === "log-step-only") {
+      state.logStepOnly = !state.logStepOnly;
+      state.logChromeSig = "";
+      renderLogs(false);
+      return;
+    }
+    if (action === "log-step-toggle") {
+      const key = target.dataset.stepKey || "";
+      if (!key) return;
+      const current = state.logStepOpen[key];
+      const stepInfos = logStepInfo(state.currentJob, currentLogAttempt());
+      const parts = key.split(":");
+      const index = Number(parts[parts.length - 1]);
+      const defaultOpen = index === stepInfos.length - 1;
+      state.logStepOpen[key] = typeof current === "boolean" ? !current : !defaultOpen;
+      renderLogs(false);
+      return;
+    }
+    if (action === "log-jump-latest") {
+      state.logFollow = true;
+      state.logUnseen = 0;
+      const box = $("job-logs");
+      if (box) box.scrollTop = box.scrollHeight;
+      updateLogFollowUi();
       return;
     }
     if (action === "snapshot-mode") {
@@ -5518,7 +6261,7 @@
       if (!job) return;
       const ok = await copyToClipboard(JSON.stringify(
         job.plan_snapshot == null ? {} : job.plan_snapshot, null, 2));
-      toast(ok ? "已复制计划快照 JSON" : "复制失败，请手动选择复制");
+      toast(ok ? "已复制执行计划 JSON" : "复制失败，请手动选择复制");
       return;
     }
     if (action === "goto-task-center") {
@@ -6129,11 +6872,69 @@
   }
 
   function renderStatsDetail() {
-    const el = $("stats-detail");
-    if (!el) return;
     const html = statsDetailHtml();
-    el.__statsHtml = html;
-    el.innerHTML = html;
+    const el = $("stats-detail");
+    if (el) {
+      el.__statsHtml = html;
+      el.innerHTML = html;
+    }
+    const sheetBody = document.querySelector("#stats-detail-sheet .stats-sheet-body");
+    if (sheetBody) {
+      sheetBody.innerHTML = html;
+      sheetBody.__statsHtml = html;
+    }
+  }
+
+  function renderStatsSheet() {
+    let backdrop = $("stats-sheet-backdrop");
+    let sheet = $("stats-detail-sheet");
+    if (!state.statsSheetOpen) {
+      if (backdrop) backdrop.remove();
+      if (sheet) sheet.remove();
+      return;
+    }
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.id = "stats-sheet-backdrop";
+      backdrop.className = "stats-sheet-backdrop";
+      backdrop.addEventListener("click", closeStatsSheet);
+      document.body.appendChild(backdrop);
+    }
+    if (!sheet) {
+      sheet = document.createElement("section");
+      sheet.id = "stats-detail-sheet";
+      sheet.className = "stats-card stats-detail-sheet";
+      sheet.setAttribute("aria-label", "任务详情");
+      const bar = document.createElement("div");
+      bar.className = "stats-sheet-bar";
+      bar.innerHTML = '<span class="stats-sheet-handle" aria-hidden="true"></span><button type="button" class="small">关闭</button>';
+      bar.querySelector("button").addEventListener("click", closeStatsSheet);
+      const body = document.createElement("div");
+      body.className = "stats-sheet-body";
+      sheet.appendChild(bar);
+      sheet.appendChild(body);
+      document.body.appendChild(sheet);
+    }
+    const body = sheet.querySelector(".stats-sheet-body");
+    const html = statsDetailHtml();
+    if (body) {
+      body.innerHTML = html;
+      body.__statsHtml = html;
+    }
+  }
+
+  function closeStatsSheetDirect() {
+    state.statsSheetOpen = false;
+    const backdrop = $("stats-sheet-backdrop");
+    if (backdrop) backdrop.remove();
+    const sheet = $("stats-detail-sheet");
+    if (sheet) sheet.remove();
+  }
+
+  function closeStatsSheet() {
+    if (!state.statsSheetOpen) return;
+    closeStatsSheetDirect();
+    overlayClosed("statsSheet");
   }
 
   function updateStatsMatrixSelection() {
@@ -6290,6 +7091,15 @@
       const nextRecords = detailEl.querySelector(".stats-records");
       if (nextRecords) nextRecords.scrollTop = top;
     }
+    const sheetBody = document.querySelector("#stats-detail-sheet .stats-sheet-body");
+    if (sheetBody && sheetBody.__statsHtml !== detailHtml) {
+      const records = sheetBody.querySelector(".stats-records");
+      const top = records ? records.scrollTop : 0;
+      sheetBody.innerHTML = detailHtml;
+      sheetBody.__statsHtml = detailHtml;
+      const nextRecords = sheetBody.querySelector(".stats-records");
+      if (nextRecords) nextRecords.scrollTop = top;
+    }
   }
 
   function renderStats() {
@@ -6356,6 +7166,7 @@
     $("stats-overview").__statsHtml = overview;
     $("stats-matrix").__statsHtml = matrixHtml;
     $("stats-detail").__statsHtml = detailHtml;
+    if (state.statsSheetOpen) renderStatsSheet();
   }
 
   const VIEW_META = {
@@ -6377,8 +7188,40 @@
     return state.view;
   }
 
+  function plansSubpageLabel() {
+    if (state.view !== "plans") return "";
+    if (state.templateEditor) return state.templateEditor.id ? "编辑模板" : "新建模板";
+    if (state.groupEditor) return state.groupEditor.id ? "编辑设备组" : "新建设备组";
+    if (state.scheduleEditor) return state.scheduleEditor.id ? "编辑定时规则" : "新建定时规则";
+    if (state.occurrencesScheduleId) return "触发记录";
+    return "";
+  }
+
+  function topbarTitle() {
+    if (state.view === "runs" && state.selectedJobId) {
+      const job = state.currentJob && state.currentJob.id === state.selectedJobId
+        ? state.currentJob : null;
+      return job ? jobTitle(job) : "作业详情";
+    }
+    if (state.view === "plans") {
+      const sub = plansSubpageLabel();
+      if (sub) return sub;
+    }
+    const meta = VIEW_META[state.view] || VIEW_META.stats;
+    return meta.label;
+  }
+
   function breadcrumbTrail() {
-    const meta = VIEW_META[state.view] || VIEW_META.devices;
+    const meta = VIEW_META[state.view] || VIEW_META.stats;
+    if (state.view === "plans") {
+      const sub = plansSubpageLabel();
+      const trail = [
+        { label: meta.group, group: true },
+        { label: meta.label, current: !sub, action: sub ? "plans-root" : "", title: "返回计划调度" },
+      ];
+      if (sub) trail.push({ label: sub, current: true });
+      return trail;
+    }
     return [
       { label: meta.group, group: true },
       { label: meta.label, current: true },
@@ -6427,6 +7270,10 @@
 
   function updateBreadcrumb() {
     const crumb = $("crumb");
+    const title = topbarTitle();
+    const titleEl = $("topbar-title");
+    if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
+    if (document.title !== title + " · coinpilot") document.title = title + " · coinpilot";
     if (!crumb) return;
     const jobDetail = state.view === "runs" && Boolean(state.selectedJobId);
     let key;
@@ -6436,7 +7283,7 @@
       key = "job:" + html;
     } else {
       const trail = breadcrumbTrail();
-      key = JSON.stringify(trail);
+      key = JSON.stringify(trail) + "|" + title;
       html = trail.map((item, index) => {
         const sep = index
           ? `<i class="crumb-sep" aria-hidden="true">/</i>` : "";
@@ -6463,23 +7310,29 @@
     document.querySelectorAll("[data-view]").forEach((button) => {
       button.classList.toggle("active", button.dataset.view === active);
     });
-    updateBreadcrumb();
-    // 「更多」在小屏替代三个配置页：当前页在其中时，它自己也亮起
-    const more = document.querySelector(".nav-more");
-    if (more) {
-      const inside = Boolean(more.querySelector(
-        `[data-view="${active}"]`));
-      more.classList.toggle("active", inside);
-      more.open = false;
+    const moreBtn = $("nav-more-button");
+    if (moreBtn) {
+      const inside = ["tasks", "users", "system", "about"].includes(active);
+      moreBtn.classList.toggle("active", inside);
     }
+    updateBreadcrumb();
   }
 
-  function setView(view) {
+  function setView(view, options) {
+    const opts = options || {};
+    resetOverlays();
     state.view = view;
     state.selectedJobId = null;
     state.jobOrigin = null;
     state.planSheetOpen = false;
-    closeDialogs();
+    if (view === "plans") {
+      state.templateEditor = null;
+      state.groupEditor = null;
+      state.scheduleEditor = null;
+      state.schedulePreviewTimes = [];
+      state.occurrencesScheduleId = null;
+      state.scheduleOccurrences = null;
+    }
     if (view !== "devices") clearScreen();
     saveUiState();
     updateNav();
@@ -6495,8 +7348,8 @@
       renderPending();
       refreshJobs().catch(() => {});
     } else if (view === "stats") {
-      // 进入统计页默认展示当天数据。
-      state.statsDay = null;
+      // 进入统计页默认展示当天数据；从历史恢复时保留所选日期。
+      if (!opts.keepStatsDay) state.statsDay = null;
       renderStats();
       state.statsLastFetch = 0;
       refreshStats().catch((e) => toast(e.message));
@@ -6512,6 +7365,7 @@
       renderAbout();
       loadAbout();
     }
+    if (!opts.skipHistory) pushRoute({ replace: Boolean(opts.replace) });
   }
 
   async function poll() {
@@ -6605,7 +7459,9 @@
         container.editor.paramView = defaultParamView(steps[index]);
         container.editor.error = "";
         if (window.matchMedia && window.matchMedia("(max-width: 720px)").matches) {
+          const wasOpen = state.planSheetOpen;
           state.planSheetOpen = true;
+          if (!wasOpen) overlayPush("planSheet");
         }
         renderPlansContent();
       } else {
@@ -6991,7 +7847,12 @@
     if (state.exportDialog) html += exportDialogHtml();
     if (state.resubmit) html += resubmitDialogHtml();
     if (state.directSubmit) html += directSubmitDialogHtml();
+    const wasOpen = root.dataset.open === "1";
+    const isOpen = Boolean(html);
     root.innerHTML = html;
+    root.dataset.open = isOpen ? "1" : "0";
+    if (isOpen && !wasOpen) overlayPush("dialog");
+    else if (!isOpen && wasOpen) overlayClosed("dialog");
   }
 
   function closeDialogs() {
@@ -7268,6 +8129,10 @@
       closeDialogs();
       return;
     }
+    if (action === "param-mode") {
+      window.CoinpilotPlan.setStructuredMode(target);
+      return;
+    }
     if (action === "step-pick") {
       const editor = state.templateEditor;
       if (!editor) return;
@@ -7360,6 +8225,10 @@
 
   function handleDialogInput(event) {
     const target = event.target;
+    if (target.closest && target.closest("[data-value-editor]")) {
+      window.CoinpilotPlan.syncStructured(target);
+      return;
+    }
     if (target.dataset && target.dataset.planParam) {
       window.CoinpilotPlan.refreshField(target);
       return;
@@ -7466,21 +8335,39 @@
         location.reload();
       });
     }
-    $("logout-button").addEventListener("click", async () => {
-      try { await api("/api/logout", { method: "POST" }); } catch (e) {}
-      clearScreen();
-      clearUiState();
-      state.user = null;
-      state.csrf = null;
-      state.selectedJobId = null;
-      state.jobOrigin = null;
-      showLogin();
-    });
+    $("logout-button").addEventListener("click", doLogout);
+    const moreLogout = $("more-logout");
+    if (moreLogout) moreLogout.addEventListener("click", doLogout);
+    const moreButton = $("nav-more-button");
+    if (moreButton) {
+      moreButton.addEventListener("click", () => {
+        if (state.moreSheetOpen) closeMoreSheet();
+        else openMoreSheet();
+      });
+    }
+    const moreSheet = $("more-sheet");
+    if (moreSheet) {
+      moreSheet.addEventListener("mousedown", (event) => {
+        if (event.target === moreSheet) closeMoreSheet();
+      });
+    }
+    const topbarRefresh = $("topbar-refresh");
+    if (topbarRefresh) topbarRefresh.addEventListener("click", refreshCurrentView);
     document.querySelectorAll("[data-view]").forEach((button) => {
       button.addEventListener("click", () => {
-        const more = button.closest(".nav-more");
-        if (more) more.open = false;
-        setView(button.dataset.view);
+        const view = button.dataset.view;
+        if (button.closest("#more-sheet")) {
+          closeMoreSheetDirect();
+          const idx = overlayStack.lastIndexOf("more");
+          if (idx >= 0) overlayStack.splice(idx, 1);
+          setView(view);
+          return;
+        }
+        if (button.classList.contains("active") && !state.selectedJobId &&
+            !state.templateEditor && !state.groupEditor && !state.scheduleEditor) {
+          return;
+        }
+        setView(view);
       });
     });
     const crumb = $("crumb");
@@ -7488,9 +8375,11 @@
       crumb.addEventListener("click", (event) => {
         const button = event.target.closest("[data-action]");
         if (!button) return;
-        if (button.dataset.action === "crumb-job-back") closeJob();
+        if (button.dataset.action === "crumb-job-back") goBackToJobOrigin();
+        else if (button.dataset.action === "plans-root") goPlansRoot();
       });
     }
+    window.addEventListener("popstate", onPopState);
     const sidebarToggle = $("sidebar-toggle");
     if (sidebarToggle) {
       sidebarToggle.addEventListener("click", () => {
@@ -7540,6 +8429,15 @@
     main.addEventListener("change", handleMainChange);
     main.addEventListener("input", (event) => {
       if (event.target.id === "resolve-note") state.resolveNote = event.target.value;
+      if (event.target.id === "log-query") {
+        state.logQuery = event.target.value;
+        renderLogs(false);
+        return;
+      }
+      if (event.target.closest && event.target.closest("[data-value-editor]")) {
+        window.CoinpilotPlan.syncStructured(event.target);
+        return;
+      }
       if (event.target.dataset && event.target.dataset.planParam) {
         window.CoinpilotPlan.refreshField(event.target);
       }
@@ -7635,18 +8533,18 @@
         if (saved.statsSelected && typeof saved.statsSelected === "object") {
           state.statsSelected = saved.statsSelected;
         }
-        const view = ["devices", "tasks", "runs", "pending", "stats", "plans", "users", "system", "about"]
-          .includes(saved.view) ? saved.view : "devices";
-        if (view === "runs" && saved.selectedJobId) {
-          const origin = VIEW_META[saved.jobOrigin] ? saved.jobOrigin : "runs";
-          openJob(saved.selectedJobId, origin);
-          return;
-        }
-        setView(view);
-        return;
       }
-      setView("devices");
+      const hashRoute = parseHash(location.hash);
+      const initial = hashRoute || { view: "stats" };
+      routeReady = true;
+      historySuppress = true;
+      await restoreRoute(initial);
+      historySuppress = false;
+      try {
+        history.replaceState(routeState(), "", routeHash(routeState()));
+      } catch (e) {}
     } catch (e) {
+      historySuppress = false;
       toast(e.message);
     }
   }

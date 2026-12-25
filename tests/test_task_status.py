@@ -306,6 +306,16 @@ class BalanceDefaultsTest(TaskStatusTestBase):
         self.assertEqual(skipped2, [{"device_id": "d1",
                                      "reason": "pending_balance"}])
 
+    def test_enqueue_balance_skips_disabled_device(self):
+        self.store.set_device_disabled("d1", True, now=BASE)
+        skipped = []
+        jobs = enqueue_balance_jobs(
+            self.store, ["d1"], apps=["kuaishou"], now=BASE,
+            source="manual", skipped=skipped)
+        self.assertEqual(jobs, [])
+        self.assertEqual(skipped, [{"device_id": "d1",
+                                    "reason": "device_disabled"}])
+
     def test_default_template_and_disabled_schedule_seeded_once(self):
         result = ensure_balance_defaults(self.store, now=BASE)
         self.assertTrue(result["created_schedule"])

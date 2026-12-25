@@ -718,7 +718,8 @@ def _device_dto(device: dict, active_job: dict | None, queued: int,
     keys = ("id", "agent_id", "name", "transport", "address", "port",
             "model", "android_version", "connection_status",
             "dispatch_paused", "paused_reason", "blocked_by_job_id",
-            "blocked_reason", "last_seen_at", "archived_at")
+            "blocked_reason", "last_seen_at", "archived_at",
+            "disabled_at", "disabled_reason")
     data = {key: device.get(key) for key in keys}
     data["reconnect"] = _decode_reconnect_info(device.get("reconnect_info"))
     name = device.get("name") or (device_name or "")
@@ -1253,6 +1254,12 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_request", "设备名称必须是 100 字以内字符串")
         name = name.strip()
         self.app.store.get_agent(agent_id)
+        for existing in self.app.store.list_devices(include_archived=True):
+            if (existing.get("agent_id") == agent_id
+                    and existing.get("address") == address
+                    and existing.get("disabled_at")):
+                raise ApiError(400, "device_disabled",
+                               "该地址的设备已下线，请先在设备列表恢复上线")
         server = self._require_agent_channel()
         result = self._agent_call(
             lambda: server.add_device(agent_id, address, name=name))
@@ -1301,6 +1308,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         body = self._json_body()
         new_address = self._device_address_value(body.get("address"))
         device = self.app.store.get_device(device_id)
+        if device.get("disabled_at"):
+            raise ApiError(400, "device_disabled",
+                           "设备已下线，请先恢复上线再修改地址")
         server = self._require_agent_channel()
         old_address = device.get("address") or ""
         result = self._agent_call(lambda: server.add_device(
@@ -1324,6 +1334,10 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         address = device.get("address") or ""
         if not address:
             raise ApiError(400, "bad_request", "设备没有登记的连接地址")
+        if device.get("archived_at"):
+            raise ApiError(400, "bad_request", "设备已删除")
+        if device.get("disabled_at"):
+            raise ApiError(400, "bad_request", "设备已下线，请先恢复上线")
         server = self._require_agent_channel()
         result = self._agent_call(
             lambda: server.reconnect_device(device["agent_id"], address))
@@ -1366,6 +1380,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_request", "设备没有登记的连接地址")
         if device.get("archived_at"):
             raise ApiError(400, "bad_request", "设备已删除")
+        if device.get("disabled_at"):
+            raise ApiError(400, "bad_request", "设备已下线")
         server = self._require_agent_channel()
         payload = {"device_id": device_id, "address": address,
                    "action": action}
@@ -1420,17 +1436,47 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             device_id, name, actor=session["username"])
         self._send_json(200, {"device": _device_dto(device, None, 0)})
 
+    def _sync_agent_disabled_devices(self, agent_id: str) -> None:
+        """把下线/归档状态同步给代理；代理离线时忽略，重连后自动补发。"""
+        server = getattr(self.app, "agent_server", None)
+        if server is None or not agent_id:
+            return
+        try:
+            server.sync_disabled_devices(agent_id)
+        except Exception:
+            pass
+
     def _api_device_delete(self, device_id: str):
         session, _ = self._require_writer()
         device = self.app.store.archive_device(
             device_id, actor=session["username"])
+        self._sync_agent_disabled_devices(device.get("agent_id"))
         self._send_json(200, {"ok": True, "device": _device_dto(device, None, 0)})
 
     def _api_device_restore(self, device_id: str):
         session, _ = self._require_writer()
         device = self.app.store.restore_device(
             device_id, actor=session["username"])
+        self._sync_agent_disabled_devices(device.get("agent_id"))
         self._send_json(200, {"ok": True, "device": _device_dto(device, None, 0)})
+
+    def _api_device_disable(self, device_id: str):
+        session, _ = self._require_writer()
+        body = self._json_body()
+        reason = body.get("reason", "")
+        if not isinstance(reason, str):
+            raise ApiError(400, "bad_request", "reason 必须是字符串")
+        device = self.app.store.set_device_disabled(
+            device_id, True, reason=reason, actor=session["username"])
+        self._sync_agent_disabled_devices(device.get("agent_id"))
+        self._send_json(200, {"device": _device_dto(device, None, 0)})
+
+    def _api_device_enable(self, device_id: str):
+        session, _ = self._require_writer()
+        device = self.app.store.set_device_disabled(
+            device_id, False, actor=session["username"])
+        self._sync_agent_disabled_devices(device.get("agent_id"))
+        self._send_json(200, {"device": _device_dto(device, None, 0)})
 
     def _api_device_pause(self, device_id: str):
         session, _ = self._require_writer()
@@ -1520,7 +1566,7 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 "schema_version": schema_version,
                 "schema_latest": LATEST_SCHEMA_VERSION,
             },
-            "migrations": migrations[-10:],
+            "migrations": migrations,
             "agents": agents,
             "backups": backups,
             "retention": retention,
@@ -2079,6 +2125,12 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                     return
                 if action == "restore":
                     self._api_device_restore(device_id)
+                    return
+                if action == "disable":
+                    self._api_device_disable(device_id)
+                    return
+                if action == "enable":
+                    self._api_device_enable(device_id)
                     return
         if path == "/api/templates":
             self._api_template_create()

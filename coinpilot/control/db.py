@@ -365,6 +365,12 @@ _DEVICE_RECONNECT = (
     "TEXT NOT NULL DEFAULT '{}'",
 )
 
+# 11：设备人工下线（带离/停用），区别于暂停派发与归档。
+_DEVICE_DISABLE = (
+    "ALTER TABLE devices ADD COLUMN disabled_at TEXT",
+    "ALTER TABLE devices ADD COLUMN disabled_reason TEXT",
+)
+
 # (版本, 名称, 语句序列)。新增结构只能追加条目。
 MIGRATIONS = (
     (1, "initial", _INITIAL),
@@ -377,6 +383,7 @@ MIGRATIONS = (
     (8, "archive_soft_delete", _ARCHIVE_SOFT_DELETE),
     (9, "task_status", _TASK_STATUS),
     (10, "device_reconnect", _DEVICE_RECONNECT),
+    (11, "device_disable", _DEVICE_DISABLE),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 
