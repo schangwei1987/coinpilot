@@ -46,7 +46,6 @@
           ? "json" : "visual";
       } catch (e) { return "visual"; }
     })(),
-    leaseHelpOpen: false,
     logLevelFilter: "all",
     eventsShowAll: false,
     eventsShowRaw: false,
@@ -2189,7 +2188,6 @@
     state.actionsKey = "";
     state.attachmentOpen = {};
     state.attachmentSeen = {};
-    state.leaseHelpOpen = false;
     state.logLevelFilter = "all";
     state.eventsShowAll = false;
     state.eventsShowRaw = false;
@@ -2209,7 +2207,6 @@
     state.logGaps = [];
     state.attachmentOpen = {};
     state.attachmentSeen = {};
-    state.leaseHelpOpen = false;
     state.logLevelFilter = "all";
     state.eventsShowAll = false;
     state.eventsShowRaw = false;
@@ -2418,38 +2415,13 @@
     };
   }
 
-  function renderLeaseHelp() {
-    return `<div class="lease-help">
-      <h4>什么是「租约」？</h4>
-      <div>控制面把作业派给设备时，会创建一次「执行尝试」并发一张 <b>限时执行许可（租约）</b>。设备在任务运行期间每 10 秒自动续租一次，控制面每次把到期时间顺延 30 秒。超过到期时间仍未续租时：尚未被设备接收的尝试会被安全释放并重新排队；已被接收的尝试会记为「结果未知」，作业暂停等待人工核对，避免重复执行领金币等有副作用的操作。</div>
-      <div class="lease-states">
-        <div><span class="lease-pill ok">租约 #12 · 有效</span><span class="muted">运行中：每 10 秒自动续约，到期时间不断后移</span></div>
-        <div><span class="lease-pill done">租约 #12 · 已结束</span><span class="muted">任务成功 / 失败 / 取消后，租约随尝试结束释放</span></div>
-        <div><span class="lease-pill expired">租约已过期</span><span class="muted">设备失联：尝试与作业进入「结果未知」，设备被锁定待人工核对</span></div>
-      </div>
-      <table class="field-table">
-        <thead><tr><th>字段</th><th>含义</th><th>作用</th></tr></thead>
-        <tbody>
-          <tr><td><code>lease_token</code></td><td>租约编号（全局递增，每次新尝试 +1）</td><td>防串号：续租、上报结果必须带对编号，旧尝试的迟到消息会被拒绝</td></tr>
-          <tr><td><code>lease_expires_at</code></td><td>租约到期时间（最近一次续约 + 30 秒）</td><td>超时回收的依据；不是任务预计结束时间</td></tr>
-          <tr><td><code>accepted_at</code> / <code>started_at</code> / <code>finished_at</code></td><td>设备接收 / 开始 / 结束时间</td><td>定位排队与执行耗时</td></tr>
-          <tr><td><code>status</code></td><td>尝试状态（已投递 / 已接受 / 运行中 / 成功 / 失败 / 已取消 / 结果未知 / 已过期）</td><td>判断是否需要人工处理</td></tr>
-          <tr><td><code>error</code> / <code>resolution</code></td><td>错误原因 / 人工处理记录</td><td>结果未知时记录谁、如何处理</td></tr>
-        </tbody>
-      </table>
-    </div>`;
-  }
-
   function renderAttemptsHtml(job) {
     const attempts = job.attempts || [];
     if (!attempts.length) return `<div class="muted">还没有执行尝试</div>`;
     const latest = attempts[attempts.length - 1];
     const toggle = `<div class="lease-toggle-row">
       <span class="muted">共 ${attempts.length} 次尝试</span>
-      <span class="spacer"></span>
-      <button type="button" class="link" data-action="toggle-lease-help">${state.leaseHelpOpen ? "收起租约说明" : "什么是租约？"}</button>
     </div>`;
-    const help = state.leaseHelpOpen ? renderLeaseHelp() : "";
     const cards = attempts.slice().reverse().map((attempt) => {
       const lease = leaseSummary(attempt);
       return `<div class="attempt-block">
@@ -2475,7 +2447,7 @@
         </details>
       </div>`;
     }).join("");
-    return toggle + help + cards;
+    return toggle + cards;
   }
 
   // 失败附件统一归档到“尝试 → 事故现场 → 文件”：同一事故的截图和文本
@@ -3465,7 +3437,6 @@
     if (!state.logAttemptId && latest) state.logAttemptId = latest.id;
     return `<div class="card-head log-card-head">
         <h3>任务日志</h3>
-        <span class="sub">每行标注所属任务（英文键）；颜色只用于区分告警 / 错误</span>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="copy-log">复制日志</button>
         <button type="button" class="small" data-action="download-log">下载日志</button>
@@ -5577,12 +5548,6 @@
       const filename = `coinpilot_日志_${dateText}_${timeText}_${safeFilePart(jobTitle(job))}_第${attempt.number}次尝试${filter === "all" ? "" : "_" + filterLabel}.log`;
       downloadTextFile(filename, text);
       toast("已生成 " + filename);
-      return;
-    }
-    if (action === "toggle-lease-help") {
-      state.leaseHelpOpen = !state.leaseHelpOpen;
-      const el = $("job-attempts");
-      if (el && state.currentJob) el.innerHTML = renderAttemptsHtml(state.currentJob);
       return;
     }
     if (action === "toggle-all-incidents") {

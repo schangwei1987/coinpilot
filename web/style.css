@@ -1065,22 +1065,6 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 28px; }
   line-height: 1;
 }
 .lease-toggle-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.lease-help {
-  border: 1px solid var(--line-2);
-  border-radius: 9px;
-  background: var(--card-2);
-  padding: 9px 11px;
-  margin-bottom: 10px;
-  font-size: 12px;
-  line-height: 1.6;
-}
-.lease-help h4 { margin: 0 0 4px; font-size: 12.5px; }
-.lease-help .field-table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11.5px; }
-.lease-help .field-table th,
-.lease-help .field-table td { text-align: left; padding: 4px 6px; border-top: 1px solid var(--line-2); vertical-align: top; }
-.lease-help .field-table th { color: var(--muted); font-weight: 500; white-space: nowrap; }
-.lease-states { display: grid; gap: 3px; margin: 5px 0 0; }
-.lease-states div { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
 .lease-line { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .lease-pill {
   display: inline-flex; align-items: center; gap: 4px;
