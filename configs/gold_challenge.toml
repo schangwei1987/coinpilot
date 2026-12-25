@@ -35,3 +35,11 @@ screenshot_on_error = true
 id = "gold-challenge-signup"
 app = "kuaishou"
 task = "gold-challenge"
+[tasks.params]
+video_default_seconds = 120.0    # 读不到任务行进度时的兜底观看时长（秒）
+video_per_entry_seconds = 60.0   # 单次进入视频页最多等待的观看时长（秒）；0 = 按剩余时长
+video_extra_buffer = 30.0        # 单次观看额外缓冲（秒）
+video_max_wait = 360.0           # 单次进入视频页绝对等待上限（秒）
+video_swipe_min = 20.0           # 读不到倒计时时上滑换视频的最短随机间隔（秒）
+video_swipe_max = 30.0           # 读不到倒计时时上滑换视频的最长随机间隔（秒）
+video_stall_polls = 3            # 倒计时连续多少次采样不变就上滑换视频

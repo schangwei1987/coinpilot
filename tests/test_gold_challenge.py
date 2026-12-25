@@ -12,6 +12,8 @@ from coinpilot.apps.kuaishou.tasks.gold_challenge import (
     _claim_button_bounds, _daily_completed, _signup_button_bounds,
     _today_progress, _video_countdown_seconds, _video_progress,
     _video_wait_budget)
+from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
+from coinpilot.tasks.registry import build_task
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
     DailyTaskEntryOverlay)
 from coinpilot.apps.kuaishou.task_matching import task_title_rule
@@ -96,6 +98,19 @@ class FakeAd:
 
     def is_visible(self):
         return self.visible
+
+
+class FakeClock:
+    """用 mock 替换 gold_challenge 里的 time.monotonic/sleep。"""
+
+    def __init__(self, start=1000.0):
+        self.now = start
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += max(0.0, float(seconds))
 
 
 class FakeNav:
@@ -1041,6 +1056,139 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertEqual(_video_wait_budget(120), 90)
         self.assertEqual(_video_wait_budget(60), 90)
         self.assertEqual(_video_wait_budget(300), 90)
+
+    def _video_daily_screens(self):
+        return (
+            daily_multi_screen(
+                (1, 3), video=("已观看0分钟/2分钟", "去完成"),
+                ad=AD_DONE, checkin=CHECKIN_DONE),
+            daily_multi_screen(
+                (3, 3), video=VIDEO_DONE, ad=AD_DONE, checkin=CHECKIN_DONE),
+        )
+
+    def test_video_countdown_stall_swipes_to_next_video(self):
+        task = GoldChallengeTask()
+        daily_before, daily_done = self._video_daily_screens()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_before,
+            video_page_screen("01:00"),  # _wait_leave_event_page
+            video_page_screen("01:00"),  # 首次读到倒计时
+            video_page_screen("01:00"),  # 停滞 1
+            video_page_screen("01:00"),  # 停滞 2
+            video_page_screen("01:00"),  # 停滞 3 -> 上滑
+            daily_done,
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.swipes, 1)
+
+    def test_video_moving_countdown_does_not_swipe(self):
+        task = GoldChallengeTask()
+        daily_before, daily_done = self._video_daily_screens()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_before,
+            video_page_screen("01:00"),  # _wait_leave_event_page
+            video_page_screen("00:59"),
+            video_page_screen("00:58"),
+            daily_done,
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.swipes, 0)
+
+    def test_video_unreadable_countdown_swipes_after_random_interval(self):
+        clock = FakeClock()
+        task = GoldChallengeTask()
+        daily_before, daily_done = self._video_daily_screens()
+        no_countdown = video_page_screen(None)
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_before,
+            no_countdown,  # _wait_leave_event_page
+        ] + [no_countdown] * 21 + [daily_done]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.monotonic",
+                clock.monotonic), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep",
+                clock.sleep), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.random.uniform",
+                return_value=20.0):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.swipes, 1)
+
+    def test_video_unreadable_countdown_waits_full_random_interval(self):
+        clock = FakeClock()
+        task = GoldChallengeTask()
+        daily_before, daily_done = self._video_daily_screens()
+        no_countdown = video_page_screen(None)
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            daily_before,
+            no_countdown,  # _wait_leave_event_page
+        ] + [no_countdown] * 20 + [daily_done]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.monotonic",
+                clock.monotonic), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep",
+                clock.sleep), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.random.uniform",
+                return_value=20.0):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.swipes, 0)
+
+    def test_video_wait_params_are_configurable(self):
+        task = GoldChallengeTask(
+            video_default_seconds=45.0, video_per_entry_seconds=30.0,
+            video_extra_buffer=5.0, video_max_wait=100.0,
+            video_swipe_min=5.0, video_swipe_max=8.0,
+            video_stall_polls=2)
+        self.assertEqual(task.video_default_seconds, 45.0)
+        self.assertEqual(task.video_per_entry_seconds, 30.0)
+        self.assertEqual(task.video_extra_buffer, 5.0)
+        self.assertEqual(task.video_max_wait, 100.0)
+        self.assertEqual(task.video_swipe_min, 5.0)
+        self.assertEqual(task.video_swipe_max, 8.0)
+        self.assertEqual(task.video_stall_polls, 2)
+        self.assertEqual(_video_wait_budget(
+            120, per_entry=30, extra_buffer=5, max_wait=100), 35)
+        self.assertEqual(_video_wait_budget(
+            10, per_entry=0, extra_buffer=5, max_wait=100), 15)
+
+        built = build_task(
+            "gold-challenge",
+            {"video_default_seconds": 90.0, "video_swipe_max": 12.0},
+            TASK_SPECS)
+        self.assertEqual(built.video_default_seconds, 90.0)
+        self.assertEqual(built.video_swipe_max, 12.0)
+        self.assertEqual(built.video_stall_polls, 3)
 
     def test_video_progress_resets_attempt_limit_and_completes(self):
         # 2026-12-20 201：连续进入只推进 0/2→1/2，但原 3 次上限直接判失败。

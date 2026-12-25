@@ -1,5 +1,6 @@
 """金币大挑战：识别并完成当前可执行环节。"""
 import logging
+import random
 import re
 import time
 
@@ -71,7 +72,42 @@ class GoldChallengeTask(BaseTask):
     name = "金币大挑战"
     title = config.GOLD_CHALLENGE_TASK_TITLE
 
-    def __init__(self):
+    def __init__(self, video_default_seconds: float = None,
+                 video_per_entry_seconds: float = None,
+                 video_extra_buffer: float = None,
+                 video_max_wait: float = None,
+                 video_swipe_min: float = None,
+                 video_swipe_max: float = None,
+                 video_stall_polls: int = None):
+        """
+        video_default_seconds: 读不到「已观看X分钟/Y分钟」进度时的兜底观看秒数
+        video_per_entry_seconds: 单次进入视频页最多等待的观看秒数；0 = 按剩余时长
+        video_extra_buffer: 单次等待在观看时长外额外给的缓冲秒数
+        video_max_wait: 单次进入视频页的绝对等待上限（秒）
+        video_swipe_min / video_swipe_max: 读不到倒计时时两次上滑的随机间隔（秒）
+        video_stall_polls: 倒计时连续多少次采样不变就认为视频停住并上滑
+        """
+        self.video_default_seconds = (
+            config.GOLD_CHALLENGE_VIDEO_DEFAULT_SECONDS
+            if video_default_seconds is None else video_default_seconds)
+        self.video_per_entry_seconds = (
+            config.GOLD_CHALLENGE_VIDEO_PER_ENTRY_SECONDS
+            if video_per_entry_seconds is None else video_per_entry_seconds)
+        self.video_extra_buffer = (
+            config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER
+            if video_extra_buffer is None else video_extra_buffer)
+        self.video_max_wait = (
+            config.GOLD_CHALLENGE_VIDEO_MAX_WAIT
+            if video_max_wait is None else video_max_wait)
+        self.video_swipe_min = (
+            config.GOLD_CHALLENGE_VIDEO_SWIPE_MIN
+            if video_swipe_min is None else video_swipe_min)
+        self.video_swipe_max = (
+            config.GOLD_CHALLENGE_VIDEO_SWIPE_MAX
+            if video_swipe_max is None else video_swipe_max)
+        self.video_stall_polls = (
+            config.GOLD_CHALLENGE_VIDEO_STALL_POLLS
+            if video_stall_polls is None else video_stall_polls)
         self._entry_attempted = False
         self._entry_stage = None
         self._stage_attempts = {}
@@ -466,7 +502,7 @@ class GoldChallengeTask(BaseTask):
 
     # ---------- 看视频打卡 / 看1个广告子任务 ----------
     def _submit_watch_video(self, ctx, screen, row):
-        """点「去完成」进入视频详情页，等观看时长跑完后自动回活动页。"""
+        """点「去完成」进入视频页观看：倒计时停滞或读不到时上滑换视频。"""
         before = _today_progress(screen)
         before_current = before[0] if before else None
         video_progress = _video_progress(row.description)
@@ -477,7 +513,7 @@ class GoldChallengeTask(BaseTask):
                      row.title, watched, required, row.button_text,
                      row.button_bounds)
         else:
-            remaining = config.GOLD_CHALLENGE_VIDEO_DEFAULT_SECONDS
+            remaining = self.video_default_seconds
             log.info("今日任务「%s」进度未知（%r），点击「%s」一次 @ %s",
                      row.title, row.description, row.button_text,
                      row.button_bounds)
@@ -486,15 +522,23 @@ class GoldChallengeTask(BaseTask):
         if not self._wait_leave_event_page(ctx, "看视频打卡"):
             raise GoldChallengeStageError(
                 "点击「去完成」后未进入视频页；不重试")
-        budget = _video_wait_budget(remaining)
+        budget = _video_wait_budget(
+            remaining, per_entry=self.video_per_entry_seconds,
+            extra_buffer=self.video_extra_buffer,
+            max_wait=self.video_max_wait)
         log.info("已进入视频页，等待看视频打卡完成"
-                 "（剩余约 %.0fs，本次最多等待 %.0fs）", remaining, budget)
+                 "（剩余约 %.0fs，本次最多等待 %.0fs；"
+                 "倒计时连续 %d 次不变或读不到倒计时 %.0f~%.0fs 后上滑）",
+                 remaining, budget, self.video_stall_polls,
+                 self.video_swipe_min, self.video_swipe_max)
 
         start = time.monotonic()
         deadline = start + budget
-        countdown_seen = False
         zero_since = None
         back_sent = False
+        last_seconds = None
+        stall_polls = 0
+        next_fallback_swipe = start + self._next_swipe_delay()
         while True:
             task_progress(ctx, "金币大挑战看视频打卡")
             snap = ctx.nav.snapshot()
@@ -504,28 +548,58 @@ class GoldChallengeTask(BaseTask):
                 raise GoldChallengeBlockedError(
                     "看视频打卡期间离开快手"
                     f"（{snap.pkg}/{snap.activity}），交由框架恢复")
+            now = time.monotonic()
             seconds = _video_countdown_seconds(snap)
-            if seconds is not None and not countdown_seen:
-                countdown_seen = True
-                extended = min(
-                    time.monotonic() + seconds
-                    + config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER,
-                    start + config.GOLD_CHALLENGE_VIDEO_MAX_WAIT,
-                    start + budget)
-                if extended > deadline:
-                    deadline = extended
-                    budget = deadline - start
-            if seconds == 0:
-                if zero_since is None:
-                    zero_since = time.monotonic()
-                elif (not back_sent and time.monotonic() - zero_since
-                      >= config.GOLD_CHALLENGE_VIDEO_RETURN_GRACE):
-                    log.info("看视频倒计时归零但未自动返回，按一次返回校验进度")
-                    ctx.device.press_back()
-                    back_sent = True
-                    time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+            poll_interval = config.GOLD_CHALLENGE_VIDEO_POLL_INTERVAL
+            if seconds is not None:
+                poll_interval = (
+                    config.GOLD_CHALLENGE_VIDEO_COUNTDOWN_POLL_INTERVAL)
+                # 能读到倒计时时只按倒计时停滞判断，暂停无倒计时兜底计时。
+                next_fallback_swipe = now + self._next_swipe_delay()
+                if seconds == 0:
+                    last_seconds = None
+                    stall_polls = 0
+                    if zero_since is None:
+                        zero_since = now
+                    elif (not back_sent and now - zero_since
+                          >= config.GOLD_CHALLENGE_VIDEO_RETURN_GRACE):
+                        log.info("看视频倒计时归零但未自动返回，按一次返回校验进度")
+                        ctx.device.press_back()
+                        back_sent = True
+                        time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
+                        continue
+                else:
+                    zero_since = None
+                    if last_seconds is not None and seconds == last_seconds:
+                        stall_polls += 1
+                    else:
+                        if last_seconds is not None:
+                            log.info("看视频倒计时变化：%s → %s",
+                                     _format_countdown(last_seconds),
+                                     _format_countdown(seconds))
+                        stall_polls = 0
+                    last_seconds = seconds
+                    if stall_polls >= self.video_stall_polls:
+                        self._swipe_video(
+                            ctx, "看视频倒计时停滞 %s（连续 %d 次未变化）"
+                            % (_format_countdown(seconds), stall_polls))
+                        last_seconds = None
+                        stall_polls = 0
+                        next_fallback_swipe = (
+                            time.monotonic() + self._next_swipe_delay())
+                        continue
+            else:
+                zero_since = None
+                last_seconds = None
+                stall_polls = 0
+                if now >= next_fallback_swipe:
+                    self._swipe_video(
+                        ctx, "读不到视频倒计时，按 %.0f~%.0fs 随机间隔上滑换视频"
+                        % (self.video_swipe_min, self.video_swipe_max))
+                    next_fallback_swipe = (
+                        time.monotonic() + self._next_swipe_delay())
                     continue
-            if time.monotonic() >= deadline:
+            if now >= deadline:
                 log.warning("等待看视频打卡完成超时（约 %.0fs），"
                             "按一次返回校验进度", budget)
                 ctx.device.press_back()
@@ -536,10 +610,20 @@ class GoldChallengeTask(BaseTask):
                 raise GoldChallengeBlockedError(
                     "看视频打卡超时且未能回到金币大挑战活动页，"
                     "交由框架恢复")
-            time.sleep(config.GOLD_CHALLENGE_VIDEO_POLL_INTERVAL)
+            time.sleep(poll_interval)
 
         return self._settle_subtask(
             ctx, snap, row, before_current, "看视频打卡")
+
+    def _next_swipe_delay(self) -> float:
+        low = min(self.video_swipe_min, self.video_swipe_max)
+        high = max(self.video_swipe_min, self.video_swipe_max)
+        return random.uniform(low, high)
+
+    def _swipe_video(self, ctx, reason: str) -> None:
+        log.info("%s", reason)
+        ctx.device.swipe_up()
+        time.sleep(config.GOLD_CHALLENGE_VIDEO_SWIPE_WAIT)
 
     def _submit_watch_ad(self, ctx, screen, row):
         """点「去观看」进入奖励视频页，看完一个广告后返回活动页。"""
@@ -756,19 +840,29 @@ def _video_progress(description):
     return int(match.group(1)), int(match.group(2))
 
 
-def _video_wait_budget(remaining: float) -> float:
+def _video_wait_budget(remaining: float, *, per_entry=None,
+                       extra_buffer=None, max_wait=None) -> float:
     """单次进入视频页的等待预算：按剩余分钟计，但单次最多 1 分钟 + 缓冲。
 
     2026-12-20 201 实测：进入视频详情页停留 90~150s 往往只推进 1 分钟，
     甚至返回时尚未到账；按“剩余全量时长”一次等待既浪费又容易撞上尝试
     上限，改为每次最多等待 1 分钟（+30s 缓冲），返回活动页后按实际进度
-    决定是否继续进入。
+    决定是否继续进入。参数缺省取 spec 常量，任务实例可传可配置值。
     """
-    per_entry = getattr(
-        config, "GOLD_CHALLENGE_VIDEO_PER_ENTRY_SECONDS", 60.0)
+    if per_entry is None:
+        per_entry = getattr(
+            config, "GOLD_CHALLENGE_VIDEO_PER_ENTRY_SECONDS", 60.0)
+    if extra_buffer is None:
+        extra_buffer = config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER
+    if max_wait is None:
+        max_wait = config.GOLD_CHALLENGE_VIDEO_MAX_WAIT
     wait = remaining if per_entry <= 0 else min(remaining, per_entry)
-    return min(config.GOLD_CHALLENGE_VIDEO_MAX_WAIT,
-               wait + config.GOLD_CHALLENGE_VIDEO_EXTRA_BUFFER)
+    return min(max_wait, wait + extra_buffer)
+
+
+def _format_countdown(seconds) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
 
 
 def _video_countdown_seconds(screen):

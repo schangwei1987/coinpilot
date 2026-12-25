@@ -178,6 +178,30 @@ _META = {
     "video_max_seconds": _meta(
         "float", "视频最长观看", "子任务中单个视频的固定最长观看时间；0 表示不限制。",
         minimum=0, advanced=True, unit="秒"),
+    "video_default_seconds": _meta(
+        "float", "看视频兜底时长",
+        "读不到任务行「已观看X分钟/Y分钟」进度时，按该秒数估算还需观看的时长。",
+        minimum=0, unit="秒"),
+    "video_per_entry_seconds": _meta(
+        "float", "单次观看时长",
+        "单次进入视频页最多等待的观看秒数；0 表示按剩余时长。",
+        minimum=0, unit="秒"),
+    "video_extra_buffer": _meta(
+        "float", "单次观看缓冲",
+        "单次观看在计划时长之外额外等待的缓冲秒数。",
+        minimum=0, advanced=True, unit="秒"),
+    "video_max_wait": _meta(
+        "float", "单次最大等待",
+        "单次进入视频页的绝对等待上限（秒）。",
+        minimum=0, advanced=True, unit="秒"),
+    "video_swipe_min": _meta(
+        "float", "无倒计时上滑下限",
+        "读不到视频倒计时时，两次上滑换视频之间的随机等待下限（秒）。",
+        minimum=0, unit="秒"),
+    "video_swipe_max": _meta(
+        "float", "无倒计时上滑上限",
+        "读不到视频倒计时时，两次上滑换视频之间的随机等待上限（秒）。",
+        minimum=0, unit="秒"),
     "download_wait": _meta(
         "float", "下载等待时间", "跳转到应用商店后等待多久再拉回快手。",
         minimum=0, advanced=True, unit="秒"),
@@ -372,7 +396,15 @@ TASK_DECLARATIONS = {
                     "看1个广告/打卡任务）或领奖阶段并执行对应操作。",
         resume_policy="checkpoint",
         estimate_minutes=(1, 5),
-        params=(),
+        params=(
+            P("video_default_seconds", 120.0),
+            P("video_per_entry_seconds", 60.0),
+            P("video_extra_buffer", 30.0),
+            P("video_max_wait", 360.0),
+            P("video_swipe_min", 20.0),
+            P("video_swipe_max", 30.0),
+            P("video_stall_polls", 3),
+        ),
     ),
     "watch-novel": TaskDeclaration(
         key="watch-novel",
