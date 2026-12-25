@@ -89,10 +89,11 @@ htmlcov/
 /state/
 # 控制面本地运行数据（SQLite、日志、备份）
 /data/
-# Docker 部署本地配置、数据与 TLS 证书
+# Docker 部署本地配置、数据、TLS 证书与 SSH 密钥
 /deploy/agent.toml
 /deploy/tls/
 /deploy/data/
+/deploy/ssh/
 
 # 构建时生成的版本信息（scripts/version.py stamp）
 /coinpilot/_build_info.py
