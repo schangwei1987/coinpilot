@@ -19,6 +19,28 @@ from .ids import ModuleId
 log = logging.getLogger(__name__)
 
 
+def _bottom_tab_node(screen: Screen, label: str):
+    """底部导航栏标签节点；排除侧边栏里同名但不可见的节点。
+
+    首页的侧边栏（``sideBarScroller``）里也有「去赚钱」，它的 bounds 在
+    屏幕上方，先于底部标签出现在控件树里；直接取第一个匹配会点到隐藏
+    的侧边栏节点，导致反复点不到任务中心。
+    """
+    h = max((n.bounds[3] for n in screen.nodes if n.bounds), default=0)
+    if h < 1280:
+        h = 2340
+    candidates = []
+    for node in screen.nodes:
+        if not (label in node.label and node.clickable and node.bounds):
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if (y1 + y2) / 2.0 >= h * 0.85:
+            candidates.append(node)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda n: n.bounds[3])
+
+
 class VideoFeedModule(BaseModule):
     id = ModuleId.VIDEO_FEED
     priority = 55
@@ -42,13 +64,12 @@ class VideoFeedModule(BaseModule):
         退出应用，所以不能按。
         """
         screen = nav.snapshot()
-        for node in screen.nodes:
-            if (config.START_TAB_DESC in node.label
-                    and node.clickable and node.bounds):
-                log.info("当前在看视频页，切换到「去赚钱」")
-                nav.device.click_bounds(node.bounds)
-                time.sleep(2.0)
-                return True
+        tab = _bottom_tab_node(screen, config.START_TAB_DESC)
+        if tab is not None:
+            log.info("当前在看视频页，切换到「去赚钱」")
+            nav.device.click_bounds(tab.bounds)
+            time.sleep(2.0)
+            return True
 
         if (screen.pkg == config.APP_PACKAGE
                 and "HomeActivity" in screen.activity):
@@ -77,11 +98,8 @@ class VideoFeedView:
         screen = self.nav.snapshot()
         if screen.pkg != config.APP_PACKAGE:
             return None
-        for node in screen.nodes:
-            if (config.HOME_TAB_DESC in node.label
-                    and node.clickable and node.bounds):
-                return node.bounds
-        return None
+        tab = _bottom_tab_node(screen, config.HOME_TAB_DESC)
+        return tab.bounds if tab is not None else None
 
     def enter_from_home_tab(self) -> bool:
         """点底部「首页」直接进入视频流；已在视频流直接返回 True。"""
