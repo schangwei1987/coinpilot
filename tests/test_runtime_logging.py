@@ -91,6 +91,25 @@ class LoggingTest(unittest.TestCase):
             run_log.finish(0)
         self.assertIn("192.168.1.10_5555", str(run_log.run_dir))
 
+    def test_console_context_prefix(self):
+        import contextlib
+        import io
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            run_log = self._setup(console=True)
+            try:
+                logging.getLogger("test.ctx").info("准备开始")
+                with task_context(device="dev:5555", app="kuaishou",
+                                  round=1, item_id="ks-ad",
+                                  task="watch-ad"):
+                    logging.getLogger("test.ctx").info("等待广告倒计时")
+            finally:
+                run_log.close()
+        text = buffer.getvalue()
+        self.assertIn("[kuaishou/watch-ad] 等待广告倒计时", text)
+        self.assertIn("准备开始", text)
+        self.assertNotIn("[-/-]", text)
+
 
 if __name__ == "__main__":
     unittest.main()

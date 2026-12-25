@@ -291,6 +291,7 @@ class JobExecution:
         self.done = threading.Event()
         self.outcome: str | None = None
         self.start_info: dict[str, Any] = {}
+        self._events_offset = 0
 
     # ------------------------------------------------------------ 启动
     def spawn(self, env: dict[str, str]) -> subprocess.Popen:
@@ -403,6 +404,54 @@ class JobExecution:
             self._kill_tree()
             self._wake.set()
             self.done.wait(2.0)
+
+    # ------------------------------------------------------------ 步骤进度
+    def _drain_progress(self) -> None:
+        """增量读取 run-events.jsonl，把 step 事件边跑边上报控制面。"""
+        client = self.manager.client
+        if not client.connected:
+            return
+        path = self.run_dir / "run-events.jsonl"
+        try:
+            with open(path, "rb") as stream:
+                stream.seek(self._events_offset)
+                data = stream.read()
+        except OSError:
+            return
+        if not data:
+            return
+        last_newline = data.rfind(b"\n")
+        if last_newline < 0:
+            return
+        chunk = data[:last_newline + 1]
+        events: list[dict[str, Any]] = []
+        for line in chunk.decode("utf-8", errors="replace").splitlines():
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                event = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("event") not in ("step_started", "step_finished"):
+                continue
+            events.append(event)
+        if not events:
+            self._events_offset += len(chunk)
+            return
+        payload = {
+            "attempt_id": self.spec.attempt_id,
+            "lease_token": self.spec.lease_token,
+            "events": events,
+        }
+        try:
+            client.send_job_progress(payload)
+        except Exception as e:
+            log.debug("步骤进度上传中断，稍后重试: %s", e)
+            return
+        self._events_offset += len(chunk)
 
     # ------------------------------------------------------------ 日志和结果
     def _drain_logs(self) -> bool:
@@ -609,6 +658,7 @@ class JobExecution:
                     self._kill_tree()
                 last_renew = self._renew_if_needed(last_renew)
                 self._drain_logs()
+                self._drain_progress()
                 exited = process is not None and process.poll() is not None
                 reader_done = (self._reader_thread is not None
                                and not self._reader_thread.is_alive())

@@ -104,6 +104,29 @@ FAKE_JOB = textwrap.dedent('''
             time.sleep(delay)
         write_result("succeeded")
         sys.exit(0)
+    if mode == "progress":
+        events_path = run_dir / "run-events.jsonl"
+        with open(events_path, "a", encoding="utf-8") as ev:
+            ev.write(json.dumps({
+                "event": "step_started", "seq": 1,
+                "ts": "2026-01-01T10:00:00+08:00", "app": "fake",
+                "task": "fake", "name": "假任务", "item_id": "s-1",
+                "job_id": job["job_id"], "attempt_id": job["attempt_id"],
+            }, ensure_ascii=False) + "\\n")
+            ev.flush()
+        time.sleep(0.4)
+        with open(events_path, "a", encoding="utf-8") as ev:
+            ev.write(json.dumps({
+                "event": "step_finished", "seq": 2,
+                "ts": "2026-01-01T10:01:00+08:00", "app": "fake",
+                "task": "fake", "name": "假任务", "item_id": "s-1",
+                "outcome": "done", "reason": "ok",
+                "job_id": job["job_id"], "attempt_id": job["attempt_id"],
+            }, ensure_ascii=False) + "\\n")
+            ev.flush()
+        time.sleep(0.3)
+        write_result("succeeded")
+        sys.exit(0)
     for i in range(1, lines + 1):
         print(f"line {i}", flush=True)
         if delay:
@@ -240,6 +263,33 @@ class AgentJobsTest(unittest.TestCase):
                          ["line 1", "line 2", "line 3"])
         self.assertTrue((run_dir / "agent-output.jsonl").exists())
         self.assertTrue(wait_until(lambda: client.jobs.active_count() == 0))
+
+    def test_step_progress_events_uploaded_during_run(self):
+        self.make_client()
+        self.store.add_device(DEVICE_ID, "a1", address=ADDRESS,
+                              connection_status="online")
+        job = self.store.create_job(
+            DEVICE_ID, {"tasks": [{"app": "fake", "task": "fake"}]})
+        dispatched = self.store.dispatch_next(
+            "a1", device_id=DEVICE_ID, require_online=True)
+        attempt = dispatched["attempt"]
+        self.store.accept_attempt(attempt["id"], attempt["lease_token"])
+        self.store.start_attempt(attempt["id"], attempt["lease_token"])
+        started = self.server.start_job("a1", self.payload(
+            attempt["id"], mode="progress", job_id=job["id"],
+            lease_token=attempt["lease_token"]))
+        self.assertTrue(started["accepted"])
+        self.wait_result(attempt["id"])
+        self.assertTrue(wait_until(
+            lambda: len([e for e in self.store.list_events(job_id=job["id"])
+                         if e["kind"] in ("step_started", "step_finished")])
+            >= 2))
+        events = [e for e in self.store.list_events(job_id=job["id"])
+                  if e["kind"] in ("step_started", "step_finished")]
+        self.assertEqual(events[0]["kind"], "step_started")
+        self.assertEqual(events[1]["kind"], "step_finished")
+        self.assertEqual(events[1]["detail"]["outcome"], "done")
+        self.assertEqual(events[1]["detail"]["attempt_id"], attempt["id"])
 
     def test_failed_and_missing_result_outcomes_are_distinct(self):
         self.make_client()

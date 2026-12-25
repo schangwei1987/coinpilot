@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import json
 import logging
 import queue
+import re
 import threading
+import zipfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from http.cookies import SimpleCookie
@@ -157,8 +160,133 @@ def _job_title_from_snapshot(plan_snapshot, *, fallback: str = "") -> str:
 _SOURCE_LABELS = {"manual": "手动", "schedule": "定时", "retry": "重试"}
 
 
+def _job_tasks_from_snapshot(plan_snapshot) -> list[dict]:
+    """把计划快照里的任务解析成列表（含中英文名与启用状态）。"""
+    if not isinstance(plan_snapshot, dict):
+        return []
+    plan = plan_snapshot.get("plan")
+    items = plan.get("tasks") if isinstance(plan, dict) else None
+    if not isinstance(items, list):
+        items = plan_snapshot.get("tasks")
+    if not isinstance(items, list):
+        return []
+    tasks: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        app_name = item.get("app")
+        task_name = item.get("task")
+        if not isinstance(app_name, str) or not isinstance(task_name, str):
+            continue
+        try:
+            profile = get_app(app_name) if app_name else None
+        except UnknownAppError:
+            profile = None
+        app_label = profile.label if profile is not None else app_name
+        task_label = task_name
+        key_name = None
+        if profile is not None:
+            key_name = resolve_task_key(task_name, profile.tasks)
+            spec = profile.tasks.get(key_name) if key_name else None
+            if spec is not None:
+                task_label = spec.label
+                task_name = key_name
+        item_id = item.get("id")
+        tasks.append({
+            "id": item_id if isinstance(item_id, str) else "",
+            "app": app_name,
+            "app_label": app_label,
+            "task": task_name,
+            "task_label": task_label,
+            "enabled": item.get("enabled") is not False,
+        })
+    return tasks
+
+
+def _job_result_steps(job: dict) -> list[dict]:
+    """取出作业结果里的步骤列表（兼容包装层与裸结果）。"""
+    result = job.get("result")
+    if not isinstance(result, dict):
+        return []
+    inner = result.get("result")
+    if not isinstance(inner, dict):
+        inner = result
+    steps = inner.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [step for step in steps if isinstance(step, dict)]
+
+
+def _step_display_label(step: dict) -> str:
+    app_name = step.get("app") if isinstance(step.get("app"), str) else ""
+    profile = None
+    try:
+        profile = get_app(app_name) if app_name else None
+    except UnknownAppError:
+        profile = None
+    app_label = profile.label if profile is not None else app_name
+    name = step.get("name")
+    if not isinstance(name, str) or not name.strip():
+        task_name = step.get("task")
+        name = ""
+        if isinstance(task_name, str) and task_name:
+            name = task_name
+            if profile is not None:
+                key_name = resolve_task_key(task_name, profile.tasks)
+                spec = profile.tasks.get(key_name) if key_name else None
+                if spec is not None:
+                    name = spec.label
+    name = name.strip() if isinstance(name, str) else ""
+    if app_label and name:
+        return f"{app_label} · {name}"
+    return app_label or name or ""
+
+
+def _job_progress(job: dict, tasks: list[dict],
+                  live: dict | None = None) -> dict:
+    """列表「进度 / 当前任务」两列的数据：已完成或当前步骤 / 总步骤。"""
+    status = job.get("status") or "queued"
+    enabled = [task for task in tasks if task.get("enabled", True)]
+    if not enabled:
+        enabled = list(tasks)
+    total = len(enabled)
+    if status in ("queued", "leased"):
+        return {"state": "queued", "index": 0, "total": total,
+                "current": ""}
+    if status == "running":
+        index = 0
+        current = ""
+        if isinstance(live, dict):
+            step = live.get("current_step")
+            if isinstance(step, dict) and step:
+                current = _step_display_label(step)
+                item_id = step.get("item_id")
+                if isinstance(item_id, str) and item_id:
+                    for position, task in enumerate(enabled, start=1):
+                        if task.get("id") == item_id:
+                            index = position
+                            break
+            if index == 0:
+                finished = live.get("finished")
+                if isinstance(finished, int) and not isinstance(finished, bool):
+                    index = min(total, finished + 1) if total else finished + 1
+        return {"state": "running", "index": index, "total": total,
+                "current": current}
+    steps = _job_result_steps(job)
+    if steps:
+        index = min(total, len(steps)) if total else len(steps)
+    else:
+        index = total if status == "succeeded" else 0
+    state = "unknown" if status == "unknown" else "done"
+    current = _step_display_label(steps[-1]) if (
+        status == "unknown" and steps) else ""
+    return {"state": state, "index": index, "total": total,
+            "current": current}
+
+
 def _job_summary(job: dict, device_name: str | None = None,
-                 schedule_names: dict | None = None) -> dict:
+                 schedule_names: dict | None = None,
+                 live_progress: dict | None = None) -> dict:
     keys = ("id", "device_id", "title", "template_id", "resume", "source",
             "schedule_id", "scheduled_for", "priority", "status",
             "cancel_requested_at", "error", "created_by", "created_at",
@@ -174,15 +302,10 @@ def _job_summary(job: dict, device_name: str | None = None,
     data["title"] = job.get("title") or _job_title_from_snapshot(
         job.get("plan_snapshot"))
     data["device_name"] = device_name or ""
-    snapshot = job.get("plan_snapshot")
-    tasks = None
-    if isinstance(snapshot, dict):
-        plan = snapshot.get("plan")
-        if isinstance(plan, dict):
-            tasks = plan.get("tasks")
-        if not isinstance(tasks, list):
-            tasks = snapshot.get("tasks")
-    data["task_count"] = len(tasks) if isinstance(tasks, list) else 0
+    tasks = _job_tasks_from_snapshot(job.get("plan_snapshot"))
+    data["tasks"] = tasks
+    data["task_count"] = len(tasks)
+    data["progress"] = _job_progress(job, tasks, live_progress)
     return data
 
 
@@ -262,11 +385,182 @@ def _attempt_incident_summaries(attachments: list[dict],
     return summaries
 
 
+_ZIP_BAD_CHARS = set('\\/:*?"<>|\r\n\t')
+_ATTACHMENT_LABELS = {
+    "screen_before.png": "失败前截图",
+    "screen_after.png": "失败后截图",
+    "screen_start.png": "开始时截图",
+    "screen_end.png": "结束时截图",
+    "ui_before.xml": "失败前界面结构",
+    "ui_after.xml": "失败后界面结构",
+    "incident.json": "事故信息（原因、证据、参数）",
+    "log_tail.txt": "日志尾部",
+}
+_JOB_STATUS_LABELS = {
+    "queued": "排队中", "leased": "已分配", "running": "运行中",
+    "succeeded": "成功", "failed": "失败", "cancelled": "已取消",
+    "unknown": "结果未知",
+}
+
+
+def _safe_zip_part(value, *, fallback: str = "未命名",
+                   limit: int = 60) -> str:
+    text = "".join(
+        "_" if ch in _ZIP_BAD_CHARS or ord(ch) < 32 else ch
+        for ch in str(value or ""))
+    text = text.strip().strip(".").strip()
+    if not text:
+        text = fallback
+    return text[:limit]
+
+
+def _incident_meta(incident_id: str) -> tuple[str, str]:
+    match = re.match(
+        r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})_", incident_id or "")
+    if not match:
+        return "", ""
+    year, month, day, hour, minute, second = match.groups()
+    return f"{year}-{month}-{day}", f"{hour}:{minute}:{second}"
+
+
+def _incident_dir_name(attempt_number: int, incident_id: str,
+                       summary: dict, used: set[str]) -> str:
+    date_text, time_text = _incident_meta(incident_id)
+    task_label = summary.get("task") if isinstance(summary, dict) else ""
+    if not task_label:
+        parts = (incident_id or "").split("_")
+        task_label = parts[4] if len(parts) > 4 else "事故现场"
+    label = _safe_zip_part(task_label, fallback="事故现场", limit=40)
+    stamp = f"{date_text}_{time_text.replace(':', '')}" if date_text else "事故"
+    base = f"第{attempt_number}次尝试_{stamp}_{label}"
+    name = base
+    suffix = 2
+    while name in used:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    used.add(name)
+    return name
+
+
+def _build_job_attachments_zip(app, job: dict) -> tuple[bytes, str]:
+    """打包作业的全部失败附件与每次尝试的任务日志，返回 (zip 字节, 文件名)。"""
+    store = app.store
+    attachment_store = app.attachment_store
+    attempts = store.list_attempts(job["id"])
+    entries: list[tuple[str, bytes]] = []
+    used_dirs: set[str] = set()
+    skipped: list[str] = []
+    incident_lines: list[str] = []
+    readme_attempts: list[str] = []
+    attempts_with_attachments: list[int] = []
+    for attempt in attempts:
+        number = attempt.get("number") or 0
+        attachments = store.list_attachments(attempt["id"])
+        summaries: dict[str, dict] = {}
+        if attachments:
+            attempts_with_attachments.append(number)
+            for item in _attempt_incident_summaries(attachments,
+                                                    attachment_store):
+                summaries[item["incident_id"]] = item
+        grouped: dict[str, list[dict]] = {}
+        for attachment in attachments:
+            incident_id = attachment.get("incident_id") or "_incident"
+            grouped.setdefault(incident_id, []).append(attachment)
+        for incident_id, files in grouped.items():
+            summary = summaries.get(incident_id) or {}
+            dir_name = _incident_dir_name(number, incident_id, summary,
+                                          used_dirs)
+            incident_lines.append(f"  {dir_name}/")
+            reason = summary.get("reason")
+            if reason:
+                incident_lines.append(f"    原因：{reason}")
+            phase = summary.get("phase") or summary.get("suffix")
+            if phase:
+                incident_lines.append(f"    阶段：{phase}")
+            for attachment in files:
+                try:
+                    content = attachment_store.read_content(attachment)
+                except (ControlError, OSError) as e:
+                    skipped.append(
+                        f"{attachment.get('relative_path')}: {e}")
+                    continue
+                file_name = _safe_zip_part(
+                    attachment.get("file_name")
+                    or attachment.get("relative_path") or "附件",
+                    fallback="附件")
+                entries.append((f"{dir_name}/{file_name}", content))
+                label = _ATTACHMENT_LABELS.get(file_name, "")
+                incident_lines.append(
+                    f"    {file_name}" + (f" → {label}" if label else ""))
+        readme_attempts.append(
+            f"  第 {number} 次：{attempt.get('status')} · "
+            f"{attempt.get('started_at') or '-'} – "
+            f"{attempt.get('finished_at') or '-'} · "
+            f"租约 #{attempt.get('lease_token')}"
+            + (f" · {attempt.get('error')}" if attempt.get("error") else ""))
+        if app.log_store is not None:
+            log_entries = app.log_store.read_log(
+                attempt["agent_id"], attempt["id"])
+            if log_entries:
+                lines = [
+                    f"作业：{job.get('title') or ''}（{job['id']}）",
+                    f"尝试：第 {number} 次 / 状态：{attempt.get('status')} / "
+                    f"{attempt.get('started_at') or '-'} → "
+                    f"{attempt.get('finished_at') or '-'}",
+                    f"尝试编号：{attempt['id']}",
+                    "---- 日志 ----",
+                ]
+                for entry in log_entries:
+                    lines.append(f"#{entry.get('seq')} {entry.get('text', '')}")
+                entries.append((f"第{number}次尝试_任务日志.log",
+                                ("\n".join(lines) + "\n").encode("utf-8")))
+    if not attempts_with_attachments:
+        return b"", ""
+    status = job.get("status") or ""
+    lines = [
+        "Coinpilot 失败附件说明",
+        "========================================",
+        f"作业：{job.get('title') or ''}（{job['id']}）",
+        f"设备：{job.get('device_id') or '-'}",
+        f"提交人：{job.get('created_by') or '-'}",
+        f"创建时间：{job.get('created_at') or '-'}",
+        f"起止时间：{job.get('started_at') or '-'} → "
+        f"{job.get('finished_at') or '-'}",
+        f"最终状态：{_JOB_STATUS_LABELS.get(status, status)}"
+        f"（{job.get('error') or '-'}）",
+        "",
+        "尝试记录：",
+        *readme_attempts,
+        "",
+        "失败现场：",
+        *incident_lines,
+    ]
+    if skipped:
+        lines += ["", "跳过（读取失败）：", *[f"  {item}" for item in skipped]]
+    readme = "\n".join(lines) + "\n"
+    numbers = sorted(set(attempts_with_attachments))
+    span = (f"第{numbers[0]}次尝试" if len(numbers) == 1
+            else f"第{numbers[0]}-{numbers[-1]}次尝试")
+    title = _safe_zip_part(job.get("title") or "作业", fallback="作业",
+                           limit=30)
+    date_text = str(job.get("created_at") or "")[:10] or "未知日期"
+    filename = (f"coinpilot_{title}_{date_text}_{job['id'][:8]}_{span}"
+                f"_失败附件.zip")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("00_说明.txt", readme.encode("utf-8"))
+        for arcname, content in entries:
+            archive.writestr(arcname, content)
+    return buffer.getvalue(), filename
+
+
 def _job_detail(store: ControlStore, job: dict,
                 attachment_store=None) -> dict:
     device = store.get_device(job["device_id"])
+    live = (store.latest_step_progress(job["id"])
+            if job.get("status") == "running" else None)
     detail = _job_summary(job, device.get("name") or "",
-                          _schedule_name_map(store))
+                          _schedule_name_map(store), live)
     detail["plan_snapshot"] = job.get("plan_snapshot")
     attempts = store.list_attempts(job["id"])
     for attempt in attempts:
@@ -850,6 +1144,13 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/jobs":
             self._session(required=True)
             self._api_jobs(query)
+            return
+        if path.startswith("/api/jobs/") and path.endswith("/attachments/zip"):
+            job_id = path[len("/api/jobs/"):-len("/attachments/zip")]
+            if not job_id or "/" in job_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_job_attachments_zip(job_id)
             return
         if path.startswith("/api/jobs/"):
             job_id = path[len("/api/jobs/"):]
@@ -1622,10 +1923,15 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             last = jobs[-1]
             next_cursor = {"created_at": last["created_at"],
                            "id": last["id"]}
+        summaries = []
+        for job in jobs:
+            live = None
+            if job.get("status") == "running":
+                live = self.app.store.latest_step_progress(job["id"])
+            summaries.append(_job_summary(
+                job, names.get(job["device_id"], ""), schedules, live))
         self._send_json(200, {
-            "jobs": [_job_summary(job, names.get(job["device_id"], ""),
-                                  schedules)
-                     for job in jobs],
+            "jobs": summaries,
             "next_cursor": next_cursor,
         })
 
@@ -1650,6 +1956,23 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             200, content,
             attachment.get("content_type") or "application/octet-stream",
             headers=[("Content-Disposition", disposition)])
+
+    def _api_job_attachments_zip(self, job_id: str):
+        if self.app.attachment_store is None:
+            raise ApiError(503, "attachment_store_unavailable",
+                           "未配置附件存储")
+        job = self.app.store.get_job(job_id)
+        data, filename = _build_job_attachments_zip(self.app, job)
+        if not data:
+            raise ApiError(404, "no_attachments", "该作业没有失败附件")
+        ascii_name = "".join(
+            ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_"
+            for ch in filename)[:120] or "attachments.zip"
+        disposition = (
+            f"attachment; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{quote(filename, safe='')}")
+        self._send_bytes(200, data, "application/zip",
+                         headers=[("Content-Disposition", disposition)])
 
     def _api_attempt_log(self, attempt_id: str, query):
         attempt = self.app.store.get_attempt(attempt_id)

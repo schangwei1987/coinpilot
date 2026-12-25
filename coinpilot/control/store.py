@@ -2524,6 +2524,89 @@ class ControlStore:
                 (attempt_id,))
             return int(cursor.rowcount or 0)
 
+    def latest_step_progress(self, job_id: str) -> dict[str, Any] | None:
+        """从已上报的 step 事件推断活动作业的当前步骤与已完成步数。
+
+        事件由代理在运行中通过 job_progress 消息写入 events 表；没有上报时
+        返回 None，调用方退化为「未知当前步骤」。
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT kind, detail FROM events WHERE job_id = ? "
+                "AND kind IN ('step_started', 'step_finished') "
+                "ORDER BY id ASC", (job_id,)).fetchall()
+        if not rows:
+            return None
+        open_step: dict[str, Any] | None = None
+        current_step: dict[str, Any] | None = None
+        finished = 0
+        seen_finished: set[tuple] = set()
+        for row in rows:
+            detail = _loads(row["detail"]) or {}
+            if row["kind"] == "step_started":
+                open_step = detail
+                current_step = detail
+            elif row["kind"] == "step_finished":
+                key = (detail.get("attempt_id"), detail.get("seq"))
+                if key in seen_finished:
+                    continue
+                seen_finished.add(key)
+                finished += 1
+                if open_step is not None:
+                    open_step = None
+                    current_step = None
+        if current_step is None and finished == 0:
+            return None
+        return {"current_step": current_step or {}, "finished": finished}
+
+    def record_attempt_progress(self, agent_id: str,
+                                payload: Mapping[str, Any]) -> None:
+        """记录代理边跑边上报的 step 事件（写入 events 表，按 seq 幂等）。"""
+        attempt_id = payload.get("attempt_id")
+        lease_token = payload.get("lease_token")
+        events = payload.get("events")
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ControlError("attempt_id 不能为空")
+        if isinstance(lease_token, bool) or not isinstance(lease_token, int):
+            raise ControlError("lease_token 必须是整数")
+        if not isinstance(events, list):
+            raise ControlError("events 必须是数组")
+        with self._write() as conn:
+            attempt = self._attempt_row(conn, attempt_id)
+            if attempt["agent_id"] != agent_id:
+                raise ControlError("执行尝试不属于该代理")
+            if attempt["lease_token"] != lease_token:
+                raise LeaseMismatch("租约编号不一致")
+            if attempt["status"] not in ("offered", "accepted", "running"):
+                return
+            job = self._job_row(conn, attempt["job_id"])
+            existing = conn.execute(
+                "SELECT detail FROM events WHERE job_id = ? AND kind IN "
+                "('step_started', 'step_finished') ORDER BY id DESC LIMIT 500",
+                (attempt["job_id"],)).fetchall()
+            seen: set[tuple] = set()
+            for row in existing:
+                data = _loads(row["detail"]) or {}
+                seen.add((data.get("attempt_id"), data.get("seq")))
+            ts = _stamp()
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                name = event.get("event")
+                if name not in ("step_started", "step_finished"):
+                    continue
+                seq = event.get("seq")
+                key = (attempt_id, seq)
+                if key in seen:
+                    continue
+                seen.add(key)
+                detail = {k: v for k, v in event.items() if k != "schema"}
+                detail["attempt_id"] = attempt_id
+                self._event(conn, name, str(event.get("ts") or ts),
+                            job_id=attempt["job_id"],
+                            device_id=job["device_id"],
+                            agent_id=agent_id, detail=detail)
+
     def prune_events(self, before_iso: str) -> int:
         """清理过期事件，但保留排队、运行和结果未知作业关联的事件。"""
         with self._write() as conn:

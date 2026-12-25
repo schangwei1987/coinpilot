@@ -666,6 +666,10 @@ class AgentClient:
                        timeout: float | None = None) -> dict:
         return self._request("log_chunk", payload, timeout=timeout)
 
+    def send_job_progress(self, payload: dict, *,
+                          timeout: float | None = None) -> dict:
+        return self._request("job_progress", payload, timeout=timeout)
+
     def send_job_result(self, payload: dict, *,
                         timeout: float | None = None) -> dict:
         return self._request("job_result", payload, timeout=timeout)

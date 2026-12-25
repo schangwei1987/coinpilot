@@ -40,6 +40,16 @@
     actionsKey: "",
     attachmentOpen: {},
     attachmentSeen: {},
+    snapshotMode: (function () {
+      try {
+        return localStorage.getItem("coinpilot.snapshotMode") === "json"
+          ? "json" : "visual";
+      } catch (e) { return "visual"; }
+    })(),
+    leaseHelpOpen: false,
+    logLevelFilter: "all",
+    eventsShowAll: false,
+    eventsShowRaw: false,
     polling: false,
     online: true,
     plansTab: "templates",
@@ -2014,13 +2024,59 @@
     return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`;
   }
 
+  function jobPlanTooltip(job) {
+    const tasks = job.tasks || [];
+    if (!tasks.length) return "";
+    return tasks.map((task, index) =>
+      `${index + 1}. ${task.app_label || appLabel(task.app)} · ${task.task_label || task.task}`).join("\n");
+  }
+
+  function jobProgressHtml(job) {
+    const progress = job.progress || {};
+    const total = progress.total == null ? 0 : progress.total;
+    const index = progress.index == null ? 0 : progress.index;
+    let cls = "zero";
+    if (progress.state === "running") cls = "running";
+    else if (progress.state === "done") cls = "done";
+    else if (progress.state === "unknown") cls = "unknown";
+    return `<span class="job-progress ${cls}" title="${esc(jobPlanTooltip(job))}">${esc(index)}/${esc(total)}</span>`;
+  }
+
+  function jobCurrentHtml(job) {
+    const progress = job.progress || {};
+    const tooltip = jobPlanTooltip(job);
+    if (progress.state === "running" && progress.current) {
+      return `<span class="job-current live" title="${esc(tooltip)}">${esc(progress.current)}</span>`;
+    }
+    if (progress.state === "unknown" && progress.current) {
+      return `<span class="job-current unknown" title="${esc(tooltip)}">${esc(progress.current)}</span>`;
+    }
+    return `<span class="job-current" title="${esc(tooltip)}">—</span>`;
+  }
+
+  function jobExecBrief(job) {
+    const progress = job.progress || {};
+    const total = progress.total == null ? 0 : progress.total;
+    const index = progress.index == null ? 0 : progress.index;
+    let text = `进度 ${index}/${total}`;
+    if ((progress.state === "running" || progress.state === "unknown") &&
+        progress.current) {
+      text += ` · ${progress.current}`;
+    } else if (progress.state === "queued") {
+      text += " · 待执行";
+    }
+    return text;
+  }
+
   function jobRow(job) {
     const source = job.source_label || job.source || "手动";
     const error = job.error ? String(job.error) : "";
     return `
       <button type="button" class="job-row" data-action="open-job" data-job-id="${esc(job.id)}">
         <span class="job-status">${badge(job.status)}</span>
-        <span class="job-main"><strong>${esc(jobTitle(job))}</strong></span>
+        <span class="job-main"><strong>${esc(jobTitle(job))}</strong><span class="job-title-sub">${esc(jobExecBrief(job))}</span></span>
+        ${jobProgressHtml(job)}
+        ${jobCurrentHtml(job)}
         <span class="job-device" title="${esc(deviceLabel(job.device_id, job.device_name))}">${esc(deviceLabel(job.device_id, job.device_name))}</span>
         <span class="job-id" title="${esc(job.id)}">${esc(job.id.slice(0, 12))}</span>
         <span class="job-source" title="${esc(source)}">${esc(source)}</span>
@@ -2037,6 +2093,8 @@
       <div class="job-list-head" aria-hidden="true">
         <span class="job-status">状态</span>
         <span class="job-main">任务</span>
+        <span class="job-progress">进度</span>
+        <span class="job-current">当前任务</span>
         <span class="job-device">设备</span>
         <span class="job-id">作业号</span>
         <span class="job-source">来源</span>
@@ -2131,6 +2189,10 @@
     state.actionsKey = "";
     state.attachmentOpen = {};
     state.attachmentSeen = {};
+    state.leaseHelpOpen = false;
+    state.logLevelFilter = "all";
+    state.eventsShowAll = false;
+    state.eventsShowRaw = false;
     closeAttachmentPreview();
     updateNav();
     renderRuns();
@@ -2147,6 +2209,10 @@
     state.logGaps = [];
     state.attachmentOpen = {};
     state.attachmentSeen = {};
+    state.leaseHelpOpen = false;
+    state.logLevelFilter = "all";
+    state.eventsShowAll = false;
+    state.eventsShowRaw = false;
     closeAttachmentPreview();
     saveUiState();
     if (origin === "runs") {
@@ -2171,6 +2237,35 @@
     const result = wrapper && wrapper.result;
     const steps = result && Array.isArray(result.steps) ? result.steps : [];
     return steps;
+  }
+
+  // 运行中由代理逐步上报的 step_finished 事件（结束前也能先看到已完成的步骤）。
+  function liveSteps(job) {
+    const steps = [];
+    const seen = new Set();
+    ((job && job.events) || []).forEach((event) => {
+      if (event.kind !== "step_finished") return;
+      const detail = event.detail;
+      if (!detail || typeof detail !== "object") return;
+      const key = detail.seq != null ? String(detail.seq) : "";
+      if (key) {
+        if (seen.has(key)) return;
+        seen.add(key);
+      }
+      steps.push(detail);
+    });
+    return steps;
+  }
+
+  function displaySteps(job) {
+    const steps = resultSteps(job);
+    return steps.length ? steps : liveSteps(job);
+  }
+
+  function taskLabelFor(appKey, taskKey) {
+    if (!taskKey) return "";
+    const found = taskByKey((appKey || "") + "|" + taskKey);
+    return found ? found.task.label : String(taskKey);
   }
 
   function appLabel(key) {
@@ -2203,55 +2298,67 @@
   }
 
   function renderStepsHtml(job) {
-    const steps = resultSteps(job);
+    const steps = displaySteps(job);
     if (!steps.length) return `<div class="muted">还没有步骤结果</div>`;
-    const multiple = steps.length > 1;
-    return steps.map((step, index) => {
+    const rows = steps.map((step, index) => {
       const app = appLabel(step.app);
-      const name = step.name || step.task || step.item_id || "步骤";
+      const name = step.name || taskLabelFor(step.app, step.task) ||
+        step.item_id || "步骤";
       const title = app ? `${app} · ${name}` : name;
       const outcome = step.outcome || step.status || "unknown";
       // 旧结果没有 entered 字段，回退到 attempted。
       const entered = step.entered !== undefined
         ? Boolean(step.entered) : Boolean(step.attempted);
-      const parts = [stepBadge(outcome)];
+      const parts = [];
+      if (step.reason) parts.push(`<span>${esc(step.reason)}</span>`);
+      if (step.error && step.error !== step.reason) {
+        parts.push(`<span class="error">${esc(step.error)}</span>`);
+      }
       if (entered && (outcome === "done" || outcome === "limit")) {
         parts.push(`<span class="muted">已执行</span>`);
       } else if (step.may_have_side_effects &&
                  ["blocked", "failed", "interrupted"].includes(outcome)) {
         parts.push(`<span class="muted" title="${esc(SIDE_EFFECT_TIP)}">可能已产生副作用</span>`);
       }
-      if (step.reason) parts.push(`<span>${esc(step.reason)}</span>`);
-      if (step.error && step.error !== step.reason) {
-        parts.push(`<span class="error">${esc(step.error)}</span>`);
-      }
-      const evidence = evidenceSummary(step.evidence);
-      if (evidence) parts.push(`<span class="muted">${esc(evidence)}</span>`);
       if (Number(step.recoveries) > 0) {
         parts.push(`<span class="muted">已自动恢复 ${esc(step.recoveries)} 次</span>`);
+      }
+      const evidence = evidenceSummary(step.evidence);
+      if (evidence) {
+        parts.push(`<span class="muted" title="${esc(evidence)}">证据 ${esc(evidence.slice(0, 40))}${evidence.length > 40 ? "…" : ""}</span>`);
       }
       const incidents = Array.isArray(step.incidents) ? step.incidents : [];
       if (incidents.length) {
         // 步骤结果里记录的是现场目录完整路径，附件表里存的是目录名。
         const incidentIds = incidents.map((value) => {
           const text = String(value || "").replace(/[\\/]+$/, "");
-          const parts = text.split(/[\\/]/);
-          return parts[parts.length - 1] || "";
+          const parts2 = text.split(/[\\/]/);
+          return parts2[parts2.length - 1] || "";
         }).filter(Boolean);
         parts.push(`<button type="button" class="button-link" data-action="jump-incident" data-incident-ids="${esc(incidentIds.join(","))}" title="${esc(incidents.join("\n"))}">事故现场 ${esc(incidents.length)} 份</button>`);
       }
-      const prefix = multiple
-        ? `<span class="step-no">步骤 ${index + 1}</span>` : "";
-      return `<div class="step" id="job-step-${index + 1}">${prefix}<strong>${esc(title)}</strong> ${parts.join(" ")}</div>`;
+      return `<div class="step-row" id="job-step-${index + 1}">
+        <span class="step-no">步骤 ${index + 1}</span>
+        ${stepBadge(outcome)}
+        <span class="step-task">${esc(title)}</span>
+        <span class="reason">${parts.join(" ") || "—"}</span>
+      </div>`;
     }).join("");
+    return `<div class="step-table">
+      <div class="step-row head" aria-hidden="true">
+        <span>步骤</span><span>结果</span><span>任务</span><span>原因</span>
+      </div>
+      ${rows}
+    </div>`;
   }
 
   function jobSectionKeys(job) {
     const attempts = job.attempts || [];
     return {
-      steps: JSON.stringify(resultSteps(job)),
+      steps: JSON.stringify(displaySteps(job)),
       attempts: JSON.stringify(attempts),
-      events: JSON.stringify(job.events || []),
+      events: JSON.stringify([job.events || [], state.eventsShowAll,
+        state.eventsShowRaw]),
       attachments: JSON.stringify(
         attempts.map((attempt) => attempt.attachments || [])),
     };
@@ -2277,26 +2384,98 @@
     el.dataset.renderKey = key;
   }
 
+  function attemptDuration(attempt) {
+    const start = attempt.started_at || attempt.accepted_at;
+    if (!start) return "-";
+    const startMs = new Date(start).getTime();
+    const end = attempt.finished_at
+      ? new Date(attempt.finished_at).getTime() : Date.now();
+    if (Number.isNaN(startMs) || Number.isNaN(end) || end < startMs) return "-";
+    const seconds = Math.round((end - startMs) / 1000);
+    if (seconds < 60) return `${seconds} 秒`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+    return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`;
+  }
+
+  function leaseSummary(attempt) {
+    const status = attempt.status;
+    if (status === "unknown" || status === "expired") {
+      return {
+        cls: "expired", pill: "租约已过期",
+        sub: `${fmtTime(attempt.lease_expires_at)} 后未再续约，结果未知`,
+      };
+    }
+    if (["offered", "accepted", "running"].includes(status)) {
+      return {
+        cls: "ok", pill: `租约 #${attempt.lease_token} · 有效`,
+        sub: `每 10 秒自动续约 · 当前到期 ${fmtTime(attempt.lease_expires_at)}`,
+      };
+    }
+    return {
+      cls: "done", pill: `租约 #${attempt.lease_token} · 已结束`,
+      sub: `任务结束时释放（最近到期时间 ${fmtTime(attempt.lease_expires_at)}）`,
+    };
+  }
+
+  function renderLeaseHelp() {
+    return `<div class="lease-help">
+      <h4>什么是「租约」？</h4>
+      <div>控制面把作业派给设备时，会创建一次「执行尝试」并发一张 <b>限时执行许可（租约）</b>。设备在任务运行期间每 10 秒自动续租一次，控制面每次把到期时间顺延 30 秒。超过到期时间仍未续租时：尚未被设备接收的尝试会被安全释放并重新排队；已被接收的尝试会记为「结果未知」，作业暂停等待人工核对，避免重复执行领金币等有副作用的操作。</div>
+      <div class="lease-states">
+        <div><span class="lease-pill ok">租约 #12 · 有效</span><span class="muted">运行中：每 10 秒自动续约，到期时间不断后移</span></div>
+        <div><span class="lease-pill done">租约 #12 · 已结束</span><span class="muted">任务成功 / 失败 / 取消后，租约随尝试结束释放</span></div>
+        <div><span class="lease-pill expired">租约已过期</span><span class="muted">设备失联：尝试与作业进入「结果未知」，设备被锁定待人工核对</span></div>
+      </div>
+      <table class="field-table">
+        <thead><tr><th>字段</th><th>含义</th><th>作用</th></tr></thead>
+        <tbody>
+          <tr><td><code>lease_token</code></td><td>租约编号（全局递增，每次新尝试 +1）</td><td>防串号：续租、上报结果必须带对编号，旧尝试的迟到消息会被拒绝</td></tr>
+          <tr><td><code>lease_expires_at</code></td><td>租约到期时间（最近一次续约 + 30 秒）</td><td>超时回收的依据；不是任务预计结束时间</td></tr>
+          <tr><td><code>accepted_at</code> / <code>started_at</code> / <code>finished_at</code></td><td>设备接收 / 开始 / 结束时间</td><td>定位排队与执行耗时</td></tr>
+          <tr><td><code>status</code></td><td>尝试状态（已投递 / 已接受 / 运行中 / 成功 / 失败 / 已取消 / 结果未知 / 已过期）</td><td>判断是否需要人工处理</td></tr>
+          <tr><td><code>error</code> / <code>resolution</code></td><td>错误原因 / 人工处理记录</td><td>结果未知时记录谁、如何处理</td></tr>
+        </tbody>
+      </table>
+    </div>`;
+  }
+
   function renderAttemptsHtml(job) {
     const attempts = job.attempts || [];
     if (!attempts.length) return `<div class="muted">还没有执行尝试</div>`;
     const latest = attempts[attempts.length - 1];
-    return attempts.map((attempt) => `
-      <div class="attempt-block">
+    const toggle = `<div class="lease-toggle-row">
+      <span class="muted">共 ${attempts.length} 次尝试</span>
+      <span class="spacer"></span>
+      <button type="button" class="link" data-action="toggle-lease-help">${state.leaseHelpOpen ? "收起租约说明" : "什么是租约？"}</button>
+    </div>`;
+    const help = state.leaseHelpOpen ? renderLeaseHelp() : "";
+    const cards = attempts.slice().reverse().map((attempt) => {
+      const lease = leaseSummary(attempt);
+      return `<div class="attempt-block">
         <div class="device-head">
           <strong>第 ${esc(attempt.number)} 次</strong>
           ${badge(attempt.status)}
           ${attempt.id === latest.id ? `<span class="attempt-latest" title="最近一次执行尝试" aria-label="最新一次尝试">最新</span>` : ""}
+          <span class="muted">${esc(fmtTime(attempt.started_at || attempt.accepted_at))} – ${esc(fmtTime(attempt.finished_at))} · ${esc(attemptDuration(attempt))}</span>
+          <span class="spacer"></span>
           <button type="button" class="small" data-action="select-log" data-attempt-id="${esc(attempt.id)}">查看日志</button>
         </div>
         <dl class="kv">
           <dt>开始</dt><dd>${esc(fmtTime(attempt.started_at || attempt.accepted_at))}</dd>
           <dt>结束</dt><dd>${esc(fmtTime(attempt.finished_at))}</dd>
-          <dt>租约</dt><dd>${esc(attempt.lease_token)} · 到期 ${esc(fmtTime(attempt.lease_expires_at))}</dd>
+          <dt>耗时</dt><dd>${esc(attemptDuration(attempt))}</dd>
+          <dt>租约</dt><dd><span class="lease-line"><span class="lease-pill ${lease.cls}">${esc(lease.pill)}</span><span class="muted">${esc(lease.sub)}</span></span></dd>
           ${attempt.error ? `<dt>错误</dt><dd>${esc(attempt.error)}</dd>` : ""}
           ${attempt.resolution ? `<dt>处理</dt><dd>${esc(attempt.resolution)} (${esc(fmtTime(attempt.resolved_at))})</dd>` : ""}
         </dl>
-      </div>`).join("");
+        <details class="attempt-extra">
+          <summary>技术细节（尝试编号 / 租约编号 / 租约到期时间）</summary>
+          <div class="extra-box">尝试编号：${esc(attempt.id)}<br>租约编号（lease_token）：${esc(attempt.lease_token)}<br>租约到期时间（lease_expires_at）：${esc(fmtTime(attempt.lease_expires_at))}</div>
+        </details>
+      </div>`;
+    }).join("");
+    return toggle + help + cards;
   }
 
   // 失败附件统一归档到“尝试 → 事故现场 → 文件”：同一事故的截图和文本
@@ -2485,15 +2664,15 @@
   function renderAttachmentsHtml(job) {
     const groups = buildAttachmentGroups(job);
     if (!groups.length) return `<div class="muted">没有失败附件</div>`;
-    // 新出现的事故默认展开；用户手动折叠后记住状态，轮询重绘不丢。
+    // 默认全部折叠；只保留用户手动展开的状态，轮询重绘不丢。
     groups.forEach((group) => {
-      if (!state.attachmentSeen[group.key]) {
-        state.attachmentSeen[group.key] = true;
-        state.attachmentOpen[group.key] = true;
+      if (!state.attachmentOpen[group.key]) {
+        state.attachmentOpen[group.key] = false;
       }
     });
     const totalFiles = groups.reduce((sum, group) => sum + group.items.length, 0);
     const totalSize = groups.reduce((sum, group) => sum + group.size, 0);
+    const anyOpen = groups.some((group) => state.attachmentOpen[group.key]);
     const attemptGroups = [];
     groups.forEach((group) => {
       const last = attemptGroups[attemptGroups.length - 1];
@@ -2504,8 +2683,15 @@
       }
     });
     const showAttemptHead = attemptGroups.length > 1;
-    const summary = `<div class="attachment-summary muted">${groups.length} 个事故现场 · ${totalFiles} 个文件 · ${esc(fmtBytes(totalSize))}</div>`;
-    return summary + attemptGroups.map(({ attempt, groups: list }) => {
+    const toolbar = `<div class="attachment-summary-row">
+      <span class="attachment-summary muted">${groups.length} 个事故现场 · ${totalFiles} 个文件 · ${esc(fmtBytes(totalSize))}</span>
+      <span class="spacer"></span>
+      <div class="attachment-toolbar">
+        <button type="button" class="small" data-action="toggle-all-incidents">${anyOpen ? "全部折叠" : "全部展开"}</button>
+        <button type="button" class="small" data-action="download-attachments-zip">打包下载 ZIP</button>
+      </div>
+    </div>`;
+    return toolbar + attemptGroups.map(({ attempt, groups: list }) => {
       const head = showAttemptHead ? `
         <div class="attachment-attempt-head">
           <strong>第 ${esc(attempt.number)} 次尝试</strong>
@@ -2674,19 +2860,293 @@
     body.appendChild(pre);
   }
 
+  function fmtClock(value) {
+    if (!value) return "-";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleTimeString("zh-CN", { hour12: false });
+  }
+
+  function eventAttemptNumber(job, attemptId) {
+    const found = (job.attempts || []).find((attempt) => attempt.id === attemptId);
+    return found ? found.number : 0;
+  }
+
+  function incidentTaskInfo(incidentId) {
+    const match = /^\d{8}-\d{6}_[^_]+_[^_]+_([^_]+)_(.+)_\d+$/.exec(incidentId || "");
+    if (!match) return { app: "", task: "" };
+    return { app: match[1], task: match[2] };
+  }
+
+  function buildEventItems(job) {
+    const events = (job.events || []).filter((event) => event &&
+      typeof event.kind === "string" && !event.kind.startsWith("step_"));
+    const groups = [];
+    events.forEach((event) => {
+      if (event.kind === "attachment_received") {
+        const detail = event.detail || {};
+        const last = groups[groups.length - 1];
+        if (last && last.type === "attachments" &&
+            last.attemptId === detail.attempt_id &&
+            last.incidentId === detail.incident_id) {
+          last.files.push(detail);
+          last.size += Number(detail.size_bytes || 0);
+          return;
+        }
+        groups.push({
+          type: "attachments", ts: event.ts, t: fmtClock(event.ts),
+          attemptId: detail.attempt_id, incidentId: detail.incident_id,
+          files: [detail], size: Number(detail.size_bytes || 0),
+        });
+        return;
+      }
+      groups.push({ type: "event", ts: event.ts, t: fmtClock(event.ts),
+        event });
+    });
+    return groups.reverse();
+  }
+
+  function describeEventItem(item, job) {
+    if (item.type === "attachments") {
+      const info = incidentTaskInfo(item.incidentId);
+      const number = eventAttemptNumber(job, item.attemptId);
+      const taskText = info.app || info.task
+        ? (info.app ? `${appLabel(info.app)} · ${info.task}` : info.task)
+        : "失败现场";
+      const bits = [];
+      if (number) bits.push(`第 ${number} 次尝试`);
+      bits.push(taskText);
+      bits.push(fmtBytes(item.size));
+      return {
+        dot: "attach",
+        title: `收到 ${item.files.length} 个失败附件`,
+        sub: bits.join(" · "),
+        raw: JSON.stringify({
+          kind: "attachment_received", attempt_id: item.attemptId,
+          incident_id: item.incidentId,
+          files: item.files.map((file) => file.relative_path),
+          size_bytes: item.size,
+        }, null, 2),
+      };
+    }
+    const event = item.event;
+    const detail = event.detail || {};
+    const actor = event.actor || "系统";
+    const number = detail.attempt_id
+      ? eventAttemptNumber(job, detail.attempt_id) : 0;
+    const attemptLabel = number ? `第 ${number} 次尝试` : "";
+    const raw = JSON.stringify(event, null, 2);
+    switch (event.kind) {
+      case "job_created":
+        return {
+          dot: "info", title: "创建作业",
+          sub: `管理员 ${actor} · 来源：${detail.source === "schedule" ? "定时" : detail.source === "retry" ? "重试" : "手动"}`,
+          raw,
+        };
+      case "job_dispatched":
+        return {
+          dot: "info", title: `派发到设备 · ${attemptLabel}`,
+          sub: `租约 #${detail.lease_token} · 等待设备接收`, raw,
+        };
+      case "attempt_accepted":
+        return { dot: "info", title: `设备已接收 ${attemptLabel}`, sub: "", raw };
+      case "attempt_started":
+        return { dot: "info", title: `${attemptLabel}开始执行`, sub: "", raw };
+      case "attempt_rejected":
+        return {
+          dot: "warn", title: `设备拒绝 ${attemptLabel}`,
+          sub: detail.reason || "", raw,
+        };
+      case "job_cancel_requested":
+        return {
+          dot: "warn", title: "请求取消作业",
+          sub: `管理员 ${actor} 请求取消作业，等待设备停止当前任务`, raw,
+        };
+      case "job_cancelled":
+        return { dot: "warn", title: "作业已取消", sub: "", raw };
+      case "job_requeued": {
+        const reason = detail.reason === "manual_retry" ? "手动重试"
+          : detail.reason === "lease_expired_unaccepted" ? "租约到期未被接收"
+            : (detail.reason || "");
+        return {
+          dot: "warn", title: "作业重新排队",
+          sub: `管理员 ${actor} · ${reason}`, raw,
+        };
+      }
+      case "job_finished": {
+        const map = {
+          succeeded: ["作业结束：成功", "ok"],
+          failed: ["作业结束：失败", "fail"],
+          cancelled: ["作业结束：已取消", "warn"],
+        };
+        const pair = map[detail.outcome] || [`作业结束：${detail.outcome}`, "warn"];
+        const attempt = (job.attempts || []).find(
+          (item2) => item2.id === detail.attempt_id);
+        const reason = attempt && attempt.error ? `原因：${attempt.error}` : "";
+        return {
+          dot: pair[1], title: `${pair[0]} · ${attemptLabel}`,
+          sub: reason, raw,
+        };
+      }
+      case "job_unknown":
+        return {
+          dot: "warn", title: "作业结果未知", sub: detail.reason || "", raw,
+        };
+      case "job_unknown_resolved": {
+        const decisionMap = {
+          complete: "标记完成", requeue: "重新排队", abandon: "放弃",
+        };
+        const bits = [`管理员 ${actor}`,
+          decisionMap[detail.decision] || detail.decision || ""];
+        if (detail.note) bits.push(detail.note);
+        return {
+          dot: "info", title: "处理结果未知作业",
+          sub: bits.filter(Boolean).join(" · "), raw,
+        };
+      }
+      case "device_connection":
+        return {
+          dot: detail.status === "online" ? "ok" : "warn",
+          title: `设备${detail.status === "online" ? "上线" : "离线"}`,
+          sub: "", raw,
+        };
+      case "device_paused":
+        return { dot: "warn", title: "设备暂停派发", sub: detail.reason || "", raw };
+      case "device_resumed":
+        return { dot: "info", title: "设备恢复派发", sub: "", raw };
+      default: {
+        const detailText = Object.keys(detail).length
+          ? JSON.stringify(detail) : "";
+        return { dot: "info", title: event.kind, sub: detailText, raw };
+      }
+    }
+  }
+
   function renderEventsHtml(job) {
-    const events = (job.events || []).slice(-80).reverse();
-    if (!events.length) return `<div class="muted">暂无设备事件</div>`;
-    return events.map((event) => {
-      const detail = event.detail && Object.keys(event.detail).length
-        ? JSON.stringify(event.detail) : "";
-      return `<div class="event-item">
-        <span class="muted">${esc(fmtTime(event.ts))}</span>
-        <strong>${esc(event.kind)}</strong>
-        ${event.actor ? `<span class="muted">by ${esc(event.actor)}</span>` : ""}
-        ${detail ? `<div class="muted">${esc(detail)}</div>` : ""}
+    const items = buildEventItems(job).map((item) =>
+      Object.assign({}, item, describeEventItem(item, job)));
+    if (!items.length) return `<div class="muted">暂无设备事件</div>`;
+    const shown = state.eventsShowAll ? items : items.slice(0, 15);
+    const rows = shown.map((item) => `<div class="event-row">
+        <span class="ev-time">${esc(item.t)}</span>
+        <span class="ev-title"><i class="ev-dot ${item.dot}"></i><span>${esc(item.title)}</span></span>
+        <span class="ev-sub">${esc(item.sub || "—")}</span>
+        <div class="ev-raw">${esc(item.raw)}</div>
+      </div>`).join("");
+    const more = items.length > 15
+      ? `<div class="event-more"><button type="button" class="small" data-action="toggle-events-all">${state.eventsShowAll ? "收起" : `显示全部 ${items.length} 条`}</button></div>`
+      : "";
+    return `<div class="event-row head" aria-hidden="true"><span>时间</span><span>事件</span><span>详情</span></div>${rows}${more}`;
+  }
+
+  // ------------------------------------------------------------ 计划快照（精简可视化）
+  function planOfSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return null;
+    const plan = snapshot.plan;
+    return plan && typeof plan === "object" ? plan : snapshot;
+  }
+
+  function exprExplain(value) {
+    if (typeof value !== "string") return "";
+    const match = /^(random|randint|uniform)\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)$/i.exec(value.trim());
+    if (match) {
+      const word = match[1].toLowerCase() === "randint" ? "每次随机取整数" : "每次随机取";
+      return `${word} ${match[2]}–${match[3]} 之间的值`;
+    }
+    if (/^choice\(/i.test(value.trim())) return "每次从给定选项中随机选一个";
+    if (/^(random|randint|uniform|choice)\(/i.test(value.trim())) return `随机表达式：${value}`;
+    return "";
+  }
+
+  function snapshotValueText(value, unit) {
+    const suffix = unit || "";
+    if (typeof value === "string" && window.CoinpilotPlan.isExpression(value)) {
+      const match = /^(random|randint|uniform)\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)$/i.exec(value.trim());
+      const text = match ? `随机 ${match[2]}–${match[3]}${suffix}` : value;
+      const tip = value + (exprExplain(value) ? " · " + exprExplain(value) : "");
+      return `<b title="${esc(tip)}">${esc(text)}</b>`;
+    }
+    if (typeof value === "boolean") return `<b>${value ? "开启" : "关闭"}</b>`;
+    return `<b>${esc(String(value))}${esc(suffix)}</b>`;
+  }
+
+  function snapshotParamChips(item) {
+    const appKey = item.app || "";
+    const found = taskByKey(appKey + "|" + item.task);
+    const specs = found ? (found.task.params || []) : [];
+    const params = item.params || {};
+    const P = window.CoinpilotPlan;
+    const chips = Object.keys(params).map((name) => {
+      const spec = specs.find((s) => s.name === name) || null;
+      const value = params[name];
+      if (spec && !P.isModified(spec, value)) return "";
+      const expr = P.isExpression(value);
+      const unit = spec && spec.unit ? " " + spec.unit : "";
+      const label = spec ? spec.label : name;
+      const defaultText = spec
+        ? `（默认 ${typeof spec.default === "boolean" ? (spec.default ? "开启" : "关闭") : spec.default + (spec.unit ? " " + spec.unit : "")}）`
+        : "（任务目录中未找到该参数）";
+      const title = `${label}${spec ? "：" + spec.description : ""}${defaultText}`;
+      const shown = expr ? String(value) : String(value) + unit;
+      return `<span class="pchip${expr ? " expr" : ""}" title="${esc(title)}"><span class="pk">${esc(label)}</span><b>${expr ? '<span class="expr-chip">ƒ</span> ' : ""}${esc(shown)}</b></span>`;
+    }).filter(Boolean);
+    if (!chips.length) return `<span class="snap-default">全部使用默认值</span>`;
+    return chips.join("");
+  }
+
+  function renderSnapshotCard(job) {
+    const snapshot = job.plan_snapshot;
+    const head = `<div class="snapshot-head">
+      <h3>计划快照</h3>
+      <span class="sub muted">提交时的实际参数</span>
+      <span class="spacer"></span>
+      <div class="seg" role="tablist">
+        <button type="button" data-action="snapshot-mode" data-mode="visual" class="${state.snapshotMode === "visual" ? "active" : ""}">可视化</button>
+        <button type="button" data-action="snapshot-mode" data-mode="json" class="${state.snapshotMode === "json" ? "active" : ""}">JSON</button>
+      </div>
+      ${state.snapshotMode === "json" ? '<button type="button" class="small" data-action="copy-snapshot-json">复制 JSON</button>' : ""}
+    </div>`;
+    if (state.snapshotMode === "json") {
+      return head + `<pre class="snapshot-json">${esc(JSON.stringify(snapshot == null ? {} : snapshot, null, 2))}</pre>`;
+    }
+    const plan = planOfSnapshot(snapshot);
+    if (!plan) {
+      return head + `<div class="muted">没有可展示的计划参数，可切换到 JSON 查看原始快照。</div>`;
+    }
+    const tasks = Array.isArray(plan.tasks) ? plan.tasks
+      : (snapshot && Array.isArray(snapshot.tasks) ? snapshot.tasks : []);
+    if (!tasks.length) {
+      return head + `<div class="muted">没有可展示的计划参数，可切换到 JSON 查看原始快照。</div>`;
+    }
+    const facts = [];
+    const addFact = (label, html) => facts.push(`<div class="cfg-item"><span class="cfg-label">${esc(label)}</span><span class="cfg-value">${html}</span></div>`);
+    if (plan.rounds != null) addFact("轮数", snapshotValueText(plan.rounds, " 轮"));
+    if (plan.task_interval != null) addFact("任务间隔", snapshotValueText(plan.task_interval, " 秒"));
+    if (plan.round_interval != null) addFact("轮间隔", snapshotValueText(plan.round_interval, " 秒"));
+    if (plan.app_switch_interval != null) addFact("应用切换间隔", snapshotValueText(plan.app_switch_interval, " 秒"));
+    if (plan.resume && typeof plan.resume === "object") {
+      let text = plan.resume.enabled ? "<b>开启</b>" : "<b>关闭</b>";
+      if (plan.resume.enabled && plan.resume.max_attempts != null) {
+        text += ` · 最多 ${esc(plan.resume.max_attempts)} 次`;
+      }
+      addFact("断点续跑", text);
+    }
+    const rows = tasks.map((item, index) => {
+      if (!item || typeof item !== "object") return "";
+      const appKey = item.app || plan.default_app || "";
+      const found = taskByKey(appKey + "|" + item.task);
+      const label = found ? found.task.label : (item.label || item.task || "任务");
+      const enabled = item.enabled !== false;
+      return `<div class="snap-row">
+        <span class="snap-no">${index + 1}</span>
+        <span class="snap-task"><b title="${esc(appKey + " · " + item.task)}">${esc(label)}</b>${enabled ? "" : '<span class="off">已停用</span>'}</span>
+        <span class="snap-params">${snapshotParamChips(item)}</span>
       </div>`;
     }).join("");
+    return head +
+      (facts.length ? `<div class="snap-config">${facts.join("")}</div>` : "") +
+      `<div class="snap-hint">只显示与默认值不同的参数，其余均为默认值；完整参数说明可在「任务中心」查看。<button type="button" class="link" data-action="goto-task-center">去任务中心 →</button></div>` +
+      `<div class="snap-table"><div class="snap-row head"><span></span><span>任务</span><span class="snap-params">非默认参数</span></div>${rows}</div>`;
   }
 
   function jobActionsHtml(job) {
@@ -2721,6 +3181,7 @@
     const attempts = job.attempts || [];
     const latest = attempts.length ? attempts[attempts.length - 1] : null;
     if (!state.logAttemptId && latest) state.logAttemptId = latest.id;
+    state.logChromeSig = "";
     const actionsKey = JSON.stringify([job.status, job.cancel_requested_at,
       job.updated_at, attempts.length]);
     const previousNoteFocused = document.activeElement &&
@@ -2746,19 +3207,23 @@
           ${job.error ? `<dt>错误</dt><dd class="error">${esc(job.error)}</dd>` : ""}
         </dl>
       </div>
-      <details class="card">
-        <summary>计划快照（实际提交参数）</summary>
-        <pre class="snapshot-json">${esc(JSON.stringify(job.plan_snapshot == null ? {} : job.plan_snapshot, null, 2))}</pre>
-      </details>
-      <div class="card"><h3>步骤结果</h3><div id="job-steps">${renderStepsHtml(job)}</div></div>
-      <div class="card"><h3>执行尝试</h3><div id="job-attempts">${renderAttemptsHtml(job)}</div></div>
-      <div class="card"><h3>任务日志</h3>
-        <div class="muted" id="log-target"></div>
-        <div id="job-log-gaps" class="log-gap"></div>
-        <div id="job-logs" class="log-box"></div>
+      <div class="card" id="section-snapshot">${renderSnapshotCard(job)}</div>
+      <div class="card">
+        <div class="card-head"><h3>步骤结果</h3><span class="sub">最近一次尝试${latest ? `（第 ${esc(latest.number)} 次）` : ""} · 每步结束即追加</span></div>
+        <div id="job-steps">${renderStepsHtml(job)}</div>
       </div>
-      <div class="card"><h3>失败附件</h3><div id="job-attachments">${renderAttachmentsHtml(job)}</div></div>
-      <div class="card"><h3>设备与操作事件</h3><div id="job-events">${renderEventsHtml(job)}</div></div>`;
+      <div class="card"><h3>执行尝试</h3><div id="job-attempts">${renderAttemptsHtml(job)}</div></div>
+      <div class="card" id="section-log">${renderLogCardHtml(job)}</div>
+      <div class="card" id="section-attachments"><h3>失败附件</h3><div id="job-attachments">${renderAttachmentsHtml(job)}</div></div>
+      <div class="card events${state.eventsShowRaw ? " show-raw" : ""}" id="section-events">
+        <div class="card-head">
+          <h3>设备与操作事件</h3>
+          <span class="sub">按时间倒序 · 附件事件已按事故现场合并</span>
+          <span class="spacer"></span>
+          <div class="event-tools"><label><input type="checkbox" data-role="events-raw" ${state.eventsShowRaw ? "checked" : ""}>显示原始字段</label></div>
+        </div>
+        <div id="job-events">${renderEventsHtml(job)}</div>
+      </div>`;
     markJobSections(job);
     state.actionsKey = actionsKey;
     if (existingNote !== null) {
@@ -2818,17 +3283,225 @@
     updateJobSection("job-attempts", keys.attempts, () => renderAttemptsHtml(job));
     updateJobSection("job-events", keys.events, () => renderEventsHtml(job));
     updateJobSection("job-attachments", keys.attachments, () => renderAttachmentsHtml(job));
+    updateLogChrome(job, currentLogAttempt());
   }
 
   // ------------------------------------------------------------ 日志
+  const LOG_FILTERS = [["all", "全部"], ["warn", "告警及以上"], ["error", "仅错误"]];
+  const LOG_TAG_RE = /\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]\s*\[([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\]\s?/;
+
+  function logFilterLabel(key) {
+    const found = LOG_FILTERS.find(([value]) => value === key);
+    return found ? found[1] : "全部";
+  }
+
+  function logLevelOfText(text) {
+    const match = /\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]/.exec(text || "");
+    if (!match) return "info";
+    const level = match[1];
+    if (level === "ERROR" || level === "CRITICAL") return "error";
+    if (level === "WARNING") return "warn";
+    return "info";
+  }
+
+  function logMatchesFilter(entry, filter) {
+    if (filter === "all") return true;
+    const level = logLevelOfText(entry.text);
+    if (filter === "warn") return level === "warn" || level === "error";
+    return level === "error";
+  }
+
+  function logLevelCounts() {
+    const counts = { all: 0, warn: 0, error: 0 };
+    state.logEntries.forEach((entry) => {
+      const level = logLevelOfText(entry.text);
+      counts.all += 1;
+      if (level === "warn" || level === "error") counts.warn += 1;
+      if (level === "error") counts.error += 1;
+    });
+    return counts;
+  }
+
+  function currentLogAttempt() {
+    const job = state.currentJob;
+    if (!job) return null;
+    const attempts = job.attempts || [];
+    return attempts.find((attempt) => attempt.id === state.logAttemptId) ||
+      attempts[attempts.length - 1] || null;
+  }
+
+  function logTimeOf(entry) {
+    if (entry.ts) {
+      const date = new Date(entry.ts);
+      if (!Number.isNaN(date.getTime())) {
+        return date.toLocaleTimeString("zh-CN", { hour12: false });
+      }
+    }
+    const match = /(\d{1,2}:\d{2}:\d{2})/.exec(entry.text || "");
+    return match ? match[1] : "-";
+  }
+
+  function parseLogTag(text) {
+    const match = LOG_TAG_RE.exec(text || "");
+    if (!match) return null;
+    return { app: match[2], task: match[3], match: match[0], index: match.index };
+  }
+
+  // 用步骤事件时间轴给历史日志回填任务归属（新日志已在行内带 [app/task]）。
+  function attemptStepSpans(job, attemptId) {
+    if (!job || !attemptId) return [];
+    const events = [];
+    const attempt = (job.attempts || []).find((item) => item.id === attemptId);
+    const fromResult = attempt && attempt.result &&
+      Array.isArray(attempt.result.events) ? attempt.result.events : [];
+    fromResult.forEach((event) => {
+      if (event && (event.event === "step_started" ||
+          event.event === "step_finished")) {
+        events.push(event);
+      }
+    });
+    (job.events || []).forEach((event) => {
+      if (!event || (event.kind !== "step_started" &&
+          event.kind !== "step_finished")) return;
+      const detail = event.detail || {};
+      if (detail.attempt_id !== attemptId) return;
+      events.push({
+        event: event.kind, ts: detail.ts || event.ts,
+        app: detail.app, task: detail.task, seq: detail.seq,
+        attempt_id: detail.attempt_id,
+      });
+    });
+    const seen = new Set();
+    const unique = events.filter((event) => {
+      const key = `${event.event}:${event.seq}:${event.ts}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+    const spans = [];
+    let open = null;
+    unique.forEach((event) => {
+      const ts = Date.parse(event.ts);
+      if (Number.isNaN(ts)) return;
+      if (event.event === "step_started") {
+        open = { start: ts, end: Infinity, app: event.app, task: event.task };
+      } else if (event.event === "step_finished" && open) {
+        open.end = ts;
+        spans.push(open);
+        open = null;
+      }
+    });
+    if (open) spans.push(open);
+    return spans;
+  }
+
+  function logAttribution(entry, spans) {
+    const rawText = String(entry.text || "");
+    const text = rawText.replace(/^\d{1,2}:\d{2}:\d{2}\s+/, "");
+    const tag = parseLogTag(text);
+    if (tag) {
+      const levelToken = tag.match.slice(0, tag.match.indexOf("]") + 1);
+      return {
+        app: tag.app, task: tag.task,
+        text: text.slice(0, tag.index) + levelToken + " " +
+          text.slice(tag.index + tag.match.length),
+      };
+    }
+    if (entry.ts && spans.length) {
+      const ts = Date.parse(entry.ts);
+      if (!Number.isNaN(ts)) {
+        const span = spans.find((item) =>
+          ts >= item.start - 500 && ts <= item.end + 2000);
+        if (span) return { app: span.app || "", task: span.task || "", text };
+      }
+    }
+    return { app: "", task: "", text };
+  }
+
+  function renderLogAttemptTabs(job) {
+    const attempts = job.attempts || [];
+    const latest = attempts[attempts.length - 1];
+    return attempts.map((attempt) =>
+      `<button type="button" class="log-attempt-tab${attempt.id === state.logAttemptId ? " active" : ""}" data-action="select-log" data-attempt-id="${esc(attempt.id)}">` +
+      `<span>第 ${esc(attempt.number)} 次</span>${badge(attempt.status)}` +
+      `${latest && attempt.id === latest.id ? '<span class="attempt-latest">最新</span>' : ""}</button>`).join("");
+  }
+
+  function renderLogFilterButtons() {
+    const counts = logLevelCounts();
+    return LOG_FILTERS.map(([key, label]) =>
+      `<button type="button" data-action="log-filter" data-level="${key}" class="${state.logLevelFilter === key ? "active" : ""}">${esc(label)}<i>${esc(counts[key])}</i></button>`).join("");
+  }
+
+  function updateLogChrome(job, attempt) {
+    const attempts = (job && job.attempts) || [];
+    const counts = logLevelCounts();
+    const sig = JSON.stringify([
+      state.logAttemptId,
+      attempts.map((a) => [a.id, a.number, a.status, a.started_at, a.finished_at]),
+      state.logLevelFilter, counts,
+    ]);
+    if (sig === state.logChromeSig) return;
+    state.logChromeSig = sig;
+    const tabsEl = $("log-attempt-tabs");
+    if (tabsEl && job) tabsEl.innerHTML = renderLogAttemptTabs(job);
+    const filterEl = $("log-level-filter");
+    if (filterEl) filterEl.innerHTML = renderLogFilterButtons();
+    const metaEl = $("log-meta");
+    if (!metaEl) return;
+    if (!attempt) {
+      metaEl.innerHTML = `<span class="muted">还没有可查看的日志</span>`;
+      return;
+    }
+    const filter = state.logLevelFilter || "all";
+    const filterText = filter === "all" ? "" : ` · 已筛选 ${counts[filter]} 行`;
+    metaEl.innerHTML = `<span>第 ${esc(attempt.number)} 次尝试 · ${esc(STATUS_LABELS[attempt.status] || attempt.status)} · ${esc(fmtTime(attempt.started_at || attempt.accepted_at))} – ${esc(fmtTime(attempt.finished_at))} · 共 ${esc(counts.all)} 行${esc(filterText)}</span>` +
+      `<span class="spacer"></span><span class="log-legend"><span class="lvl-warn">[WARNING]</span> 告警</span><span class="log-legend"><span class="lvl-err">[ERROR]</span> 错误</span>`;
+  }
+
+  function renderLogCardHtml(job) {
+    const attempts = job.attempts || [];
+    const latest = attempts.length ? attempts[attempts.length - 1] : null;
+    if (!state.logAttemptId && latest) state.logAttemptId = latest.id;
+    return `<div class="card-head log-card-head">
+        <h3>任务日志</h3>
+        <span class="sub">每行标注所属任务（英文键）；颜色只用于区分告警 / 错误</span>
+        <span class="spacer"></span>
+        <button type="button" class="small" data-action="copy-log">复制日志</button>
+        <button type="button" class="small" data-action="download-log">下载日志</button>
+      </div>
+      <div class="log-toolbar">
+        <div class="log-attempt-tabs" id="log-attempt-tabs" role="tablist">${renderLogAttemptTabs(job)}</div>
+        <span class="spacer"></span>
+        <div class="seg log-seg" id="log-level-filter" role="tablist" aria-label="按日志级别筛选">${renderLogFilterButtons()}</div>
+      </div>
+      <div class="log-meta" id="log-meta"></div>
+      <div id="job-log-gaps" class="log-gap"></div>
+      <div id="job-logs" class="log-box"></div>`;
+  }
+
+  function renderLogRow(entry, spans) {
+    const info = logAttribution(entry, spans);
+    let taskHtml = `<span class="task-chip" title="未绑定任务">准备</span>`;
+    if (info.app && info.task) {
+      const label = appLabel(info.app);
+      const taskName = taskLabelFor(info.app, info.task);
+      taskHtml = `<span class="task-chip" title="${esc(label + " · " + taskName)}">${esc(info.app + " · " + info.task)}</span>`;
+    }
+    const msg = esc(info.text)
+      .replace(/\[WARNING\]/g, '<span class="lvl-warn">[WARNING]</span>')
+      .replace(/\[(ERROR|CRITICAL)\]/g, '<span class="lvl-err">[$1]</span>');
+    const level = logLevelOfText(entry.text);
+    const rowCls = level === "error" ? " err" : (level === "warn" ? " warn" : "");
+    return `<div class="log-row${rowCls}"><span class="log-seq">#${esc(entry.seq)}</span><span class="log-time">${esc(logTimeOf(entry))}</span><span class="log-task">${taskHtml}</span><span class="log-msg">${msg}</span></div>`;
+  }
+
   function renderLogs(force) {
     const box = $("job-logs");
     if (!box) return;
-    const target = $("log-target");
-    if (target) {
-      target.textContent = state.logAttemptId
-        ? "当前尝试：" + state.logAttemptId : "还没有可查看的日志";
-    }
+    const job = state.currentJob;
+    const attempt = currentLogAttempt();
+    updateLogChrome(job, attempt);
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     const gapEl = $("job-log-gaps");
     if (gapEl) {
@@ -2837,12 +3510,75 @@
         : "";
     }
     if (!state.logEntries.length) {
-      box.innerHTML = `<span class="muted">暂无日志</span>`;
+      box.innerHTML = `<div class="log-empty">暂无日志</div>`;
       return;
     }
-    box.innerHTML = state.logEntries.map((entry) =>
-      `<span class="log-line">#${esc(entry.seq)} ${esc(entry.text)}</span>`).join("");
+    const filter = state.logLevelFilter || "all";
+    const filtered = state.logEntries.filter((entry) => logMatchesFilter(entry, filter));
+    if (!filtered.length) {
+      box.innerHTML = `<div class="log-empty">当前筛选下没有日志</div>`;
+      return;
+    }
+    const spans = job && attempt ? attemptStepSpans(job, attempt.id) : [];
+    box.innerHTML = filtered.map((entry) => renderLogRow(entry, spans)).join("");
     if (force || nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function logExportLines(filter, withHeader) {
+    const job = state.currentJob;
+    const attempt = currentLogAttempt();
+    const spans = job && attempt ? attemptStepSpans(job, attempt.id) : [];
+    const lines = [];
+    if (withHeader && job && attempt) {
+      lines.push(`作业：${jobTitle(job)}（${job.id}）`);
+      lines.push(`设备：${jobDeviceName(job)}`);
+      lines.push(`尝试：第 ${attempt.number} 次 / 状态：${STATUS_LABELS[attempt.status] || attempt.status} / ${fmtTime(attempt.started_at || attempt.accepted_at)} → ${fmtTime(attempt.finished_at)}`);
+      lines.push(`尝试编号：${attempt.id}`);
+      lines.push(`级别筛选：${logFilterLabel(filter)}`);
+      lines.push("---- 日志 ----");
+    }
+    state.logEntries.filter((entry) => logMatchesFilter(entry, filter)).forEach((entry) => {
+      const info = logAttribution(entry, spans);
+      const tag = info.app && info.task ? `${info.app}/${info.task}` : "runtime";
+      lines.push(`#${entry.seq} [${logTimeOf(entry)}] [${tag}] ${info.text}`);
+    });
+    return lines.join("\n");
+  }
+
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (e) {}
+    }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    area.remove();
+    return ok;
+  }
+
+  function safeFilePart(text) {
+    return String(text || "").replace(/[\\/:*?"<>|\s]+/g, "-")
+      .replace(/^-+|-+$/g, "").slice(0, 40) || "作业";
+  }
+
+  function downloadTextFile(filename, text, mime) {
+    const blob = new Blob([text], { type: (mime || "text/plain") + ";charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
   async function refreshLogs() {
@@ -4780,8 +5516,101 @@
         state.logCursor = 0;
         state.logEntries = [];
         state.logGaps = [];
+        state.logChromeSig = "";
         renderLogs(true);
         try { await refreshLogs(); } catch (e) { toast(e.message); }
+      }
+      if (target.closest(".attempt-block")) {
+        const card = $("section-log");
+        if (card && typeof card.scrollIntoView === "function") {
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
+      return;
+    }
+    if (action === "log-filter") {
+      state.logLevelFilter = target.dataset.level || "all";
+      state.logChromeSig = "";
+      renderLogs(true);
+      return;
+    }
+    if (action === "snapshot-mode") {
+      const mode = target.dataset.mode === "json" ? "json" : "visual";
+      state.snapshotMode = mode;
+      try { localStorage.setItem("coinpilot.snapshotMode", mode); } catch (e) {}
+      const card = $("section-snapshot");
+      if (card && state.currentJob) card.innerHTML = renderSnapshotCard(state.currentJob);
+      return;
+    }
+    if (action === "copy-snapshot-json") {
+      const job = state.currentJob;
+      if (!job) return;
+      const ok = await copyToClipboard(JSON.stringify(
+        job.plan_snapshot == null ? {} : job.plan_snapshot, null, 2));
+      toast(ok ? "已复制计划快照 JSON" : "复制失败，请手动选择复制");
+      return;
+    }
+    if (action === "goto-task-center") {
+      setView("tasks");
+      return;
+    }
+    if (action === "copy-log") {
+      const attempt = currentLogAttempt();
+      if (!attempt) return;
+      const filter = state.logLevelFilter || "all";
+      const text = logExportLines(filter, false);
+      const count = state.logEntries.filter((entry) => logMatchesFilter(entry, filter)).length;
+      const ok = await copyToClipboard(text);
+      toast(ok ? `已复制第 ${attempt.number} 次尝试日志（${count} 行）` : "复制失败，请使用下载日志");
+      return;
+    }
+    if (action === "download-log") {
+      const job = state.currentJob;
+      const attempt = currentLogAttempt();
+      if (!job || !attempt) return;
+      const filter = state.logLevelFilter || "all";
+      const filterLabel = logFilterLabel(filter);
+      const text = logExportLines(filter, true) + "\n";
+      const started = attempt.started_at || attempt.accepted_at || "";
+      const dateText = started.slice(0, 10) || "未知日期";
+      const timeText = started.slice(11, 16).replace(":", "") || "0000";
+      const filename = `coinpilot_日志_${dateText}_${timeText}_${safeFilePart(jobTitle(job))}_第${attempt.number}次尝试${filter === "all" ? "" : "_" + filterLabel}.log`;
+      downloadTextFile(filename, text);
+      toast("已生成 " + filename);
+      return;
+    }
+    if (action === "toggle-lease-help") {
+      state.leaseHelpOpen = !state.leaseHelpOpen;
+      const el = $("job-attempts");
+      if (el && state.currentJob) el.innerHTML = renderAttemptsHtml(state.currentJob);
+      return;
+    }
+    if (action === "toggle-all-incidents") {
+      const job = state.currentJob;
+      if (!job) return;
+      const groups = buildAttachmentGroups(job);
+      const anyOpen = groups.some((group) => state.attachmentOpen[group.key]);
+      groups.forEach((group) => { state.attachmentOpen[group.key] = !anyOpen; });
+      const el = $("job-attachments");
+      if (el) el.innerHTML = renderAttachmentsHtml(job);
+      return;
+    }
+    if (action === "download-attachments-zip") {
+      const jobId = state.selectedJobId;
+      if (!jobId) return;
+      const link = document.createElement("a");
+      link.href = "/api/jobs/" + encodeURIComponent(jobId) + "/attachments/zip";
+      link.download = "";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
+    if (action === "toggle-events-all") {
+      state.eventsShowAll = !state.eventsShowAll;
+      const el = $("job-events");
+      if (el && state.currentJob) {
+        el.innerHTML = renderEventsHtml(state.currentJob);
       }
       return;
     }
@@ -4840,6 +5669,12 @@
 
   async function handleMainChange(event) {
     const target = event.target;
+    if (target.dataset && target.dataset.role === "events-raw") {
+      state.eventsShowRaw = target.checked;
+      const card = $("section-events");
+      if (card) card.classList.toggle("show-raw", state.eventsShowRaw);
+      return;
+    }
     if (target.id === "template-step-task") {
       const editor = state.templateEditor;
       if (!editor) return;

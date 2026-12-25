@@ -40,6 +40,27 @@ def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+class ContextConsoleFormatter(logging.Formatter):
+    """控制台格式：绑定任务上下文后输出 ``[app/task]`` 英文键前缀。
+
+    子进程 stdout 会作为任务日志上传控制面，因此每行都带任务归属，
+    前端据此渲染标签（未绑定任务的日志不输出前缀）。
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        app = getattr(record, "app", "-")
+        task = getattr(record, "task", "-")
+        parts = [value for value in (app, task) if value and value != "-"]
+        record.context_tag = "[" + "/".join(parts) + "] " if parts else ""
+        try:
+            return super().format(record)
+        finally:
+            try:
+                del record.context_tag
+            except AttributeError:
+                pass
+
+
 class RingBufferHandler(logging.Handler):
     """保留最近 N 条格式化日志，供事故包直接取用。"""
 
@@ -185,8 +206,9 @@ def setup_logging(device: str = "auto", root_dir: str | Path = "logs",
 
     if console:
         ch = logging.StreamHandler(sys.stdout)
-        ch.setFormatter(logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S"))
+        ch.setFormatter(ContextConsoleFormatter(
+            "%(asctime)s [%(levelname)s] %(context_tag)s%(message)s",
+            datefmt="%H:%M:%S"))
         ch.addFilter(ContextFilter())
         handlers.append(ch)
 

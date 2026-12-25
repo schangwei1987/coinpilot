@@ -419,6 +419,16 @@ class AgentServer:
                         "attempt_id": ack["attempt_id"],
                         "acked_seq": ack["acked_seq"],
                     }, reply_to=request_id))
+                elif kind == "job_progress":
+                    try:
+                        self.store.record_attempt_progress(agent_id, payload)
+                    except (ControlError, ValueError) as e:
+                        self._send_error(wire, "bad_progress", str(e),
+                                         request_id)
+                        continue
+                    wire.send(make_message("job_progress_ack", {
+                        "attempt_id": payload.get("attempt_id"),
+                    }, reply_to=request_id))
                 elif kind == "attachment_upload":
                     if self.attachment_store is None:
                         self._send_error(

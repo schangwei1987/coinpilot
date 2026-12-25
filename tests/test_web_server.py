@@ -69,9 +69,12 @@ class WebServerTest(unittest.TestCase):
         self.store = ControlStore(self.root / "control.db")
         self.store.create_user("admin", "secret123")
         self.log_store = LogStore(self.root / "logs")
+        from coinpilot.control.attachment_store import AttachmentStore
+        self.attachments = AttachmentStore(self.root / "logs", self.store)
         self.stop = threading.Event()
         self.app = WebApp(
             self.store, log_store=self.log_store,
+            attachment_store=self.attachments,
             web_root=Path(__file__).resolve().parents[1] / "web",
             stop_event=self.stop)
         self.httpd = create_http_server(self.app, "127.0.0.1", 0)
@@ -1099,6 +1102,184 @@ class WebServerTest(unittest.TestCase):
                 "plan": plan,
             }, headers={"Idempotency-Key": "plan-mixed"})
         self.assertEqual(status, 400)
+
+    def test_job_summary_tasks_and_progress(self):
+        self.add_device()
+        self.login()
+        snapshot = {
+            "plan": {
+                "version": 2, "name": "每日日常", "rounds": 1,
+                "task_interval": 5, "state_key": "daily",
+                "tasks": [
+                    {"app": "kuaishou", "task": "watch-novel",
+                     "params": {"max_minutes": 200}},
+                    {"app": "kuaishou", "task": "walk-coin", "params": {}},
+                    {"app": "hema", "task": "watch-drama",
+                     "enabled": False, "params": {}},
+                ],
+            }
+        }
+        job = self.store.create_job("serial:DEV1", snapshot,
+                                    title="每日日常")
+        status, data, _ = self.client.request("GET", "/api/jobs")
+        self.assertEqual(status, 200)
+        row = next(item for item in data["jobs"] if item["id"] == job["id"])
+        self.assertEqual([t["app"] for t in row["tasks"]],
+                         ["kuaishou", "kuaishou", "hema"])
+        self.assertEqual(row["tasks"][0]["task_label"], "看小说领金币")
+        self.assertEqual(row["tasks"][2]["enabled"], False)
+        self.assertEqual(row["progress"],
+                         {"state": "queued", "index": 0, "total": 2,
+                          "current": ""})
+        dispatched = self.store.dispatch_next(
+            "a1", device_id="serial:DEV1", require_online=True)
+        attempt = dispatched["attempt"]
+        self.store.accept_attempt(attempt["id"], attempt["lease_token"])
+        self.store.start_attempt(attempt["id"], attempt["lease_token"])
+        status, data, _ = self.client.request("GET", "/api/jobs")
+        row = next(item for item in data["jobs"] if item["id"] == job["id"])
+        self.assertEqual(row["progress"]["state"], "running")
+        self.assertEqual(row["progress"]["total"], 2)
+        self.store.finish_attempt(
+            attempt["id"], attempt["lease_token"], "succeeded",
+            result={"result": {"steps": [
+                {"app": "kuaishou", "task": "watch-novel",
+                 "name": "看小说领金币", "outcome": "done", "reason": ""},
+                {"app": "kuaishou", "task": "walk-coin",
+                 "name": "走路赚金币", "outcome": "done", "reason": ""},
+            ]}})
+        status, data, _ = self.client.request("GET", "/api/jobs")
+        row = next(item for item in data["jobs"] if item["id"] == job["id"])
+        self.assertEqual(row["progress"],
+                         {"state": "done", "index": 2, "total": 2,
+                          "current": ""})
+
+    def test_job_progress_events_update_running_progress(self):
+        self.add_device()
+        self.login()
+        snapshot = {"plan": {"version": 2, "name": "t", "rounds": 1,
+                             "tasks": [
+                                 {"app": "kuaishou", "task": "watch-novel",
+                                  "id": "s-1", "params": {}},
+                                 {"app": "kuaishou", "task": "walk-coin",
+                                  "id": "s-2", "params": {}},
+                             ]}}
+        job = self.store.create_job("serial:DEV1", snapshot)
+        dispatched = self.store.dispatch_next(
+            "a1", device_id="serial:DEV1", require_online=True)
+        attempt = dispatched["attempt"]
+        self.store.accept_attempt(attempt["id"], attempt["lease_token"])
+        self.store.start_attempt(attempt["id"], attempt["lease_token"])
+        events = [
+            {"event": "step_started", "seq": 1,
+             "ts": "2026-01-01T10:00:00+08:00", "app": "kuaishou",
+             "task": "watch-novel", "name": "看小说领金币",
+             "item_id": "s-1", "attempt_id": attempt["id"]},
+            {"event": "step_finished", "seq": 2,
+             "ts": "2026-01-01T10:05:00+08:00", "app": "kuaishou",
+             "task": "watch-novel", "name": "看小说领金币",
+             "item_id": "s-1", "attempt_id": attempt["id"],
+             "outcome": "done", "reason": "完成"},
+            {"event": "step_started", "seq": 3,
+             "ts": "2026-01-01T10:05:10+08:00", "app": "kuaishou",
+             "task": "walk-coin", "name": "走路赚金币",
+             "item_id": "s-2", "attempt_id": attempt["id"]},
+        ]
+        payload = {"attempt_id": attempt["id"],
+                   "lease_token": attempt["lease_token"], "events": events}
+        self.store.record_attempt_progress("a1", payload)
+        self.store.record_attempt_progress("a1", payload)  # 重复上报幂等
+        status, data, _ = self.client.request("GET", "/api/jobs")
+        row = next(item for item in data["jobs"] if item["id"] == job["id"])
+        self.assertEqual(row["progress"]["state"], "running")
+        self.assertEqual(row["progress"]["index"], 2)
+        self.assertEqual(row["progress"]["total"], 2)
+        self.assertEqual(row["progress"]["current"],
+                         "快手极速版 · 走路赚金币")
+        status, detail, _ = self.client.request(
+            "GET", f"/api/jobs/{job['id']}")
+        self.assertEqual(status, 200)
+        finished = [event for event in detail["job"]["events"]
+                    if event["kind"] == "step_finished"]
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0]["detail"]["outcome"], "done")
+
+    def test_job_attachments_zip(self):
+        import base64
+        import io
+        import zipfile
+        self.add_device()
+        self.login()
+        job = self.store.create_job(
+            "serial:DEV1",
+            {"tasks": [{"app": "kuaishou", "task": "gold-challenge"}]},
+            title="每日日常")
+        dispatched = self.store.dispatch_next(
+            "a1", device_id="serial:DEV1", require_online=True)
+        attempt = dispatched["attempt"]
+        self.store.accept_attempt(attempt["id"], attempt["lease_token"])
+        self.store.start_attempt(attempt["id"], attempt["lease_token"])
+        incident_id = "20261222-131931_192.168.43.138_5555_kuaishou_金币大挑战_15980"
+        incident = json.dumps({
+            "reason": "看视频打卡超时", "task": "金币大挑战",
+            "phase": "before", "app": "kuaishou",
+        }, ensure_ascii=False).encode("utf-8")
+        self.attachments.accept("a1", {
+            "attempt_id": attempt["id"], "incident_id": incident_id,
+            "relative_path": "incident.json", "file_name": "incident.json",
+            "content_type": "application/json",
+            "content_base64": base64.b64encode(incident).decode("ascii"),
+        })
+        self.attachments.accept("a1", {
+            "attempt_id": attempt["id"], "incident_id": incident_id,
+            "relative_path": "screen_before.png",
+            "file_name": "screen_before.png", "content_type": "image/png",
+            "content_base64": base64.b64encode(b"PNGDATA").decode("ascii"),
+        })
+        self.log_store.accept_chunk("a1", {
+            "attempt_id": attempt["id"], "start_seq": 1, "end_seq": 1,
+            "entries": [{"seq": 1, "ts": "t1", "stream": "output",
+                         "text": "12:00:00 [INFO] 检查任务：金币大挑战"}],
+            "gaps": [],
+        })
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET",
+                         f"/api/jobs/{job['id']}/attachments/zip",
+                         headers={"Cookie": self.client.cookie})
+            response = conn.getresponse()
+            body = response.read()
+        finally:
+            conn.close()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Content-Type"), "application/zip")
+        disposition = response.getheader("Content-Disposition")
+        self.assertIn("attachment;", disposition)
+        self.assertIn("UTF-8''", disposition)
+        self.assertIn(".zip", disposition)
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            names = archive.namelist()
+            self.assertIn("00_说明.txt", names)
+            self.assertIn("第1次尝试_任务日志.log", names)
+            dir_name = next(name for name in names
+                            if name.startswith("第1次尝试_") and
+                            "金币大挑战" in name and name.endswith("/") is False
+                            and name.endswith("screen_before.png"))
+            self.assertIn("screen_before.png", dir_name)
+            readme = archive.read("00_说明.txt").decode("utf-8")
+            self.assertIn("每日日常", readme)
+            self.assertIn("看视频打卡超时", readme)
+            self.assertIn("screen_before.png", readme)
+            log_text = archive.read("第1次尝试_任务日志.log").decode("utf-8")
+            self.assertIn("检查任务：金币大挑战", log_text)
+
+        empty_job = self.store.create_job(
+            "serial:DEV1",
+            {"tasks": [{"app": "kuaishou", "task": "walk-coin"}]})
+        status, data, _ = self.client.request(
+            "GET", f"/api/jobs/{empty_job['id']}/attachments/zip")
+        self.assertEqual(status, 404)
+        self.assertEqual(data["error"]["code"], "no_attachments")
 
 
 if __name__ == "__main__":
