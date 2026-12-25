@@ -10,7 +10,6 @@ DUMP_HTTP_TIMEOUT = 8.0
 ADB_SHELL_TIMEOUT = 30.0
 ADB_DUMP_TIMEOUT = 10.0
 DUMP_RESET_COOLDOWN = 30.0
-DUMP_RESET_TIMEOUT = 30.0
 
 # Android 10 等旧系统上 WebView 默认不把 H5 DOM 暴露给无障碍树；给 WebView
 # 进程加 --force-renderer-accessibility 后，uiautomator 才能 dump 到 H5 文本。

@@ -11,8 +11,6 @@ import logging
 import os
 import random
 import re
-import subprocess
-import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -56,6 +54,7 @@ class Device:
         self._adb_device = self.adb.device(self.serial)
         self._u2 = self._connect_u2()
         self._last_dump_reset = 0.0
+        self._last_adb_dump_output = ""
 
     # ---------- 连接 ----------
     def _pick_serial(self, want: str) -> str:
@@ -129,34 +128,50 @@ class Device:
             self._u2 = None
 
     def _reset_dump_service(self) -> None:
-        """层级连续为空时重启 uiautomator instrumentation。
+        """层级连续为空时重启 uiautomator 服务。
 
-        看广告/看视频后偶发 uiautomator 服务卡死：u2 和 adb 的 dump 都返回
-        空 XML。重启服务比重启应用轻，通常 3~5 秒恢复。
+        实测（2026-12-25，0.202）：u2 服务存活时 adb ``uiautomator dump``
+        会直接失败（输出 Killed、不产出文件），所以必须真正重启 u2 服务：
 
-        直接用 ``reset_uiautomator()`` 可能在服务卡死时一起挂住，所以放到
-        子进程里执行并加超时；超时就放弃本次重置，下次再试。
+        - 父进程持有自己启动的服务（``_process`` 非空）时，直接
+          ``reset_uiautomator()`` 会 kill 旧服务并重新拉起；
+        - 不能放到子进程里 ``u2.connect().reset_uiautomator()``：新连接的
+          ``_process`` 为空，/ping 存活时不会 kill 任何进程，只会空等
+          10 秒后原样返回；
+        - 没有可用 u2 句柄时，结束设备端服务进程再重连（``u2.connect()``
+          发现 /ping 失败会自动重新 launch）。
         """
         now = time.time()
         if now - self._last_dump_reset < defaults.DUMP_RESET_COOLDOWN:
             return
         self._last_dump_reset = now
-        log.warning("uiautomator 层级连续为空，重置 uiautomator 服务 ...")
-        script = (
-            "import uiautomator2 as u2\n"
-            f"u2.connect({self.serial!r}).reset_uiautomator()\n"
-        )
+        detail = getattr(self, "_last_adb_dump_output", "")
+        if detail:
+            log.warning("uiautomator 层级连续为空，重置 uiautomator 服务 ..."
+                        "（adb dump: %s）", detail[:160])
+        else:
+            log.warning("uiautomator 层级连续为空，重置 uiautomator 服务 ...")
+        u2 = self._u2
+        if u2 is not None and getattr(u2, "_process", None) is not None:
+            try:
+                u2.reset_uiautomator()
+                return
+            except Exception as e:
+                log.warning("重置 uiautomator 服务失败: %s，改为重启设备端服务",
+                            e)
+        self._restart_u2_server()
+
+    def _restart_u2_server(self) -> None:
+        """结束设备端 uiautomator2 服务进程并重连（connect 会自动拉起）。"""
+        self._u2 = None
         try:
-            subprocess.run(
-                [sys.executable, "-c", script],
-                timeout=defaults.DUMP_RESET_TIMEOUT,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            time.sleep(1.0)
+            # 方括号写法避免 pkill -f 匹配到本命令自己的 sh 进程
+            self._adb_shell("pkill -f 'wetest[.]uia2[.]Main'",
+                            timeout=defaults.ADB_SHELL_TIMEOUT)
         except Exception as e:
-            log.warning("重置 uiautomator 服务失败/超时: %s", e)
+            log.debug("停止设备端 uiautomator2 服务失败（忽略）: %s", e)
+        time.sleep(0.5)
+        self._reconnect_u2()
 
     def _reconnect_adb(self) -> bool:
         """无线调试断开后：断开重连、等设备回到 device 状态、恢复 u2。"""
@@ -220,29 +235,54 @@ class Device:
                 img = self._u2_screenshot()
                 if img is not None:
                     return img.convert("RGB")
-                raise RuntimeError("u2 截图返回空")
+                log.warning("u2 截图返回空，本次改用 adb（保留 u2 连接）")
             except Exception as e:
                 log.warning("u2 截图失败/超时，改用 adb: %s", e)
-                self._u2 = None
+            # 注意：不能因为一次截图失败就把 self._u2 置空——u2 服务可能仍
+            # 正常（层级还能抓），而 u2 服务存活时 adb uiautomator dump 会
+            # 直接失败，置空后 dump 将永远没有可用后端（2026-12-25 实测）。
 
         remote = "/sdcard/_coinpilot_screen.png"
         local = os.path.join(tempfile.gettempdir(), "_coinpilot_screen.png")
-        self._adb_shell(f"screencap -p {remote}")
-        self._adb_device.sync.pull(remote, local)
-        return Image.open(local).convert("RGB")
+        last_error = None
+        for attempt in range(2):
+            try:
+                os.remove(local)
+            except OSError:
+                pass
+            self._adb_shell(f"screencap -p {remote}")
+            self._adb_device.sync.pull(remote, local)
+            try:
+                return Image.open(local).convert("RGB")
+            except Exception as e:
+                last_error = e
+                log.warning("adb 截图无效（第 %d/2 次）: %s", attempt + 1, e)
+                time.sleep(0.5)
+        raise DeviceError(f"adb 截图失败: {last_error}")
 
     @staticmethod
     def _valid_dump(xml: str) -> bool:
         return bool(xml) and "</hierarchy>" in xml and "<node" in xml
 
     def _adb_dump_once(self) -> str:
-        """用 adb ``uiautomator dump`` 抓一次层级（先删旧文件避免读到脏数据）。"""
+        """用 adb ``uiautomator dump`` 抓一次层级（先删旧文件避免读到脏数据）。
+
+        失败时（例如 u2 服务存活导致 ``uiautomator dump`` 输出 Killed）记录
+        原始输出，供重置日志诊断；不能只看 cat 的 No such file 报错。
+        """
         self._adb_shell("rm -f /sdcard/_coinpilot_ui.xml",
                         timeout=defaults.ADB_DUMP_TIMEOUT)
-        self._adb_shell("uiautomator dump /sdcard/_coinpilot_ui.xml",
-                        timeout=defaults.ADB_DUMP_TIMEOUT)
-        return self._adb_shell("cat /sdcard/_coinpilot_ui.xml",
-                               timeout=defaults.ADB_DUMP_TIMEOUT) or ""
+        out = self._adb_shell("uiautomator dump /sdcard/_coinpilot_ui.xml",
+                              timeout=defaults.ADB_DUMP_TIMEOUT)
+        xml = self._adb_shell("cat /sdcard/_coinpilot_ui.xml",
+                              timeout=defaults.ADB_DUMP_TIMEOUT) or ""
+        if not self._valid_dump(xml):
+            self._last_adb_dump_output = (out or "").strip()
+            log.debug("adb uiautomator dump 未产出有效层级: %s",
+                      self._last_adb_dump_output[:200])
+        else:
+            self._last_adb_dump_output = ""
+        return xml
 
     @contextmanager
     def adb_dump_mode(self):
@@ -318,6 +358,8 @@ class Device:
 
     def _retry_after_reset(self, last: str) -> str:
         """重置 uiautomator 服务后立刻再抓一次，尽快恢复。"""
+        if self._u2 is None:
+            self._reconnect_u2()
         if self._u2 is None:
             return last or ""
         try:
