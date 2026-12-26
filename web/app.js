@@ -364,7 +364,7 @@
     historySuppress = prev;
   }
 
-  function onPopState() {
+  async function onPopState() {
     historySuppress = true;
     try {
       if (pendingOverlayBack) {
@@ -380,7 +380,9 @@
         ? history.state : parseHash(location.hash);
       if (!target) return;
       if (routeKey(target) === routeKey(routeState())) return;
-      restoreRoute(target);
+      // 必须等待 restoreRoute 完成再放开 historySuppress：
+      // 否则 restoreRoute 内部会把进来时的 true 重新写回，导致后续路由推送永久失效。
+      await restoreRoute(target);
     } finally {
       historySuppress = false;
     }
@@ -881,35 +883,74 @@
     overlayClosed("more");
   }
 
-  function refreshCurrentView() {
+  // 全站唯一的页面刷新入口（PC / 移动端共用顶栏按钮）：只刷新当前页面数据，
+  // 已停在子页/编辑器时刷新数据而不跳回列表，也不打断正在填写的输入。
+  async function runRefreshCurrentView() {
     const view = state.view;
     if (view === "stats") {
       state.statsDay = null;
       state.statsLastFetch = 0;
-      refreshStats().then(() => toast("已刷新")).catch((e) => toast(e.message));
-      return;
+      await refreshStats();
+    } else if (view === "devices") {
+      const forceRender = canAutoRenderDevices();
+      await refreshDevices(forceRender);
+      if (forceRender) renderDevices();
+      if (state.screenDeviceId && !state.screenLive) {
+        await fetchScreenshot(state.screenDeviceId);
+        await refreshDeviceStatus(state.screenDeviceId, true).catch(() => {});
+      }
+    } else if (view === "runs" && state.selectedJobId) {
+      await refreshJobDetail();
+      renderLogs(false);
+      await refreshLogs();
+    } else if (view === "runs" || view === "pending") {
+      await refreshJobs();
+    } else if (view === "tasks") {
+      await loadPlanData();
+      if (!isEditingMain()) renderTasks();
+    } else if (view === "plans") {
+      if (state.templateEditor || state.groupEditor || state.scheduleEditor) {
+        await loadPlanData();
+      } else if (state.occurrencesScheduleId) {
+        const data = await api("/api/schedules/" +
+          encodeURIComponent(state.occurrencesScheduleId) + "/occurrences?limit=50");
+        state.scheduleOccurrences = data.occurrences || [];
+        renderPlansContent();
+      } else {
+        const box = $("plans-content");
+        if (box) box.innerHTML = `<div class="card empty">加载中…</div>`;
+        await loadPlanData();
+        renderPlansContent();
+      }
+    } else if (view === "users") {
+      await refreshUsers();
+    } else if (view === "system") {
+      await loadSystem();
+    } else if (view === "about") {
+      await loadAbout();
     }
-    if (view === "devices") {
-      refreshDevices().then(() => toast("已刷新")).catch((e) => toast(e.message));
-      return;
+  }
+
+  let refreshInFlight = null;
+  async function refreshCurrentView() {
+    if (refreshInFlight) return refreshInFlight;
+    const btn = $("topbar-refresh");
+    if (btn) btn.classList.add("loading");
+    refreshInFlight = (async () => {
+      try {
+        await runRefreshCurrentView();
+        toast("已刷新");
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        if (btn) btn.classList.remove("loading");
+      }
+    })();
+    try {
+      return await refreshInFlight;
+    } finally {
+      refreshInFlight = null;
     }
-    if (view === "runs" && state.selectedJobId) {
-      Promise.all([refreshJobDetail(), refreshLogs()]).then(() => toast("已刷新"))
-        .catch((e) => toast(e.message));
-      return;
-    }
-    if (view === "runs" || view === "pending") {
-      refreshJobs().then(() => toast("已刷新")).catch((e) => toast(e.message));
-      return;
-    }
-    if (view === "tasks") { renderTasks(); return; }
-    if (view === "plans") { renderPlans(); return; }
-    if (view === "users") {
-      refreshUsers().then(() => toast("已刷新")).catch((e) => toast(e.message));
-      return;
-    }
-    if (view === "system") { loadSystem(); return; }
-    if (view === "about") { loadAbout(); }
   }
 
   function closePlanSubpage(clearFn) {
@@ -1416,7 +1457,6 @@
         <label class="field checkbox"><input id="show-archived-devices" type="checkbox" ${state.showArchivedDevices ? "checked" : ""}><span>显示已删除</span></label>
         <span class="spacer"></span>
         <button type="button" class="small primary" data-action="open-device-wizard">添加设备</button>
-        <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       ${renderSummary()}
       ${renderDeviceWizard()}
@@ -1977,7 +2017,6 @@
         <h2>用户管理</h2>
         <span class="muted">共 ${state.users.length} 个登录用户</span>
         <span class="spacer"></span>
-        <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       <form id="user-create-form" class="card" novalidate>
         <h3>新建登录用户</h3>
@@ -2023,7 +2062,7 @@
       main.innerHTML = `
         <div class="page-head"><h2>系统管理</h2><span class="spacer"></span>
           <button type="button" class="small" data-action="system-backup">立即备份</button>
-          <button type="button" class="small" data-action="system-refresh">刷新</button></div>
+</div>
         <div class="card ${state.systemError ? "" : "empty"}">${esc(state.systemError || "加载中…")}</div>`;
       return;
     }
@@ -2056,7 +2095,6 @@
         <h2>系统管理</h2>
         <span class="spacer"></span>
         <button type="button" class="small" data-action="system-backup">立即备份</button>
-        <button type="button" class="small" data-action="system-refresh">刷新</button>
       </div>
       ${state.systemError ? `<div class="card error">${esc(state.systemError)}</div>` : ""}
       <div class="device-grid">
@@ -2120,7 +2158,7 @@
     if (!info) {
       main.innerHTML = `
         <div class="page-head"><h2>关于本站</h2><span class="spacer"></span>
-          <button type="button" class="small" data-action="about-refresh">刷新</button></div>
+</div>
         <div class="card ${state.aboutError ? "" : "empty"}">${esc(state.aboutError || "加载中…")}</div>`;
       return;
     }
@@ -2136,7 +2174,6 @@
       <div class="page-head">
         <h2>关于本站</h2>
         <span class="spacer"></span>
-        <button type="button" class="small" data-action="about-refresh">刷新</button>
       </div>
       ${state.aboutError ? `<div class="card error">${esc(state.aboutError)}</div>` : ""}
       <section class="card about-intro">
@@ -2601,7 +2638,6 @@
         <h2>运行记录</h2>
         <span class="muted">共显示 ${filteredJobs().length} 个作业</span>
         <span class="spacer"></span>
-        <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       <div class="runs-filter-bar"><div class="tabs">${chips}</div></div>
       ${unknownNotice}
@@ -2619,7 +2655,6 @@
         <h2>异常处理</h2>
         <span class="muted">${pending.length} 个结果未知作业</span>
         <span class="spacer"></span>
-        <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       ${pending.length ? `<div class="panel-warning">结果未知的作业不会自动重试。请核对手机后进入详情，明确选择完成、确认未执行后重新排队或放弃。</div>
       ${jobListHtml(pending)}` :
@@ -3682,7 +3717,6 @@
       <div class="page-head">
         <button type="button" class="small page-back" data-action="back-runs" title="${esc(jobBackLabel())}" aria-label="${esc(jobBackLabel())}">${esc(jobBackShort())}</button>
         <span class="spacer"></span>
-        <button type="button" class="small" data-action="refresh-view">刷新</button>
       </div>
       <div id="job-actions" class="actions-row${hasActions && job.status !== "unknown" ? " job-actions-sticky" : ""}${hasActions ? "" : " hidden"}">${actionsHtml}</div>
       ${fold("info", "作业信息", "编号 · 设备 · 来源 · 时间", infoBody)}
@@ -4124,15 +4158,28 @@
     filtered.forEach((entry) => {
       const key = entryStepIndex(entry, spans);
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(entry);
+      groups.get(key).push({ entry, rowHtml: renderLogRow(entry, spans) });
     });
     const orderedKeys = Array.from(groups.keys()).sort((a, b) => a - b);
     const attemptId = attempt ? attempt.id : "";
     let html = "";
     orderedKeys.forEach((key) => {
-      const entries = groups.get(key);
+      const items = groups.get(key);
       if (key < 0) {
-        html += entries.map((entry) => renderLogRow(entry, spans)).join("");
+        // 准备阶段（步骤 1 开始前未归属任务的日志）：仅在下方已有具体步骤分组时
+        // 才默认折叠；若整个尝试还没有步骤分组（尚未派发或事件缺失），直接展示全部日志。
+        const hasStepGroups = orderedKeys.some((k) => k >= 0);
+        if (!hasStepGroups || filtering) {
+          html += items.map((item) => item.rowHtml).join("");
+          return;
+        }
+        const openKey = `${attemptId}:prep`;
+        const open = state.logStepOpen[openKey] === true;
+        html += `<button type="button" class="log-step-fold log-prep-fold" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
+          `<span class="st prep-st">准备</span><b>准备阶段</b>` +
+          `<span>${items.length} 行${open ? "" : " · 已折叠"}</span>` +
+          `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
+        if (open) html += items.map((item) => item.rowHtml).join("");
         return;
       }
       const info = stepInfos[key];
@@ -4144,9 +4191,9 @@
       if (info.done && !isLast) {
         html += `<button type="button" class="log-step-fold" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
           `<span class="st">完成</span><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
-          `<span>${esc(durText)} · ${entries.length} 行${open ? "" : "已折叠"}</span>` +
+          `<span>${esc(durText)} · ${items.length} 行${open ? "" : " · 已折叠"}</span>` +
           `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
-        if (open) html += entries.map((entry) => renderLogRow(entry, spans)).join("");
+        if (open) html += items.map((item) => item.rowHtml).join("");
         return;
       }
       let stClass = "unknown";
@@ -4158,7 +4205,7 @@
       else if (attempt && attempt.status === "failed") { stClass = "failed"; stLabel = "失败"; }
       html += `<div class="log-step-sep"><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
         `<span class="st ${stClass}">${stLabel}${durText ? " · " + esc(durText) : ""}</span></div>`;
-      html += entries.map((entry) => renderLogRow(entry, spans)).join("");
+      html += items.map((item) => item.rowHtml).join("");
     });
     const prevCount = state.logRenderedCount || 0;
     if (!force && !state.logFollow && filtered.length > prevCount) {
@@ -4237,7 +4284,6 @@
         <h2>计划调度</h2>
         <span class="muted">模板、设备组和定时规则</span>
         <span class="spacer"></span>
-        <button type="button" class="small" data-action="plans-refresh">刷新</button>
       </div>
       <div class="plans-tabs-sticky"><div class="tabs">
         <button type="button" class="small ${state.plansTab === "templates" ? "active" : ""}" data-action="plans-tab" data-tab="templates">模板</button>
@@ -4594,7 +4640,7 @@
       const used = state.schedules.filter((item) => item.template_id === template.id).length;
       const steps = planTaskSummary(plan);
       return `
-        <div class="row">
+        <div class="row row-clickable" role="button" tabindex="0" title="点击编辑模板" data-action="template-edit" data-template-id="${esc(template.id)}">
           <div class="row-main">
             <div class="row-title">
               <span class="row-name">${esc(template.name)}</span>
@@ -4757,7 +4803,7 @@
         item.target_type === "group" && item.target_id === group.id).length;
       const members = group.device_ids.map(deviceName).join("、");
       return `
-      <div class="row">
+      <div class="row row-clickable" role="button" tabindex="0" title="点击编辑设备组" data-action="group-edit" data-group-id="${esc(group.id)}">
         <div class="row-main">
           <div class="row-title">
             <span class="row-name">${esc(group.name)}</span>
@@ -4862,8 +4908,12 @@
     };
     let occurrencesHtml = "";
     if (state.occurrencesScheduleId && state.scheduleOccurrences) {
-      const occRows = state.scheduleOccurrences.map((item) => `
-        <div class="row">
+      const occRows = state.scheduleOccurrences.map((item) => {
+        const jobAttr = item.job_id
+          ? ` row-clickable" role="button" tabindex="0" title="查看作业详情" data-action="open-job" data-job-id="${esc(item.job_id)}`
+          : "";
+        return `
+        <div class="row${jobAttr}">
           <div class="row-main">
             <div class="row-title">
               <span class="row-name">${esc(item.device_name ? item.device_name + " · " + item.device_id : item.device_id)}</span>
@@ -4875,7 +4925,9 @@
               <span>${esc(item.outcome === "queued" ? "已生成作业" : (item.reason || "跳过"))}</span>
             </div>
           </div>
-        </div>`).join("");
+          ${item.job_id ? `<div class="row-side"><span class="muted small">作业 ${esc(item.job_id.slice(0, 8))} ›</span></div>` : ""}
+        </div>`;
+      }).join("");
       occurrencesHtml = `
         <div class="page-head">
           <h3 class="section-title">触发记录</h3>
@@ -4898,7 +4950,7 @@
           ? "补最近一次（宽限 " + schedule.grace_seconds + " 秒）" : "不补触发",
       ].join(" · ");
       return `
-      <div class="row">
+      <div class="row row-clickable" role="button" tabindex="0" title="点击编辑定时规则" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">
         <div class="row-main">
           <div class="row-title">
             <span class="row-name">${esc(schedule.name)}</span>
@@ -5104,6 +5156,11 @@
   async function handleMainClick(event) {
     const target = event.target.closest("[data-action]");
     if (!target) return;
+    // 列表整行可点时，行内按钮、⋯ 菜单、链接等内部控件优先处理自身逻辑，不冒泡成点行。
+    if (target.classList.contains("row") &&
+        event.target.closest("button, a, summary, details, input, select, textarea, label")) {
+      return;
+    }
     const action = target.dataset.action;
     if (action === "view-screen") {
       const deviceId = target.dataset.deviceId;
@@ -5353,14 +5410,6 @@
       }
       return;
     }
-    if (action === "system-refresh") {
-      await loadSystem();
-      return;
-    }
-    if (action === "about-refresh") {
-      await loadAbout();
-      return;
-    }
     if (action === "system-backup") {
       const confirmed = await confirmDialog({
         title: "数据库备份",
@@ -5377,10 +5426,6 @@
         await loadSystem();
       } catch (e) { toast(e.message); }
       finally { target.disabled = false; }
-      return;
-    }
-    if (action === "plans-refresh") {
-      await renderPlans();
       return;
     }
     if (action === "plans-tab") {
@@ -6001,26 +6046,6 @@
       renderDevices();
       return;
     }
-    if (action === "refresh-view") {
-      try {
-        await Promise.all([
-          refreshJobs(),
-          refreshDevices(!(state.view === "devices" && state.screenLive &&
-            state.screenDeviceId)),
-          refreshUsers(),
-        ]);
-        if (state.view === "stats") {
-          state.statsDay = null;
-          state.statsLastFetch = 0;
-          await refreshStats();
-        }
-        if (state.selectedJobId) {
-          await refreshJobDetail();
-          await refreshLogs();
-        }
-      } catch (e) { toast(e.message); }
-      return;
-    }
     if (action === "stats-prev-day" || action === "stats-next-day") {
       const current = state.statsDay ||
         (state.statsData && state.statsData.day);
@@ -6061,16 +6086,6 @@
         state.incomeCollecting = false;
         if (state.view === "stats") renderStats();
       }
-      return;
-    }
-    if (action === "stats-refresh") {
-      // 统计页刷新始终拉取当天数据，不沿用之前选择的日期。
-      state.statsDay = null;
-      state.statsLastFetch = 0;
-      try {
-        await refreshStats();
-        toast("已刷新");
-      } catch (e) { toast(e.message); }
       return;
     }
     if (action === "stats-cell") {
@@ -7111,7 +7126,6 @@
         <div class="page-head">
           <h2>收益统计</h2>
           <span class="spacer"></span>
-          <button type="button" class="small" data-action="stats-refresh">刷新</button>
         </div>
         <div class="card empty">加载中…</div>`;
       return;
@@ -7139,7 +7153,6 @@
           <button type="button" data-action="stats-next-day" aria-label="后一天" title="后一天">›</button>
         </div>
         <button type="button" class="small" data-action="stats-today">今天</button>
-        <button type="button" class="small" data-action="stats-refresh">刷新</button>
       </div>
       <section class="stats-overview" id="stats-overview" aria-label="整体收益">${overview}</section>
       <div class="stats-layout">
@@ -8426,6 +8439,13 @@
     document.addEventListener("change", (event) => refreshFieldError(event.target));
     const main = $("main");
     main.addEventListener("click", handleMainClick);
+    main.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const row = event.target.closest(".row.row-clickable[data-action]");
+      if (!row || event.target !== row) return;
+      event.preventDefault();
+      row.click();
+    });
     main.addEventListener("change", handleMainChange);
     main.addEventListener("input", (event) => {
       if (event.target.id === "resolve-note") state.resolveNote = event.target.value;

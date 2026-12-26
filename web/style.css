@@ -602,6 +602,9 @@ button.name-button { flex: none; max-width: 100%; }
 .row-side { flex: none; display: flex; align-items: center; gap: 6px; }
 .row-acts { display: flex; align-items: center; gap: 4px; flex: none; }
 .row:hover { background: var(--card-2); }
+.row-clickable { cursor: pointer; transition: background .12s; }
+.row-clickable:hover { background: var(--pill); }
+.row-clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* 行内可点的名称（设备重命名） */
 button.name-button {
@@ -2151,18 +2154,22 @@ table.stats-matrix {
 /* ---------------------------------------------------------------- 移动端外壳优化 */
 .topbar-title { display: none; font-size: 15px; font-weight: 650; letter-spacing: -.01em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-icon {
-  display: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   min-height: 0;
   padding: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--muted);
   background: none;
   border: 0;
 }
 .topbar-icon:hover { background: var(--pill); color: var(--fg); }
+.topbar-icon.loading { color: var(--accent); }
+.topbar-icon.loading svg { animation: spin .8s linear infinite; }
 .nav-more-button { display: none; }
 #topbar-conn { flex: none; }
 
@@ -2247,9 +2254,9 @@ table.stats-matrix {
 
   .topbar { height: 46px; padding: 0 8px 0 14px; gap: 6px; }
   .crumb { display: none; }
-  .topbar-title { display: block; }
+  .topbar-title { display: block; flex: 1; }
   #topbar-conn { display: inline-block; }
-  .topbar-icon { display: inline-flex; }
+  .topbar-icon { display: inline-flex; width: 36px; height: 36px; border-radius: 10px; }
   .page-head { margin-top: 4px; margin-bottom: 8px; }
   .page-head > h2 { display: none; }
 
@@ -2433,6 +2440,8 @@ table.stats-matrix {
 .log-step-fold { display: flex; align-items: center; gap: 6px; margin: 5px 6px; padding: 7px 8px; border: 1px dashed var(--line); border-radius: 8px; font-size: 11.5px; color: var(--muted); width: calc(100% - 12px); background: none; text-align: left; min-height: 32px; justify-content: flex-start; }
 .log-step-fold b { color: var(--fg-2); font-weight: 600; }
 .log-step-fold .st { color: var(--green); font-weight: 600; flex: none; }
+.log-step-fold .st.prep-st { color: var(--fg-2); background: var(--pill); border-radius: 4px; padding: 1px 5px; font-size: 10px; }
+.log-prep-fold { border-style: solid; background: var(--card-2); }
 .log-step-fold .expand-hint { margin-left: auto; color: var(--accent); flex: none; }
 .log-step-sep { display: flex; align-items: center; gap: 6px; margin: 5px 6px 4px; padding: 6px 8px; border-radius: 7px; background: var(--pill); font-size: 11.5px; color: var(--fg-2); }
 .log-step-sep b { color: var(--fg); font-weight: 650; }
