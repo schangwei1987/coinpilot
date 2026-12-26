@@ -11,7 +11,7 @@ from coinpilot.apps.kuaishou.modules.novel import (
     NovelCard, NovelModule, NovelReadingState, NovelView, describe_card,
     find_ad_close_node, find_ad_container, find_ad_label_node,
     find_ad_skip_node, find_end_hint, find_large_ad_overlay,
-    find_book_title, find_novel_cards, find_section_book,
+    find_book_cards, find_book_title, find_novel_cards, find_section_book,
     find_section_books, is_book_end_page, is_intro_page,
     is_novel_channel, is_novel_reader, next_stage_minutes,
     parse_reading_minutes)
@@ -544,6 +544,24 @@ class NovelBookEndTest(unittest.TestCase):
         self.assertEqual([b.text for b in books],
                          ["超级吞噬系统", "七零闪婚"])
 
+    def test_find_book_cards_without_section_header(self):
+        # 推荐区块标题滚出视口时，直接按 book_name RID 收集可见书卡
+        screen = make_screen(
+            node("搜书名/作者", rid=PREFIX + "search_bar_edit",
+                 bounds="[249,144][909,264]"),
+            node("贬妻为妾？重生后侯门主母另谋高嫁",
+                 rid=config.NOVEL_BOOK_NAME_RID, bounds="[558,855][1023,920]"),
+            node("断亲后，长姐带着娘家人发家致富",
+                 rid=config.NOVEL_BOOK_NAME_RID, bounds="[57,855][522,920]"),
+            node("更多", rid=PREFIX + "more", bounds="[915,1054][1023,1107]"),
+            node("断亲后，长姐带着娘家人发家致富",
+                 rid=config.NOVEL_BOOK_NAME_RID, bounds="[57,855][522,920]"),
+        )
+        cards = find_book_cards(screen)
+        self.assertEqual([c.text for c in cards],
+                         ["断亲后，长姐带着娘家人发家致富",
+                          "贬妻为妾？重生后侯门主母另谋高嫁"])
+
 
 class NovelCardSweepTest(unittest.TestCase):
     """真机卡片横向滑动：读取进度只滑不点，领奖逐个点「立即领取」。"""
@@ -846,9 +864,45 @@ class NovelBookSelectTest(unittest.TestCase):
                 prefer_recent=False, exclude=("被渣后，闪婚千亿总裁",)))
         self.assertEqual(view.last_open_error,
                          config.NOVEL_OPEN_NO_BOOK_REASON)
-        self.assertEqual(len(device.swipes),
+        scroll_downs = [s for s in device.swipes if s[1] > s[3]]
+        self.assertEqual(len(scroll_downs),
                          config.NOVEL_RECOMMEND_SCROLL_MAX)
         self.assertEqual(device.taps, [])
+
+    def test_recommend_falls_back_to_book_cards_without_header(self):
+        # 201 实测：快速上滑后「推荐小说」标题滚出视口，只剩 book_name 书卡
+        top = [
+            node("推荐A", rid=config.NOVEL_BOOK_NAME_RID,
+                 bounds="[57,855][522,920]"),
+            node("被渣后，闪婚千亿总裁", rid=config.NOVEL_BOOK_NAME_RID,
+                 bounds="[558,855][1023,920]"),
+        ]
+        device = self._device(top, [])
+        view = NovelView(device, None)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.modules.novel.random.choice",
+                           side_effect=lambda seq: seq[-1]):
+            self.assertTrue(view.open_book(
+                prefer_recent=False, exclude=("被渣后，闪婚千亿总裁",)))
+        self.assertEqual(device.taps, [(57, 855, 522, 920)])
+
+    def test_recommend_scrolls_to_books_when_header_skipped(self):
+        top = [self.RECENT_HEADER, self.RECENT_BOOK]
+        scrolled = [
+            node("推荐A", rid=config.NOVEL_BOOK_NAME_RID,
+                 bounds="[57,855][522,920]"),
+            node("推荐B", rid=config.NOVEL_BOOK_NAME_RID,
+                 bounds="[558,855][1023,920]"),
+        ]
+        device = self._device(top, scrolled)
+        view = NovelView(device, None)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"), \
+                mock.patch("coinpilot.apps.kuaishou.modules.novel.random.choice",
+                           side_effect=lambda seq: seq[-1]):
+            self.assertTrue(view.open_book(
+                prefer_recent=False, exclude=("被渣后，闪婚千亿总裁",)))
+        self.assertTrue(device.swipes)
+        self.assertEqual(device.taps, [(558, 855, 1023, 920)])
 
 
 class FakeCenter:
@@ -1135,6 +1189,23 @@ class NovelTaskTest(unittest.TestCase):
         self.assertEqual(view.open_calls[0][0], True)
         self.assertEqual(view.open_calls[1],
                          (False, ("被渣后，闪婚千亿总裁",)))
+
+    def test_finished_book_stays_excluded_after_recovery_rerun(self):
+        # 框架恢复会再次调用同一个 task 的 run()：已看完的书要继续排除，
+        # 不能又从「最近阅读」点回那本已完结的书
+        task = WatchNovelTask(target_minutes=10, goal_buffer_minutes=0,
+                              page_interval_min=0, page_interval_max=0)
+        task._finished_books.add("被渣后，闪婚千亿总裁")
+        view = FakeNovelView([
+            channel_state(5),
+            state(reader=True, book_title="推荐新书"),
+            channel_state(10),
+        ])
+        view.progress_queue = [5, 10]
+        result, _ = _run(task, view, clock_step=10.0)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(view.open_calls[0],
+                         (True, ("被渣后，闪婚千亿总裁",)))
 
     def test_run_blocks_when_no_readable_book(self):
         task = WatchNovelTask(target_minutes=120)

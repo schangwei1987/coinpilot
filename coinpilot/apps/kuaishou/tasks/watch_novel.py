@@ -85,6 +85,9 @@ class WatchNovelTask(BaseTask):
         if self.page_interval_min > self.page_interval_max:
             self.page_interval_min, self.page_interval_max = (
                 self.page_interval_max, self.page_interval_min)
+        # 本次任务进程内已看完的书；框架恢复会再次调用 run()，保留它避免
+        # 反复点回「最近阅读」里那本已完结的书
+        self._finished_books = set()
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
@@ -125,7 +128,7 @@ class WatchNovelTask(BaseTask):
 
         counters = {"pages": 0, "books": 0, "ad_failures": 0,
                     "open_failures": 0, "session_started": started}
-        finished_books = set()       # 本次任务已看完的书名，选书时排除
+        finished_books = self._finished_books  # 本次任务已看完的书名，选书时排除
         prefer_recent = True         # 平常优先最近阅读；看完后改从推荐小说随机选
         idle = 0
         fallback_rounds = 0

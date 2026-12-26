@@ -491,6 +491,27 @@ def find_section_books(screen: Screen, titles):
     return header, result
 
 
+def find_book_cards(screen: Screen) -> list:
+    """屏幕上所有 ``book_name`` 书名卡片（按从上到下、从左到右排序）。
+
+    推荐小说区块标题可能已经滚出视口（RecyclerView 只暴露可见子节点），
+    此时无法按标题定位区块，退化为直接按书名卡片识别。
+    """
+    nodes = [n for n in screen.nodes
+             if n.bounds and n.rid == config.NOVEL_BOOK_NAME_RID
+             and _is_book_label((n.text or n.desc).strip())]
+    nodes.sort(key=lambda n: (n.bounds[1], n.bounds[0]))
+    result = []
+    seen = set()
+    for node in nodes:
+        label = (node.text or node.desc).strip()
+        if label in seen:
+            continue
+        seen.add(label)
+        result.append(node)
+    return result
+
+
 def find_section_book(screen: Screen, titles):
     """在指定区块标题下方找第一本可点的小说，返回 ``(header, node)``。"""
     header, books = find_section_books(screen, titles)
@@ -1043,7 +1064,12 @@ class NovelView:
         return (node.text or node.desc).strip()
 
     def _recommend_candidates(self, screen: Screen, exclude) -> list:
-        _, books = find_section_books(screen, config.NOVEL_RECOMMEND_SECTIONS)
+        header, books = find_section_books(
+            screen, config.NOVEL_RECOMMEND_SECTIONS)
+        if header is None:
+            # 区块标题可能已滚出视口（实测 201：快速上滑后只剩推荐书网格），
+            # 退化为按 book_name 卡片识别，避免把整屏推荐书误判为「没有书」
+            books = find_book_cards(screen)
         return [b for b in books if self._book_label(b) not in exclude]
 
     def open_book(self, screen: Screen = None,
@@ -1084,6 +1110,12 @@ class NovelView:
                 log.info("最近阅读没有可用的书，改从推荐小说选")
 
         candidates = self._recommend_candidates(screen, exclude)
+        if not candidates:
+            # 频道可能停在列表中段/底部：先回顶，从最近阅读往下逐屏找
+            self.scroll_to_top()
+            screen = self.snapshot()
+            if is_novel_channel(screen):
+                candidates = self._recommend_candidates(screen, exclude)
         if not candidates:
             for attempt in range(config.NOVEL_RECOMMEND_SCROLL_MAX):
                 self.scroll_down()
