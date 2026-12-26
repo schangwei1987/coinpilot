@@ -116,7 +116,7 @@ class WatchLiveTask(BaseTask):
         # 行下方有多个分钟里程碑，行按钮状态不代表首个倒计时是否完成
         return None
 
-    def start(self, ctx) -> bool:
+    def start(self, ctx) -> bool | TaskResult:
         if not ctx.center.ensure():
             log.warning("未能进入任务中心，观看直播任务暂不执行")
             return False
@@ -129,7 +129,9 @@ class WatchLiveTask(BaseTask):
         if self._entry_done(entry):
             log.info("「%s」入口已是完成态（按钮=%r，描述=%r），跳过",
                      entry.title, entry.button_text, entry.description)
-            raise TaskUnavailableError("今日已完成", self._entry_evidence(entry))
+            return TaskResult.done(
+                "今日已完成", code="done.already_done",
+                **self._entry_evidence(entry))
 
         target = entry.title_click_bounds or entry.title_bounds
         log.info("▶ 点击「%s」标题 @ %s（按钮=%r）",
@@ -158,15 +160,17 @@ class WatchLiveTask(BaseTask):
                 log.warning("观看直播达到调试时长上限 %.1f 分钟，结束", self.max_minutes)
                 self._exit_live(ctx)
                 return TaskResult.limited(
-                    "达到调试观看时长上限", reentries=total_reentries,
+                    "达到调试观看时长上限", code="limit.cap",
+                    reentries=total_reentries,
                     last_pendant=last_pendant)
 
             if not self._in_live(ctx):
                 log.warning("当前不在直播间，准备从任务中心重新进入")
                 rec = self._recover_reenter(ctx, limit, started, total_reentries)
                 if rec == "done":
-                    return TaskResult.unavailable("今日已完成",
-                                                  reentries=total_reentries)
+                    return TaskResult.done(
+                        "今日已完成", code="done.already_done",
+                        reentries=total_reentries)
                 if rec != "ok":
                     return TaskResult.blocked(
                         "直播异常后无法重新进入直播间",
@@ -265,8 +269,9 @@ class WatchLiveTask(BaseTask):
                     reentries=total_reentries, last_pendant=last_pendant)
             rec = self._recover_reenter(ctx, limit, started, total_reentries)
             if rec == "done":
-                return TaskResult.unavailable("今日已完成",
-                                              reentries=total_reentries)
+                return TaskResult.done(
+                    "今日已完成", code="done.already_done",
+                    reentries=total_reentries)
             if rec != "ok":
                 return TaskResult.blocked(
                     "直播异常退出后重新进入失败", cause=abnormal_reason,

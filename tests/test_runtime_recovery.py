@@ -185,7 +185,8 @@ class RecoveryTest(unittest.TestCase):
         task = FakeTask(start_failures=5)
         result = TaskExecutor(ctx, self.settings(max_recoveries=1),
                               FakeIncident()).execute(task, item_id="i")
-        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.code, "failed.recovery_exhausted")
         self.assertFalse(result.entered)
         self.assertEqual(result.recoveries, 1)
         self.assertEqual(result.reason, "start returned False")
@@ -315,7 +316,8 @@ class TaskResultContractTest(unittest.TestCase):
         result = TaskExecutor(ctx, self.settings(),
                               FakeIncident()).execute(
             task, item_id="i", spec=self.spec(max_recoveries=1))
-        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.code, "failed.recovery_exhausted")
         self.assertEqual(result.recoveries, 1)
         self.assertEqual(task.runs, 2)
         self.assertEqual(result.reason, "still stuck")
@@ -415,9 +417,12 @@ class TaskResultContractTest(unittest.TestCase):
         task = ResultTask([TaskBlockedError("看剧卡住", {"state": "blocked"})])
         result = TaskExecutor(ctx, self.settings(), incident).execute(
             task, item_id="i", spec=TASK_SPECS["watch-drama"])
-        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.code, "failed.recovery_exhausted")
         self.assertEqual(result.reason, "看剧卡住")
-        self.assertEqual(result.evidence, {"state": "blocked"})
+        self.assertEqual(result.evidence.get("state"), "blocked")
+        self.assertEqual(result.evidence.get("cause_code"),
+                         "blocked.transient")
         self.assertEqual(result.recoveries, 0)
         self.assertEqual(task.runs, 1)
         self.assertEqual(ctx.session.restarts, 0)
@@ -464,7 +469,7 @@ class TaskResultContractTest(unittest.TestCase):
                                               state="enter_failed")])
         result = TaskExecutor(ctx, self.settings(), incident).execute(
             task, item_id="i", spec=spec)
-        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
         self.assertTrue(incident.calls)
         self.assertEqual(incident.kwargs[0]["status"], "blocked")
         self.assertEqual(incident.kwargs[0]["evidence"],

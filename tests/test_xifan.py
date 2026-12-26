@@ -204,7 +204,9 @@ class OpenXifanLifecycleTest(unittest.TestCase):
                     title="看喜番短剧赚金币")
         task = OpenXifanTask()
         ctx = make_ctx(FakeDevice(), FakeCenter(row))
-        self.assertFalse(task.can_start(ctx))
+        result = task.can_start(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
 
     def test_can_start_defers_offscreen_entry(self):
         task = OpenXifanTask()
@@ -242,9 +244,10 @@ class OpenXifanLifecycleTest(unittest.TestCase):
         device = FakeDevice()
         task = OpenXifanTask()
         ctx = make_ctx(device, FakeCenter(row))
-        with self.assertRaises(TaskUnavailableError) as raised:
-            task.start(ctx)
-        self.assertEqual(raised.exception.reason, "今日已完成")
+        result = task.start(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日已完成")
         self.assertEqual(device.clicks, [])
 
     def test_start_unsupported_button_fails_without_click(self):

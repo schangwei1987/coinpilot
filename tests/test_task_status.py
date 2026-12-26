@@ -136,7 +136,9 @@ class TaskRecordStoreTest(TaskStatusTestBase):
             error="结果文件缺失", now=BASE + timedelta(minutes=5))
         records = self.store.list_task_records(day="2026-12-18")
         self.assertEqual(len(records), 2)
-        self.assertEqual({r["outcome"] for r in records}, {"unknown"})
+        self.assertEqual({r["outcome"] for r in records}, {"failed"})
+        self.assertEqual({r["reason_code"] for r in records},
+                         {"failed.unknown"})
         self.assertEqual({r["task"] for r in records},
                          {"watch-ad", "daily-signin"})
         self.assertTrue(all(r["reason"] == "结果文件缺失"
@@ -153,8 +155,10 @@ class TaskRecordStoreTest(TaskStatusTestBase):
             error="用户中断", now=BASE + timedelta(minutes=5))
         records = self.store.list_task_records(day="2026-12-18")
         self.assertEqual(len(records), 2)
-        self.assertEqual({r["outcome"] for r in records}, {"interrupted"})
+        self.assertEqual({r["outcome"] for r in records}, {"failed"})
         self.assertTrue(all(r["reason"] == "用户中断" for r in records))
+        self.assertEqual({r["reason_code"] for r in records},
+                         {"failed.interrupted"})
         self.assertEqual(self.store.get_job(job["id"])["status"],
                          "cancelled")
 
@@ -204,9 +208,11 @@ class TaskRecordStoreTest(TaskStatusTestBase):
         self.assertTrue(by_task["watch-novel"]["entered"])
         self.assertTrue(by_task["watch-novel"]["may_have_side_effects"])
         self.assertEqual(by_task["watch-novel"]["reason"], "结果文件缺失")
-        # 从未开始的任务不计为失败
-        self.assertEqual(by_task["gold-challenge"]["outcome"], "skipped")
+        # 从未开始的任务按失败（未执行）记录
+        self.assertEqual(by_task["gold-challenge"]["outcome"], "failed")
         self.assertFalse(by_task["gold-challenge"]["entered"])
+        self.assertEqual(by_task["gold-challenge"]["reason_code"],
+                         "failed.missing_result")
         self.assertEqual(by_task["gold-challenge"]["reason"],
                          "结果文件缺失，未执行")
 

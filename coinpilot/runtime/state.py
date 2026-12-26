@@ -13,6 +13,7 @@ import json
 import os
 import re
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -171,3 +172,75 @@ def device_lock(root: str | Path = "state", device: str = "auto",
     finally:
         _unlock(stream)
         stream.close()
+
+
+class DayState:
+    """按 设备 / 自然日 / 应用 持久化的轻量 KV。
+
+    用于任务跨运行记录当日累计值（如宝箱「已开到第几个」）；与方案断点
+    无关，同一设备同一天同一应用的所有运行共享。文件写入沿用临时文件 +
+    fsync + os.replace 的原子方式。
+    """
+
+    def __init__(self, root: str | Path, device: str, app: str,
+                 date: str | None = None, reset_hour: int = 0):
+        self.root = Path(root)
+        self.device = device
+        self.app = app
+        self.date = date or state_date(reset_hour=reset_hour)
+        self.path = (self.root / "day-state" / safe_name(device)
+                     / safe_name(app) / f"{self.date}.json")
+        self._data: dict[str, Any] | None = None
+
+    def load(self) -> dict[str, Any]:
+        if self._data is not None:
+            return self._data
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        self._data = data
+        return self._data
+
+    def save(self) -> Path:
+        payload = self.load()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_name(
+            f".{self.path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+        try:
+            with open(temp, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, self.path)
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return self.path
+
+    def section(self, task_key: str) -> dict[str, Any]:
+        data = self.load()
+        section = data.get(task_key)
+        if not isinstance(section, dict):
+            section = {}
+            data[task_key] = section
+        return section
+
+    def get(self, task_key: str, key: str, default: Any = None) -> Any:
+        return self.section(task_key).get(key, default)
+
+    def set(self, task_key: str, key: str, value: Any) -> Any:
+        self.section(task_key)[key] = value
+        self.save()
+        return value
+
+    def update(self, task_key: str, **values: Any) -> dict[str, Any]:
+        section = self.section(task_key)
+        section.update(values)
+        self.save()
+        return dict(section)

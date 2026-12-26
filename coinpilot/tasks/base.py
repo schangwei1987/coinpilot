@@ -18,13 +18,26 @@ from .entry import TaskEntry
 
 
 class TaskStatus(str, Enum):
-    """任务执行结果；由框架统一决定恢复与采证。"""
+    """任务执行结果；由框架统一决定恢复与采证。
 
-    DONE = "done"                # 正常完成 / 达到业务结束条件
-    UNAVAILABLE = "unavailable"  # 今日已完成 / 入口本不存在
-    LIMIT = "limit"              # 调试上限
-    BLOCKED = "blocked"          # 卡住/页面异常/未识别 → 触发框架恢复
-    FAILED = "failed"            # 业务性终态失败（默认不重试）
+    最终归一结果只有 ``done / limit / unavailable / failed`` 四个；
+    ``blocked`` 是瞬态，只用于触发框架恢复，恢复耗尽后归一为 ``failed``。
+    """
+
+    DONE = "done"                # 达成完成条件（本次或历史检查）
+    UNAVAILABLE = "unavailable"  # 无入口 / 无法进入 / 不具备参与资格
+    LIMIT = "limit"              # 正常结束但未达完成条件（含配置上限）
+    BLOCKED = "blocked"          # 瞬态卡住 → 触发框架恢复，不落最终结果
+    FAILED = "failed"            # 确定性失败 / 恢复耗尽
+
+
+DEFAULT_RESULT_CODES = {
+    TaskStatus.DONE: "done.completed",
+    TaskStatus.UNAVAILABLE: "unavailable.generic",
+    TaskStatus.LIMIT: "limit.incomplete",
+    TaskStatus.BLOCKED: "blocked.transient",
+    TaskStatus.FAILED: "failed.generic",
+}
 
 
 @dataclass
@@ -34,59 +47,70 @@ class TaskResult:
     status: TaskStatus = TaskStatus.DONE
     reason: str = ""
     evidence: dict = field(default_factory=dict)
+    code: str = ""
+
+    def __post_init__(self):
+        if not self.code:
+            self.code = DEFAULT_RESULT_CODES.get(self.status, "failed.generic")
 
     @classmethod
-    def done(cls, reason: str = "", **evidence) -> "TaskResult":
-        return cls(TaskStatus.DONE, reason, dict(evidence))
+    def done(cls, reason: str = "", *, code: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.DONE, reason, dict(evidence), code)
 
     @classmethod
-    def blocked(cls, reason: str = "", **evidence) -> "TaskResult":
-        return cls(TaskStatus.BLOCKED, reason, dict(evidence))
+    def blocked(cls, reason: str = "", *, code: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.BLOCKED, reason, dict(evidence), code)
 
     @classmethod
-    def failed(cls, reason: str = "", **evidence) -> "TaskResult":
-        return cls(TaskStatus.FAILED, reason, dict(evidence))
+    def failed(cls, reason: str = "", *, code: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.FAILED, reason, dict(evidence), code)
 
     @classmethod
-    def unavailable(cls, reason: str = "", **evidence) -> "TaskResult":
-        return cls(TaskStatus.UNAVAILABLE, reason, dict(evidence))
+    def unavailable(cls, reason: str = "", *, code: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.UNAVAILABLE, reason, dict(evidence), code)
 
     @classmethod
-    def limited(cls, reason: str = "", **evidence) -> "TaskResult":
-        return cls(TaskStatus.LIMIT, reason, dict(evidence))
+    def limited(cls, reason: str = "", *, code: str = "", **evidence) -> "TaskResult":
+        return cls(TaskStatus.LIMIT, reason, dict(evidence), code)
 
 
 class TaskError(RuntimeError):
     """任务主动报告的结构化失败；继承 RuntimeError 兼容旧调用方。"""
 
     status = TaskStatus.FAILED
+    default_code = "failed.generic"
 
-    def __init__(self, reason: str = "", evidence: dict | None = None):
+    def __init__(self, reason: str = "", evidence: dict | None = None,
+                 *, code: str = ""):
         super().__init__(reason)
         self.reason = reason
         self.evidence = dict(evidence or {})
+        self.code = code or self.default_code
 
 
 class TaskBlockedError(TaskError):
-    """任务卡住/页面异常，希望框架重启应用后重试。"""
+    """任务卡住/页面异常，希望框架重启应用后重试（瞬态，不落最终结果）。"""
 
     status = TaskStatus.BLOCKED
+    default_code = "blocked.transient"
 
 
 class TaskFailedError(TaskError):
     """业务性终态失败。"""
 
     status = TaskStatus.FAILED
+    default_code = "failed.generic"
 
 
 class TaskUnavailableError(TaskError):
-    """任务今日已完成或入口本就不存在。"""
+    """无入口 / 无法进入 / 不具备参与资格。"""
 
     status = TaskStatus.UNAVAILABLE
+    default_code = "unavailable.generic"
 
 
 def normalize_task_result(value) -> TaskResult:
-    """把任务 run() 返回值统一为 TaskResult；None 视为正常完成。"""
+    """把任务 run()/can_start()/start() 返回值统一为 TaskResult；None 视为正常完成。"""
     if value is None:
         return TaskResult()
     if isinstance(value, TaskResult):
@@ -99,7 +123,7 @@ def normalize_task_result(value) -> TaskResult:
         except ValueError:
             pass
     raise TypeError(
-        f"任务 run() 返回类型非法: {type(value).__name__}；"
+        f"任务返回类型非法: {type(value).__name__}；"
         "应为 None / TaskStatus / TaskResult")
 
 
@@ -132,6 +156,7 @@ class TaskContext:
     incident: object = None     # IncidentRecorder（任务执行器挂载）
     recovery: object = None     # RecoverySettings
     task_entry: TaskEntry | None = None  # 当前任务匹配到的 UI 行
+    day_state: object = None    # 按设备/自然日/应用持久化的轻量 KV（可选）
 
     def __post_init__(self):
         if self.center is None and self.nav is not None:

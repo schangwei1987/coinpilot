@@ -256,10 +256,13 @@ class TaskFlowTest(unittest.TestCase):
         device = FakeDevice()
         ctx = make_ctx(device, make_screen(),
                        FakeCenter([make_entry(button="明天再来", desc="打卡成功，明天记得来瓜分金币")]))
-        self.assertFalse(task.can_start(ctx))
+        can = task.can_start(ctx)
+        self.assertEqual(can.status, TaskStatus.DONE)
+        self.assertEqual(can.code, "done.already_done")
         self.assertTrue(task.start(ctx))
         result = task.run(ctx)
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(device.clicks, [])
 
     def test_entry_button_variants_all_enter(self):
@@ -341,7 +344,7 @@ class TaskFlowTest(unittest.TestCase):
 
         ret = task._choose_and_submit_tier(ctx)
         self.assertIsNotNone(ret)
-        self.assertEqual(ret.status, TaskStatus.DONE)
+        self.assertEqual(ret.status, TaskStatus.LIMIT)
         self.assertEqual(ret.evidence.get("skip_reason"), "balance_insufficient")
         # 不能有点击「立即投币」(y~1990) 的记录
         for b in device.clicks:
@@ -360,7 +363,7 @@ class TaskFlowTest(unittest.TestCase):
         task._snapshot_ocr = lambda c: seq.pop(0) if seq else closed
 
         ret = task._choose_and_submit_tier(ctx)
-        self.assertEqual(ret.status, TaskStatus.DONE)
+        self.assertEqual(ret.status, TaskStatus.LIMIT)
         self.assertEqual(ret.evidence.get("skip_reason"), "bet_bounds_unmatched")
         for b in device.clicks:
             self.assertFalse(b[1] > 1900 and b[3] < 2100, f"误点立即投币: {b}")

@@ -18,37 +18,39 @@
 
 ## 2. 生命周期契约
 
+> 完整结果语义、原因码与逐任务完成条件见
+> [TASK_RESULT_STANDARD.md](TASK_RESULT_STANDARD.md)。
+
 | 方法 | 约定 |
 | --- | --- |
-| `can_start(ctx)` | 只读检查。明确今日已完成/不可用时返回 `False` 并写清日志；当前屏找不到入口但可能在屏幕外时返回 `True`，交给 `start()` 查找。 |
-| `start(ctx)` | 进入任务页并确认可见后返回 `True`。<br>导航/页面瞬态失败 → 返回 `False`（框架按 BLOCKED 恢复）；<br>回顶+逐屏查找后入口不存在 → 抛 `TaskUnavailableError("未找到任务入口", {...})`；<br>入口行完整但动作未定义（如新按钮文案） → 抛 `TaskFailedError(...)`。 |
+| `can_start(ctx)` | 只读检查。返回 `True/False`；也可返回 `TaskResult` 直接给出结果（检查已完成 → D、无待办 → L）。`False` 默认归一为 U（`unavailable.cannot_enter`）。当前屏找不到入口但可能在屏幕外时返回 `True`，交给 `start()` 查找。 |
+| `start(ctx)` | 进入任务页并确认可见后返回 `True`。<br>导航/页面瞬态失败 → 返回 `False`（瞬态 B，恢复耗尽 F）；<br>已确认今日已完成 → 返回 `TaskResult.done(..., code="done.already_done")`（也可在 `run()` 判定）；<br>回顶+逐屏查找后入口不存在 → 抛 `TaskUnavailableError("未找到任务入口", {...})`；<br>入口行完整但动作未定义（如新按钮文案） → 抛 `TaskFailedError(...)`。 |
 | `run(ctx)` | 必须有明确返回值，不允许静默 `return`/隐式 `None`。返回 `TaskResult` 或抛 `TaskError`。 |
+| `is_done(ctx)` | 断点续跑只读探测：`True` → D（`done.already_done`，不进入 `run`）；`False/None` → 继续执行。 |
 | `finish(ctx)` | 默认回起点页；任务专属收尾（关弹窗等）用 try/finally 调 `super().finish(ctx)`。 |
 
 ## 3. 结果语义
 
-| 场景 | 结果 | 框架行为 |
+最终归一结果只有 **D / L / U / F**；B（`blocked`）是瞬态，只触发恢复，恢复耗尽 → **F**。
+
+| 场景 | 结果 | 归一 |
 | --- | --- | --- |
-| 实际完成动作 | `TaskResult.done(reason, evidence...)` | `DONE` |
-| 今日已完成、入口不存在 | `TaskResult.unavailable(reason, evidence...)` / `start` 抛 `TaskUnavailableError` | `UNAVAILABLE`，不恢复重试；日志与断点记录 `reason` |
-| 调试上限 | `TaskResult.limited(reason, ...)` | `LIMIT` |
-| 页面异常/长循环卡住/校验超时等瞬态问题 | `TaskResult.blocked(reason, ...)` / `TaskBlockedError` / `start` 返回 `False` | 采证 + 恢复阶梯重试 |
-| 完整界面出现未定义动作/确定性的规则失配 | `TaskResult.failed(reason, ...)` / `TaskFailedError` | `FAILED`，只采一份 before 证据，不恢复 |
-| 用户中断 | `KeyboardInterrupt` | 由框架处理 |
+| 完成条件达成（本次或检查确认已达成） | `TaskResult.done(..., code="done.completed"/"done.already_done")`；`is_done=True`；`can_start/start` 返回 D | **D** |
+| 正常结束但未达完成条件 | `TaskResult.limited(..., code="limit.incomplete/cap/fallback")` | **L** |
+| 确定性无入口/无法进入/不具备资格 | `TaskUnavailableError` / `TaskResult.unavailable(... code="unavailable.entry_missing/cannot_enter/ineligible")` | **U** |
+| 瞬态卡住/校验超时/可恢复异常 | `TaskResult.blocked(...)` / `TaskBlockedError` / `start` 返回 `False` | 瞬态 **B** → 恢复重试；成功按后续结果，耗尽 → **F**（`failed.recovery_exhausted`） |
+| 确定性失败（未定义动作/规则失配/结果未确认/缺依赖） | `TaskResult.failed(... code="failed.*")` / `TaskFailedError` | **F** |
+| 用户中断 | `KeyboardInterrupt` | **F**（`failed.interrupted`），跳过收尾 |
 
 要点：
 
-- **不要把确定性失败包装成 `start()` 返回 `False`**：`False` 代表瞬态
-  BLOCKED，会触发最多 3 次重启恢复；
-- **不要用 `return None` 表示失败**：`normalize_task_result(None)` 视为 DONE，
-  会静默成功；
-- `unavailable` 原因要可区分：例如「今日已签到」与「未找到任务入口」都走
-  `UNAVAILABLE`，通过 `reason` / `evidence` 区分；
-- `evidence` 至少带 `title`、`description`、`button`、`state` 等定位字段，
-  方便从事故现场补规则。
-- 步骤结果会保留 `done` 的 `reason` / `evidence`、框架恢复次数 `recoveries`；
-  `blocked` 与 `failed` 在结果和页面上保持区分，`unavailable` 不再把整个
-  作业判为失败。
+- **今日已完成一律归 D**（`done.already_done`）：无论是 `run()` 读到完成态、`is_done=True`、`can_start/start` 检查发现已完成，还是断点已完成跳过；
+- **没有完成条件的任务正常结束只能归 L**（如 `watch-video`、`watch-ad` 未满 X/Y、`watch-continuous-ad`）；
+- **不要把确定性失败包装成 `start()` 返回 `False`**：`False` 代表瞬态，会触发恢复；
+- **不要用 `return None` 表示失败**：`normalize_task_result(None)` 视为 DONE；
+- `reason` 是给人看的文案；稳定判断用 `code`（落库 `reason_code`）；
+- `evidence` 至少带 `title`、`description`、`button`、`state` 等定位字段，方便从事故现场补规则；
+- 步骤结果保留 `reason` / `reason_code` / `evidence` / `recoveries`；`steps[].outcome` 只写 `done/limit/unavailable/failed`。
 
 ## 4. 入口识别与状态分类
 

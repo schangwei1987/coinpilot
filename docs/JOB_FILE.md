@@ -149,8 +149,8 @@ UTF-8 编码的 JSON，位于本次执行目录中，文件名不固定为 `job.
 
 | `status` | 含义 |
 | --- | --- |
-| `succeeded` | 执行流程完成，所有步骤为完成、跳过、今日已完成/不可用或调试上限结束 |
-| `failed` | 设备/流程失败，或任一步骤失败、卡住、被中断 |
+| `succeeded` | 执行流程完成，所有步骤为 `done` / `limit` / `unavailable` |
+| `failed` | 设备/流程失败，或任一步骤为 `failed`（含恢复耗尽、用户中断） |
 | `cancelled` | 收到 Ctrl+C 或 SIGTERM，在结束当前步骤后停止 |
 
 `error` 给出整体失败原因；仅因部分步骤未完成而失败时为“部分步骤未完成”，
@@ -158,17 +158,24 @@ UTF-8 编码的 JSON，位于本次执行目录中，文件名不固定为 `job.
 
 步骤字段：
 
-- `outcome`：`done`、`failed`、`skipped`、`unavailable`、`interrupted`、
-  `limit`、`blocked`。因断点已完成或本轮已完成的跳过记为 `skipped`；
-  开始条件不满足、入口不存在或今日已完成记为 `unavailable`；
-  卡住/恢复耗尽记为 `blocked`（与确定性业务失败 `failed` 区分）。
+- `outcome`：最终只有 `done`、`limit`、`unavailable`、`failed` 四个值。
+  `done` = 完成条件已达成（含 `is_done=True` / 断点已完成，`reason_code`
+  为 `done.already_done`）；`limit` = 正常结束但未达完成条件（含配置上限）；
+  `unavailable` = 无入口/无法进入/不具备资格；`failed` = 确定性失败或瞬态
+  `blocked` 恢复耗尽（`reason_code=failed.recovery_exhausted`）、用户中断
+  （`failed.interrupted`）。历史结果中的 `blocked` / `skipped` /
+  `interrupted` 仅为兼容旧数据。
 - `attempted`：兼容字段，等于 `entered`。
 - `entered`：`start()` 成功并真正进入 `run()` 为 `true`；`start` 失败、
   入口缺失、断点跳过为 `false`。
 - `may_have_side_effects`：由 `entered` 与 `outcome` 推导：进入过 `run()`
-  且结果为 `done`/`limit`/`blocked`/`failed`/`interrupted` 时为 `true`；
-  `unavailable`、`skipped` 或未进入执行时为 `false`。
-- `reason`：业务/状态原因（`done` 也可能有，例如“没有可操作的饭补时段”）。
+  且结果为 `done`/`limit`/`failed`（历史 `blocked`/`interrupted`）时为
+  `true`；`unavailable`、未进入执行（含 `done.already_done`）时为 `false`。
+- `reason`：业务/状态原因（人读文案）。
+- `reason_code`：稳定原因码（如 `done.completed`、`done.already_done`、
+  `limit.incomplete`、`limit.cap`、`unavailable.entry_missing`、
+  `failed.side_effect_unconfirmed`、`failed.recovery_exhausted`）；
+  `reason_code.split(".")[0]` 与 `outcome` 一致。
 - `error`：异常/框架错误文本；结构化业务原因只放 `reason`，不再与它重复。
 - `evidence`：任务声明的结构化证据（如 `rounds`），超过 4 KB 会截断为
   `{"truncated": true, ...}`。

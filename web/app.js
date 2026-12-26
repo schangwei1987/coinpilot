@@ -563,7 +563,7 @@
 
   // 步骤结果使用独立映射，避免和作业/设备状态混用。
   const STEP_LABELS = {
-    done: "完成", unavailable: "未执行", limit: "达到上限",
+    done: "完成", unavailable: "不可用", limit: "未达完成条件",
     blocked: "卡住", failed: "失败", skipped: "跳过", interrupted: "中断",
   };
   const SYSTEM_BALANCE_SCHEDULE_ID = "system-balance-snapshot";
@@ -573,7 +573,7 @@
   };
   const STATS_OUTCOME_LABELS = {
     done: "完成", failed: "失败", blocked: "卡住", interrupted: "中断",
-    unknown: "未知", skipped: "跳过", unavailable: "不可用", limit: "达到上限",
+    unknown: "未知", skipped: "跳过", unavailable: "不可用", limit: "未达完成条件",
   };
 
   const SIDE_EFFECT_TIP =

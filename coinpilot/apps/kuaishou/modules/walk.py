@@ -62,7 +62,7 @@ def find_claim_actions(screen: Screen):
     """当前页所有可点击的「领取」按钮，按从上到下排序并去重。"""
     result = []
     seen = set()
-    for node in screen.nodes:
+    for node in getattr(screen, "nodes", ()) or ():
         if not _is_claimable(node):
             continue
         key = (node.bounds, node_label(node))
@@ -132,3 +132,23 @@ class WalkView:
 
         return timing.wait_until(done, timeout, interval=0.5,
                                  desc=f"等待走路奖励「{claimed_text}」领取完成")
+
+
+WALK_FUTURE_HINTS = ("再走", "未达到", "不可领取")
+
+
+def remaining_milestone_texts(screen: Screen) -> list[str]:
+    """页面里仍提示「再走N步领X金币」等未达标文案的节点文本。"""
+    texts = []
+    for node in getattr(screen, "nodes", ()) or ():
+        text = node_label(node)
+        if text and any(hint in text for hint in WALK_FUTURE_HINTS):
+            texts.append(text)
+    return texts
+
+
+def all_milestones_claimed(screen: Screen) -> bool:
+    """无「领取」按钮且没有未达标里程碑提示 = 今日里程碑全部领完。"""
+    if find_claim_actions(screen):
+        return False
+    return not remaining_milestone_texts(screen)

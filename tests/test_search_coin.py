@@ -10,7 +10,7 @@ from coinpilot.apps.kuaishou.modules.search import (
     SearchModule, SearchView, find_pendant, find_search_button,
     is_search_home, is_search_result, is_search_screen, parse_countdown)
 from coinpilot.apps.kuaishou.tasks.search_coin import SearchCoinTask
-from coinpilot.tasks.base import TaskUnavailableError
+from coinpilot.tasks.base import TaskStatus, TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
@@ -329,7 +329,9 @@ class SearchTaskTest(unittest.TestCase):
         self.assertTrue(self.task().can_start(FakeCtx(page, center)))
 
         center.progress = (2, 2)
-        self.assertFalse(self.task().can_start(FakeCtx(page, center)))
+        result = self.task().can_start(FakeCtx(page, center))
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
 
     def test_is_done(self):
         page = FakePage()
@@ -358,9 +360,10 @@ class SearchTaskTest(unittest.TestCase):
         center = FakeCenter(progress=(2, 2), entry=None,
                             done_entry=(0, 0, 10, 10))
         ctx = FakeCtx(page, center)
-        with self.assertRaises(TaskUnavailableError) as raised:
-            self.task().start(ctx)
-        self.assertEqual(raised.exception.reason, "今日搜索任务已完成")
+        result = self.task().start(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日搜索任务已完成")
         self.assertEqual(ctx.device.clicks, [])
 
 

@@ -22,6 +22,7 @@ class FakeChest:
         self.choice_visible = False
         self.reward = False
         self.closed = 0
+        self.progress = None
 
     def find_claim(self):
         return (1, 2, 3, 4) if self.state == "claim" else None
@@ -39,6 +40,9 @@ class FakeChest:
 
     def find_video_choice(self):
         return self.choice if self.choice_visible else None
+
+    def reward_progress(self):
+        return self.progress
 
     def reward_visible(self):
         return self.reward
@@ -121,11 +125,24 @@ class FakeNav:
         return SimpleNamespace(text=self.feed._next_text())
 
 
+class FakeDayState:
+    def __init__(self, data=None):
+        self.data = dict(data or {})
+
+    def get(self, task_key, key, default=None):
+        return self.data.get(task_key, {}).get(key, default)
+
+    def update(self, task_key, **values):
+        self.data.setdefault(task_key, {}).update(values)
+        return dict(self.data[task_key])
+
+
 class FakeContext:
-    def __init__(self, chest, feed=None, in_center=True):
+    def __init__(self, chest, feed=None, in_center=True, day_state=None):
         self.center = FakeCenter(in_center)
         self.nav = FakeNav(chest, feed)
         self.device = FakeDevice()
+        self.day_state = day_state
 
 
 def pendant_xml(text):
@@ -189,7 +206,7 @@ class ClaimChestTaskTest(unittest.TestCase):
         ctx = FakeContext(chest)
         claims = []
 
-        def claim_one(context, chest_overlay, bounds):
+        def claim_one(context, chest_overlay, bounds, progress=None):
             self.assertTrue(context.center.is_task_center())
             self.assertIsNotNone(bounds)
             claims.append(True)
@@ -306,13 +323,26 @@ class ClaimChestTaskTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "宝箱领取未能确认"):
                 task.run(ctx)
 
-    def test_run_returns_done_when_no_more_chests(self):
+    def test_run_returns_limited_when_no_more_chests_unconfirmed(self):
         chest = FakeChest(state="done")
         task = ClaimChestTask()
         ctx = FakeContext(chest)
         result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.incomplete")
+        self.assertFalse(result.evidence["confirmed"])
+        self.assertEqual(result.evidence["chest_total"], 20)
+
+    def test_run_returns_done_when_daily_total_reached(self):
+        chest = FakeChest(state="done")
+        task = ClaimChestTask()
+        day_state = FakeDayState(
+            {"claim-chest": {"chest_index": 20, "chest_total": 20}})
+        ctx = FakeContext(chest, day_state=day_state)
+        result = task.run(ctx)
         self.assertEqual(result.status, TaskStatus.DONE)
-        self.assertEqual(result.reason, "没有可领取宝箱或冷却倒计时")
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.evidence["chest_index"], 20)
 
     def test_run_returns_blocked_when_task_center_unreachable(self):
         chest = FakeChest(state="claim")

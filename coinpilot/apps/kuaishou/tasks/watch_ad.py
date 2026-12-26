@@ -143,7 +143,7 @@ class WatchAdTask(BaseTask):
         log.info("连续 %d 次没抓到有效广告，结束「%s」", invalid, self.name)
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         ad = ctx.nav.view(ModuleId.AD_VIDEO)
         session = AdSession(
             ad,
@@ -160,7 +160,8 @@ class WatchAdTask(BaseTask):
         while True:
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 个广告，结束「%s」", self.max_rounds, self.name)
-                return TaskResult.limited("达到调试上限", rounds=rounds)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", rounds=rounds)
 
             rounds += 1
             task_progress(ctx, f"第 {rounds} 个广告")
@@ -194,8 +195,9 @@ class WatchAdTask(BaseTask):
                 if reward is not None and reward < self.min_reward_coins:
                     log.info("本条广告奖励 %d 金币，低于阈值 %d，结束广告组",
                              reward, self.min_reward_coins)
-                    return TaskResult.done("奖励低于阈值",
-                                           reward=reward, rounds=rounds)
+                    return TaskResult.limited("奖励低于阈值",
+                                              code="limit.incomplete",
+                                              reward=reward, rounds=rounds)
 
             # 读广告形态、等待领取的公共流程在 AdSession 里，打卡子任务共用。
             result = session.watch_one(countdown_text=countdown_text)
@@ -206,20 +208,22 @@ class WatchAdTask(BaseTask):
                 if reward is not None and reward < self.min_reward_coins:
                     log.info("本条广告奖励 %d 金币，低于阈值 %d，结束广告组",
                              reward, self.min_reward_coins)
-                    return TaskResult.done("奖励低于阈值",
-                                           reward=reward, rounds=rounds)
+                    return TaskResult.limited("奖励低于阈值",
+                                              code="limit.incomplete",
+                                              reward=reward, rounds=rounds)
 
                 if self.max_rounds and rounds >= self.max_rounds:
                     log.info("达到调试上限 %d 个广告，结束「%s」",
                              self.max_rounds, self.name)
                     return TaskResult.limited("达到调试上限",
-                                              rounds=rounds)
+                                              code="limit.cap", rounds=rounds)
 
                 next_state = self._continue_after_claim(ctx, ad)
                 if next_state is None or next_state[0] != "next":
                     log.info("广告组已全部看完或没有后续广告，结束「%s」",
                              self.name)
-                    return TaskResult.done("广告组已结束", rounds=rounds)
+                    return self._completion_result(ctx, "广告组已结束",
+                                                   rounds=rounds)
 
                 next_countdown_text = next_state[1]
                 continue
@@ -272,14 +276,27 @@ class WatchAdTask(BaseTask):
                     "watch-ad", scrolls=config.AD_ENTRY_SCROLLS) is None:
                 log.info("「%s」入口已消失（可能已达当日上限），结束",
                          config.AD_TASK_TITLE)
-                return TaskResult.done("任务入口已消失", rounds=rounds)
+                return self._completion_result(ctx, "任务入口已消失",
+                                               rounds=rounds)
 
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 个广告，结束「%s」", self.max_rounds, self.name)
-                return TaskResult.limited("达到调试上限", rounds=rounds)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", rounds=rounds)
 
             timing.pause(self.round_delay_min, self.round_delay_max,
                          "  %.1fs 后开始下一个广告")
+
+    def _completion_result(self, ctx, reason: str, **evidence) -> TaskResult:
+        """结束前按任务行 X/Y 进度判定 D 或 L。"""
+        try:
+            done = bool(self.is_done(ctx))
+        except Exception:
+            done = False
+        if done:
+            return TaskResult.done("看广告任务已完成（X/Y 满）",
+                                   code="done.completed", **evidence)
+        return TaskResult.limited(reason, code="limit.incomplete", **evidence)
 
     # ---------- 工具 ----------
     @staticmethod

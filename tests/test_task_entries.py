@@ -262,7 +262,9 @@ class TaskEntryTest(unittest.TestCase):
     def test_claim_chest_skips_when_not_claimable(self):
         task = ClaimChestTask()
         ctx = FakeCtx(FakeCenter(in_center=True), chest_page=FakeChest(None))
-        self.assertFalse(task.can_start(ctx))
+        result = task.can_start(ctx)
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.incomplete")
 
     def test_claim_chest_accepts_claimable(self):
         task = ClaimChestTask()
@@ -408,7 +410,9 @@ class TaskEntryTest(unittest.TestCase):
                     "去领取"): (0, 0, 10, 10)}
         ctx = FakeCtx(FakeCenter(in_center=True, entries=entries),
                       short_drama_page=FakePage(visible=True, earnings=True))
-        self.assertFalse(task.can_start(ctx))
+        result = task.can_start(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
 
 
 if __name__ == "__main__":

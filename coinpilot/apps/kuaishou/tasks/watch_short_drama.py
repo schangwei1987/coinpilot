@@ -138,12 +138,13 @@ class WatchShortDramaTask(BaseTask):
             if status_check_episodes is None else status_check_episodes)
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
         if page.reward_finished():
             log.info("红包已变成「%s」，今日短剧任务已完成，跳过「%s」",
                      config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
-            return False
+            return TaskResult.done("今日已完成", code="done.already_done",
+                                   state="reward_finished")
         if page.is_drama_page():
             return True
         # 全局入口兼容：信息流当前视频左下角有「看全集」或「…完整短剧…」
@@ -169,12 +170,13 @@ class WatchShortDramaTask(BaseTask):
             return None
         return progress[0] >= progress[1]
 
-    def start(self, ctx) -> bool:
+    def start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
         if page.reward_finished():
             log.info("红包已变成「%s」，今日短剧任务已完成，跳过「%s」",
                      config.SHORT_DRAMA_EARNINGS_TEXT, self.name)
-            return False
+            return TaskResult.done("今日已完成", code="done.already_done",
+                                   state="reward_finished")
         if page.in_detail():
             log.info("已在短剧详情页")
             return True
@@ -218,7 +220,7 @@ class WatchShortDramaTask(BaseTask):
         log.warning("点击后仍在任务中心，未进入短剧频道")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
         watched = 0.0
         episodes = 0
@@ -239,16 +241,19 @@ class WatchShortDramaTask(BaseTask):
                 log.info("累计观看 %.1f 分钟，达到调试上限 %.1f 分钟，结束「%s」",
                          watched / 60.0, self.max_minutes, self.name)
                 return TaskResult.limited(
-                    "达到调试上限", watched_seconds=round(watched, 1))
+                    "达到调试上限", code="limit.cap",
+                    watched_seconds=round(watched, 1))
             if self.max_dramas and dramas >= self.max_dramas:
                 log.info("达到调试上限 %d 部短剧，结束「%s」",
                          self.max_dramas, self.name)
                 return TaskResult.limited("达到调试上限",
+                                          code="limit.cap",
                                           dramas=dramas, episodes=episodes)
             if self.max_episodes and episodes >= self.max_episodes:
                 log.info("达到调试上限 %d 集，结束「%s」",
                          self.max_episodes, self.name)
                 return TaskResult.limited("达到调试上限",
+                                          code="limit.cap",
                                           dramas=dramas, episodes=episodes)
 
             screen = page.snapshot()

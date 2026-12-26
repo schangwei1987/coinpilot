@@ -295,11 +295,12 @@ class WatchLiveFlowTest(unittest.TestCase):
         with self.assertRaises(TaskUnavailableError):
             task.start(ctx)
 
-    def test_already_done_row_raises_unavailable(self):
+    def test_already_done_row_returns_done(self):
         task = WatchLiveTask()
         ctx = FakeCtx(FakeDevice(), FakeCenter(entry(button="已完成")))
-        with self.assertRaises(TaskUnavailableError):
-            task.start(ctx)
+        result = task.start(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
 
 
 class CliMappingTest(unittest.TestCase):

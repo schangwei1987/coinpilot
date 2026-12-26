@@ -164,3 +164,51 @@ class MealView:
 
 def _node_text(node) -> str:
     return ((node.text or "") + " " + (node.desc or "")).strip()
+
+
+# 四个时段的规范名与页面别名（页面可能用早/午/晚/夜宵/宵夜）。
+MEAL_SLOT_GROUPS = (
+    ("早饭", ("早饭", "早餐")),
+    ("午饭", ("午饭", "午餐")),
+    ("晚饭", ("晚饭", "晚餐")),
+    ("夜宵", ("夜宵", "宵夜")),
+)
+
+
+def _node_text(node) -> str:
+    return ((node.text or "") + " " + (node.desc or "")).strip()
+
+
+def slot_states(screen: Screen) -> dict[str, str]:
+    """解析四个时段各自状态：done / pending / upcoming / missing。
+
+    仅用于判断「四时段是否全部已领取」，不做点击决策。
+    """
+    states = {}
+    nodes = list(getattr(screen, "nodes", ()) or ())
+    for canonical, aliases in MEAL_SLOT_GROUPS:
+        status = "missing"
+        for node in nodes:
+            text = _node_text(node)
+            if not text or not any(a in text for a in aliases):
+                continue
+            if _is_done_text(text):
+                status = "done"
+                break
+            if (any(h in text for h in config.MEAL_PENDING_HINTS)
+                    or _is_actionable(node)):
+                if status != "done":
+                    status = "pending"
+            elif (config.MEAL_COUNTDOWN_HINT in text
+                  or re.search(config.MEAL_COUNTDOWN_RE, text)):
+                if status in ("missing",):
+                    status = "upcoming"
+            elif status == "missing":
+                status = "upcoming"
+        states[canonical] = status
+    return states
+
+
+def all_slots_claimed(screen: Screen) -> bool:
+    """早饭/午饭/晚饭/夜宵四个时段是否全部已领/已补签。"""
+    return all(state == "done" for state in slot_states(screen).values())

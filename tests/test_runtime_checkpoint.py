@@ -154,7 +154,7 @@ class CheckpointTest(unittest.TestCase):
         self.assertTrue(self.run_one(self.execution(task)))
         self.assertEqual(task.starts, 0)
         record = self.state.item(1, "item-1")
-        self.assertEqual(record["status"], STATUS_BLOCKED)
+        self.assertEqual(record["status"], STATUS_FAILED)
         self.assertEqual(record["reason"], "设备锁屏，无法继续")
 
     def test_unavailable_is_recorded_and_not_run(self):

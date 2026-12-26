@@ -115,7 +115,7 @@ class WatchAdVideoTask(VideoTaskBase):
         log.warning("点击后未进入旧版广告视频页")
         return False
 
-    def run(self, ctx):
+    def run(self, ctx) -> TaskResult:
         if ctx.nav.view(ModuleId.AD_VIDEO_FEED).form() != "legacy":
             log.warning("当前不是旧版广告视频页，结束「%s」", self.name)
             return TaskResult.blocked("当前不是旧版广告视频页")
@@ -198,7 +198,8 @@ class WatchAdVideoTask(VideoTaskBase):
 
             if self.max_videos and videos >= self.max_videos:
                 log.info("达到调试上限 %d 个广告视频，结束", self.max_videos)
-                return TaskResult.limited("达到调试上限", videos=videos)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", videos=videos)
 
             if productive:
                 dead_streak = 0
@@ -208,8 +209,9 @@ class WatchAdVideoTask(VideoTaskBase):
                 if dead_streak >= self.max_dead:
                     log.info("连续 %d 个广告视频无进度，结束「%s」",
                              self.max_dead, self.name)
-                    return TaskResult.blocked(
-                        "连续广告视频无进度", videos=videos,
+                    return TaskResult.limited(
+                        "连续广告视频无进度，未达完成条件",
+                        code="limit.incomplete", videos=videos,
                         dead_streak=dead_streak)
 
             timing.pause(self.swipe_delay_min, self.swipe_delay_max,

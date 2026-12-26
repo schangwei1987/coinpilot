@@ -153,14 +153,17 @@ class OpenXifanTask(BaseTask):
         return rows[0]
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         if ctx.center is None or not ctx.center.is_task_center():
             return False
         row = self._row_on_screen(ctx)
         if row is not None and self._row_state(row) == STATE_DONE:
             log.info("「%s」今日已完成（按钮=%r），跳过「%s」",
                      row.title, row.button_text, self.name)
-            return False
+            return TaskResult.done(
+                "今日已完成", code="done.already_done",
+                title=row.title, description=row.description,
+                button=row.button_text, state=STATE_DONE)
         return True
 
     def is_done(self, ctx) -> bool | None:
@@ -176,7 +179,7 @@ class OpenXifanTask(BaseTask):
             return False
         return None
 
-    def start(self, ctx) -> bool:
+    def start(self, ctx) -> bool | TaskResult:
         entry = require_task_entry(
             ctx, "open-xifan", config.XIFAN_TASK_TITLE,
             scrolls=self.entry_scrolls)
@@ -192,7 +195,8 @@ class OpenXifanTask(BaseTask):
                 ctx.center.scroll_to_top()
             except Exception:
                 pass
-            raise TaskUnavailableError("今日已完成", evidence)
+            return TaskResult.done("今日已完成", code="done.already_done",
+                                   **evidence)
         if state == STATE_UNSUPPORTED:
             log.warning("「%s」按钮未定义（%r），不点击",
                         entry.title, entry.button_text)

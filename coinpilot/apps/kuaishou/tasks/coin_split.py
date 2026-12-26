@@ -79,14 +79,17 @@ class CoinSplitTask(BaseTask):
         self._ocr_engine = None
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         if not ctx.center.is_task_center():
             return False
         row = self._screen_row(ctx)
         if row is not None and self._entry_done(row) and not self.signup_next:
             log.info("投币瓜分今日已打卡且未开启下期报名（%s | %s），跳过",
                      row.button_text, row.description)
-            return False
+            return TaskResult.done(
+                "今日已打卡", code="done.already_done",
+                title=row.title, button=row.button_text,
+                description=row.description)
         return True
 
     def is_done(self, ctx) -> bool | None:
@@ -126,8 +129,9 @@ class CoinSplitTask(BaseTask):
 
     def run(self, ctx) -> TaskResult:
         if self._already_done:
-            return TaskResult.unavailable(self._done_reason or "今日已打卡",
-                                          **self._done_evidence)
+            return TaskResult.done(self._done_reason or "今日已打卡",
+                                   code="done.already_done",
+                                   **self._done_evidence)
         # 确认进入活动页
         if not self._wait_coin_page(ctx, config.COIN_SPLIT_PAGE_TIMEOUT):
             raise TaskFailedError("未进入投币瓜分活动页", evidence={"title": self.title})
@@ -204,6 +208,7 @@ class CoinSplitTask(BaseTask):
                      "且下期已报名" if self.signup_next else "")
             return TaskResult.done(
                 "今日已打卡" + ("且下期已报名" if self.signup_next else ""),
+                code="done.already_done",
                 signed=True, signup_next=False, already_signed_up=already_signed_up)
 
         reason_parts = ["今日签到完成" if did_signin else "今日已是打卡状态"]
@@ -282,7 +287,8 @@ class CoinSplitTask(BaseTask):
             from ....ocr import default_ocr_engine
             engine = self._ocr_engine = default_ocr_engine()
         if engine is None:
-            raise TaskFailedError("当前环境未安装 rapidocr_onnxruntime，无法安全识别投币弹窗")
+            raise TaskFailedError("当前环境未安装 rapidocr_onnxruntime，无法安全识别投币弹窗",
+                              code="failed.env")
         return engine
 
     def _snapshot_ocr(self, ctx):
@@ -537,6 +543,7 @@ class CoinSplitTask(BaseTask):
                 log.warning("回到顶部后仍未确认「报名下期」按钮状态，不盲目点击")
                 return TaskResult.failed(
                     "今日打卡已完成，但未确认下期是否已报名（未投币）",
+                    code="failed.side_effect_unconfirmed",
                     signup_next=False, already_signed_up=False)
 
             log.info("▶ 点击「%s」@ %s", (btn.text or "").strip(), btn.bounds)
@@ -544,9 +551,9 @@ class CoinSplitTask(BaseTask):
             time.sleep(config.COIN_SPLIT_POST_TAP_WAIT)
             if not self._wait_signup_modal(ctx):
                 log.warning("点击「报名下期」后未弹出档位选择浮层，不重复点击")
-                return TaskResult.done(
+                return TaskResult.limited(
                     "今日打卡已完成，下期报名浮层未弹出（未投币）",
-                    signup_next=False)
+                    code="limit.incomplete", signup_next=False)
 
         return self._choose_and_submit_tier(ctx)
 
@@ -563,11 +570,13 @@ class CoinSplitTask(BaseTask):
     def _choose_and_submit_tier(self, ctx) -> TaskResult | None:
         snap, lines, popup = self._snapshot_ocr(ctx)
         if popup != page.POPUP_SIGNUP_TIERS:
-            return TaskResult.done("档位浮层已关闭（未投币）", signup_next=False)
+            return TaskResult.limited("档位浮层已关闭（未投币）",
+                                  code="limit.incomplete", signup_next=False)
         tiers = page.parse_tiers(lines)
         if not tiers:
             self._dismiss_popup(ctx, snap, lines, page.POPUP_SIGNUP_TIERS)
-            raise TaskFailedError("报名档位浮层未解析到任何档位，已安全关闭未投币")
+            raise TaskFailedError("报名档位浮层未解析到任何档位，已安全关闭未投币",
+                              code="failed.rule_mismatch")
 
         # 在满足上下限区间的档位里仍选最高档；无符合档位则不降级投小额
         target_pool = tiers
@@ -580,9 +589,10 @@ class CoinSplitTask(BaseTask):
             log.info("页面档位 %s 不满足投币区间 [%s, %s]，跳过下期投币（不降级投小额）",
                      [t.amount for t in tiers], self.min_bet_coins,
                      self.max_bet_coins or "不限")
-            return TaskResult.done(
+            return TaskResult.limited(
                 f"今日打卡已完成；下期可投档位不满足金额区间 [{self.min_bet_coins}, "
                 f"{self.max_bet_coins or '不限'}]，已跳过投币",
+                code="limit.incomplete",
                 signup_next=False, skip_reason="bet_bounds_unmatched",
                 min_bet_coins=self.min_bet_coins, max_bet_coins=self.max_bet_coins,
                 available_tiers=[t.amount for t in tiers])
@@ -598,8 +608,9 @@ class CoinSplitTask(BaseTask):
             log.warning("余额（%s）不足或无法确认（最高档 %d），为防扣现金跳过投币并关闭浮层",
                         balance, max_amount)
             self._dismiss_popup(ctx, snap, lines, page.POPUP_SIGNUP_TIERS)
-            return TaskResult.done(
+            return TaskResult.limited(
                 f"今日打卡已完成；下期报名因余额不足或未读到余额而跳过（最高档 {max_amount}）",
+                code="limit.incomplete",
                 signup_next=False, skip_reason="balance_insufficient",
                 target_amount=max_amount, balance=balance)
 
@@ -612,7 +623,8 @@ class CoinSplitTask(BaseTask):
             time.sleep(1.5)
             snap, lines, popup = self._snapshot_ocr(ctx)
             if popup != page.POPUP_SIGNUP_TIERS:
-                return TaskResult.done("选择档位时浮层关闭（未投币）", signup_next=False)
+                return TaskResult.limited("选择档位时浮层关闭（未投币）",
+                                  code="limit.incomplete", signup_next=False)
             # 重新解析（坐标基本不变，但防页面抖动）
             re_tiers = page.parse_tiers(lines)
             re_target = next((t for t in re_tiers if t.amount == max_amount), target)
@@ -620,7 +632,8 @@ class CoinSplitTask(BaseTask):
             if not page.is_tier_selected(image, re_target):
                 self._dismiss_popup(ctx, snap, lines, page.POPUP_SIGNUP_TIERS)
                 raise TaskFailedError(
-                    f"点击 {max_amount} 档位后未确认选中态，已安全关闭浮层未投币")
+                    f"点击 {max_amount} 档位后未确认选中态，已安全关闭浮层未投币",
+                    code="failed.side_effect_unconfirmed")
         else:
             log.info("最高档 %d 已是默认选中态", max_amount)
             # 用户强调「一定要选钱最多」；默认已选中时不重复点击以免个别 UI 切换态，
@@ -630,7 +643,8 @@ class CoinSplitTask(BaseTask):
         submit_line = page.find_submit_button_line(lines)
         if submit_line is None:
             self._dismiss_popup(ctx, snap, lines, page.POPUP_SIGNUP_TIERS)
-            raise TaskFailedError("未定位到「立即投币」按钮文字，已关闭浮层未投币")
+            raise TaskFailedError("未定位到「立即投币」按钮文字，已关闭浮层未投币",
+                              code="failed.rule_mismatch")
 
         submit_bounds = self._ocr_click_bounds(snap, submit_line)
         log.info("▶ 确认最高档位 %d 已选中，点击「立即投币」一次 @ %s",
@@ -669,4 +683,5 @@ class CoinSplitTask(BaseTask):
             self._dismiss_popup(ctx, snap_now, lines_now, page.POPUP_SIGNUP_TIERS)
         return TaskResult.failed(
             f"今日打卡已完成，但报名 {max_amount} 金币的结果未确认（未重复投币，请人工查看活动页）",
+            code="failed.side_effect_unconfirmed",
             signup_next=False, target_amount=max_amount, submit_unconfirmed=True)

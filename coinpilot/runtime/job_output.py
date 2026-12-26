@@ -100,7 +100,7 @@ class JobEventWriter:
                     attempted: bool = False, entered: bool | None = None,
                     reason: str = "", error: str = "",
                     evidence: dict | None = None, recoveries: int = 0,
-                    incidents=None) -> None:
+                    incidents=None, code: str = "") -> None:
         entered_flag = bool(attempted) if entered is None else bool(entered)
         record = {
             **self._step_fields(step),
@@ -111,6 +111,7 @@ class JobEventWriter:
                 outcome, entered_flag),
             "resumable": self.resumable,
             "reason": reason or "",
+            "reason_code": code or "",
             "error": error or "",
             "evidence": _safe_evidence(evidence),
             "recoveries": int(recoveries or 0),

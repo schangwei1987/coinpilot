@@ -284,10 +284,12 @@ class ContinuousSigninTaskTest(unittest.TestCase):
         ctx = self.make_ctx([signin_screen()])
         self.assertTrue(task.can_start(ctx))
 
-    def test_can_start_skips_when_signed_visible(self):
+    def test_can_start_returns_done_when_signed_visible(self):
         task = ContinuousSigninTask()
         ctx = self.make_ctx([signin_screen(signed=True)])
-        self.assertFalse(task.can_start(ctx))
+        result = task.can_start(ctx)
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.already_done")
 
     def test_can_start_waits_for_scroll_when_row_offscreen(self):
         task = ContinuousSigninTask()
@@ -318,7 +320,8 @@ class ContinuousSigninTaskTest(unittest.TestCase):
 
         self.assertTrue(task.start(ctx))
         result = task.run(ctx)
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已签到")
         self.assertEqual(result.evidence.get("title"), "连续签到14天得0.1元")
         self.assertEqual(ctx.device.clicks, [])

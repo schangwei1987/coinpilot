@@ -227,6 +227,7 @@ class WatchNovelTask(BaseTask):
                                 fallback_rounds - 1, self.name)
                     return TaskResult.limited(
                         "读不到阅读进度，按兜底时长结束",
+                        code="limit.fallback",
                         pages=counters["pages"], books=counters["books"])
                 log.warning("未读到服务端阅读进度（连续 %d/%d 轮），"
                             "按兜底 %.1f 分钟阅读",
@@ -376,11 +377,13 @@ class WatchNovelTask(BaseTask):
                 if self.max_pages and pages >= self.max_pages:
                     log.info("达到调试上限 %d 页，结束「%s」", self.max_pages,
                              self.name)
-                    return TaskResult.limited("达到调试上限", pages=pages)
+                    return TaskResult.limited("达到调试上限",
+                                              code="limit.cap", pages=pages)
                 if self.max_books and books >= self.max_books:
                     log.info("达到调试上限 %d 本小说，结束「%s」",
                              self.max_books, self.name)
-                    return TaskResult.limited("达到调试上限", books=books)
+                    return TaskResult.limited("达到调试上限",
+                                              code="limit.cap", books=books)
 
                 screen = page.snapshot()
                 if not page.clear_popups(screen):

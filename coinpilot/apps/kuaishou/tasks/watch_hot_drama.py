@@ -91,7 +91,7 @@ class WatchHotDramaTask(BaseTask):
         self._stop_result = None
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
         if page.is_hot_page() or page.hot_completed():
             return True
@@ -102,11 +102,15 @@ class WatchHotDramaTask(BaseTask):
         if progress is not None and progress[0] >= progress[1]:
             log.info("「%s」今日已完成 %d/%d，跳过",
                      config.HOT_DRAMA_TASK_TITLE, *progress)
-            return False
+            return TaskResult.done(
+                "今日已完成", code="done.already_done",
+                progress=list(progress))
         if self._row_done(ctx, scrolls=0):
             log.info("「%s」任务行显示已完成（进度消失/明日再来），跳过",
                      config.HOT_DRAMA_TASK_TITLE)
-            return False
+            return TaskResult.done(
+                "今日已完成", code="done.already_done",
+                title=config.HOT_DRAMA_TASK_TITLE)
 
         rows = ctx.center.find_task_rows(
             "watch-hot-drama", screen=ctx.nav.snapshot())
@@ -128,7 +132,7 @@ class WatchHotDramaTask(BaseTask):
             return True
         return None
 
-    def start(self, ctx) -> bool:
+    def start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
         for attempt in range(1, self.entry_attempts + 1):
             if page.is_hot_page() or page.hot_completed():
@@ -139,7 +143,13 @@ class WatchHotDramaTask(BaseTask):
             # 「关闭弹窗」），先关掉再找入口。
             self._dismiss_blockers(ctx)
 
-            entry = self._require_entry(ctx)
+            try:
+                entry = self._require_entry(ctx)
+            except TaskUnavailableError as e:
+                if e.reason == "今日已完成":
+                    return TaskResult.done(
+                        e.reason, code="done.already_done", **e.evidence)
+                raise
             if entry is None:
                 return False
 
@@ -151,10 +161,10 @@ class WatchHotDramaTask(BaseTask):
                 log.info("「%s」今日已完成 %d/%d，跳过",
                          config.HOT_DRAMA_TASK_TITLE, *self._initial_progress)
                 ctx.center.scroll_to_top()
-                raise TaskUnavailableError(
-                    "今日已完成",
-                    {"title": config.HOT_DRAMA_TASK_TITLE,
-                     "progress": list(self._initial_progress)})
+                return TaskResult.done(
+                    "今日已完成", code="done.already_done",
+                    title=config.HOT_DRAMA_TASK_TITLE,
+                    progress=list(self._initial_progress))
             row_total = (self._initial_progress[1]
                          if self._initial_progress is not None
                          else config.HOT_DRAMA_DEFAULT_TOTAL)
@@ -191,10 +201,10 @@ class WatchHotDramaTask(BaseTask):
                              "视为今日已完成", config.HOT_DRAMA_TASK_TITLE,
                              attempt)
                     ctx.center.scroll_to_top()
-                    raise TaskUnavailableError(
-                        "今日已完成",
-                        {"title": config.HOT_DRAMA_TASK_TITLE,
-                         "progress": [row_total, row_total]})
+                    return TaskResult.done(
+                        "今日已完成", code="done.already_done",
+                        title=config.HOT_DRAMA_TASK_TITLE,
+                        progress=[row_total, row_total])
 
         log.warning("连续 %d 次入口都未进入热门短剧页，结束启动",
                     self.entry_attempts)
@@ -258,7 +268,7 @@ class WatchHotDramaTask(BaseTask):
         time.sleep(1.0)
         ctx.nav.ensure(ModuleId.TASK_CENTER)
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
         done, row_total = self._initial_progress or (
             0, config.HOT_DRAMA_DEFAULT_TOTAL)
@@ -267,7 +277,8 @@ class WatchHotDramaTask(BaseTask):
         if done >= target_points:
             log.info("「%s」今日已完成 %d/%d，无需观看",
                      config.HOT_DRAMA_TASK_TITLE, done, row_total)
-            return TaskResult.done("今日已完成", done=done, total=row_total)
+            return TaskResult.done("今日已完成", code="done.already_done",
+                                   done=done, total=row_total)
 
         started = time.monotonic()
         limit = self.max_minutes * 60.0 if self.max_minutes else 0.0
@@ -277,7 +288,8 @@ class WatchHotDramaTask(BaseTask):
                 log.info("累计观看 %.1f 分钟，达到调试上限 %.1f 分钟，结束「%s」",
                          (time.monotonic() - started) / 60.0,
                          self.max_minutes, self.name)
-                return TaskResult.limited("达到调试上限", done=done,
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", done=done,
                                           total=row_total)
             self._stop_result = None
             remaining = target_points - done
@@ -293,7 +305,10 @@ class WatchHotDramaTask(BaseTask):
                 # 进不去且 X/Y 消失时 start() 抛 TaskUnavailableError(今日已完成)，
                 # 由框架按 UNAVAILABLE 收尾（不触发恢复）；进得去则继续看。
                 log.info("任务中心未读到进度，点击入口确认任务状态")
-                if self.start(ctx):
+                started = self.start(ctx)
+                if isinstance(started, TaskResult):
+                    return started
+                if started:
                     done, row_total = self._initial_progress or (done, row_total)
                     log.info("仍能进入热门短剧页，当前 %d/%d，继续观看",
                              done, row_total)
@@ -307,12 +322,16 @@ class WatchHotDramaTask(BaseTask):
                 log.info("「%s」进度 %d/%d，任务完成，结束「%s」",
                          config.HOT_DRAMA_TASK_TITLE, done, row_total, self.name)
                 return TaskResult.done("热门短剧任务完成",
+                                       code="done.completed",
                                        done=done, total=row_total)
             # 未达到目标：重新进入任务页做下一次
             self._initial_progress = (done, row_total)
             log.info("当前 %d/%d，继续下一次 %s 分钟",
                      done, row_total, self.minutes_per_point)
-            if not self.start(ctx):
+            started = self.start(ctx)
+            if isinstance(started, TaskResult):
+                return started
+            if not started:
                 log.warning("重新进入热门短剧页失败，结束「%s」", self.name)
                 return TaskResult.blocked(
                     "重新进入热门短剧页失败", done=done, total=row_total)
@@ -334,7 +353,8 @@ class WatchHotDramaTask(BaseTask):
             if limit and time.monotonic() - started >= limit:
                 log.info("累计观看 %.1f 分钟，达到调试上限 %.1f 分钟，结束",
                          (time.monotonic() - started) / 60.0, self.max_minutes)
-                self._stop_result = TaskResult.limited("达到调试上限")
+                self._stop_result = TaskResult.limited(
+                    "达到调试上限", code="limit.cap")
                 return False
 
             screen = page.snapshot()
@@ -349,7 +369,11 @@ class WatchHotDramaTask(BaseTask):
                     time.sleep(1.0)
                     continue
                 log.info("连续 %d 次读不到倒计时，尝试恢复", missing)
-                if self._recover(ctx, page, screen):
+                recovered = self._recover(ctx, page, screen)
+                if isinstance(recovered, TaskResult):
+                    self._stop_result = recovered
+                    return False
+                if recovered:
                     missing = 0
                     dead = 0
                     last = None
@@ -488,8 +512,11 @@ class WatchHotDramaTask(BaseTask):
         return None
 
     # ---------- 恢复 ----------
-    def _recover(self, ctx, page, screen) -> bool:
-        """倒计时不见了：关闭分享浮层 / 跳过广告 / 重新进入任务。"""
+    def _recover(self, ctx, page, screen):
+        """倒计时不见了：关闭分享浮层 / 跳过广告 / 重新进入任务。
+
+        返回 bool；重新进入时若 start() 判定今日已完成，返回该 TaskResult。
+        """
         if page.has_share_panel(screen):
             log.info("  关闭「分享给朋友」浮层")
             page.dismiss_share_panel()
@@ -508,10 +535,12 @@ class WatchHotDramaTask(BaseTask):
 
         if ctx.center.is_task_center():
             log.info("  已回到任务中心，重新进入")
-            return self.start(ctx)
+            result = self.start(ctx)
+            return result if isinstance(result, TaskResult) else bool(result)
 
         log.info("  不在热门短剧页（%s），回任务中心后重新进入",
                  getattr(screen, "activity", "").split(".")[-1] or "?")
         if not ctx.nav.ensure(ModuleId.TASK_CENTER):
             return False
-        return self.start(ctx)
+        result = self.start(ctx)
+        return result if isinstance(result, TaskResult) else bool(result)

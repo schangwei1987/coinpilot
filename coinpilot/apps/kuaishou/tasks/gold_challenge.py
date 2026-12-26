@@ -156,7 +156,8 @@ class GoldChallengeTask(BaseTask):
     def run(self, ctx) -> TaskResult:
         if self._entry_stage == "complete":
             log.info("金币大挑战今日任务已完成，跳过")
-            return TaskResult.done("今日已完成", stage="complete")
+            return TaskResult.done("今日已完成", code="done.already_done",
+                                   stage="complete")
         screen = self._event_screen(ctx)
         screen = self._ensure_daily_card(ctx, screen)
         for _ in range(_MAX_STEPS):
