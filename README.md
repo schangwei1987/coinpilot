@@ -591,7 +591,7 @@ python main.py -s 192.168.43.1:5555
 | `--start-lead SEC` | `15` | 同步启动前的准备时间（秒） |
 | `--require-all` | 关闭 | 任一设备预连接失败则整体退出 |
 | `--only-apps LIST` | — | 只执行指定应用；多设备请用 `devices.toml` 的 `apps` |
-| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `gold-challenge` / `watch-novel` / `search-coin` / `claim-chest` / `meal-subsidy` / `walk-coin` / `continuous-signin` / `open-xifan` / `all`，也接受中文名；与 `--config` 二选一 |
+| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `gold-challenge` / `coin-split`（投币瓜分百亿金币） / `watch-novel` / `search-coin` / `claim-chest` / `meal-subsidy` / `walk-coin` / `continuous-signin` / `open-xifan` / `all`，也接受中文名；与 `--config` 二选一 |
 | `--app APP` | `kuaishou` | 应用键或别名（`ks` / `快手`）；只能与 `--tasks` 一起使用 |
 | `--list-apps` | 关闭 | 列出可用应用后退出 |
 | `--list-tasks` | 关闭 | 列出可用任务、每个参数对应的命令行选项（括号内为配置文件参数名），以及仅能在 `--config` 中设置的参数后退出 |

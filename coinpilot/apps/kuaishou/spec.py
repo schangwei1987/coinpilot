@@ -508,6 +508,41 @@ GOLD_CHALLENGE_DAILY_POLL_INTERVAL = 1.0
 GOLD_CHALLENGE_POST_ACTION_WAIT = 1.0
 GOLD_CHALLENGE_ENTRY_SCROLLS = 30  # 任务中心入口最多下滑查找屏数
 
+# ---- 投币瓜分百亿金币（coin-split）----
+# 入口标题精确匹配「投币瓜分百亿金币」，避开上方「瓜分百亿」横幅。
+# 无弹窗时主页面文案在 XML 可读（去签到/立即打卡/报名下期/明日瓜分/期已打卡）；
+# 进入时的收益弹窗、打卡完成弹窗和「报名下期」档位浮层均不进无障碍树，
+# 必须用 OCR 识别文案与坐标，不能盲猜固定坐标点击投币按钮。
+COIN_SPLIT_TASK_TITLE = "投币瓜分百亿金币"
+COIN_SPLIT_TASK_TITLE_RULE = {"titles": (COIN_SPLIT_TASK_TITLE,)}
+COIN_SPLIT_ACTIVITY_HINT = "KwaiYodaWebViewActivity"
+COIN_SPLIT_PAGE_ANCHORS = ("瓜分百亿金币", "3步立赚金币")
+# 入口识别只看标题精确匹配（按钮随账号状态有「去瓜分/去打卡」等变体，不做白名单拦截）；
+# 按钮为「明天再来」（或描述含「打卡成功」）表示今日已签到。
+COIN_SPLIT_ENTRY_DONE_BUTTONS = ("明天再来", "明日再来")
+COIN_SPLIT_ENTRY_DONE_DESC_HINTS = ("打卡成功", "已打卡", "明天记得来瓜分")
+COIN_SPLIT_SIGNIN_BUTTON_TEXTS = ("去签到", "去打卡")
+COIN_SPLIT_MAIN_SIGNIN_HINTS = ("立即打卡",)
+COIN_SPLIT_SIGNED_HINTS = ("已打卡", "明日瓜分")
+COIN_SPLIT_NEXT_SIGNUP_TEXT = "报名下期"
+COIN_SPLIT_SIGNUP_SUBMIT_TEXT = "立即投币"
+COIN_SPLIT_BALANCE_PREFIX = "余额"
+COIN_SPLIT_REWARD_POPUP_ANCHORS = ("开心收下",)
+COIN_SPLIT_REWARD_POPUP_HINTS = ("成功瓜分", "我的收益")
+COIN_SPLIT_SIGNIN_POPUP_ANCHORS = ("我知道了",)
+COIN_SPLIT_SIGNIN_POPUP_HINTS = ("打卡任务完成", "明日一定来瓜分")
+COIN_SPLIT_POPUP_DISMISS_TEXTS = ("开心收下", "我知道了", "知道了", "好的")
+COIN_SPLIT_MILESTONE_HEADER = "累计参与额外得金币"
+COIN_SPLIT_MILESTONE_DONE_TEXT = "已领取"
+COIN_SPLIT_MILESTONE_REQUIRE_RE = r"投币\s*\d+\s*期"
+COIN_SPLIT_ENTRY_SCROLLS = 30
+COIN_SPLIT_PAGE_TIMEOUT = 20.0
+COIN_SPLIT_ACTION_TIMEOUT = 12.0
+COIN_SPLIT_POLL_INTERVAL = 1.0
+COIN_SPLIT_POST_TAP_WAIT = 2.5
+COIN_SPLIT_MAX_STEPS = 14
+COIN_SPLIT_SIGNUP_POLL_TIMEOUT = 8.0
+
 # ---- 看小说领金币（watch-novel）----
 # 入口：任务中心行标题；进入小说频道后顶部横向排列三张福利卡片
 # （签到 / 时长 / 阅读），顺序不固定、点击后会重排，可左右滑动：
@@ -884,6 +919,7 @@ TASK_TITLE_RULES = {
     "open-xifan": XIFAN_TASK_TITLE_RULE,
     "checkin-phone": CHECKIN_TASK_TITLE_RULE,
     "gold-challenge": GOLD_CHALLENGE_TASK_TITLE_RULE,
+    "coin-split": COIN_SPLIT_TASK_TITLE_RULE,
     "watch-novel": NOVEL_TASK_TITLE_RULE,
     "search-coin": SEARCH_TASK_TITLE_RULE,
     "meal-subsidy": MEAL_TASK_TITLE_RULE,

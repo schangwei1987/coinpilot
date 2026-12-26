@@ -241,6 +241,21 @@ _META = {
     "slot_update_timeout": _meta(
         "float", "时段状态超时", "等待时段按钮状态更新的最长时间。",
         minimum=0, advanced=True, unit="秒"),
+    "signup_next": _meta(
+        "bool", "报名下一期", "今日打卡完成后是否报名下一期（选最高档位投币）。"),
+    "max_bet_coins": _meta(
+        "int", "投币金额上限",
+        "报名下期单次投币上限；0 表示不限制，直接选择页面最高档位。",
+        minimum=0, unit="金币"),
+    "min_bet_coins": _meta(
+        "int", "投币金额下限",
+        "报名下期最低可投档位；默认 20 万，页面没有不低于该金额的档位时跳过投币（不降级投小额）；0 表示不设下限。",
+        minimum=0, unit="金币"),
+    "require_balance_enough": _meta(
+        "bool", "余额不足跳过投币",
+        "投币前检查未提现金币余额，不足目标档位时跳过投币（防止扣账户现金）。"),
+    "handle_milestones": _meta(
+        "bool", "领取累计里程碑", "是否尝试领取「累计参与额外得金币」里程碑奖励。"),
 }
 
 
@@ -511,6 +526,24 @@ TASK_DECLARATIONS = {
             P("sample_interval", 2.0),
             P("action_timeout", 10.0),
             P("poll_interval", 0.5),
+        ),
+    ),
+    "coin-split": TaskDeclaration(
+        key="coin-split",
+        label="投币瓜分百亿金币",
+        description="精确匹配入口进入投币瓜分活动，关闭上一期收益弹窗后完成今日签到，"
+                    "并在报名下一期时选择最高金额档位投币（余额不足自动跳过）。",
+        resume_policy="auto",
+        estimate_minutes=(1, 3),
+        params=(
+            P("signup_next", True),
+            P("max_bet_coins", 0),
+            P("min_bet_coins", 200000),
+            P("require_balance_enough", True),
+            P("handle_milestones", True),
+            P("entry_scrolls", 30),
+            P("action_timeout", 12.0),
+            P("poll_interval", 1.0),
         ),
     ),
     "coin-balance": TaskDeclaration(

@@ -83,6 +83,13 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
     "search-coin": {},
     "claim-chest": {},
     "gold-challenge": {},
+    "coin-split": {
+        "signup_next": "coin_split_signup_next",
+        "max_bet_coins": "coin_split_max_bet_coins",
+        "min_bet_coins": "coin_split_min_bet_coins",
+        "require_balance_enough": "coin_split_require_balance_enough",
+        "handle_milestones": "coin_split_handle_milestones",
+    },
     "meal-subsidy": {},
     "walk-coin": {},
     "continuous-signin": {},
@@ -214,6 +221,26 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    default=config.HOT_DRAMA_MAX_DEAD,
                    help=f"连续停帧/恢复失败多少次后结束，"
                         f"默认 {config.HOT_DRAMA_MAX_DEAD}")
+
+    cs = p.add_argument_group("投币瓜分百亿金币")
+    cs.add_argument("--coin-split-signup-next", dest="coin_split_signup_next",
+                    action="store_true", default=True,
+                    help="今日打卡完成后报名下一期（默认开启，选最高档位投币）")
+    cs.add_argument("--no-coin-split-signup-next", dest="coin_split_signup_next",
+                    action="store_false",
+                    help="只完成今日打卡签到，不报名下一期")
+    cs.add_argument("--coin-split-max-bet-coins", type=int, default=0,
+                    help="下期报名投币上限（金币），0 = 不限直接选最高档，默认 0")
+    cs.add_argument("--coin-split-min-bet-coins", type=int, default=200000,
+                    help="下期报名投币下限（金币），无达标档位时跳过投币；0 = 不设下限，默认 200000")
+    cs.add_argument("--no-coin-split-balance-guard",
+                    dest="coin_split_require_balance_enough",
+                    action="store_false", default=True,
+                    help="关闭余额保护（不推荐：金币不足时平台会从现金余额扣款）")
+    cs.add_argument("--no-coin-split-milestones",
+                    dest="coin_split_handle_milestones",
+                    action="store_false", default=True,
+                    help="不领取累计参与额外得金币里程碑奖励")
 
     c = p.add_argument_group("连续打卡白拿好礼")
     c.add_argument("--max-checkin", type=int,

@@ -7,6 +7,7 @@ from ....tasks.spec import TaskSpec
 from .checkin_phone import CheckinPhoneTask
 from .claim_chest import ClaimChestTask
 from .coin_balance import CoinBalanceTask
+from .coin_split import CoinSplitTask
 from .continuous_signin import ContinuousSigninTask
 from .gold_challenge import GoldChallengeTask
 from .meal_subsidy import MealSubsidyTask
@@ -58,6 +59,11 @@ TASK_SPECS: dict[str, TaskSpec] = {
                           "gold_challenge_daily_open", "challenge-daily-open"),
                  resume_policy="checkpoint",
                  # 报名/打卡/领奖不可重复执行：抛错只采证，不自动重启重试
+                 max_recoveries=0),
+        TaskSpec("coin-split", "投币瓜分百亿金币", CoinSplitTask,
+                 aliases=("coin_split", "toubi-split", "toubi",
+                          "投币瓜分", "投币瓜分百亿金币"),
+                 # 投币报名不可重复执行：失败只采证，不自动重启重投
                  max_recoveries=0),
         TaskSpec("watch-novel", "看小说领金币", WatchNovelTask,
                  aliases=("watch_novel", "novel", "小说", "看小说",

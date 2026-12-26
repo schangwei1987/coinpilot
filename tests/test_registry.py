@@ -36,7 +36,7 @@ class RegistryTest(unittest.TestCase):
             list(TASK_SPECS),
             ["watch-video", "watch-ad", "watch-ad-video",
              "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
-             "checkin-phone", "gold-challenge", "watch-novel",
+             "checkin-phone", "gold-challenge", "coin-split", "watch-novel",
              "search-coin", "claim-chest", "meal-subsidy", "walk-coin",
              "continuous-signin", "open-xifan", "coin-balance"])
 

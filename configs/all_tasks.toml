@@ -130,6 +130,21 @@ video_swipe_min = 20.0           # 读不到倒计时时上滑换视频的最短
 video_swipe_max = 30.0           # 读不到倒计时时上滑换视频的最长随机间隔（秒）
 video_stall_polls = 3            # 倒计时连续多少次采样不变就上滑换视频
 
+# 4.1 投币瓜分百亿金币：完整匹配入口完成今日签到，并在报名下期时选最高档位投币。
+[[tasks]]
+id = "ks-coin-split"
+app = "kuaishou"
+task = "coin-split"
+[tasks.params]
+signup_next = true               # 今日打卡完成后是否报名下一期
+max_bet_coins = 0                # 投币金额上限；0 = 不限，直接选页面最高档
+min_bet_coins = 200000           # 投币金额下限（默认 20 万）；页面无 ≥ 下限档位时跳过投币；0 = 不设下限
+require_balance_enough = true    # 金币余额不足目标档位时跳过投币（防扣现金）
+handle_milestones = true         # 尝试领取累计参与额外得金币里程碑奖励
+entry_scrolls = 30               # 查找入口最多下滑屏数
+action_timeout = 12.0            # 点击签到后等待状态确认（秒）
+poll_interval = 1.0              # 状态轮询间隔（秒）
+
 # 5. 搜索赚金币：搜索预置词并浏览结果直到完成当日次数。
 [[tasks]]
 id = "ks-search"
