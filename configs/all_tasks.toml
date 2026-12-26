@@ -145,6 +145,21 @@ entry_scrolls = 30               # 查找入口最多下滑屏数
 action_timeout = 12.0            # 点击签到后等待状态确认（秒）
 poll_interval = 1.0              # 状态轮询间隔（秒）
 
+# 4.2 观看直播赚海量金币：精确匹配入口进入直播间，30 秒读一次挂件倒计时直到已完成。
+[[tasks]]
+id = "ks-watch-live"
+app = "kuaishou"
+task = "watch-live"
+[tasks.params]
+sample_interval = 30.0           # 直播间时间控件读取间隔（秒）
+stall_polls = 3                  # 倒计时连续多少次不变判定异常，退出并重新进入
+max_reentries = 0                # 整场异常重进总次数上限；0 = 不限
+max_minutes = 0.0                # 调试用最长观看分钟数；0 = 直到挂件「已完成」
+entry_scrolls = 30               # 查找入口最多下滑屏数
+enter_timeout = 12.0             # 点击入口后等待进入直播间（秒）
+recovery_attempts = 5            # 单次异常连续尝试重进的最大次数
+missing_grace = 10.0             # 刚进直播间挂件未挂载时的宽限等待（秒）
+
 # 5. 搜索赚金币：搜索预置词并浏览结果直到完成当日次数。
 [[tasks]]
 id = "ks-search"

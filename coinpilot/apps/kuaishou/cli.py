@@ -70,6 +70,16 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_dead": "hot_drama_max_dead",
         "minutes_per_point": "hot_drama_per_point",
     },
+    "watch-live": {
+        "sample_interval": "live_sample_interval",
+        "stall_polls": "live_stall_polls",
+        "max_reentries": "live_max_reentries",
+        "max_minutes": "live_max_minutes",
+        "entry_scrolls": "live_entry_scrolls",
+        "enter_timeout": "live_enter_timeout",
+        "recovery_attempts": "live_recovery_attempts",
+        "missing_grace": "live_missing_grace",
+    },
     "checkin-phone": {
         "max_rounds": "max_checkin",
     },
@@ -221,6 +231,27 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    default=config.HOT_DRAMA_MAX_DEAD,
                    help=f"连续停帧/恢复失败多少次后结束，"
                         f"默认 {config.HOT_DRAMA_MAX_DEAD}")
+
+    lv = p.add_argument_group("观看直播赚海量金币")
+    lv.add_argument("--live-sample-interval", type=float, default=30.0,
+                    help="直播间时间控件读取间隔秒数，默认 30")
+    lv.add_argument("--live-stall-polls", type=int, default=3,
+                    help="倒计时连续多少次不变判定异常并重进直播间，默认 3")
+    lv.add_argument("--live-max-reentries", type=int, default=0,
+                    help="整场任务异常重进直播间的总次数上限（0 = 不限），默认 0")
+    lv.add_argument("--live-max-minutes", type=float, default=0.0,
+                    help="调试用最长观看分钟数（0 = 直到挂件已完成），默认 0")
+    lv.add_argument("--live-entry-scrolls", type=int,
+                    default=config.LIVE_ENTRY_SCROLLS,
+                    help=f"查找直播入口最多下滑屏数，默认 {config.LIVE_ENTRY_SCROLLS}")
+    lv.add_argument("--live-enter-timeout", type=float,
+                    default=config.LIVE_ENTER_TIMEOUT,
+                    help=f"点击入口后等待进入直播间的秒数，默认 {config.LIVE_ENTER_TIMEOUT:g}")
+    lv.add_argument("--live-recovery-attempts", type=int, default=5,
+                    help="单次异常恢复连续尝试重进直播间的最大次数，默认 5")
+    lv.add_argument("--live-missing-grace", type=float,
+                    default=config.LIVE_MISSING_GRACE,
+                    help=f"刚进直播间等待时间控件挂载的宽限秒数，默认 {config.LIVE_MISSING_GRACE:g}")
 
     cs = p.add_argument_group("投币瓜分百亿金币")
     cs.add_argument("--coin-split-signup-next", dest="coin_split_signup_next",

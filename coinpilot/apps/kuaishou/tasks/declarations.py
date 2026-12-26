@@ -43,6 +43,18 @@ _META = {
     "max_dead": _meta(
         "int", "连续无进展上限", "连续多少次没有检测到进展后结束或切换下一个。",
         minimum=0, advanced=True, unit="次"),
+    "stall_polls": _meta(
+        "int", "停滞判定次数", "时间控件连续多少次读取不变判定为异常。",
+        minimum=1, advanced=True, unit="次"),
+    "recovery_attempts": _meta(
+        "int", "异常恢复尝试次数", "单次异常后连续尝试重新进入直播间的最大次数。",
+        minimum=1, advanced=True, unit="次"),
+    "enter_timeout": _meta(
+        "float", "进入页面超时", "点击任务入口后等待进入目标页面的最长秒数。",
+        minimum=0, advanced=True, unit="秒"),
+    "missing_grace": _meta(
+        "float", "控件消失宽限", "时间控件单次未读到时的重读宽限秒数；宽限后仍读不到判定为异常。",
+        minimum=0, advanced=True, unit="秒"),
     "max_reentries": _meta(
         "int", "重新进入次数上限",
         "连续没有短剧入口时，回任务中心入口重新进入短剧频道的最大次数。",
@@ -380,6 +392,31 @@ TASK_DECLARATIONS = {
             P("entry_attempts", 3),
             P("minutes_per_point", 20.0),
             P("ad_skip_wait", 10.0),
+        ),
+    ),
+    "watch-live": TaskDeclaration(
+        key="watch-live",
+        label="观看直播赚海量金币",
+        description="精确匹配标题进入直播间，每 30 秒读取一次任务挂件倒计时直到「已完成」；"
+                    "时间控件消失或连续 3 次不变时退出直播间并重新进入。",
+        resume_policy="auto",
+        estimate_minutes=(15, 20),
+        params=(
+            P("sample_interval", 30.0,
+              label="挂件读取间隔", description="读取直播间时间控件（倒计时/已完成）的间隔秒数。"),
+            P("stall_polls", 3),
+            P("max_reentries", 0,
+              label="异常重进总上限",
+              description="整场任务因异常重新进入直播间的总次数上限；0 表示不限制。",
+              minimum=0, advanced=True, unit="次"),
+            P("max_minutes", 0.0),
+            P("entry_scrolls", 30),
+            P("enter_timeout", 12.0),
+            P("recovery_attempts", 5),
+            P("missing_grace", 10.0,
+              label="挂件挂载宽限",
+              description="刚进入直播间尚未读到倒计时时，等待时间控件挂载的宽限秒数；读到倒计时后再消失会立即退出重进。",
+              minimum=0, advanced=True, unit="秒"),
         ),
     ),
     "checkin-phone": TaskDeclaration(

@@ -901,6 +901,28 @@ CONTINUOUS_SIGNIN_VIDEO_EXTRA_BUFFER = 60.0    # 倒计时之外额外等待的�
 CONTINUOUS_SIGNIN_VIDEO_ZERO_GRACE = 15.0      # 倒计时归零后等「已完成」的宽限（秒）
 CONTINUOUS_SIGNIN_VIDEO_SWIPE_WAIT = 1.5       # 上滑换视频后的稳定等待（秒）
 
+# ---- 观看直播赚海量金币（watch-live）----
+# 入口标题完全匹配「观看直播赚海量金币」，点标题左侧进入 LiveSlideActivity 直播间。
+# 任务挂件 kem_activity_task_pendant 内 pendant_task_status 文案为「倒计时14:51」
+# （mm:ss），读满首个 15 分钟档变为「已完成」（不在直播间领奖，退出后回任务中心）。
+LIVE_TASK_TITLE = "观看直播赚海量金币"
+LIVE_TASK_TITLE_RULE = {"titles": (LIVE_TASK_TITLE,)}
+LIVE_ACTIVITY_HINT = "LiveSlideActivity"
+LIVE_PENDANT_STATUS_RID = "com.kuaishou.nebula:id/pendant_task_status"
+LIVE_CLOSE_RID = "com.kuaishou.nebula.live_audience_plugin:id/live_close"
+LIVE_COUNTDOWN_RE = r"(?:倒计时\s*)?(\d{1,3})\s*:\s*(\d{2})"
+LIVE_DONE_TEXTS = ("已完成", "已领取", "领取奖励", "已达成", "任务完成")
+LIVE_ENTRY_SCROLLS = 30
+LIVE_ENTER_TIMEOUT = 12.0           # 点击入口后等待进入直播间（秒）
+LIVE_SAMPLE_INTERVAL = 30.0         # 直播间时间控件读取间隔（秒）
+LIVE_STALL_POLLS = 3                # 连续 N 次时间不变判定异常
+LIVE_MISSING_GRACE = 10.0           # 刚进直播间挂件尚未挂载时的宽限等待（秒）
+LIVE_EXIT_SETTLE = 2.0              # 退出直播间后的稳定等待（秒）
+LIVE_REENTER_SETTLE = 2.0           # 重新进入前的额外等待（秒）
+LIVE_RECOVERY_ATTEMPTS = 5          # 单次异常恢复循环内最大重进次数
+LIVE_MAX_REENTRIES = 0              # 整场任务重进直播间总次数上限；0 = 不限制
+LIVE_MAX_MINUTES = 0.0              # 调试最长执行分钟数；0 = 不限制，直到挂件完成
+
 # ---- 任务中心入口匹配规则（按任务键汇总）----
 # 每个任务的标题规则定义在各自任务节；由 task_matching.py 编译为 TaskTitleRule
 # （匹配前归一化空白、全半角与大小写）。
@@ -925,6 +947,7 @@ TASK_TITLE_RULES = {
     "meal-subsidy": MEAL_TASK_TITLE_RULE,
     "walk-coin": WALK_TASK_TITLE_RULE,
     "continuous-signin": CONTINUOUS_SIGNIN_TASK_TITLE_RULE,
+    "watch-live": LIVE_TASK_TITLE_RULE,
 }
 
 # ---- 兜底 ----
