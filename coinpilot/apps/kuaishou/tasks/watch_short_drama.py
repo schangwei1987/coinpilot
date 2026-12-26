@@ -252,6 +252,14 @@ class WatchShortDramaTask(BaseTask):
                                           dramas=dramas, episodes=episodes)
 
             screen = page.snapshot()
+            # ---- 统一弹窗守卫：关闭分享浮层/挽留弹窗等遮挡后再判定页面 ----
+            if not self._clear_popups(ctx, page, screen, purpose="keep"):
+                log.warning("短剧弹窗无法关闭，交由框架恢复")
+                return TaskResult.blocked(
+                    "短剧弹窗无法关闭", episodes=episodes, dramas=dramas)
+            if page.popups_cleared() if hasattr(page, "popups_cleared") else False:
+                screen = page.snapshot()
+
             # 红包控件变成「查看收益/查收益」= 任务完成，立即结束
             if page.reward_finished(screen):
                 log.info("红包已变成「%s」，今日短剧任务完成，结束「%s」",
@@ -658,6 +666,7 @@ class WatchShortDramaTask(BaseTask):
         """
         for _ in range(max_steps):
             screen = page.snapshot()
+            self._clear_popups(ctx, page, screen, purpose="leave")
             if page.in_detail(screen):
                 ctx.device.press_back()
                 time.sleep(1.5)
@@ -678,17 +687,48 @@ class WatchShortDramaTask(BaseTask):
             return False
         return False
 
+    @staticmethod
+    def _clear_popups(ctx, page, screen=None, purpose: str = "keep") -> bool:
+        """调用页面级短剧弹窗守卫（真实 ShortDramaView 提供）。
+
+        测试替身若未实现 ``clear_popups`` 则直接放行，保留原行为。
+        """
+        clear = getattr(page, "clear_popups", None)
+        if not callable(clear):
+            return True
+        try:
+            return bool(clear(screen, purpose=purpose))
+        except TypeError:
+            return bool(clear(screen))
+
     def _leave_detail(self, ctx, page) -> bool:
-        """退出短剧详情页，回到信息流/短剧频道。"""
+        """退出短剧详情页，回到信息流/短剧频道。
+
+        若「确定要离开吗」挽留框已经弹出，即使 ``in_detail`` 因锚点被遮挡
+        而返回 False，也必须通过守卫（purpose="leave"）点「狠心离开」真正
+        退出，不能带着弹窗去任务中心滚动查找。
+        """
+        screen = page.snapshot()
+        self._clear_popups(ctx, page, screen, purpose="leave")
+        if hasattr(page, "popups_cleared") and page.popups_cleared():
+            screen = page.snapshot()
+
         for _ in range(2):
-            if not page.in_detail():
+            if not page.in_detail(screen):
                 return True
             log.info("退出短剧详情页")
             ctx.nav.step_out(ModuleId.SHORT_DRAMA)
-            # 等转场完成再决定要不要再点一次，避免把挽留框也点掉
-            if page.wait_left_detail(3.0):
+            # 等转场完成再决定要不要再点一次；中途若弹出挽留框立即点离开
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                screen = page.snapshot()
+                self._clear_popups(ctx, page, screen, purpose="leave")
+                if not page.in_detail(screen):
+                    return True
+                time.sleep(0.5)
+            if not page.in_detail(page.snapshot()):
                 return True
-        if page.in_detail():
+        if page.in_detail(page.snapshot()):
             ctx.device.press_back()
             time.sleep(1.5)
         return page.wait_left_detail(config.SHORT_DRAMA_NEXT_TIMEOUT)

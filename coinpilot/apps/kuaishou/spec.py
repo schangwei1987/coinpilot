@@ -235,6 +235,27 @@ SHORT_DRAMA_LEFT_CONFIRM = 3
 SHORT_DRAMA_LEAVE_CONFIRM = "确定要离开吗"   # 返回时的挽留弹窗
 # 挽留弹窗的离开按钮（不同版本文案不同：狠心离开 / 直接退出 / 坚持离开）
 SHORT_DRAMA_LEAVE_TEXTS = ("狠心离开", "直接退出", "坚持离开")
+
+# 短剧页弹窗守卫（short_drama_popups）：与小说 NovelPopupGuard 同构，
+# 供 ShortDramaView.clear_popups() 统一调用。
+# 关闭策略：
+#   confirm       点规则 confirm_texts（挽留框在 keep 模式为「继续观看」，leave 模式为「狠心离开」）
+#   positive_rid  点 confirm_rids 中的 resource-id
+#   label         通用关闭按钮（close_view / label，如浮层右上角 X）
+#   anonymous     匿名 X 候选（CloseButtonOverlay anonymous）
+#   close_tap     弹窗右上角相对坐标兜底（针对无障碍树匿名可点击 View 的 X）
+#   back          返回键（仅 back_safe=True 且按完仍在快手包内）
+SHORT_DRAMA_POPUP_LEAVE_TITLE = "确定要离开吗"
+SHORT_DRAMA_POPUP_LEAVE_ANCHORS = ("确定要离开吗", "要离开吗", "舍得离开")
+SHORT_DRAMA_POPUP_STAY_TEXTS = ("继续观看", "继续看剧", "留下看看", "再看看")
+SHORT_DRAMA_POPUP_SHARE_HINTS = ("分享给朋友", "分享得金币", "分享给好友")
+SHORT_DRAMA_POPUP_SHARE_ANCHORS = ("分享给朋友", "分享得金币")
+SHORT_DRAMA_POPUP_CLOSE_TAP = (0.92, 0.30)  # 1080 宽弹窗右上 X 附近兜底比例
+SHORT_DRAMA_POPUP_CLICK_WAIT = 0.8          # 点击关闭控件后等待界面反应
+SHORT_DRAMA_POPUP_VERIFY_TIMEOUT = 2.0      # 单次关闭策略后等待弹窗消失
+SHORT_DRAMA_POPUP_POLL_INTERVAL = 0.4
+SHORT_DRAMA_POPUP_CLEAR_TIMEOUT = 6.0       # 一轮弹窗清理的总上限
+SHORT_DRAMA_POPUP_MAX_ROUNDS = 3            # 连续关闭弹窗的个数上限
 SHORT_DRAMA_ENTER_TIMEOUT = 15.0             # 点击入口后等待短剧页
 SHORT_DRAMA_FULL_ENTER_TIMEOUT = 10.0        # 点击「看全集」/「完整短剧」后等待详情页
 SHORT_DRAMA_ENTRY_SCROLLS = 30               # 任务中心入口最多下滑查找屏数
@@ -270,6 +291,13 @@ HOT_DRAMA_TASK_TITLE = "看热门短剧得海量金币"
 HOT_DRAMA_TASK_TITLE_RULE = {"titles": (HOT_DRAMA_TASK_TITLE,)}
 HOT_DRAMA_DEFAULT_TOTAL = 5                  # 行进度默认 X/5
 HOT_DRAMA_PROGRESS_RE = r"(\d+)\s*/\s*(\d+)"
+# 今日任务完成后，任务行描述由「看20分钟必得600金币 X/5」变成
+# 「明日再来必得金币」（X/Y 消失），右侧「去观看」变灰但仍显示。
+# 完成态没有 X/Y，靠行描述里的完成提示识别，避免误判为进度读取失败。
+HOT_DRAMA_ROW_DONE_HINTS = (
+    "明日再来", "明天再来", "今日已完成", "任务已完成", "已领完",
+    "已达上限", "已达今日上限",
+)
 HOT_DRAMA_COUNTDOWN_RE = r"(\d{1,2}):(\d{2})"
 HOT_DRAMA_LAST_EPISODE_TEXT = "已是最后一集"
 HOT_DRAMA_COMPLETED_TEXTS = ("已完成", "已领取")
@@ -397,6 +425,10 @@ CHECKIN_DOWNLOAD_RETURN_TIMEOUT = 15.0  # 拉回快手后等待回到打卡页�
 GOLD_CHALLENGE_TASK_TITLE = "金币大挑战"
 GOLD_CHALLENGE_TASK_TITLE_RULE = {"titles": (GOLD_CHALLENGE_TASK_TITLE,)}
 GOLD_CHALLENGE_FOREIGN_TITLE = "投币瓜分百亿金币"
+GOLD_CHALLENGE_INELIGIBLE_HINTS = (
+    "不符合活动规则", "不能参与活动", "无法参与活动", "不符合参与条件",
+    "暂不符合活动", "不符合参与资格", "您不符合活动",
+)
 GOLD_CHALLENGE_FOREIGN_PAGE_HINTS = ("3步立赚金币",)
 GOLD_CHALLENGE_SIGNUP_TEXT = "去报名"
 GOLD_CHALLENGE_DAILY_OPEN_TEXT = "去打卡"

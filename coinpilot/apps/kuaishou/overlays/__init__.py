@@ -17,6 +17,7 @@ from .hot_drama_countdown import HotDramaCountdownOverlay
 from .novel_popups import NovelPopupGuard
 from .progress_ring import ProgressRingOverlay
 from .reward_modal import RewardModalOverlay
+from .short_drama_popups import ShortDramaPopupGuard
 from .short_drama_ring import ShortDramaRingOverlay
 from .task_center_popups import (
     DEFAULT_POPUP_RULES, PopupRule, TaskCenterPopupGuard, UNKNOWN_POPUP_RULE)
@@ -37,6 +38,7 @@ __all__ = [
     "PopupRule",
     "ProgressRingOverlay",
     "RewardModalOverlay",
+    "ShortDramaPopupGuard",
     "ShortDramaRingOverlay",
     "TaskCenterPopupGuard",
     "UNKNOWN_POPUP_RULE",
@@ -59,6 +61,7 @@ class OverlayRegistry:
         self.task_center_popups = TaskCenterPopupGuard(
             device, self.close_button)
         self.novel_popups = NovelPopupGuard(device, self.close_button)
+        self.short_drama_popups = ShortDramaPopupGuard(device, self.close_button)
 
     def __getitem__(self, key: str):
         for value in vars(self).values():

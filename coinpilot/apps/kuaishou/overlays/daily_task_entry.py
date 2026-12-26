@@ -221,6 +221,27 @@ class DailyTaskEntryOverlay:
                 best = (overlap, node.bounds)
         return best[1] if best else None
 
+    def is_done_hint(self, title: str, screen: Screen = None,
+                     hints=None) -> bool | None:
+        """按行描述判断任务是否显示「今日已完成/明日再来」。
+
+        - 找到标题行：行描述不含 ``X/Y`` 且命中 ``hints`` 时返回 True，
+          有 ``X/Y`` 或未命中完成提示时返回 False；
+        - 标题行不在当前屏：返回 None（调用方决定是否滚动查找）。
+        """
+        hints = config.HOT_DRAMA_ROW_DONE_HINTS if hints is None else hints
+        screen = screen or Screen.capture(self.device)
+        title_node = self._title_node(title, screen, partial=True)
+        if title_node is None:
+            return None
+        desc_node = self._description_node(screen, title_node)
+        desc = ""
+        if desc_node is not None:
+            desc = (desc_node.text or desc_node.desc or "").strip()
+        if re.search(config.HOT_DRAMA_PROGRESS_RE, desc):
+            return False
+        return any(hint in desc for hint in hints)
+
     def progress(self, title: str, screen: Screen = None):
         """标题同一行描述里的 ``(X, Y)`` 进度；没有返回 None。
 

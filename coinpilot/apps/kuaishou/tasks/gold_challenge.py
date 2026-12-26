@@ -301,6 +301,16 @@ class GoldChallengeTask(BaseTask):
             screen = ctx.nav.snapshot()
             if _is_gold_challenge_page(screen):
                 return screen
+            if _screen_has_any(screen, config.GOLD_CHALLENGE_INELIGIBLE_HINTS):
+                # 实测 202：点「去报名」后 KwaiRnActivity 弹出「不符合活动规则，
+                # 不能参与活动」。这是账号不具备参与资格，不是页面卡死或
+                # 业务失败：按 UNAVAILABLE 结束，不等待超时也不触发恢复重试。
+                log.info("金币大挑战页面提示「不符合活动规则/不能参与活动」，"
+                         "当前账号不符合参与资格，跳过")
+                raise TaskUnavailableError(
+                    "不符合活动参与规则",
+                    {"stage": self._entry_stage or "signup",
+                     "title": self.title})
             if _is_foreign_challenge_page(screen):
                 # 进了别的活动页（如「投币瓜分百亿金币」3 天挑战 H5），
                 # 立刻停止并说明原因，不要干等超时，更不要在新页面上操作。
@@ -429,6 +439,12 @@ class GoldChallengeTask(BaseTask):
         time.sleep(config.GOLD_CHALLENGE_POST_ACTION_WAIT)
 
         result = ctx.nav.snapshot()
+        if _screen_has_any(result, config.GOLD_CHALLENGE_INELIGIBLE_HINTS):
+            log.info("提交报名后页面提示「不符合活动规则/不能参与活动」，"
+                     "当前账号不符合参与资格")
+            raise TaskUnavailableError(
+                "不符合活动参与规则",
+                {"stage": "signup", "title": self.title})
         if _screen_has_any(result, config.GOLD_CHALLENGE_SIGNUP_DONE_HINTS):
             log.info("活动页显示报名成功")
             return

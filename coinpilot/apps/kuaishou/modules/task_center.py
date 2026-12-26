@@ -131,9 +131,15 @@ class TaskCenterModule(BaseModule):
     def detect(self, screen: Screen) -> ModuleMatch | None:
         # 「日常任务」是任务中心列表的锚点；GrowthRnActivity 版本的任务中心
         # 顶部标题是「任务中心」，列表标题可能还没渲染出来，用标题兜底。
-        hints = [hint for hint in (config.TASK_CENTER_HINT,
-                                   config.TASK_CENTER_TITLE)
-                 if screen.contains_text(hint)]
+        # 注意「任务中心」必须精确匹配节点文本：短剧挽留弹窗里有一句
+        # 「可在任务中心继续完成任务哦」，子串包含会把弹窗误判成任务中心。
+        hints = []
+        if screen.contains_text(config.TASK_CENTER_HINT):
+            hints.append(config.TASK_CENTER_HINT)
+        for node in screen.nodes:
+            if node.text.strip() == config.TASK_CENTER_TITLE:
+                hints.append(config.TASK_CENTER_TITLE)
+                break
         if not hints:
             return None
 
@@ -234,6 +240,27 @@ class TaskCenter:
     def daily_task_progress(self, title: str, screen: Screen = None):
         """读指定日常任务行描述里的 ``(X, Y)`` 进度（不滚动）。"""
         return self.overlays.daily_task_entry.progress(title, screen=screen)
+
+    def daily_task_done(self, title: str, screen: Screen = None,
+                        hints=None):
+        """当前屏任务行是否显示「明日再来」等完成提示（不滚动）。
+
+        找到行返回 bool，当前屏找不到标题行返回 None。
+        """
+        method = getattr(self.overlays.daily_task_entry, "is_done_hint", None)
+        if method is None:
+            return False
+        return method(title, screen=screen, hints=hints)
+
+    def find_task_done(self, title: str, scrolls: int = 0, hints=None) -> bool:
+        """查找任务行的完成提示；当前屏没有时回顶后逐屏下滑查找。
+
+        ``scrolls <= 0`` 只读当前屏；滚动查找时不居中标题，避免多余拖拽。
+        """
+        def find(screen):
+            return self.daily_task_done(title, screen=screen, hints=hints)
+
+        return bool(self.search_entry(find, scrolls=scrolls, label=title))
 
     def clear_popups(self, visual: bool = False, timeout: float = None) -> bool:
         """关闭任务中心上的入口弹窗（默认只做 XML 轻量检测）。"""

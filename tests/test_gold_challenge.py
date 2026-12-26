@@ -651,6 +651,63 @@ class GoldChallengeTaskTest(unittest.TestCase):
                          spec.GOLD_CHALLENGE_TASK_TITLE)
         self.assertEqual(device.clicks, [(165, 960, 253, 1019)])
 
+    def test_signup_ineligible_rule_returns_unavailable_without_retry(self):
+        # 复现 202 实测：点「去报名」后进入 KwaiRnActivity，
+        # 页面只显示「不符合活动规则，不能参与活动」→ UNAVAILABLE，不点第二次
+        task = GoldChallengeTask()
+        ineligible = Screen(
+            spec.APP_PACKAGE, "com.kwai.kds.krn.api.page.KwaiRnActivity",
+            "<hierarchy>不符合活动规则，不能参与活动</hierarchy>",
+            (Node(text="不符合活动规则，不能参与活动",
+                  bounds=(253, 1291, 827, 1348)),))
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_SIGNUP_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_SIGNUP_TEXT),
+                ineligible, ineligible, ineligible,
+            ])
+
+        self.assertTrue(task.start(ctx))
+        with mock.patch.object(spec, "GOLD_CHALLENGE_PAGE_WAIT", 999):
+            with self.assertRaises(TaskUnavailableError) as raised:
+                task.run(ctx)
+        self.assertEqual(raised.exception.reason, "不符合活动参与规则")
+        # 只点击了任务中心入口一次，未做任何重复报名/恢复点击
+        self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
+
+    def test_submit_signup_ineligible_popup_returns_unavailable(self):
+        # 活动页正常加载但点「1000金币报名」按钮后弹出「不符合活动规则」
+        task = GoldChallengeTask()
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_SIGNUP_TEXT,
+            image=signup_image(),
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_SIGNUP_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_SIGNUP_TEXT),
+                event_screen(),
+            ])
+        ineligible = Screen(
+            spec.APP_PACKAGE, "com.kwai.kds.krn.api.page.KwaiRnActivity",
+            "<hierarchy>不符合活动规则</hierarchy>",
+            (Node(text="不符合活动规则，不能参与活动"),))
+        self.assertTrue(task.start(ctx))
+
+        orig_snapshot = ctx.nav.snapshot
+        calls = {"n": 0}
+
+        def seq_snapshot():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return event_screen()
+            return ineligible
+
+        ctx.nav.snapshot = seq_snapshot
+        with mock.patch("coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            with self.assertRaises(TaskUnavailableError) as raised:
+                task.run(ctx)
+        self.assertEqual(raised.exception.reason, "不符合活动参与规则")
+
     def test_foreign_activity_page_is_rejected_without_waiting(self):
         # 点进「投币瓜分百亿金币」的 3 天挑战 H5 页时立即报错，不等超时。
         task = GoldChallengeTask()

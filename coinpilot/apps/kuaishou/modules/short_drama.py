@@ -49,6 +49,7 @@ from .. import spec as config
 from .... import timing
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
+from ..overlays.short_drama_popups import ShortDramaPopupGuard
 from .ids import ModuleId
 
 log = logging.getLogger(__name__)
@@ -478,6 +479,22 @@ class ShortDramaView:
         self.ring = nav.overlays.drama_ring
         # 兼容单测里只提供 drama_ring 的假 overlays
         self.hot_ring = getattr(nav.overlays, "hot_drama_countdown", None)
+        overlays = getattr(nav, "overlays", None)
+        guard = getattr(overlays, "short_drama_popups", None) if overlays else None
+        self._popups = guard if guard is not None else ShortDramaPopupGuard(device)
+
+    # ---------- 弹窗守卫 ----------
+    def clear_popups(self, screen: Screen = None, purpose: str = "keep") -> bool:
+        """关闭当前页面上的阻断弹窗；返回 False 表示有弹窗但关不掉。
+
+        purpose="keep"（默认）：挽留弹窗留在当前页（点「继续观看」/ 关 X）；
+        purpose="leave"：主动退出详情页时让挽留弹窗点「狠心离开」。
+        """
+        return self._popups.clear(screen=screen, purpose=purpose)
+
+    def popups_cleared(self) -> int:
+        """最近一次 ``clear_popups`` 关闭的弹窗个数（调用方据此刷新快照）。"""
+        return self._popups.last_cleared_count
 
     def snapshot(self) -> Screen:
         return Screen.capture(self.device)

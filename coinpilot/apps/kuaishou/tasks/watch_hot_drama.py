@@ -25,8 +25,13 @@
 
 结束条件
     1. 任务行 ``X/Y`` 达到 ``X >= Y``（主结束条件）；
-    2. 调试参数 ``max_minutes`` / ``max_points`` 达到上限；
-    3. 连续 ``max_dead`` 次停帧/恢复失败（安全阀）。
+    2. 今日已完成但任务行不再显示 ``X/Y``（描述变成「明日再来必得金币」）：
+       - ``_verify()`` 找不到 ``X/Y`` 但命中完成提示 → 视为今日已完成；
+       - 点击标题进不去短剧页且 ``X/Y`` 已消失 → 抛
+         ``TaskUnavailableError("今日已完成")``，框架按 UNAVAILABLE 收尾，
+         不再走恢复重启；
+    3. 调试参数 ``max_minutes`` / ``max_points`` 达到上限；
+    4. 连续 ``max_dead`` 次停帧/恢复失败（安全阀）。
 """
 import logging
 import time
@@ -98,6 +103,10 @@ class WatchHotDramaTask(BaseTask):
             log.info("「%s」今日已完成 %d/%d，跳过",
                      config.HOT_DRAMA_TASK_TITLE, *progress)
             return False
+        if self._row_done(ctx, scrolls=0):
+            log.info("「%s」任务行显示已完成（进度消失/明日再来），跳过",
+                     config.HOT_DRAMA_TASK_TITLE)
+            return False
 
         rows = ctx.center.find_task_rows(
             "watch-hot-drama", screen=ctx.nav.snapshot())
@@ -108,13 +117,16 @@ class WatchHotDramaTask(BaseTask):
         return True
 
     def is_done(self, ctx) -> bool | None:
-        """任务中心行 X/Y 满时视为今天已完成。"""
+        """任务中心行 X/Y 满或显示完成提示时视为今天已完成。"""
         if not ctx.center.is_task_center():
             return None
         progress = ctx.center.daily_task_progress(config.HOT_DRAMA_TASK_TITLE)
-        if progress is None:
-            return None
-        return progress[0] >= progress[1]
+        if progress is not None:
+            return progress[0] >= progress[1]
+        done = self._row_done(ctx, scrolls=0)
+        if done:
+            return True
+        return None
 
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.SHORT_DRAMA)
@@ -143,6 +155,9 @@ class WatchHotDramaTask(BaseTask):
                     "今日已完成",
                     {"title": config.HOT_DRAMA_TASK_TITLE,
                      "progress": list(self._initial_progress)})
+            row_total = (self._initial_progress[1]
+                         if self._initial_progress is not None
+                         else config.HOT_DRAMA_DEFAULT_TOTAL)
 
             log.info("点击「%s」标题（按钮=%r）@ %s（第 %d/%d 次）",
                      entry.display_name, entry.button_text,
@@ -161,6 +176,25 @@ class WatchHotDramaTask(BaseTask):
             # outcome == "ad" 或 "timeout"：继续下一次尝试
             if outcome == "ad":
                 self._consume_entry_ad(ctx)
+                continue
+
+            # 点击标题进不去且行 X/Y 已消失：任务完成后快手把描述改成
+            # 「明日再来必得金币」（无 X/Y），按钮虽可点击但点了不进页面。
+            # 有完成提示立即判定完成；没有提示时重试到上限再判定。
+            if outcome == "timeout" and ctx.center.is_task_center():
+                progress_now = ctx.center.daily_task_progress(
+                    config.HOT_DRAMA_TASK_TITLE)
+                if progress_now is not None:
+                    continue
+                if self._row_done(ctx, scrolls=0) or attempt >= self.entry_attempts:
+                    log.info("「%s」点击 %d 次未进入且任务行 X/Y 消失，"
+                             "视为今日已完成", config.HOT_DRAMA_TASK_TITLE,
+                             attempt)
+                    ctx.center.scroll_to_top()
+                    raise TaskUnavailableError(
+                        "今日已完成",
+                        {"title": config.HOT_DRAMA_TASK_TITLE,
+                         "progress": [row_total, row_total]})
 
         log.warning("连续 %d 次入口都未进入热门短剧页，结束启动",
                     self.entry_attempts)
@@ -187,6 +221,13 @@ class WatchHotDramaTask(BaseTask):
                     "今日已完成",
                     {"title": config.HOT_DRAMA_TASK_TITLE,
                      "progress": list(progress)}) from None
+            if progress is None and self._row_done(
+                    ctx, scrolls=self.entry_scrolls):
+                log.info("「%s」任务行进度消失且显示完成提示，视为今日已完成",
+                         config.HOT_DRAMA_TASK_TITLE)
+                raise TaskUnavailableError(
+                    "今日已完成",
+                    {"title": config.HOT_DRAMA_TASK_TITLE}) from None
             raise
 
     def _wait_entry(self, ctx, page) -> str:
@@ -248,6 +289,15 @@ class WatchHotDramaTask(BaseTask):
 
             progress = self._verify(ctx)
             if progress is None:
+                # X/Y 读不到且行描述没有明确完成提示：点击入口兜底验证。
+                # 进不去且 X/Y 消失时 start() 抛 TaskUnavailableError(今日已完成)，
+                # 由框架按 UNAVAILABLE 收尾（不触发恢复）；进得去则继续看。
+                log.info("任务中心未读到进度，点击入口确认任务状态")
+                if self.start(ctx):
+                    done, row_total = self._initial_progress or (done, row_total)
+                    log.info("仍能进入热门短剧页，当前 %d/%d，继续观看",
+                             done, row_total)
+                    continue
                 log.warning("无法读取「%s」进度，结束「%s」",
                             config.HOT_DRAMA_TASK_TITLE, self.name)
                 return TaskResult.blocked(
@@ -391,18 +441,51 @@ class WatchHotDramaTask(BaseTask):
         except Exception as e:
             log.debug("关闭任务中心弹窗失败（忽略）: %s", e)
 
+    def _row_done(self, ctx, *, scrolls: int = 0) -> bool:
+        """读取任务行是否显示完成提示（X/Y 消失 + 明日再来等）。"""
+        title = config.HOT_DRAMA_TASK_TITLE
+        center = ctx.center
+        find_done = getattr(center, "find_task_done", None)
+        if find_done is not None and scrolls > 0:
+            try:
+                return bool(find_done(title, scrolls=scrolls))
+            except Exception as e:
+                log.debug("滚动查找任务完成提示失败（忽略）: %s", e)
+                return False
+        read_done = getattr(center, "daily_task_done", None)
+        if read_done is not None:
+            try:
+                return bool(read_done(title))
+            except Exception as e:
+                log.debug("读取任务完成提示失败（忽略）: %s", e)
+        return False
+
     def _verify(self, ctx):
-        """退出到任务中心，滚动查找任务行并读取 X/Y；读不到返回 None。"""
+        """退出到任务中心，滚动查找任务行并读取 X/Y。
+
+        找不到 X/Y 时，若行描述含「明日再来」等完成提示，返回
+        ``(total, total)`` 视为今日已完成；否则返回 None。
+        """
         log.info("本轮结束，退出到任务中心核对进度")
         if not ctx.nav.ensure(ModuleId.TASK_CENTER):
             return None
         self._dismiss_blockers(ctx)
         progress = ctx.center.find_task_progress(
             config.HOT_DRAMA_TASK_TITLE, scrolls=self.entry_scrolls)
-        if progress is None:
-            log.warning("任务中心未读到「%s」的进度",
-                        config.HOT_DRAMA_TASK_TITLE)
-        return progress
+        if progress is not None:
+            return progress
+
+        # X/Y 消失且行描述含完成提示 → 今日已完成
+        if self._row_done(ctx, scrolls=self.entry_scrolls):
+            total = (self._initial_progress[1] if self._initial_progress
+                     else config.HOT_DRAMA_DEFAULT_TOTAL)
+            log.info("任务行已无 X/Y 且显示完成提示，「%s」今日已完成 %d/%d",
+                     config.HOT_DRAMA_TASK_TITLE, total, total)
+            return (total, total)
+
+        log.warning("任务中心未读到「%s」的进度",
+                    config.HOT_DRAMA_TASK_TITLE)
+        return None
 
     # ---------- 恢复 ----------
     def _recover(self, ctx, page, screen) -> bool:
