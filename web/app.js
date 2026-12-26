@@ -239,6 +239,9 @@
     if (r.view === "runs" && r.jobId) {
       return "#/runs/" + encodeURIComponent(r.jobId);
     }
+    if (r.view === "stats" && r.statsDay) {
+      return "#/stats/" + encodeURIComponent(r.statsDay);
+    }
     if (r.view === "plans") {
       const tab = r.plansTab || "templates";
       if (r.templateId) {
@@ -265,6 +268,11 @@
     });
     if (!parts.length) return null;
     const head = parts[0];
+    if (head === "stats") {
+      const st = { view: "stats", runFilter: "" };
+      if (parts[1] && /^\d{4}-\d{2}-\d{2}$/.test(parts[1])) st.statsDay = parts[1];
+      return st;
+    }
     if (head === "runs" && parts[1]) return { view: "runs", jobId: parts[1] };
     if (head === "plans") {
       const tab = parts[1] === "groups" ? "groups" : (parts[1] === "schedules" ? "schedules" : "templates");
@@ -292,6 +300,11 @@
     if (historySuppress || !routeReady) return;
     const opts = options || {};
     const st = routeState();
+    if (st.view === "runs" && st.jobId && st.canGoBack === undefined) {
+      // 只有从站内页面跳进作业详情时，返回按钮才能 history.back() 回到原页；
+      // 直接打开链接或新标签页时没有上一页可退，应走 closeJob 回到来源页。
+      st.canGoBack = Boolean(history.state && history.state.view);
+    }
     const hash = routeHash(st);
     try {
       if (opts.replace || (history.state && history.state.overlay)) {
@@ -503,6 +516,7 @@
         selectedTaskKey: state.taskCenterSelected,
         prefDevice: state.prefDevice,
         statsSelected: state.statsSelected,
+        statsDay: state.statsDay,
       }));
     } catch (e) {}
   }
@@ -1167,7 +1181,7 @@
 
   function updatePendingBadge() {
     const count = state.jobs.filter((job) => job.status === "unknown").length;
-    ["pending-badge", "runs-badge"].forEach((id) => {
+    ["pending-badge", "more-pending-badge", "runs-badge"].forEach((id) => {
       const el = $(id);
       if (!el) return;
       el.textContent = String(count);
@@ -2696,7 +2710,7 @@
 
   function goBackToJobOrigin() {
     const st = history.state;
-    if (st && st.view === "runs" && st.jobId === state.selectedJobId) {
+    if (st && st.view === "runs" && st.jobId === state.selectedJobId && st.canGoBack) {
       history.back();
       return;
     }
@@ -2729,16 +2743,12 @@
       return;
     }
     // 从统计页点进作业时保留所选日期和矩阵选中项，不回到「今天」。
-    if (origin === "stats" && state.statsData) {
-      state.view = "stats";
-      updateNav();
-      renderStats();
-      state.statsLastFetch = 0;
-      refreshStats().catch((e) => toast(e.message));
+    if (origin === "stats") {
+      setView("stats", { skipHistory: true, keepStatsDay: true });
       if (!opts.skipHistory) pushRoute({ replace: true });
       return;
     }
-    setView(VIEW_META[origin] ? origin : "runs", { skipHistory: opts.skipHistory });
+    setView(VIEW_META[origin] ? origin : "runs", { skipHistory: true });
     if (!opts.skipHistory) pushRoute({ replace: true });
   }
 
@@ -4185,27 +4195,29 @@
       const info = stepInfos[key];
       const isLast = key === lastStepIndex;
       const openKey = `${attemptId}:${key}`;
+      // 最后一步（当前步骤）默认展开，其余已完成步骤默认折叠；所有步骤都可点击折叠。
       const open = filtering || (typeof state.logStepOpen[openKey] === "boolean"
         ? state.logStepOpen[openKey] : isLast);
       const durText = info.duration != null ? formatLogDuration(info.duration) : "";
-      if (info.done && !isLast) {
-        html += `<button type="button" class="log-step-fold" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
-          `<span class="st">完成</span><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
-          `<span>${esc(durText)} · ${items.length} 行${open ? "" : " · 已折叠"}</span>` +
-          `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
-        if (open) html += items.map((item) => item.rowHtml).join("");
-        return;
+      let stClass = "done";
+      let stLabel = "完成";
+      if (!info.done) {
+        stClass = "unknown";
+        stLabel = "未知";
+        if (attempt && ["offered", "accepted", "running", "leased"].includes(attempt.status)) {
+          stClass = "run"; stLabel = "运行中";
+        } else if (attempt && attempt.status === "succeeded") {
+          stClass = "done"; stLabel = "完成";
+        } else if (attempt && attempt.status === "failed") {
+          stClass = "failed"; stLabel = "失败";
+        }
       }
-      let stClass = "unknown";
-      let stLabel = "未知";
-      if (info.done) { stClass = "done"; stLabel = "完成"; }
-      else if (attempt && ["offered", "accepted", "running", "leased"].includes(attempt.status)) {
-        stClass = "run"; stLabel = "运行中";
-      } else if (attempt && attempt.status === "succeeded") { stClass = "done"; stLabel = "完成"; }
-      else if (attempt && attempt.status === "failed") { stClass = "failed"; stLabel = "失败"; }
-      html += `<div class="log-step-sep"><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
-        `<span class="st ${stClass}">${stLabel}${durText ? " · " + esc(durText) : ""}</span></div>`;
-      html += items.map((item) => item.rowHtml).join("");
+      const stExtra = stClass === "done" ? "" : " " + stClass;
+      html += `<button type="button" class="log-step-fold${isLast ? " log-step-last" : ""}" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
+        `<span class="st${stExtra}">${stLabel}</span><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
+        `<span>${durText ? esc(durText) + " · " : ""}${items.length} 行${open ? "" : " · 已折叠"}</span>` +
+        `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
+      if (open) html += items.map((item) => item.rowHtml).join("");
     });
     const prevCount = state.logRenderedCount || 0;
     if (!force && !state.logFollow && filtered.length > prevCount) {
@@ -6053,12 +6065,14 @@
       state.statsDay = statsShiftDay(
         current, action === "stats-prev-day" ? -1 : 1);
       state.statsLastFetch = 0;
+      pushRoute({ replace: true });
       try { await refreshStats(); } catch (e) { toast(e.message); }
       return;
     }
     if (action === "stats-today") {
       state.statsDay = null;
       state.statsLastFetch = 0;
+      pushRoute({ replace: true });
       try { await refreshStats(); } catch (e) { toast(e.message); }
       return;
     }
@@ -6926,6 +6940,7 @@
       bar.querySelector("button").addEventListener("click", closeStatsSheet);
       const body = document.createElement("div");
       body.className = "stats-sheet-body";
+      sheet.addEventListener("click", handleMainClick);
       sheet.appendChild(bar);
       sheet.appendChild(body);
       document.body.appendChild(sheet);
@@ -7325,7 +7340,7 @@
     });
     const moreBtn = $("nav-more-button");
     if (moreBtn) {
-      const inside = ["tasks", "users", "system", "about"].includes(active);
+      const inside = ["tasks", "pending", "users", "system", "about"].includes(active);
       moreBtn.classList.toggle("active", inside);
     }
     updateBreadcrumb();
@@ -8553,9 +8568,19 @@
         if (saved.statsSelected && typeof saved.statsSelected === "object") {
           state.statsSelected = saved.statsSelected;
         }
+        if (typeof saved.statsDay === "string") {
+          state.statsDay = saved.statsDay;
+        }
       }
       const hashRoute = parseHash(location.hash);
       const initial = hashRoute || { view: "stats" };
+      // 刷新在作业详情页时，地址栏只保留了作业号；从保存的会话恢复来源页，
+      // 让「返回」和面包屑仍指向跳转前所在的页面。
+      if (initial.view === "runs" && initial.jobId && !initial.jobOrigin &&
+          saved && saved.selectedJobId === initial.jobId &&
+          VIEW_META[saved.jobOrigin]) {
+        initial.jobOrigin = saved.jobOrigin;
+      }
       routeReady = true;
       historySuppress = true;
       await restoreRoute(initial);

@@ -2440,6 +2440,9 @@ table.stats-matrix {
 .log-step-fold { display: flex; align-items: center; gap: 6px; margin: 5px 6px; padding: 7px 8px; border: 1px dashed var(--line); border-radius: 8px; font-size: 11.5px; color: var(--muted); width: calc(100% - 12px); background: none; text-align: left; min-height: 32px; justify-content: flex-start; }
 .log-step-fold b { color: var(--fg-2); font-weight: 600; }
 .log-step-fold .st { color: var(--green); font-weight: 600; flex: none; }
+.log-step-fold .st.run { color: var(--blue); }
+.log-step-fold .st.unknown, .log-step-fold .st.failed { color: var(--amber); }
+.log-step-fold.log-step-last { border-style: solid; background: var(--card-2); }
 .log-step-fold .st.prep-st { color: var(--fg-2); background: var(--pill); border-radius: 4px; padding: 1px 5px; font-size: 10px; }
 .log-prep-fold { border-style: solid; background: var(--card-2); }
 .log-step-fold .expand-hint { margin-left: auto; color: var(--accent); flex: none; }
@@ -2464,7 +2467,7 @@ table.stats-matrix {
 .dev-filter-chip.active { background: var(--accent-soft); border-color: transparent; color: var(--accent); font-weight: 600; }
 .dev-filter-chip.active b { color: var(--accent); }
 .tabs button.alert { color: var(--amber); font-weight: 600; }
-.stats-sheet-bar { position: relative; display: flex; align-items: center; justify-content: center; flex: none; padding: 9px 12px 4px; }
+.stats-sheet-bar { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; flex: none; padding: 9px 12px 4px; }
 .stats-sheet-handle { width: 36px; height: 4px; border-radius: 999px; background: var(--line); }
 .stats-sheet-bar .small { position: absolute; right: 10px; top: 6px; height: 30px; }
 .stats-sheet-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
