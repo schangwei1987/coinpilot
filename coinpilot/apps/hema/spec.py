@@ -184,11 +184,15 @@ WELFARE_DRAMA_ROW_TEXT = "看剧领金币"
 WELFARE_CLAIM_TEXT = "去领取"
 
 # ---- 福利中心统一定位（方案 A）----
-WELFARE_TOP_MAX_SWIPES = 30          # 回顶时最多向下拖拽次数（锚点检测）
+WELFARE_TOP_MAX_SWIPES = 30          # 回顶时最多向下拖拽次数（锚点/画面不再变化即停）
 WELFARE_SCAN_MAX_SWIPES = 30         # 向下扫描任务列表最多次数
-WELFARE_SCAN_FROM_RATIO = 0.70       # 扫描下滑起点
-WELFARE_SCAN_TO_RATIO = 0.45         # 扫描下滑终点（小步、保留重叠）
-WELFARE_SCAN_DURATION = 0.45
+# 对齐快手任务中心 search_task_center：回顶到真正顶部 → 无惯性小步下滑到底。
+WELFARE_TOP_FROM_RATIO = 0.30        # 回顶下拉起点（手指按下的 y 比例）
+WELFARE_TOP_TO_RATIO = 0.82          # 回顶下拉终点
+WELFARE_SCAN_FROM_RATIO = 0.72       # 扫描下滑起点（手指按下的 y 比例）
+WELFARE_SCAN_TO_RATIO = 0.34         # 扫描下滑终点（一步约 0.38 屏，保留大量重叠）
+WELFARE_SCAN_DURATION = 0.35         # 无惯性拖拽时长
+WELFARE_SCAN_HOLD = 0.18             # 抬手前停顿，让速度归零（u2 分段注入用）
 WELFARE_SCAN_SETTLE = 1.2            # 扫描每次滑动后的稳定等待
 WELFARE_SCROLL_SETTLE = 0.8          # 回顶每次滑动后的稳定等待
 WELFARE_SAFE_Y_MIN_RATIO = 0.25      # 点击安全区上边界
@@ -196,8 +200,8 @@ WELFARE_SAFE_Y_MAX_RATIO = 0.75      # 点击安全区下边界
 WELFARE_SAFE_ADJUST_STEPS = 3        # 点击前微调滚动次数上限
 WELFARE_BOX_TEXT_PREFIX = "点击领"   # 右下宝箱浮窗文案前缀
 WELFARE_CLAIM_SCAN_SCROLLS = 3       # 看剧领金币未命中时最多向下扫描屏数
-WELFARE_BOTTOM_DIFF_THRESHOLD = 0.003  # 连续截图平均像素差低于该值视为到底
-WELFARE_BOTTOM_STABLE_SWIPES = 2       # 连续 N 次滑动截图不变才确认到底
+WELFARE_BOTTOM_DIFF_THRESHOLD = 0.003  # 节点指纹不可用时，截图平均像素差低于该值视为画面未移动
+WELFARE_SCAN_STUCK_LIMIT = 2           # 连续 N 次画面无变化 → 判定滑不动（stuck，不是到底）
 
 # ---- 福利中心任务标题规则（声明式身份，对齐快手 TASK_TITLE_RULES）----
 # 字段（均由 task_matching 编译；未知字段启动即报错）：

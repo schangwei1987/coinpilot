@@ -73,6 +73,8 @@ def report_evidence(report, state: str, row=None, fallback_title: str = "",
         "unreadable_pages": report.unreadable_pages,
         "reached_bottom": report.reached_bottom,
         "saw_task_list": report.saw_task_list,
+        "stuck": report.stuck,
+        "dom_present": report.dom_present,
     })
     data.update(extra)
     return data

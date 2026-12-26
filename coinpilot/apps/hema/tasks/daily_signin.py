@@ -307,6 +307,13 @@ class DailySignInTask(BaseTask):
             return SigninLookup(
                 "done", evidence=_report_evidence(report, "done", row=row))
         if report.reached_bottom:
+            if report.dom_present:
+                log.warning("已扫描到底部但无障碍树中仍有「%s」入口标题，"
+                            "按未确认处理（不判今日已签到）",
+                            config.SIGNIN_ROW_TEXT)
+                return SigninLookup(
+                    "unconfirmed",
+                    evidence=_report_evidence(report, "unconfirmed"))
             if report.unreadable_pages:
                 log.warning("已扫描到底部但其中 %d 屏 H5 节点缺失且未启用 OCR，"
                             "无法确认「%s」入口（共 %d 屏）",

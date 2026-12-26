@@ -10,7 +10,7 @@ from coinpilot.apps.hema import spec as config
 from coinpilot.apps.hema.modules import welfare
 from coinpilot.apps.hema.modules.welfare_locator import (
     OcrLine, TaskQuery, WelfareTaskLocator, WelfareTaskRow,
-    rows_from_nodes, rows_from_ocr_lines,
+    dom_task_present, rows_from_nodes, rows_from_ocr_lines,
 )
 from coinpilot.apps.hema.tasks.daily_signin import DailySignInTask
 from coinpilot.screen import Screen, parse_nodes
@@ -276,15 +276,18 @@ class WaitReadyTest(unittest.TestCase):
 
 
 class ScrollToTopTest(unittest.TestCase):
+    @staticmethod
+    def _far(y):
+        return make_screen(node("去百度天天领现金", bounds=f"[63,{y}][789,{y + 60}]")
+                           + node("去赚钱", bounds=f"[807,{y + 10}][1017,{y + 90}]",
+                                  clickable=True))
+
     def test_loops_until_top_anchor(self):
-        far = make_screen(node("去百度天天领现金", bounds="[63,900][789,960]")
-                          + node("去赚钱", bounds="[807,910][1017,990]",
-                                 clickable=True))
         top = make_screen(
             node("日常任务", bounds="[27,522][1053,636]")
             + node("看剧领金币 90", bounds="[63,861][789,930]")
             + node("去领取", bounds="[807,873][1017,975]", clickable=True))
-        screens = [far, far, far, top]
+        screens = [self._far(900), self._far(700), self._far(500), top]
         seq = SnapshotSequence(screens)
         device = FakeDevice()
 
@@ -300,8 +303,8 @@ class ScrollToTopTest(unittest.TestCase):
         self.assertEqual(len(device.swipes), 3)
 
     def test_respects_max_swipes(self):
-        far = make_screen(node("去百度天天领现金", bounds="[63,900][789,960]"))
-        seq = SnapshotSequence([far])
+        seq = SnapshotSequence([
+            self._far(900), self._far(700), self._far(500), self._far(300)])
         device = FakeDevice()
         locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
         with mock.patch("coinpilot.apps.hema.modules."
@@ -309,6 +312,18 @@ class ScrollToTopTest(unittest.TestCase):
             ok = locator.scroll_to_top(max_swipes=2, settle=0)
         self.assertFalse(ok)
         self.assertEqual(len(device.swipes), 2)
+
+    def test_screen_unchanged_means_physical_top(self):
+        # 对齐快手 TaskCenter.scroll_to_top：画面不再变化即认为已到物理顶部，
+        # 不再空拖到上限。
+        seq = SnapshotSequence([self._far(900)])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            ok = locator.scroll_to_top(max_swipes=5, settle=0)
+        self.assertTrue(ok)
+        self.assertEqual(len(device.swipes), 1)
 
 
 class LocateTest(unittest.TestCase):
@@ -513,7 +528,9 @@ class StrictScanTest(unittest.TestCase):
     def _page(self, body_xml="", color=(255, 255, 255)):
         return make_screen(body_xml, image=self._img(color))
 
-    def test_scan_reaches_bottom_by_screenshot_diff(self):
+    def test_scan_stuck_without_bottom_anchor_is_not_reached_bottom(self):
+        # 截图/画面不再变化只能说明「滑不动」，不能当成到底；没有可见的
+        # 「活动规则」锚点时一律按 stuck 处理，交给上层判未确认。
         top = self._page(
             node("日常任务", bounds="[27,522][1053,636]")
             + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
@@ -532,10 +549,31 @@ class StrictScanTest(unittest.TestCase):
                 welfare.SIGNIN_ROW_QUERY, max_swipes=10, settle=0)
 
         self.assertIsNone(report.row)
-        self.assertTrue(report.reached_bottom)
+        self.assertFalse(report.reached_bottom)
+        self.assertTrue(report.stuck)
         self.assertGreaterEqual(report.pages, 4)
         self.assertGreater(report.unreadable_pages, 0)
         self.assertGreaterEqual(len(device.swipes), 3)
+
+    def test_scan_reaches_bottom_only_with_visible_anchor(self):
+        top = self._page(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                      "观看小视频，得丰厚金币奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"))
+        bottom = self._page(
+            node("如有疑问参考《活动规则》", bounds="[300,2100][780,2160]"))
+        seq = SnapshotSequence([top, bottom])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            report = locator.scan_query(
+                welfare.SIGNIN_ROW_QUERY, max_swipes=10, settle=0)
+        self.assertIsNone(report.row)
+        self.assertTrue(report.reached_bottom)
+        self.assertFalse(report.stuck)
+        self.assertEqual(report.pages, 2)
 
     def test_scan_finds_row_on_later_screen(self):
         top = self._page(
@@ -584,10 +622,11 @@ class StrictScanTest(unittest.TestCase):
                         "welfare_locator.time.sleep"):
             lookup = task._locate_entry(
                 SimpleNamespace(device=device), View())
-        # 扫到底但中间屏不可读（H5 节点缺失且无 OCR）→ 不能确认已签到。
+        # 中间屏不可读且未见到真正的底部锚点 → 不能确认已签到。
         self.assertEqual(lookup.state, "unconfirmed")
         self.assertEqual(lookup.evidence.get("state"), "unconfirmed")
-        self.assertTrue(lookup.evidence.get("reached_bottom"))
+        self.assertFalse(lookup.evidence.get("reached_bottom"))
+        self.assertTrue(lookup.evidence.get("stuck"))
         self.assertGreater(lookup.evidence.get("unreadable_pages"), 0)
         self.assertIsNone(lookup.target)
         self.assertGreaterEqual(len(device.swipes), 3)
@@ -620,6 +659,153 @@ class StrictScanTest(unittest.TestCase):
                 SimpleNamespace(device=device), View())
         self.assertEqual(lookup.state, "pending")
         self.assertEqual(lookup.target.button_bounds, (807, 672, 1017, 774))
+
+
+def _task_page(*rows, header=False, extra_xml=""):
+    """按行生成一屏福利中心任务列表；rows 为 (标题, 按钮) 列表。"""
+    parts = []
+    if header:
+        parts.append(node("日常任务", bounds="[27,522][1053,636]"))
+    y = 663 if header else 400
+    for title, button in rows:
+        parts.append(node(title, bounds=f"[63,{y}][789,{y + 66}]"))
+        parts.append(node(button, bounds=f"[807,{y + 12}][1017,{y + 114}]",
+                          clickable=True))
+        y += 200
+    parts.append(extra_xml)
+    return make_screen("".join(parts))
+
+
+class UnifiedTaskLookupTest(unittest.TestCase):
+    """TNL 2026-12-26 回归：平分金币在长列表第 5 屏，扫描误判到底导致漏检。"""
+
+    OFFSCREEN_SPLIT_COIN = (
+        node("平分金币 66亿", bounds="[0,0][0,0]")
+        + node("再打卡6天可获平分资格", bounds="[0,0][0,0]")
+        + node("去打卡", bounds="[0,0][0,0]", clickable=True)
+    )
+
+    def _split_query(self):
+        return welfare.task_query("split-coin", require_button=False)
+
+    def test_dom_task_present_reads_offscreen_nodes(self):
+        screen = _task_page(
+            ("看小视频领金币 最高1650", "去观看"), header=True,
+            extra_xml=self.OFFSCREEN_SPLIT_COIN)
+        self.assertTrue(dom_task_present(screen, self._split_query()))
+        self.assertFalse(dom_task_present(
+            screen, welfare.task_query("daily-signin", require_button=False)))
+
+    def test_entry_found_on_later_page(self):
+        pages = [
+            _task_page(("看小视频领金币 最高1650", "去观看"),
+                       ("看剧领金币 2283", "去领取"), header=True),
+            _task_page(("开红包领金币 最高5万", "去领取"),
+                       ("吃饭领金币 486", "去领取")),
+            _task_page(("每天打卡白拿现金", "去领取"),
+                       ("天天抽奖赚金币 最高1650", "去抽奖")),
+            _task_page(("翻卡领金币 最高9999", "领金币"),
+                       ("使用赚钱助手1次 237", "去使用")),
+            _task_page(("平分金币 66亿", "去打卡"),
+                       ("走路赚金币 1237", "去走路")),
+        ]
+        seq = SnapshotSequence(pages)
+        device = FakeDevice()
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return seq()
+
+        lookup = welfare.locate_task_entry(
+            View(), "split-coin", max_scrolls=10, settle=0)
+        self.assertTrue(lookup.found)
+        self.assertEqual(lookup.entry.title, "平分金币 66亿")
+        self.assertEqual(lookup.entry.button_text, "去打卡")
+        self.assertEqual(lookup.evidence()["pages"], 5)
+        self.assertFalse(lookup.evidence()["reached_bottom"])
+
+    def test_stuck_with_offscreen_dom_entry_is_unconfirmed_not_not_found(self):
+        # 复现 TNL：只扫了 2 屏就滑不动/误判到底，但整页 DOM 里一直有
+        # 「平分金币 66亿 / 去打卡」（bounds 0）。不能返回 not_found。
+        top = _task_page(
+            ("看小视频领金币 最高1650", "去观看"),
+            ("看剧领金币 2283", "去领取"), header=True,
+            extra_xml=self.OFFSCREEN_SPLIT_COIN)
+        page2 = _task_page(
+            ("开红包领金币 最高5万", "去领取"),
+            ("吃饭领金币 486", "去领取"),
+            extra_xml=self.OFFSCREEN_SPLIT_COIN)
+        seq = SnapshotSequence([top, page2])
+        device = FakeDevice()
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return seq()
+
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            lookup = welfare.locate_task_entry(
+                View(), "split-coin", max_scrolls=10, settle=0)
+        self.assertEqual(lookup.state, "unconfirmed")
+        self.assertIsNone(lookup.entry)
+        evidence = lookup.evidence()
+        self.assertTrue(evidence["stuck"])
+        self.assertFalse(evidence["reached_bottom"])
+        self.assertTrue(evidence["dom_present"])
+
+    def test_bottom_anchor_with_offscreen_dom_entry_is_unconfirmed(self):
+        screen = _task_page(
+            ("看小视频领金币 最高1650", "去观看"), header=True,
+            extra_xml=self.OFFSCREEN_SPLIT_COIN
+            + node("如有疑问参考《活动规则》", bounds="[300,2100][780,2160]"))
+        seq = SnapshotSequence([screen])
+        device = FakeDevice()
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return seq()
+
+        lookup = welfare.locate_task_entry(
+            View(), "split-coin", max_scrolls=10, settle=0)
+        self.assertEqual(lookup.state, "unconfirmed")
+        self.assertTrue(lookup.evidence()["reached_bottom"])
+        self.assertTrue(lookup.evidence()["dom_present"])
+
+    def test_scan_returns_to_top_before_scanning_down(self):
+        # 起始停在列表中段（没有「日常任务」顶部锚点）：先下拉回顶，再逐屏上滑。
+        mid = _task_page(("看剧领金币 2283", "去领取"),
+                         ("开红包领金币 最高5万", "去领取"))
+        top = _task_page(("看小视频领金币 最高1650", "去观看"), header=True)
+        second = _task_page(("平分金币 66亿", "去打卡"))
+        seq = SnapshotSequence([mid, top, second])
+        device = FakeDevice()
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return seq()
+
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            lookup = welfare.locate_task_entry(
+                View(), "split-coin", max_scrolls=5, settle=0)
+        self.assertTrue(lookup.found)
+        self.assertGreaterEqual(len(device.swipes), 2)
+        first = device.swipes[0][0]
+        second_swipe = device.swipes[1][0]
+        self.assertLess(first[1], first[3])       # 手指下拉 = 回顶
+        self.assertGreater(second_swipe[1], second_swipe[3])  # 手指上滑 = 下滑扫描
 
 
 class TitleRuleTest(unittest.TestCase):

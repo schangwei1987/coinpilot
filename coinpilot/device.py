@@ -499,7 +499,11 @@ class Device:
         adb ``input swipe`` 松手时保留滑动速度，RecyclerView 会按惯性继续
         滚动，距离不可控且常冲过目标。这里通过 uiautomator2 分段注入
         DOWN → MOVE → UP，并在松手前停顿 ``hold`` 秒，让速度归零后再抬手，
-        滚动距离只由手势位移决定。u2 不可用时回退到 adb 滑动。
+        滚动距离只由手势位移决定。
+
+        u2 不可用时（如河马 ``adb_dump_mode`` 临时停掉 u2）改用 adb
+        ``input motionevent`` 分段注入实现同样的无惯性拖拽；设备不支持时
+        再回退到 ``input swipe``。
         """
         if self._u2 is not None:
             touch = self._u2.touch
@@ -522,7 +526,36 @@ class Device:
                     pass
             if ok:
                 return
+        elif self._adb_motion_drag(x1, y1, x2, y2,
+                                   duration=duration, hold=hold, steps=steps):
+            return
         self.swipe(x1, y1, x2, y2, duration=duration + hold)
+
+    def _adb_motion_drag(self, x1: int, y1: int, x2: int, y2: int,
+                         duration: float = 0.35, hold: float = 0.18,
+                         steps: int = 8) -> bool:
+        """adb 后端无惯性拖拽：DOWN → 分段 MOVE → 停顿 → UP。
+
+        每次 ``input motionevent`` 是独立进程，但输入分发器会保持按下状态，
+        分段注入可生效（Android 12 / SDK 31 实测）。设备不支持 motionevent
+        时返回 False，由调用方回退 ``swipe``。
+        """
+        cmds = [f"input motionevent DOWN {x1} {y1}"]
+        for i in range(1, steps + 1):
+            x = int(round(x1 + (x2 - x1) * i / steps))
+            y = int(round(y1 + (y2 - y1) * i / steps))
+            cmds.append(f"input motionevent MOVE {x} {y}")
+        if hold > 0:
+            cmds.append(f"sleep {hold:.2f}")
+        cmds.append(f"input motionevent UP {x2} {y2}")
+        try:
+            out = self._adb_shell("; ".join(cmds), timeout=10.0) or ""
+        except Exception as e:
+            log.debug("adb motionevent 拖拽失败（忽略）: %s", e)
+            return False
+        if "Unknown command" in out or "Usage:" in out:
+            return False
+        return True
 
     def swipe_up(self, start_ratio=None, end_ratio=None,
                  x_range=None, duration_range=None) -> None:

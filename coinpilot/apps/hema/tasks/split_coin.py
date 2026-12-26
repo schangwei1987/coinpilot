@@ -103,6 +103,8 @@ def _lookup_evidence(lookup, state: str, **extra) -> dict:
             "readable_pages": report.readable_pages,
             "unreadable_pages": report.unreadable_pages,
             "reached_bottom": report.reached_bottom,
+            "stuck": report.stuck,
+            "dom_present": report.dom_present,
         })
     data.update(extra)
     return data

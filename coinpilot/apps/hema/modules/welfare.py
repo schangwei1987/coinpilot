@@ -337,6 +337,8 @@ class EntryLookup:
                 "readable_pages": report.readable_pages,
                 "unreadable_pages": report.unreadable_pages,
                 "reached_bottom": report.reached_bottom,
+                "stuck": report.stuck,
+                "dom_present": report.dom_present,
             })
         return data
 
@@ -449,8 +451,12 @@ def locate_task_entry(view, task_key: str, *,
         row = report.row
         return EntryLookup("found", _row_to_entry(row, task_key, display_name),
                            row, report)
-    if report.reached_bottom and report.unreadable_pages == 0:
+    if (report.reached_bottom and report.unreadable_pages == 0
+            and not report.dom_present):
         return EntryLookup("not_found", report=report)
+    if report.dom_present and report.reached_bottom:
+        log.warning("「%s」扫描到列表底部仍未看到入口，但无障碍树中仍存在"
+                    "该标题，按未确认处理（不判入口不存在）", task_key)
     return EntryLookup("unconfirmed", report=report)
 
 

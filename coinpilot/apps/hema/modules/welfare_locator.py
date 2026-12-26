@@ -34,11 +34,33 @@ from ....tasks.entry import TaskEntry
 log = logging.getLogger(__name__)
 
 _AUTO = object()
+_DIGITS_RE = re.compile(r"\d+")
 
 
 def _compact(text: str) -> str:
     """匹配用：NFKC + casefold + 去空白，兼容 OCR 空格与全半角差异。"""
     return normalize_match_text(text)
+
+
+def _visible_nodes(screen: Screen):
+    """当前屏真正可见的节点（adb dump 的离屏 H5 节点 bounds 为 0，需排除）。"""
+    for node in getattr(screen, "nodes", ()) or ():
+        if node.bounds and node.area > 0:
+            yield node
+
+
+def screen_signature(screen: Screen) -> tuple:
+    """可见节点指纹：bounds + 数字归一化文本（对齐快手任务中心做法）。
+
+    滚动后画面真的移动时节点 bounds 会变，指纹不同；到顶/到底/滑不动时
+    指纹相同。数字归一化忽略余额滚动、宝箱倒计时等跳动。
+    """
+    parts = []
+    for node in _visible_nodes(screen):
+        parts.append((node.bounds,
+                      _DIGITS_RE.sub("#", node.text or ""),
+                      _DIGITS_RE.sub("#", node.desc or "")))
+    return tuple(sorted(parts))
 
 
 def _label(node: Node) -> str:
@@ -135,6 +157,8 @@ class WelfareScanReport:
     readable_pages: int = 0
     unreadable_pages: int = 0
     saw_task_list: bool = False  # 扫描过程中是否见过「日常任务」列表标记
+    stuck: bool = False          # 连续多次滑动画面无变化（滑不动，不等于到底）
+    dom_present: bool = False    # 无障碍树（含离屏 bounds=0 节点）里存在目标入口
 
 
 @dataclass(frozen=True)
@@ -388,6 +412,45 @@ def is_h5_ready(screen: Screen) -> bool:
     return False
 
 
+def has_visible_h5_marker(screen: Screen) -> bool:
+    """当前屏是否有可见的 H5 任务文本（用于判断这一屏是否可读）。
+
+    与 :func:`is_h5_ready` 的区别：adb dump 会带出离屏 DOM（bounds 0），
+    只看文本存在会让每一屏都被算作「可读」。这里要求节点真正可见。
+    """
+    for node in _visible_nodes(screen):
+        text = node.text or ""
+        if any(marker in text for marker in (
+                config.DAILY_TASKS_HEADER,
+                config.WELFARE_DRAMA_ROW_TEXT,
+                config.SIGNIN_ROW_TEXT)):
+            return True
+    return False
+
+
+def dom_task_present(screen: Screen, query: TaskQuery) -> bool:
+    """完整无障碍树（含离屏 bounds=0 节点）里是否存在匹配的入口标题。
+
+    河马福利中心是长 H5 列表，adb dump 会返回整页 DOM，离屏任务行虽然
+    bounds 为 ``[0,0][0,0]``，标题文案仍在。定位器只解析可见行，因此
+    可能出现「扫到一半就判到底、但入口其实还在下面」；这里用离屏 DOM
+    做存在性校验：只要 DOM 里有匹配标题，就不能判「入口不存在」。
+    """
+    labels = []
+    for node in getattr(screen, "nodes", ()) or ():
+        label = ((node.text or "") + " " + (node.desc or "")).strip()
+        if label:
+            labels.append(label)
+    if not labels:
+        return False
+    if query.rule is not None:
+        has_button = any(query.rule.matches_button(label)
+                         for label in labels)
+        return any(query.rule.matches_title(label, has_button=has_button)
+                   for label in labels)
+    return any(query.matches_title(label) for label in labels)
+
+
 def _has_daily_header(screen: Screen) -> bool:
     for node in getattr(screen, "nodes", ()) or ():
         if (config.DAILY_TASKS_HEADER in (node.text or "")
@@ -573,14 +636,32 @@ class WelfareTaskLocator:
         return screen
 
     # ---------- 滚动 ----------
+    def _drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        """无惯性拖拽滚动（优先 Device.scroll_drag，假设备回退 swipe）。
+
+        对齐快手任务中心：``input swipe`` 松手会按惯性继续滚动，容易跳过
+        目标行；无惯性拖拽的距离只由手势位移决定，每步保留大量重叠。
+        """
+        dev = self.device or getattr(self.view, "device", None)
+        drag = getattr(dev, "scroll_drag", None)
+        if callable(drag):
+            drag(x1, y1, x2, y2,
+                 duration=config.WELFARE_SCAN_DURATION,
+                 hold=config.WELFARE_SCAN_HOLD)
+            return
+        if dev is not None and callable(getattr(dev, "swipe", None)):
+            dev.swipe(x1, y1, x2, y2,
+                      duration=config.WELFARE_SCAN_DURATION
+                      + config.WELFARE_SCAN_HOLD)
+
     def _swipe_content_down(self) -> None:
         """手指下拉 = 内容回顶。"""
         dev = self.device or getattr(self.view, "device", None)
         w, h = self.window_size()
-        if dev is not None and callable(getattr(dev, "swipe", None)):
-            dev.swipe(w // 2, int(h * config.SIGNIN_SCROLL_TOP_FROM_RATIO),
-                      w // 2, int(h * config.SIGNIN_SCROLL_TOP_TO_RATIO),
-                      duration=0.4)
+        if dev is not None and (callable(getattr(dev, "scroll_drag", None))
+                                or callable(getattr(dev, "swipe", None))):
+            self._drag(w // 2, int(h * config.WELFARE_TOP_FROM_RATIO),
+                       w // 2, int(h * config.WELFARE_TOP_TO_RATIO))
         elif self.view is not None and hasattr(self.view, "scroll_to_top"):
             self.view.scroll_to_top(times=1)
 
@@ -588,32 +669,46 @@ class WelfareTaskLocator:
         """手指上滑 = 内容向下翻一小步，保留重叠。"""
         dev = self.device or getattr(self.view, "device", None)
         w, h = self.window_size()
-        if dev is not None and callable(getattr(dev, "swipe", None)):
-            dev.swipe(w // 2, int(h * config.WELFARE_SCAN_FROM_RATIO),
-                      w // 2, int(h * config.WELFARE_SCAN_TO_RATIO),
-                      duration=config.WELFARE_SCAN_DURATION)
+        if dev is not None and (callable(getattr(dev, "scroll_drag", None))
+                                or callable(getattr(dev, "swipe", None))):
+            self._drag(w // 2, int(h * config.WELFARE_SCAN_FROM_RATIO),
+                       w // 2, int(h * config.WELFARE_SCAN_TO_RATIO))
         elif self.view is not None and hasattr(self.view, "scroll_down"):
             self.view.scroll_down()
 
     def scroll_to_top(self, max_swipes: int | None = None,
                       settle: float | None = None,
                       screen: Screen | None = None) -> bool:
+        """手指下拉回顶：一直拖到真正到顶（顶部锚点可见或画面不再变化）。
+
+        对齐快手 ``TaskCenter.scroll_to_top``。到达物理顶部（画面不再变化）
+        也返回 True，保证后续扫描确实从顶部开始。
+        """
         max_swipes = (config.WELFARE_TOP_MAX_SWIPES
                       if max_swipes is None else max_swipes)
         settle = (config.WELFARE_SCROLL_SETTLE
                   if settle is None else settle)
         screen = screen or self.snapshot()
-        for index in range(max(0, max_swipes) + 1):
-            if self.is_top(screen):
-                self.last_screen = screen
-                return True
-            if index >= max_swipes:
-                break
+        if self.is_top(screen):
+            self.last_screen = screen
+            return True
+        prev_sig = screen_signature(screen)
+        for _ in range(max(0, max_swipes)):
             self._swipe_content_down()
             if settle > 0:
                 time.sleep(settle)
             screen = self.snapshot()
+            if self.is_top(screen):
+                self.last_screen = screen
+                return True
+            sig = screen_signature(screen)
+            if sig and prev_sig and sig == prev_sig:
+                # 画面不再变化：已到物理顶部（或页面滑不动）。
+                self.last_screen = screen
+                return True
+            prev_sig = sig
         self.last_screen = screen
+        log.warning("回顶达到上限 %d 次仍未确认到顶", max_swipes)
         return self.is_top(screen)
 
     def scroll_step_down(self, settle: float | None = None,
@@ -629,14 +724,16 @@ class WelfareTaskLocator:
         screen = screen or self.last_screen or self.snapshot()
         # adb dump 会带上整个 H5 DOM（离屏节点 bounds 为 0），必须只看可见节点，
         # 否则页面顶部也能读到「活动规则」而误判到底。
-        for node in getattr(screen, "nodes", ()) or ():
-            if not node.bounds or node.area <= 0:
-                continue
+        for node in _visible_nodes(screen):
             text = node.text or ""
             if "活动规则" in text or "如有疑问" in text:
                 return True
-        if is_h5_ready(screen):
+        # 当前屏还有可见的 H5 任务内容（行或锚点文案）→ 显然没到底。
+        if has_visible_h5_marker(screen):
             return False
+        if rows_from_nodes(screen.nodes, self.window_size()):
+            return False
+        # 无可见 H5 文本（可能节点缺失）：用 OCR 文本兜底。
         return any("活动规则" in (t or "") for t in self.visible_texts(screen))
 
     # ---------- 定位 ----------
@@ -665,14 +762,17 @@ class WelfareTaskLocator:
                ensure_top: bool = False,
                settle: float | None = None,
                allow_ocr: bool = True) -> WelfareTaskRow | None:
-        """定位任务行：先看当前屏，再按需回顶并小步向下扫描。"""
+        """定位任务行：先看当前屏，再回顶后无惯性小步向下扫描。"""
         screen = screen or self.snapshot()
-        if ensure_top and not self.is_top(screen):
-            self.scroll_to_top(screen=screen)
+        if ensure_top:
+            self.scroll_to_top(screen=screen,
+                               settle=config.WELFARE_SCROLL_SETTLE)
             screen = self.last_screen or self.snapshot()
         row = self.find(query, screen=screen, allow_ocr=allow_ocr)
         if row is not None or max_scrolls <= 0:
             return row
+        prev_sig = screen_signature(screen)
+        stuck = 0
         for _ in range(max_scrolls):
             screen = self.scroll_step_down(settle=settle, screen=screen)
             row = self.find(query, screen=screen, allow_ocr=allow_ocr)
@@ -680,6 +780,14 @@ class WelfareTaskLocator:
                 return row
             if self.is_at_bottom(screen):
                 break
+            sig = screen_signature(screen)
+            if sig and prev_sig and sig == prev_sig:
+                stuck += 1
+                if stuck >= config.WELFARE_SCAN_STUCK_LIMIT:
+                    break
+            else:
+                stuck = 0
+            prev_sig = sig
         return None
 
     def scan_query(self, query: TaskQuery,
@@ -687,33 +795,39 @@ class WelfareTaskLocator:
                    settle: float | None = None,
                    allow_ocr: bool = True,
                    ensure_top: bool = True) -> WelfareScanReport:
-        """严格扫描：从顶部逐屏小步下滑到列表底部，查找匹配任务。
+        """严格扫描：先回顶到真正顶部，再逐屏无惯性下滑到底，查找匹配任务。
 
-        到底判定同时使用：
-        - 文本锚点「活动规则」；
-        - 连续截图对比不变（不依赖 H5 节点是否还存在）。
-
-        返回扫描报告；调用方可据此区分“到底仍无目标”和“扫描未到底”。
+        对齐快手任务中心 ``search_task_center``：
+        - 先 ``scroll_to_top`` 回到真正顶部（顶部锚点可见或画面不再变化）；
+        - 逐屏无惯性下滑，每步保留大量重叠，避免跳过入口行；
+        - 「到底」只认可见的「活动规则 / 如有疑问」锚点；画面连续
+          ``WELFARE_SCAN_STUCK_LIMIT`` 次无变化按「滑不动」处理
+          （``stuck=True``、``reached_bottom=False``），不再把截图不变当到底；
+        - 用完整无障碍树（含离屏 bounds=0 节点）校验目标是否存在：
+          只要 DOM 里还有匹配标题，报告 ``dom_present=True``，调用方不能
+          据此判定「入口不存在」。
         """
         max_swipes = (config.WELFARE_SCAN_MAX_SWIPES
                       if max_swipes is None else max_swipes)
         settle = (config.WELFARE_SCAN_SETTLE
                   if settle is None else settle)
         screen = self.last_screen or self.snapshot()
-        if ensure_top and not self.is_top(screen):
+        if ensure_top:
             self.scroll_to_top(screen=screen,
                                settle=config.WELFARE_SCROLL_SETTLE)
             screen = self.last_screen or self.snapshot()
-        prev_image = self._screen_image(screen)
         pages = 0
         readable = 0
         unreadable = 0
         unchanged = 0
+        stuck = False
         saw_task_list = False
+        prev_sig = screen_signature(screen)
+        prev_image = self._screen_image(screen) if not prev_sig else None
         for index in range(max(0, max_swipes) + 1):
             pages += 1
             rows = self.visible_rows(screen, allow_ocr=allow_ocr)
-            if rows or is_h5_ready(screen):
+            if rows or has_visible_h5_marker(screen):
                 readable += 1
             else:
                 unreadable += 1
@@ -725,35 +839,49 @@ class WelfareTaskLocator:
                         row=row.with_key(query.key), pages=pages,
                         reached_bottom=False, readable_pages=readable,
                         unreadable_pages=unreadable,
-                        saw_task_list=saw_task_list)
+                        saw_task_list=saw_task_list, dom_present=True)
             if self.is_at_bottom(screen):
+                dom = dom_task_present(screen, query)
+                if dom:
+                    log.warning(
+                        "扫描到列表底部仍未看到「%s」入口，但无障碍树中存在"
+                        "该标题（可能被遮挡/未渲染），按未确认处理",
+                        query.key)
                 return WelfareScanReport(
                     row=None, pages=pages, reached_bottom=True,
                     readable_pages=readable, unreadable_pages=unreadable,
-                    saw_task_list=saw_task_list)
+                    saw_task_list=saw_task_list, dom_present=dom)
             if index >= max_swipes:
                 break
             self._swipe_content_up()
             if settle > 0:
                 time.sleep(settle)
             screen = self.snapshot()
-            image = self._screen_image(screen)
-            changed = self._image_changed(prev_image, image)
-            if changed is False:
-                unchanged += 1
-                if unchanged >= config.WELFARE_BOTTOM_STABLE_SWIPES:
-                    return WelfareScanReport(
-                        row=None, pages=pages, reached_bottom=True,
-                        readable_pages=readable,
-                        unreadable_pages=unreadable,
-                        saw_task_list=saw_task_list)
+            sig = screen_signature(screen)
+            if sig and prev_sig:
+                unchanged = unchanged + 1 if sig == prev_sig else 0
             else:
-                unchanged = 0
-            prev_image = image
+                # 节点指纹不可用（H5 节点缺失/空白页）时退回截图对比。
+                image = self._screen_image(screen)
+                changed = self._image_changed(prev_image, image)
+                unchanged = unchanged + 1 if changed is False else 0
+                prev_image = image
+            prev_sig = sig
+            if unchanged >= config.WELFARE_SCAN_STUCK_LIMIT:
+                stuck = True
+                log.warning(
+                    "福利中心列表滑不动（连续 %d 次画面无变化），停止扫描"
+                    "「%s」（已扫 %d 屏）",
+                    unchanged, query.key, pages)
+                break
+        dom = dom_task_present(screen, query)
+        if dom and not stuck:
+            log.warning("福利中心扫描结束但无障碍树中仍有「%s」入口，"
+                        "按未确认处理", query.key)
         return WelfareScanReport(
             row=None, pages=pages, reached_bottom=False,
             readable_pages=readable, unreadable_pages=unreadable,
-            saw_task_list=saw_task_list)
+            saw_task_list=saw_task_list, stuck=stuck, dom_present=dom)
 
     @staticmethod
     def _has_task_list_marker(screen: Screen,

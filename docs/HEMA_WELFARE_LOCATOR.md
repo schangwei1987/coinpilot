@@ -48,13 +48,23 @@
 就直接判 done：
 
 1. 当前屏先看是否实际出现「今日签到」行（按钮「去签到」→ pending，其他按钮 → done）；
-2. 否则调用 `WelfareTaskLocator.scan_query()`：先回到顶部，再逐屏小步下滑；
-3. 每屏用无障碍行（缺失时 OCR）查找目标；
-4. 到底判定同时支持：
-   - 文本锚点「活动规则」/「如有疑问参考」；
-   - 连续 `WELFARE_BOTTOM_STABLE_SWIPES` 次滑动后截图主体区域无变化
-     （`WELFARE_BOTTOM_DIFF_THRESHOLD`，按 Pillow 像素差计算，不依赖 H5 节点）；
-5. 只有到达底部仍无该行才返回 done，日志记录扫描屏数、可读/不可读屏数。
+2. 否则调用 `WelfareTaskLocator.scan_query()`：对齐快手任务中心
+   `search_task_center`，先 `scroll_to_top` 回到真正顶部（顶部锚点可见或
+   画面不再变化），再无惯性逐屏下滑；
+3. 每屏用无障碍行（缺失时 OCR）查找目标；`readable` 只认可见节点；
+4. 到底判定只认可见的「活动规则 / 如有疑问参考」锚点；画面连续
+   `WELFARE_SCAN_STUCK_LIMIT` 次无变化按「滑不动」处理（`stuck=True`、
+   `reached_bottom=False`），不再把截图不变当成到底；
+5. 完整无障碍树（含 adb dump 离屏 bounds=0 节点）中若仍有目标标题，
+   报告 `dom_present=True`，调用方不能据此判「入口不存在」；
+6. 只有到达底部仍无该行且 `dom_present=False` 才返回 done/not_found，
+   日志记录扫描屏数、可读/不可读屏数。
+
+> 2026-12-26 补充：TNL（43.1）实测「平分金币 66亿」在福利中心日常任务
+> 列表第 15 行左右，需要下滑 4 屏；旧逻辑在第 2 屏因截图不变/提前到底
+> 误判 `not_found`。现改为先回顶再无惯性下滑（`Device.scroll_drag`，
+> adb 后端用 `input motionevent` 分段注入），并且 DOM 中存在该标题时
+> 绝不返回 `not_found`。
 
 真机实测（2026-12-15，未安装 OCR）：43.1 扫描 12 屏到底（可读 4 屏）、
 43.250 扫描 14 屏到底（可读 4 屏）。H5 节点在滚动若干屏后会整体缺失，
