@@ -204,6 +204,8 @@ class Navigator:
 
         deadline = time.time() + timeout
         launched = False
+        screen = None
+        match = None
 
         while time.time() < deadline:
             if not self.device.is_foreground(self.app.package):
@@ -217,14 +219,36 @@ class Navigator:
             screen = self.snapshot()
 
             # 弹窗优先：宝箱奖励弹窗会压暗并挡住下面的任务中心
-            if self.overlays.dismiss_blocking(screen):
+            started = time.time()
+            dismissed = self.overlays.dismiss_blocking(screen)
+            if dismissed:
+                deadline += time.time() - started
                 time.sleep(0.5)
                 continue
 
             match = self.recognizer.identify_screen(screen)
+
+            # 弹窗盖住起点页锚点时识别结果会退化成未知模块：先按入口弹窗
+            # 处理（XML 文案锚点；识别为未知时才跑视觉找关闭圆 X），清理
+            # 耗时不计入导航超时预算，避免刚关完弹窗就被判超时。
+            if (target == self.home_module
+                    and match.module != target
+                    and self._is_home(screen)
+                    and self._home_popup_detected(screen, match)):
+                started = time.time()
+                ok, cleared = self._clear_home_popups(screen)
+                deadline += time.time() - started
+                if not ok:
+                    log.warning("%s起点页入口弹窗未能清除", self.app.label)
+                    return False
+                if cleared:
+                    continue
+
             if match.module == target:
                 if target == self.home_module:
+                    started = time.time()
                     ok, cleared = self._clear_home_popups(screen)
+                    deadline += time.time() - started
                     if not ok:
                         log.warning("%s起点页入口弹窗未能清除",
                                     self.app.label)
@@ -239,7 +263,9 @@ class Navigator:
                             continue
                 return True
             if target == self.home_module and self.at(target, screen, match):
+                started = time.time()
                 ok, cleared = self._clear_home_popups(screen)
+                deadline += time.time() - started
                 if not ok:
                     log.warning("%s起点页入口弹窗未能清除", self.app.label)
                     return False
@@ -277,8 +303,23 @@ class Navigator:
 
             time.sleep(0.5)
 
-        log.info("导航超时，暂未到达 %s", self._module_label(target))
+        log.info("导航超时，暂未到达 %s%s",
+                 self._module_label(target), self._timeout_detail(screen, match))
         return False
+
+    def _timeout_detail(self, screen, match) -> str:
+        """导航超时诊断：当前包名/Activity、识别结果、是否有入口弹窗。"""
+        if screen is None:
+            return ""
+        module = (self._module_label(match.module)
+                  if match is not None else "?")
+        popup = "出口弹窗"
+        try:
+            popup = "入口弹窗" if self._home_popup_xml_present(screen) else "无弹窗"
+        except Exception:
+            popup = "?"
+        return "（当前 %s/%s，识别=%s，%s）" % (
+            screen.pkg or "?", screen.activity or "?", module, popup)
 
     # ---------- 手势 ----------
     def swipe_up_in_app(self, settle: float = 0.8,
@@ -361,6 +402,23 @@ class Navigator:
             return False
         try:
             return guard.detect(screen, visual=False) is not None
+        except Exception:
+            return False
+
+    def _home_popup_detected(self, screen: Screen, match=None) -> bool:
+        """只读判断是否有入口弹窗：XML 锚点优先；页面识别为未知模块时
+        再跑视觉检测（要截图，开销大），用于没有文案锚点的新弹窗。"""
+        if self._home_popup_xml_present(screen):
+            return True
+        _, guard = self._home_popup_hooks()
+        if guard is None:
+            return False
+        unknown = getattr(self.app, "unknown_module", None)
+        if (unknown is None or match is None
+                or match.module != unknown):
+            return False
+        try:
+            return guard.detect(screen, visual=True) is not None
         except Exception:
             return False
 

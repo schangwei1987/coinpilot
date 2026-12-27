@@ -322,12 +322,16 @@ def _is_neutral_gray(p) -> bool:
 
 
 def find_close_circle(img: Image.Image):
-    """在截图右上区域找「灰色圆底 + 深色/白色 ×」的关闭按钮。
+    """在截图右上区域找「中性灰圆底 + ×」的关闭按钮。
 
     任务中心入口弹窗的 X 是同款自绘组件：约 71x71 px 的中性灰圆，
     圆内嵌深色（或高亮）的 ×。无障碍树里通常读不到它，因此按像素连通域
     识别：中性灰、近似方形、尺寸占屏宽 2.5%~12%、填充率 45%~95%、
     内部至少有 4% 的明暗对比像素（× 笔画）。
+
+    弹窗会把背景整体压暗，圆底亮度会降到 120 左右，所以不用高亮度门槛，
+    而是要求圆底比周围一圈背景明显更亮（局部对比）：白色卡片上的灰字
+    虽然也是中性灰，但比周围暗，会被排除。
 
     命中返回边界框 ``(x1, y1, x2, y2)``（可点击中心）；没有返回 None。
     """
@@ -349,6 +353,10 @@ def find_close_circle(img: Image.Image):
         for x in range(x0, W):
             if _is_neutral_gray(px[x, y]):
                 mask.add((x, y))
+
+    def _lum(x, y):
+        r, g, b = px[x, y]
+        return (r + g + b) / 3.0
 
     best = None
     while mask:
@@ -380,12 +388,27 @@ def find_close_circle(img: Image.Image):
         if not (0.45 <= fill <= 0.95):
             continue
 
+        # 局部对比：圆底应比周围一圈背景更亮（压暗弹窗也成立）
+        pad = max(4, bw // 8)
+        ring_sum = 0.0
+        ring_n = 0
+        for y in range(max(0, by1 - pad), min(H, by2 + pad)):
+            for x in range(max(0, bx1 - pad), min(W, bx2 + pad)):
+                if bx1 <= x < bx2 and by1 <= y < by2:
+                    continue
+                ring_sum += _lum(x, y)
+                ring_n += 1
+        if ring_n:
+            comp_mean = sum(_lum(x, y) for x, y in comp) / len(comp)
+            ring_mean = ring_sum / ring_n
+            if comp_mean - ring_mean < config.TASK_CENTER_POPUP_VISUAL_CONTRAST:
+                continue
+
         # 圆内的 × 笔画：与灰色底形成明显明暗对比（深色或高亮）
         contrast = 0
         for y in range(by1, by2):
             for x in range(bx1, bx2):
-                r, g, b = px[x, y]
-                lum = (r + g + b) / 3.0
+                lum = _lum(x, y)
                 if lum < 90 or lum > 235:
                     contrast += 1
         if contrast < (bw * bh) * 0.04:

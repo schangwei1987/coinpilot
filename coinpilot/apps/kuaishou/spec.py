@@ -77,7 +77,10 @@ TASK_CENTER_POPUP_VISUAL_MIN_RATIO = 0.025  # 圆形 X 最小边长（占屏宽�
 TASK_CENTER_POPUP_VISUAL_MAX_RATIO = 0.12   # 圆形 X 最大边长（占屏宽）
 TASK_CENTER_POPUP_VISUAL_SCAN_X = 0.78      # 视觉扫描区域：右侧 22%
 TASK_CENTER_POPUP_VISUAL_SCAN_Y = (0.06, 0.30)  # 视觉扫描区域：顶部
-TASK_CENTER_POPUP_VISUAL_BRIGHT = (140, 235)   # 圆形底灰度范围
+# 圆形 X 圆底的灰度下限：弹窗会把背景压暗，圆底可能低到 120 左右
+# （实测 2026-12-27「限时邀好友」弹窗为 (127,122,118)），不能按高亮灰筛。
+TASK_CENTER_POPUP_VISUAL_BRIGHT = (70, 235)    # 圆形底灰度范围
+TASK_CENTER_POPUP_VISUAL_CONTRAST = 25         # 圆底至少比周围背景亮这么多
 TASK_CENTER_POPUP_VISUAL_SATURATION = 40       # 中性灰容差（max-min）
 
 # ---- 公共：关闭按钮候选链（CloseButtonOverlay）----
@@ -436,7 +439,8 @@ GOLD_CHALLENGE_COMPLETE_TEXT = "去查看"
 GOLD_CHALLENGE_COMPLETE_ENTRY_TEXTS = ("去查看", "明天再来")
 GOLD_CHALLENGE_SIGNUP_HINTS = ("投币报名", "立即报名")
 GOLD_CHALLENGE_SIGNUP_DONE_HINTS = ("报名成功", "已报名", "已参与")
-GOLD_CHALLENGE_EVENT_HINT = "报名后，完成5日挑战任务，瓜分金币奖池"
+# 活动页按顶部标题「金币大挑战」识别（配合 KwaiRnActivity），不依赖副标题：
+# 已报名后副标题会变成「投入金币后，未完成挑战失去瓜分资格」等文案。
 GOLD_CHALLENGE_DAILY_TASK_TITLE = "打卡任务"
 GOLD_CHALLENGE_DAILY_CLAIM_TEXT = "去签到"
 GOLD_CHALLENGE_DAILY_CLAIM_TEXTS = ("去签到", "去完成")

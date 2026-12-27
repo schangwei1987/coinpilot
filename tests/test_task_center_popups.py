@@ -48,6 +48,21 @@ def popup_image(with_close=True, size=(1080, 2310)):
     return img
 
 
+def dimmed_popup_image(with_close=True, size=(1080, 2340)):
+    """复现 2026-12-27 201「限时邀好友」弹窗：背景压暗，圆底约 (127,122,118)。"""
+    img = Image.new("RGB", size, (39, 39, 39))
+    if with_close:
+        draw = ImageDraw.Draw(img)
+        cx, cy, r = 983, 626, 36
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r],
+                     fill=(127, 122, 118))
+        draw.line([cx - 12, cy - 12, cx + 12, cy + 12],
+                  fill=(51, 47, 46), width=7)
+        draw.line([cx - 12, cy + 12, cx + 12, cy - 12],
+                  fill=(51, 47, 46), width=7)
+    return img
+
+
 class FakeDevice:
     def __init__(self, xml="<hierarchy></hierarchy>", image=None,
                  activity=HOME, pkg=PKG, size=(1080, 2310)):
@@ -163,6 +178,23 @@ class DetectTest(GuardTestBase, unittest.TestCase):
         self.assertAlmostEqual((y1 + y2) / 2, 2310 * 0.16, delta=8)
         self.assertIsNone(vision.find_close_circle(popup_image(False)))
 
+    def test_dimmed_popup_close_circle_detected_by_local_contrast(self):
+        # 弹窗压暗后圆底亮度约 120（低于旧的 140 门槛），靠局部对比识别
+        bounds = vision.find_close_circle(dimmed_popup_image())
+        self.assertIsNotNone(bounds)
+        x1, y1, x2, y2 = bounds
+        self.assertAlmostEqual((x1 + x2) / 2, 983, delta=8)
+        self.assertAlmostEqual((y1 + y2) / 2, 626, delta=8)
+        self.assertIsNone(
+            vision.find_close_circle(dimmed_popup_image(with_close=False)))
+
+    def test_gray_text_on_white_card_is_not_close_circle(self):
+        # 白底上的灰色文字/图形比周围暗，不能当成圆底 X（旧算法曾误检）
+        img = Image.new("RGB", (1080, 2340), (250, 250, 250))
+        ImageDraw.Draw(img).rectangle([986, 332, 1022, 364],
+                                      outline=(178, 178, 178), width=6)
+        self.assertIsNone(vision.find_close_circle(img))
+
     def test_visual_only_popup_is_detected(self):
         # 无障碍树读不到任何弹窗文案，仅凭截图里的圆形 X 识别
         device = FakeDevice("<hierarchy></hierarchy>",
@@ -243,6 +275,31 @@ class DismissTest(GuardTestBase, unittest.TestCase):
         self.assertEqual(len(device.clicks), 1)
         x1, y1, x2, y2 = device.clicks[0]
         self.assertAlmostEqual((x1 + x2) / 2, 1080 * 0.915, delta=8)
+        self.assertEqual(guard.last_cleared_count, 1)
+
+    def test_dimmed_invite_popup_closes_via_visual_x(self):
+        # 2026-12-27 201 实测：invite_friend 弹窗 XML 锚点可识别，但关闭
+        # 按钮不在无障碍树里；修复后的视觉识别能找到被压暗的圆形 X。
+        device = FakeDevice(
+            hierarchy(node(text="限时邀1位好友立得现金")),
+            image=dimmed_popup_image(), size=(1080, 2340))
+        rule = PopupRule(
+            key="invite_friend",
+            xml_anchors=config.TASK_CENTER_POPUP_INVITE_HINTS,
+            close=("visual_x",),
+        )
+
+        def close(_bounds):
+            device.image = dimmed_popup_image(with_close=False)
+            device.xml = "<hierarchy></hierarchy>"
+
+        device.on_click = close
+        guard = TaskCenterPopupGuard(device, rules=(rule,))
+        self.assertTrue(guard.clear(settle=0.0))
+        self.assertEqual(len(device.clicks), 1)
+        x1, y1, x2, y2 = device.clicks[0]
+        self.assertAlmostEqual((x1 + x2) / 2, 983, delta=8)
+        self.assertAlmostEqual((y1 + y2) / 2, 626, delta=8)
         self.assertEqual(guard.last_cleared_count, 1)
 
     def test_relative_tap_after_label_ineffective(self):

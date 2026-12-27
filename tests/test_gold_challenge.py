@@ -9,9 +9,9 @@ from coinpilot.apps.kuaishou import spec
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.tasks.gold_challenge import (
     GoldChallengeBlockedError, GoldChallengeStageError, GoldChallengeTask,
-    _claim_button_bounds, _daily_completed, _signup_button_bounds,
-    _today_progress, _video_countdown_seconds, _video_progress,
-    _video_wait_budget)
+    _claim_button_bounds, _daily_completed, _is_gold_challenge_page,
+    _signup_button_bounds, _today_progress, _video_countdown_seconds,
+    _video_progress, _video_wait_budget)
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
 from coinpilot.tasks.registry import build_task
 from coinpilot.apps.kuaishou.overlays.daily_task_entry import (
@@ -145,8 +145,22 @@ def event_screen(nodes=(), *, activity="com.kwai.kds.krn.api.page.KwaiRnActivity
         nodes += (Node(text=extra_text),)
     return Screen(
         spec.APP_PACKAGE, activity,
-        "<hierarchy>" + spec.GOLD_CHALLENGE_EVENT_HINT + "</hierarchy>",
+        "<hierarchy>"
+        + f'<node text="{spec.GOLD_CHALLENGE_TASK_TITLE}" />'
+        + "</hierarchy>",
         nodes)
+
+
+def changed_subtitle_event_screen(nodes=()):
+    """复现 202 实测：已报名后活动页副标题变成「投入金币后…」，
+    顶部标题「金币大挑战」仍在。"""
+    return Screen(
+        spec.APP_PACKAGE, "com.kwai.kds.krn.api.page.KwaiRnActivity",
+        "<hierarchy>"
+        + '<node text="投入金币后，未完成挑战失去瓜分资格" />'
+        + f'<node text="{spec.GOLD_CHALLENGE_TASK_TITLE}" />'
+        + "</hierarchy>",
+        tuple(nodes))
 
 
 def task_center_screen(action, title=spec.GOLD_CHALLENGE_TASK_TITLE):
@@ -948,6 +962,45 @@ class GoldChallengeTaskTest(unittest.TestCase):
             with self.assertRaisesRegex(GoldChallengeStageError, "活动页超时"):
                 task.run(ctx)
         self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
+
+    def test_event_page_is_recognized_by_title_not_subtitle(self):
+        # 副标题随报名状态变化，页面识别只看 KwaiRnActivity + 标题
+        self.assertTrue(_is_gold_challenge_page(changed_subtitle_event_screen()))
+        # 任务中心列表也有同名标题，但 Activity 不同，不能当成活动页
+        self.assertFalse(_is_gold_challenge_page(
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)))
+        same_title_other_page = Screen(
+            spec.APP_PACKAGE, "com.yxcorp.gifshow.HomeActivity",
+            "<hierarchy>"
+            + f'<node text="{spec.GOLD_CHALLENGE_TASK_TITLE}" />'
+            + "</hierarchy>", ())
+        self.assertFalse(_is_gold_challenge_page(same_title_other_page))
+        # 在 KwaiRnActivity 但页面没有标题（例如其它 RN 页）也不算
+        no_title = Screen(
+            spec.APP_PACKAGE, "com.kwai.kds.krn.api.page.KwaiRnActivity",
+            "<hierarchy>其他内容</hierarchy>", ())
+        self.assertFalse(_is_gold_challenge_page(no_title))
+
+    def test_daily_flow_continues_when_subtitle_changes(self):
+        task = GoldChallengeTask()
+        screens = [
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+            changed_subtitle_event_screen(daily_screen(0, 1).nodes),
+            changed_subtitle_event_screen(daily_screen(1, 1).nodes),
+        ]
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=screens)
+
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.clicks, [
+            (165, 960, 253, 1019), (822, 1916, 930, 1965)])
 
     def test_today_progress_uses_the_row_adjacent_to_its_title(self):
         self.assertEqual(_today_progress(daily_screen(0, 1)), (0, 1))

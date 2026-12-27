@@ -889,10 +889,16 @@ def _ad_view(ctx):
 
 
 def _is_gold_challenge_page(screen) -> bool:
-    """金币大挑战活动页：5 日挑战 RN 页（KwaiRnActivity）。"""
+    """金币大挑战活动页：5 日挑战 RN 页（KwaiRnActivity），按页面标题识别。
+
+    不依赖页面副标题文案：实测 202 已报名后副标题会从「报名后，完成5日
+    挑战任务，瓜分金币奖池」变成「投入金币后，未完成挑战失去瓜分资格」，
+    但顶部标题「金币大挑战」始终存在。任务中心列表也有同名标题，但不在
+    KwaiRnActivity 中，用 Activity 即可区分。
+    """
     return (screen.pkg == config.APP_PACKAGE
             and "KwaiRnActivity" in screen.activity
-            and screen.contains_text(config.GOLD_CHALLENGE_EVENT_HINT))
+            and screen.contains_text(config.GOLD_CHALLENGE_TASK_TITLE))
 
 
 def _is_foreign_challenge_page(screen) -> bool:

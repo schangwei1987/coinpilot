@@ -28,6 +28,12 @@ FEED_XML = ("<hierarchy>"
             "<node content-desc=\"去赚钱\" clickable=\"true\" "
             "bounds=\"[700,2200][900,2280]\"/>"
             "</hierarchy>")
+POPUP_XML = ("<hierarchy>"
+             "<node text=\"限时邀1位好友立得现金\" "
+             "bounds=\"[123,928][957,1029]\"/>"
+             "<node content-desc=\"关闭\" clickable=\"true\" "
+             "bounds=\"[900,300][980,380]\"/>"
+             "</hierarchy>")
 
 
 class FakeDevice:
@@ -312,6 +318,76 @@ class NavigatorTest(unittest.TestCase):
         with mock.patch("coinpilot.apps.kuaishou.modules.activity_page.time.sleep"), \
                 mock.patch("coinpilot.navigator.time.sleep"):
             self.assertTrue(nav.leave(ModuleId.TASK_CENTER, timeout=2.0))
+
+    def test_entry_popup_covering_task_center_is_cleared_during_navigation(self):
+        # 弹窗盖住起点页锚点 → 识别成 unknown，导航仍应先清弹窗再继续
+        device = FakeDevice(POPUP_XML)
+        nav = Navigator(device)
+        with mock.patch("coinpilot.navigator.time.sleep"):
+            self.assertTrue(nav.ensure(ModuleId.TASK_CENTER, timeout=2.0,
+                                       restarts=0))
+        self.assertEqual(device.clicks, [(900, 300, 980, 380)])
+        self.assertEqual(device.restarted, 0)
+
+    def test_popup_clearing_time_does_not_consume_navigation_timeout(self):
+        # 清弹窗耗时 20s，远超 timeout=10s；不计入导航预算才能到达目标页
+        class Clock:
+            def __init__(self):
+                self.now = 1000.0
+
+            def time(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += max(0.0, seconds or 0.0)
+
+        clock = Clock()
+
+        class Guard:
+            last_cleared_count = 0
+
+            def detect(self, screen, visual=True):
+                return (object()
+                        if "限时邀1位好友" in (screen.xml or "") else None)
+
+        class Overlays(OverlayRegistry):
+            def __init__(self, device):
+                super().__init__(device)
+                self.home_popups = Guard()
+                self.calls = 0
+
+            def clear_home_popups(self, screen=None, incident=None):
+                self.calls += 1
+                if "限时邀1位好友" in self.device.xml:
+                    clock.now += 20.0
+                    self.device.xml = TASK_CENTER_XML
+                    self.home_popups.last_cleared_count = 1
+                else:
+                    self.home_popups.last_cleared_count = 0
+                return True
+
+        device = FakeDevice(POPUP_XML)
+        overlays = Overlays(device)
+        nav = Navigator(device, overlays=overlays)
+        with mock.patch("coinpilot.navigator.time.time",
+                        side_effect=clock.time), \
+                mock.patch("coinpilot.navigator.time.sleep",
+                           side_effect=clock.sleep):
+            self.assertTrue(nav.ensure(ModuleId.TASK_CENTER, timeout=10.0,
+                                       restarts=0))
+        self.assertEqual(device.restarted, 0)
+        self.assertGreaterEqual(overlays.calls, 1)
+
+    def test_navigation_timeout_logs_current_page_and_module(self):
+        device = FakeDevice("<hierarchy></hierarchy>", activity="WebViewActivity")
+        nav = Navigator(device)
+        with mock.patch("coinpilot.navigator.time.sleep"), \
+                self.assertLogs("coinpilot.navigator", level="INFO") as logs:
+            self.assertFalse(nav.leave(ModuleId.TASK_CENTER, timeout=0.3))
+        text = "\n".join(logs.output)
+        self.assertIn("导航超时，暂未到达 task_center", text)
+        self.assertIn("WebViewActivity", text)
+        self.assertIn("识别=", text)
 
 
 if __name__ == "__main__":
