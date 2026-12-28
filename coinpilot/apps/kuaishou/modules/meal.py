@@ -95,6 +95,45 @@ def find_slot_actions(screen: Screen):
     return actions
 
 
+def is_reward_popup(screen: Screen) -> bool:
+    """领取成功后的「恭喜获得早饭补贴」浮层。
+
+    实测（2026-12-28）：点「领取饭补48金币」后不一定进广告页，而是直接盖
+    这层浮层，里面除「看广告最多再得…金币」加码入口外，唯一的关闭控件是
+    底部无文案、水平居中的圆形 X。不关掉它，下层「领取饭补48金币」按钮
+    仍在无障碍树里，会被当成未完成反复点击。
+    """
+    if screen.pkg != config.APP_PACKAGE:
+        return False
+    return screen.contains_text(*config.MEAL_REWARD_POPUP_HINTS)
+
+
+def find_reward_popup_close(screen: Screen):
+    """浮层关闭 X 的节点；找不到返回 None。
+
+    「看广告最多再得…金币」也是空文案的可点击容器（宽而扁），按近正方形、
+    尺寸小、屏幕水平居中三条筛掉；顶部返回、右侧关闭等非居中控件也会排除。
+    """
+    width = max((n.bounds[2] for n in screen.nodes if n.bounds), default=0)
+    best = None
+    for node in screen.nodes:
+        if not node.clickable or not node.bounds:
+            continue
+        if (node.text or "").strip() or (node.desc or "").strip():
+            continue
+        x1, y1, x2, y2 = node.bounds
+        w, h = x2 - x1, y2 - y1
+        if w <= 0 or h <= 0 or w > 240 or h > 240:
+            continue
+        if abs(w - h) > max(w, h) * 0.25:
+            continue
+        if width and abs((x1 + x2) / 2 - width / 2) > width * 0.12:
+            continue
+        if best is None or node.area < best.area:
+            best = node
+    return best
+
+
 class MealModule(BaseModule):
     id = ModuleId.MEAL
     priority = 64

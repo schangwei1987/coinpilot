@@ -17,6 +17,17 @@
     （``AwardVideoPlayActivity``），用 ``AdSession`` 看广告到领取完成，
     返回 H5 后该时段变为「已补签」/「已领」，再处理下一个。
 
+    奖励也可能是**直播形式广告**（``PhotoDetailActivity`` +
+    ``live_audience_plugin``，没有 video_countdown）：只按倒计时/Activity
+    判断会一直等不到广告页，因此进入前先按快照区分形态，直播广告按
+    ``AD_LIVE_WAIT`` 观看后点右上角关闭，再回到饭补页核对进度。
+
+    点时段后也可能**不进广告页，直接盖「恭喜获得X补贴」浮层**（2026-12-28
+    实测）：浮层里除「看广告最多再得…金币」加码入口外，唯一的关闭控件是
+    底部无文案、水平居中的圆形 X。不关掉它，下层「领取饭补48金币」仍在
+    无障碍树里，会被当成未完成反复点击，所以识别到浮层后先点 X 关闭再
+    核对时段状态。
+
 结束条件
     页面上没有任何可点击的待补签/可领取时段按钮（未到时间的倒计时按钮
     不算可点入口），或达到调试上限/连续失败上限。
@@ -27,9 +38,10 @@ import logging
 import time
 
 from .. import spec as config
-from ..modules.ad_video import AdSession
+from ..modules.ad_video import AdSession, is_live_ad_screen
 from ..modules.ids import ModuleId
-from ..modules.meal import slot_key
+from ..modules.meal import (
+    find_reward_popup_close, is_reward_popup, slot_key)
 from .base import require_task_entry
 from .... import timing
 from ....screen import Screen
@@ -132,6 +144,11 @@ class MealSubsidyTask(BaseTask):
                 log.warning("当前不在饭补活动页，结束「%s」", self.name)
                 return TaskResult.blocked("当前不在饭补活动页", rounds=rounds)
 
+            if is_reward_popup(screen):
+                # 上一轮领奖浮层还在：先关掉再看时段，别把下层按钮当待领
+                self._close_reward_popup(ctx, screen)
+                screen = page.snapshot()
+
             actions = page.slot_actions(screen)
             if not actions:
                 log.info("没有可补签或可领取的饭补时段，结束「%s」", self.name)
@@ -173,7 +190,7 @@ class MealSubsidyTask(BaseTask):
 
     # ---------- 单次点击后的处理 ----------
     def _complete_action(self, ctx, page, ad, session, key) -> bool:
-        """点击后等待广告页（正常）或页面状态直接变化，并确认时段已完成。"""
+        """点击后等待广告页（普通/直播）或页面状态直接变化，并确认时段已完成。"""
         deadline = time.monotonic() + self.click_wait
         start = time.monotonic()
         while time.monotonic() < deadline:
@@ -187,6 +204,15 @@ class MealSubsidyTask(BaseTask):
                 except Exception:
                     screen = None
                 if screen is not None:
+                    if is_live_ad_screen(screen):
+                        # 直播形式广告没有倒计时也不是 RewardVideo Activity，
+                        # 只按 ad.is_visible() 判断会一直等不到广告页。
+                        return self._watch_ad(ctx, page, ad, session, key,
+                                              live=True)
+                    if is_reward_popup(screen):
+                        # 点时段后直接盖「恭喜获得X补贴」浮层（不一定是广告页），
+                        # 浮层出现即表示该时段已领到，关掉 X 即可。
+                        return self._close_reward_popup(ctx, screen)
                     if page.is_visible(screen):
                         if not page.is_pending(screen, key):
                             return True
@@ -196,13 +222,19 @@ class MealSubsidyTask(BaseTask):
         log.warning("点击「%s」后未进入广告页，也未看到时段状态变化", key)
         return False
 
-    def _watch_ad(self, ctx, page, ad, session, key) -> bool:
-        log.info("进入奖励视频页，观看饭补广告 ...")
-        result = session.watch_one()
+    def _watch_ad(self, ctx, page, ad, session, key, live=False) -> bool:
+        if live:
+            log.info("进入直播形式饭补广告，观看 %.0fs 后关闭 ...",
+                     config.AD_LIVE_WAIT)
+            result = session.watch_one(
+                known_live=True, live_left=lambda: page.is_visible())
+        else:
+            log.info("进入奖励视频页，观看饭补广告 ...")
+            result = session.watch_one()
         log.info("饭补广告结果：%s%s", result.kind,
                  f"（{result.text}）" if result.text else "")
-        if result.kind == "no_ad":
-            log.warning("未识别到有效饭补广告")
+        if result.kind in ("no_ad", "live_failed"):
+            log.warning("未识别到有效饭补广告（%s）", result.kind)
             # 仍在广告页/异常页时尽量退回饭补页，避免界面卡住
             session.leave_to(ctx.nav, ModuleId.MEAL)
             return False
@@ -224,6 +256,10 @@ class MealSubsidyTask(BaseTask):
                 screen = page.snapshot()
             except Exception:
                 screen = None
+            if screen is not None and is_reward_popup(screen):
+                # 广告看完回到 H5 也会盖这层浮层，先关掉才能看到时段状态
+                self._close_reward_popup(ctx, screen)
+                screen = None
             if (screen is not None and page.is_visible(screen)
                     and not page.is_pending(screen, key)):
                 return True
@@ -231,8 +267,24 @@ class MealSubsidyTask(BaseTask):
                 return False
             time.sleep(config.MEAL_POLL_INTERVAL)
 
+    def _close_reward_popup(self, ctx, screen: Screen) -> bool:
+        """关闭「恭喜获得X补贴」浮层：点底部居中的无文案 X。
+
+        浮层里的「看广告最多再得…金币」是加码入口，不能点。
+        """
+        node = find_reward_popup_close(screen)
+        if node is None or node.bounds is None:
+            log.warning("识别到饭补领奖浮层，但未找到关闭按钮")
+            return False
+        log.info("关闭饭补领奖浮层 @ %s", node.bounds)
+        ctx.device.click_bounds(node.bounds)
+        time.sleep(0.8)
+        return True
+
     def _close_popup_if_any(self, ctx, screen: Screen) -> bool:
         """点击后如果出现奖励确认弹窗，点明确的确认按钮关闭。"""
+        if is_reward_popup(screen):
+            return self._close_reward_popup(ctx, screen)
         for text in config.MEAL_POPUP_OK_TEXTS:
             node = screen.find_text(text)
             if node is not None and node.clickable and node.bounds:

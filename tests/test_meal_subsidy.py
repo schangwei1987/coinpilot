@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
 """到饭点领饭补：页面识别、可点时段解析、广告领取与状态机测试。"""
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from coinpilot.apps.kuaishou import spec as config
 from coinpilot.apps.kuaishou.modules import build_modules
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.modules.meal import (
-    MealModule, find_slot_actions, is_meal_page, slot_key)
+    MealModule, find_reward_popup_close, find_slot_actions, is_meal_page,
+    is_reward_popup, slot_key)
 from coinpilot.apps.kuaishou.tasks.meal_subsidy import MealSubsidyTask
 from coinpilot.runtime.recognizer import Recognizer
 from coinpilot.screen import Screen, parse_nodes
@@ -57,6 +59,23 @@ def meal_screen_mixed():
              bounds="[540,1929][1080,2193]"),
         node("领金币", bounds="[846,1995][921,2025]"),
         node("看视频", bounds="[747,2142][852,2184]"),
+    )
+
+
+def reward_popup_screen():
+    """实测 2026-12-28：点「领取饭补48金币」后不打开广告，直接盖的领奖浮层。"""
+    return make_screen(
+        node("领早饭补贴啦!", bounds="[0,255][1080,384]"),
+        node("领取饭补48金币", clickable=True, bounds="[168,1650][912,1839]"),
+        node("恭喜获得早饭补贴", bounds="[285,657][795,723]"),
+        node("记得11:00-14:00来领午饭补贴哦", bounds="[273,738][807,798]"),
+        node("48金币", bounds="[477,1155][603,1284]"),
+        node("", cls="android.view.View", clickable=True,
+             bounds="[192,1350][888,1515]"),
+        node("看广告最多再得", bounds="[243,1401][609,1464]"),
+        node("", clickable=True, bounds="[480,1563][600,1683]"),
+        node("", clickable=True, bounds="[33,168][129,264]"),
+        node("", clickable=True, bounds="[852,840][1035,1011]"),
     )
 
 
@@ -166,7 +185,13 @@ class FakeNode:
 
 
 class FakeScreen:
-    pass
+    pkg = PKG
+    activity = WEB_ACT
+    xml = "<hierarchy></hierarchy>"
+    nodes = ()
+
+    def contains_text(self, *hints):
+        return any(h in self.xml for h in hints if h)
 
 
 class FakePage:
@@ -462,6 +487,96 @@ class MealTaskTest(unittest.TestCase):
         ctx = FakeCtx(page, ad, center, device, nav)
         self.assertFalse(self.task().start(ctx))
         self.assertEqual(device.clicks, [])
+
+    def test_reward_popup_is_detected_and_centered_close_found(self):
+        screen = reward_popup_screen()
+        self.assertTrue(is_reward_popup(screen))
+        node = find_reward_popup_close(screen)
+        self.assertIsNotNone(node)
+        # 底部居中的无文案 X，而不是「看广告最多再得…金币」或页面其它按钮
+        self.assertEqual(node.bounds, (480, 1563, 600, 1683))
+        self.assertFalse(is_reward_popup(meal_screen_mixed()))
+
+    def test_click_showing_reward_popup_counts_as_done(self):
+        page = FakePage(pending=("早饭",))
+        page.visible = True
+        ad = FakeAd()
+        center = FakeCenter(in_center=True)
+        device = FakeDevice(page=page, ad=None)
+        popup = {"on": False}
+        page.snapshot = lambda: (
+            reward_popup_screen() if popup["on"] else FakeScreen())
+
+        def click(bounds):
+            device.clicks.append(bounds)
+            if bounds == page.bounds_by_key["早饭"]:
+                popup["on"] = True
+            elif bounds == (480, 1563, 600, 1683):
+                popup["on"] = False
+                page.mark_done("早饭")
+            return bounds
+
+        device.click_bounds = click
+        nav = FakeNav(page, ad, center, device)
+        ctx = FakeCtx(page, ad, center, device, nav)
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.meal_subsidy.timing.pause"):
+            result = self.task(click_wait=2.0).run(ctx)
+
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(device.clicks, [
+            page.bounds_by_key["早饭"], (480, 1563, 600, 1683)])
+
+    def test_live_form_ad_is_watched_and_closed(self):
+        """点击时段后打开直播形式广告（无倒计时）也要能识别并消费。"""
+        page = FakePage(pending=("早饭",))
+        page.visible = True
+        live_screen = Screen(
+            PKG,
+            "com.yxcorp.gifshow.detail.PhotoDetailActivity",
+            '<hierarchy><node resource-id="com.kuaishou.nebula.'
+            'live_audience_plugin:id/live_close" /></hierarchy>',
+            ())
+        state = {"live": False}
+
+        def snapshot():
+            page.snapshot_calls += 1
+            return live_screen if state["live"] else FakeScreen()
+
+        page.snapshot = snapshot
+        ad = FakeAd()  # 普通奖励视频页始终不可见
+        center = FakeCenter(in_center=True)
+        device = FakeDevice(page=page, ad=None)
+
+        def click(bounds):
+            device.clicks.append(bounds)
+            state["live"] = True  # 点击时段后进入直播间形态广告
+            return bounds
+
+        device.click_bounds = click
+        nav = FakeNav(page, ad, center, device)
+        ctx = FakeCtx(page, ad, center, device, nav)
+
+        def leave_to(nav_, target, timeout=None):
+            state["live"] = False
+            page.mark_done("早饭")
+            return True
+
+        session = mock.Mock()
+        session.watch_one.return_value = SimpleNamespace(
+            kind="live_closed", text="closed")
+        session.leave_to.side_effect = leave_to
+
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.meal_subsidy.AdSession",
+                return_value=session), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.meal_subsidy.timing.pause"):
+            result = self.task(click_wait=2.0, slot_update_timeout=0.2).run(
+                ctx)
+
+        self.assertTrue(session.watch_one.call_args.kwargs["known_live"])
+        self.assertEqual(page.pending, [])
+        self.assertEqual(result.status.value, "done")
 
 
 if __name__ == "__main__":

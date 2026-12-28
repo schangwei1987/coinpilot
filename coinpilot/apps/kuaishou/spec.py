@@ -834,6 +834,9 @@ MEAL_CLAIM_HINTS = ("补贴", "饭补")
 MEAL_COUNTDOWN_RE = r"\d{1,2}:\d{2}"
 MEAL_COUNTDOWN_HINT = "后"
 MEAL_POPUP_OK_TEXTS = ("开心收下", "知道了", "好的", "确定", "完成")
+# 领取成功后会盖一层「恭喜获得<时段>补贴」浮层：除「看广告最多再得…金币」
+# 加码入口外，唯一的关闭控件是无文案、屏幕水平居中的圆形 X。
+MEAL_REWARD_POPUP_HINTS = ("恭喜获得", "最多再得")
 MEAL_ENTRY_SCROLLS = 30               # 任务中心入口最多下滑查找屏数
 MEAL_ENTER_TIMEOUT = 15.0             # 点击入口后等待 H5 页面出现
 MEAL_CLICK_WAIT = 10.0                # 点击时段按钮后等待广告页/状态变化
