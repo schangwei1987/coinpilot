@@ -7,8 +7,10 @@ from unittest import mock
 from coinpilot.apps.kuaishou import spec as config
 from coinpilot import runtime_defaults
 from coinpilot.apps.kuaishou.modules.ids import ModuleId
-from coinpilot.apps.kuaishou.modules.ad_video import AdSession, AdVideoView
+from coinpilot.apps.kuaishou.modules.ad_video import (
+    AdSession, AdVideoView, is_live_ad_screen)
 from coinpilot.apps.kuaishou.tasks.watch_ad import WatchAdTask
+from coinpilot.screen import Node, Screen
 
 
 class FakeScreenDevice:
@@ -162,6 +164,78 @@ class WatchAdContinuousTest(unittest.TestCase):
         self.assertEqual(result, ("next", "20s后可领取80金币"))
         ctx.device.press_back.assert_called_once()
         ctx.device.click_bounds.assert_called_once_with((10, 20, 30, 40))
+
+
+class LiveAdScreenTest(unittest.TestCase):
+    def test_is_live_ad_screen_detects_live_room(self):
+        live = Screen(
+            config.APP_PACKAGE,
+            "com.yxcorp.gifshow.detail.PhotoDetailActivity",
+            '<hierarchy><node resource-id="com.kuaishou.nebula.'
+            'live_audience_plugin:id/live_close" /></hierarchy>',
+            (Node(rid=config.AD_LIVE_CLOSE_RIDS[0],
+                  bounds=(978, 162, 1050, 234)),))
+        self.assertTrue(is_live_ad_screen(live))
+        self.assertFalse(is_live_ad_screen(Screen(
+            config.APP_PACKAGE, config.AD_ACTIVITY_HINT,
+            "<hierarchy>video_countdown</hierarchy>", ())))
+        self.assertFalse(is_live_ad_screen(Screen(
+            "com.other.app", "com.yxcorp.gifshow.detail.PhotoDetailActivity",
+            "<hierarchy>live_audience_plugin</hierarchy>", ())))
+
+    def test_known_live_skips_countdown_probe_and_waits_then_closes(self):
+        class LiveAd:
+            def is_surprise_form(self):
+                return False
+
+            def is_live_form(self):
+                return True
+
+            def wait_countdown(self, *args, **kwargs):
+                raise AssertionError("known_live 不应等待常规倒计时")
+
+            def wait_live_ad(self, wait=None, interval=None, left=None):
+                self.called = (wait, interval, left)
+                return "closed"
+
+        ad = LiveAd()
+        left = lambda: True  # noqa: E731
+        result = AdSession(ad).watch_one(live_left=left, known_live=True)
+        self.assertEqual(result.kind, "live_closed")
+        self.assertEqual(ad.called[0], config.AD_LIVE_WAIT)
+        self.assertIs(ad.called[2], left)
+
+    def test_wait_live_ad_uses_custom_left_predicate(self):
+        state = {"left": False, "clicks": 0}
+
+        class Device:
+            def click_bounds(self, bounds):
+                state["clicks"] += 1
+                state["left"] = True
+
+            def app_current(self):
+                return config.APP_PACKAGE, (
+                    "com.yxcorp.gifshow.detail.PhotoDetailActivity")
+
+            def dump(self):
+                return "<hierarchy>live_audience_plugin</hierarchy>"
+
+        close = SimpleNamespace(
+            find=lambda kinds=None: SimpleNamespace(
+                bounds=(978, 162, 1050, 234)),
+            click=lambda cand: None)
+        overlays = SimpleNamespace(
+            countdown=SimpleNamespace(
+                text=lambda: "",
+                is_valid=lambda text: False),
+            close_button=close)
+        ad = AdVideoView(Device(), overlays=overlays)
+        with mock.patch("coinpilot.apps.kuaishou.modules.ad_video.time.sleep"), \
+                mock.patch.object(config, "AD_LIVE_CLOSE_TIMEOUT", 1.0):
+            result = ad.wait_live_ad(wait=0.01, interval=0.0,
+                                     left=lambda: state["left"])
+        self.assertEqual(result, "closed")
+        self.assertEqual(state["clicks"], 1)
 
 
 if __name__ == "__main__":

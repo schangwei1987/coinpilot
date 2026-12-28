@@ -439,8 +439,14 @@ GOLD_CHALLENGE_COMPLETE_TEXT = "去查看"
 GOLD_CHALLENGE_COMPLETE_ENTRY_TEXTS = ("去查看", "明天再来")
 GOLD_CHALLENGE_SIGNUP_HINTS = ("投币报名", "立即报名")
 GOLD_CHALLENGE_SIGNUP_DONE_HINTS = ("报名成功", "已报名", "已参与")
-# 活动页按顶部标题「金币大挑战」识别（配合 KwaiRnActivity），不依赖副标题：
-# 已报名后副标题会变成「投入金币后，未完成挑战失去瓜分资格」等文案。
+# 活动页识别（配合 KwaiRnActivity）：真机页面顶部标题「金币大挑战」是图片
+# logo，无障碍树里没有该文本；改用活动页稳定文案，任一项命中即可。
+GOLD_CHALLENGE_EVENT_HINTS = (
+    "期金币奖池",                        # 奖池标题「1226期金币奖池」
+    "5天挑战",                           # 顶部阶段条
+    "报名后，完成5日挑战任务，瓜分金币奖池",  # 报名/挑战期副标题
+    "投入金币后，未完成挑战失去瓜分资格",    # 已报名后说明文案
+)
 GOLD_CHALLENGE_DAILY_TASK_TITLE = "打卡任务"
 GOLD_CHALLENGE_DAILY_CLAIM_TEXT = "去签到"
 GOLD_CHALLENGE_DAILY_CLAIM_TEXTS = ("去签到", "去完成")

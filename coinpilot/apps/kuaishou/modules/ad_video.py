@@ -20,6 +20,18 @@ from .ids import ModuleId
 log = logging.getLogger(__name__)
 
 
+def is_live_ad_screen(screen: Screen) -> bool:
+    """是否直播形式广告页（PhotoDetailActivity + live_audience_plugin）。
+
+    与普通奖励视频页（AwardVideoPlayActivity）不同：没有 video_countdown，
+    右上角关闭按钮约观看 30 秒后才可出现；按返回键退不出去。
+    """
+    if screen.pkg != config.APP_PACKAGE:
+        return False
+    return ("live_audience_plugin" in screen.xml
+            or any(n.rid in config.AD_LIVE_CLOSE_RIDS for n in screen.nodes))
+
+
 class AdVideoModule(BaseModule):
     id = ModuleId.AD_VIDEO
     priority = 75
@@ -175,8 +187,13 @@ class AdVideoView:
             kinds=("close_view", "live_rid", "label", "anonymous"))
         return cand.bounds if cand is not None else None
 
-    def wait_live_ad(self, wait: float = None, interval: float = None) -> str:
+    def wait_live_ad(self, wait: float = None, interval: float = None,
+                     left=None) -> str:
         """处理直播形式广告：没有倒计时，观看约 wait 秒后点右上角关闭。
+
+        ``left`` 可选：返回是否已离开广告页（回到调用方页面）。默认按
+        「离开快手或回到任务中心」判断；从活动页进入的直播广告关闭后会回到
+        活动页而非任务中心，调用方需要传入自己的判断。
 
         返回值：
           "countdown" 等待期间出现了常规倒计时 → 交给正常流程；
@@ -188,13 +205,19 @@ class AdVideoView:
         interval = config.AD_PROBE_INTERVAL if interval is None else interval
         log.info("  疑似直播形式广告，等待 %.0fs 后关闭", wait)
 
+        def _left() -> bool:
+            if left is not None:
+                return bool(left())
+            pkg, _ = self.device.app_current()
+            return (pkg != config.APP_PACKAGE
+                    or config.TASK_CENTER_HINT in self.device.dump())
+
         def wait_step():
             text = self.countdown_text()
             if self.is_valid_ad_text(text):
                 log.info("  出现常规倒计时: %s", text)
                 return "countdown"
-            pkg, _ = self.device.app_current()
-            if pkg != config.APP_PACKAGE or config.TASK_CENTER_HINT in self.device.dump():
+            if _left():
                 log.info("  已离开直播广告")
                 return "gone"
             return None
@@ -213,10 +236,7 @@ class AdVideoView:
                 return "countdown"
 
             # 关掉之后立即停手，不要在任务中心等别的页面点右上角，避免误触
-            pkg, _ = self.device.app_current()
-            left = (pkg != config.APP_PACKAGE
-                    or config.TASK_CENTER_HINT in self.device.dump())
-            if left:
+            if _left():
                 log.info("  直播广告已关闭" if clicks else "  已离开直播广告")
                 return "closed" if clicks else "gone"
 
@@ -321,24 +341,34 @@ class AdSession:
                                if probe_interval is None else probe_interval)
         self.live_wait = config.AD_LIVE_WAIT if live_wait is None else live_wait
 
-    def watch_one(self, countdown_text: str = None) -> AdWatchResult:
-        """看完当前广告页。调用前应确认已经进入广告页。"""
+    def watch_one(self, countdown_text: str = None, live_left=None,
+                  known_live: bool = False) -> AdWatchResult:
+        """看完当前广告页。调用前应确认已经进入广告页。
+
+        ``live_left`` 透传给 ``wait_live_ad``，用于判断直播广告是否已退出；
+        ``known_live`` 表示调用方已确认是直播形式广告，跳过常规倒计时探测，
+        直接按 ``live_wait``（默认 30s）观看后关闭。
+        """
         ad = self.ad_view
 
         # 先快速识别「惊喜活动 金币不停」页：无倒计时，点胶囊关闭即可。
         surprise = ad.is_surprise_form()
-        text = ("" if surprise else
-                countdown_text or ad.wait_countdown(
-                    self.probe_timeout, self.probe_interval))
-        if not text and not surprise:
-            surprise = ad.is_surprise_form()
+        if known_live and not surprise:
+            text = ""
+        else:
+            text = ("" if surprise else
+                    countdown_text or ad.wait_countdown(
+                        self.probe_timeout, self.probe_interval))
+            if not text and not surprise:
+                surprise = ad.is_surprise_form()
 
         if surprise:
             closed = ad.close_surprise_ad()
             return AdWatchResult("surprise", closed=closed)
 
-        if not text and ad.is_live_form():
-            live = ad.wait_live_ad(self.live_wait, self.probe_interval)
+        if not text and (known_live or ad.is_live_form()):
+            live = ad.wait_live_ad(self.live_wait, self.probe_interval,
+                                   left=live_left)
             if live == "countdown":
                 text = ad.wait_countdown(self.probe_timeout,
                                          self.probe_interval)

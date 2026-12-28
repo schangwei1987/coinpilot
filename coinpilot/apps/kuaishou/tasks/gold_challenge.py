@@ -5,7 +5,7 @@ import re
 import time
 
 from .. import spec as config
-from ..modules.ad_video import AdSession, AdVideoView
+from ..modules.ad_video import AdSession, AdVideoView, is_live_ad_screen
 from ..modules.ids import ModuleId
 from ..overlays.daily_task_entry import DailyTaskEntryOverlay
 from .base import search_task_entry
@@ -337,6 +337,11 @@ class GoldChallengeTask(BaseTask):
         if _claim_page_done(screen):
             return "complete", None
 
+        if _daily_completed(screen):
+            # 今日任务全部完成且完成弹窗已关闭后，活动页会替换成
+            # 「已完成全部任务，明日来瓜分奖池」状态，不再显示今日任务进度。
+            return "complete", None
+
         if _claim_popup_visible(screen):
             raise GoldChallengeStageError(
                 "已识别金币大挑战领奖浮层，但未找到明确的领奖按钮")
@@ -634,12 +639,22 @@ class GoldChallengeTask(BaseTask):
         ctx.device.click_bounds(row.button_bounds)
 
         ad = _ad_view(ctx)
-        if not self._wait_ad_page(ctx, ad):
+        ad_kind = self._wait_ad_page(ctx, ad)
+        if not ad_kind:
             raise GoldChallengeBlockedError(
                 "点击「去观看」后未进入广告页，交由框架恢复")
-        log.info("已进入广告页，等待领取奖励")
+        live = ad_kind == "live"
+        if live:
+            log.info("识别到直播形式广告，默认观看 %.0fs 后退出并检查进度",
+                     config.AD_LIVE_WAIT)
+        else:
+            log.info("已进入广告页，等待领取奖励")
         session = AdSession(ad)
-        result = session.watch_one()
+        # 直播广告关闭后回到的是金币大挑战活动页（不是任务中心），
+        # 用活动页识别作为「已离开广告」的判断。
+        result = session.watch_one(
+            live_left=lambda: _is_gold_challenge_page(ctx.nav.snapshot()),
+            known_live=live)
         log.info("广告观看结果：%s（%s）", result.kind,
                  result.text or "无文案")
         if result.kind not in ("claimed", "live_closed", "unclaimed"):
@@ -669,16 +684,19 @@ class GoldChallengeTask(BaseTask):
                 return False
             time.sleep(config.GOLD_CHALLENGE_PAGE_POLL_INTERVAL)
 
-    def _wait_ad_page(self, ctx, ad) -> bool:
+    def _wait_ad_page(self, ctx, ad):
+        """等待进入广告页，返回 "ad" / "live"；超时返回 None。"""
         deadline = (time.monotonic()
                     + config.GOLD_CHALLENGE_AD_ENTER_TIMEOUT)
         while True:
             task_progress(ctx, "金币大挑战看广告")
             snap = ctx.nav.snapshot()
+            if is_live_ad_screen(snap):
+                return "live"
             if config.AD_ACTIVITY_HINT in snap.activity:
-                return True
+                return "ad"
             if ad is not None and ad.is_visible():
-                return True
+                return "ad"
             if snap.pkg != config.APP_PACKAGE:
                 raise GoldChallengeBlockedError(
                     f"点击「去观看」后离开快手（{snap.pkg}/{snap.activity}），"
@@ -889,16 +907,15 @@ def _ad_view(ctx):
 
 
 def _is_gold_challenge_page(screen) -> bool:
-    """金币大挑战活动页：5 日挑战 RN 页（KwaiRnActivity），按页面标题识别。
+    """金币大挑战活动页：5 日挑战 RN 页（KwaiRnActivity）。
 
-    不依赖页面副标题文案：实测 202 已报名后副标题会从「报名后，完成5日
-    挑战任务，瓜分金币奖池」变成「投入金币后，未完成挑战失去瓜分资格」，
-    但顶部标题「金币大挑战」始终存在。任务中心列表也有同名标题，但不在
-    KwaiRnActivity 中，用 Activity 即可区分。
+    顶部标题「金币大挑战」真机上是图片 logo，无障碍树读不到，因此按
+    Activity + 活动页稳定文案识别（奖池标题、阶段条、报名前后副标题）。
+    任务中心列表也有同名标题，但不在 KwaiRnActivity 中，用 Activity 区分。
     """
     return (screen.pkg == config.APP_PACKAGE
             and "KwaiRnActivity" in screen.activity
-            and screen.contains_text(config.GOLD_CHALLENGE_TASK_TITLE))
+            and screen.contains_text(*config.GOLD_CHALLENGE_EVENT_HINTS))
 
 
 def _is_foreign_challenge_page(screen) -> bool:

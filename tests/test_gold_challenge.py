@@ -140,25 +140,26 @@ class FakeNav:
 
 def event_screen(nodes=(), *, activity="com.kwai.kds.krn.api.page.KwaiRnActivity",
                  extra_text=""):
+    """活动页快照：标题「金币大挑战」是图片 logo，无障碍树里没有该文本。"""
     nodes = tuple(nodes)
     if extra_text:
         nodes += (Node(text=extra_text),)
     return Screen(
         spec.APP_PACKAGE, activity,
         "<hierarchy>"
-        + f'<node text="{spec.GOLD_CHALLENGE_TASK_TITLE}" />'
+        + '<node text="报名后，完成5日挑战任务，瓜分金币奖池" />'
+        + '<node text="1226期金币奖池" />'
         + "</hierarchy>",
         nodes)
 
 
 def changed_subtitle_event_screen(nodes=()):
-    """复现 202 实测：已报名后活动页副标题变成「投入金币后…」，
-    顶部标题「金币大挑战」仍在。"""
+    """复现真机：报名后页面出现「投入金币后…」，顶部标题仍是图片 logo。"""
     return Screen(
         spec.APP_PACKAGE, "com.kwai.kds.krn.api.page.KwaiRnActivity",
         "<hierarchy>"
         + '<node text="投入金币后，未完成挑战失去瓜分资格" />'
-        + f'<node text="{spec.GOLD_CHALLENGE_TASK_TITLE}" />'
+        + '<node text="1226期金币奖池" />'
         + "</hierarchy>",
         tuple(nodes))
 
@@ -963,10 +964,27 @@ class GoldChallengeTaskTest(unittest.TestCase):
                 task.run(ctx)
         self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
-    def test_event_page_is_recognized_by_title_not_subtitle(self):
-        # 副标题随报名状态变化，页面识别只看 KwaiRnActivity + 标题
+    def test_wait_ad_page_recognizes_live_room(self):
+        live = Screen(
+            spec.APP_PACKAGE,
+            "com.yxcorp.gifshow.detail.PhotoDetailActivity",
+            '<hierarchy><node resource-id="com.kuaishou.nebula.'
+            'live_audience_plugin:id/live_close" /></hierarchy>',
+            (Node(rid=spec.AD_LIVE_CLOSE_RIDS[0],
+                  bounds=(978, 162, 1050, 234)),))
+        task = GoldChallengeTask()
+        ctx = SimpleNamespace(
+            nav=SimpleNamespace(snapshot=lambda: live), device=FakeDevice("x"))
+        self.assertEqual(task._wait_ad_page(ctx, FakeAd(visible=False)),
+                         "live")
+
+    def test_event_page_is_recognized_by_activity_and_stable_text(self):
+        # 真机活动页标题是图片 logo，无障碍树没有「金币大挑战」文本：
+        # 按 KwaiRnActivity + 活动页稳定文案识别，报名前后都能命中
+        self.assertTrue(_is_gold_challenge_page(event_screen()))
         self.assertTrue(_is_gold_challenge_page(changed_subtitle_event_screen()))
-        # 任务中心列表也有同名标题，但 Activity 不同，不能当成活动页
+        self.assertNotIn(spec.GOLD_CHALLENGE_TASK_TITLE, event_screen().xml)
+        # 任务中心列表有同名标题，但 Activity 不同，不能当成活动页
         self.assertFalse(_is_gold_challenge_page(
             task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT)))
         same_title_other_page = Screen(
@@ -975,11 +993,11 @@ class GoldChallengeTaskTest(unittest.TestCase):
             + f'<node text="{spec.GOLD_CHALLENGE_TASK_TITLE}" />'
             + "</hierarchy>", ())
         self.assertFalse(_is_gold_challenge_page(same_title_other_page))
-        # 在 KwaiRnActivity 但页面没有标题（例如其它 RN 页）也不算
-        no_title = Screen(
+        # 在 KwaiRnActivity 但页面没有活动页锚点（例如其它 RN 页）也不算
+        other_rn_page = Screen(
             spec.APP_PACKAGE, "com.kwai.kds.krn.api.page.KwaiRnActivity",
             "<hierarchy>其他内容</hierarchy>", ())
-        self.assertFalse(_is_gold_challenge_page(no_title))
+        self.assertFalse(_is_gold_challenge_page(other_rn_page))
 
     def test_daily_flow_continues_when_subtitle_changes(self):
         task = GoldChallengeTask()
@@ -1079,6 +1097,27 @@ class GoldChallengeTaskTest(unittest.TestCase):
             (822, 2082, 930, 2131),
         ])
         self.assertEqual(ctx.device.backs, 1)
+
+    def test_daily_all_done_page_returns_done(self):
+        # 今日任务 3/3 完成并关闭弹窗后，活动页替换为
+        # 「已完成全部任务，明日来瓜分奖池」，不再显示今日任务进度
+        task = GoldChallengeTask()
+        done = event_screen((
+            Node(text="已完成全部任务，明日来瓜分奖池!",
+                 bounds=(113, 2215, 900, 2274)),
+        ))
+        ctx = make_context(
+            task, action=spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT,
+            screens=[
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                task_center_screen(spec.GOLD_CHALLENGE_DAILY_OPEN_TEXT),
+                done, done, done, done,
+            ])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
 
     def test_video_subtask_partial_progress_is_resumed(self):
         task = GoldChallengeTask()
