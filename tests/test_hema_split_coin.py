@@ -467,13 +467,14 @@ class SplitCoinTaskTest(unittest.TestCase):
 
         result = task.run(ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已打卡")
         self.assertEqual(result.evidence.get("state"), "done")
         self.assertEqual(result.evidence.get("button"), "已打卡")
         self.assertEqual(ctx.device.clicks, [])
 
-    def test_stale_row_page_done_returns_unavailable(self):
+    def test_stale_row_page_done_returns_already_done(self):
         welfare_screen = make_screen(welfare_xml())
         done_page = make_screen(
             page_xml(button_text="明天再来",
@@ -490,7 +491,8 @@ class SplitCoinTaskTest(unittest.TestCase):
 
         result = task.run(ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已打卡")
         self.assertEqual(result.evidence.get("state"), "page_done")
         self.assertEqual(result.evidence.get("button"),
@@ -512,6 +514,7 @@ class SplitCoinTaskTest(unittest.TestCase):
             task.run(ctx)
 
         self.assertEqual(raised.exception.reason, "未找到任务入口")
+        self.assertEqual(raised.exception.code, "unavailable.entry_missing")
         self.assertEqual(raised.exception.evidence.get("task_key"),
                          "split-coin")
         self.assertEqual(raised.exception.evidence.get("task"), "平分金币")
@@ -591,6 +594,7 @@ class SplitCoinTaskTest(unittest.TestCase):
         result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.FAILED)
+        self.assertEqual(result.code, "failed.rule_mismatch")
         self.assertIn("无法识别", result.reason)
         self.assertEqual(result.evidence.get("state"),
                          "button_unrecognized")

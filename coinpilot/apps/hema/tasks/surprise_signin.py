@@ -23,9 +23,9 @@
        「去领取」）即视为今日已领取成功。
 
 结束条件与结果语义
-    - 领取成功 → ``TaskResult.done("惊喜签到成功")``；
+    - 领取成功 → ``TaskResult.done("惊喜签到成功")``（``done.completed``）；
     - 顶部可见「金币余额」但没有该卡片，或行按钮已不是「去领取」
-      → ``TaskResult.unavailable("今日已领取")``，不点击；
+      → ``TaskResult.done("今日已领取", code="done.already_done")``，不点击；
     - 无法进入/离开福利中心、扫描后未确认是否在顶部、同屏多行歧义、
       只有标题没有配对按钮、浮层无法关闭、自动广告无法关闭 → ``BLOCKED``
       + 证据（含 title/description/button/state、浮层轮次与关闭方式）；
@@ -166,13 +166,17 @@ class SurpriseSignInTask(BaseTask):
                     return TaskResult.done("惊喜签到成功", **lookup.evidence)
                 log.info("惊喜签到按钮已不是「%s」，今日已领取，不重复点击",
                          config.SURPRISE_SIGNIN_ENTRY_TEXT)
-                return TaskResult.unavailable("今日已领取", **lookup.evidence)
+                return TaskResult.done("今日已领取",
+                                       code="done.already_done",
+                                       **lookup.evidence)
             if lookup.state == "absent":
                 if claimed:
                     return TaskResult.done("惊喜签到成功", **lookup.evidence)
                 log.info("福利中心顶部未发现「%s」卡片，今日已领取或未开启",
                          config.SURPRISE_SIGNIN_ROW_TEXT)
-                return TaskResult.unavailable("今日已领取", **lookup.evidence)
+                return TaskResult.done("今日已领取",
+                                       code="done.already_done",
+                                       **lookup.evidence)
 
             row = lookup.row
             entry = lookup.target
@@ -187,7 +191,8 @@ class SurpriseSignInTask(BaseTask):
             if outcome == "done":
                 return TaskResult.done("惊喜签到成功", **detail)
             if outcome == "unavailable":
-                return TaskResult.unavailable("今日已领取", **detail)
+                return TaskResult.done("今日已领取",
+                                       code="done.already_done", **detail)
             if outcome == "blocked":
                 reason = detail.pop("reason", "确认惊喜签到结果失败")
                 return TaskResult.blocked(reason, **detail)

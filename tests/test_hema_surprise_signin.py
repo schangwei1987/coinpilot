@@ -471,17 +471,19 @@ class SurpriseSignInTaskTest(unittest.TestCase):
         ctx = make_ctx(xml=welfare_xml(button="已领取"))
         result = run_with_clock(make_task(), ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已领取")
         self.assertEqual(result.evidence.get("state"), "done")
         self.assertEqual(result.evidence.get("button"), "已领取")
         self.assertEqual(ctx.device.clicks, [])
 
-    def test_absent_card_at_top_is_unavailable(self):
+    def test_absent_card_at_top_is_already_done(self):
         ctx = make_ctx(xml=welfare_xml(card=False))
         result = run_with_clock(make_task(), ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已领取")
         self.assertEqual(result.evidence.get("state"), "absent")
         self.assertEqual(ctx.device.clicks, [])
@@ -677,14 +679,15 @@ class SurpriseSignInTaskTest(unittest.TestCase):
         self.assertEqual(result.evidence.get("state"), "row_done")
         self.assertEqual(result.evidence.get("button"), "已领取")
 
-    def test_absent_entry_is_unavailable_and_enter_failure_blocks(self):
-        # 有日常任务列表但没有卡片，且余额区可见 → 已领取（unavailable）。
+    def test_absent_entry_is_already_done_and_enter_failure_blocks(self):
+        # 有日常任务列表但没有卡片，且余额区可见 → 已领取（done.already_done）。
         xml = (balance_xml()
                + node("福利中心", bounds="[50,156][273,212]")
                + node("日常任务", bounds="[27,1083][1053,1197]"))
         ctx = make_ctx(xml=xml)
         result = run_with_clock(make_task(), ctx)
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.evidence.get("state"), "absent")
 
         # 进入福利中心失败 → BLOCKED enter_failed。

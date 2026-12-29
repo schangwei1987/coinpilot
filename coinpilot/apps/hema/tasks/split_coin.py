@@ -16,14 +16,14 @@
        点浮层右上角匿名 X 关闭。
 
 结束条件与结果语义
-    - 打卡成功 → ``TaskResult.done("平分金币打卡成功")``；
+    - 打卡成功 → ``TaskResult.done("平分金币打卡成功")``（``done.completed``）；
     - 福利中心行按钮已非「去打卡」（如「已打卡」），或活动页显示「明天再来」
-      → ``TaskResult.unavailable("今日已打卡")``；
-    - 扫描到底但未见到该任务行 → 抛 ``TaskUnavailableError``（框架输出
-      UNAVAILABLE，原因「未找到任务入口」）；
+      → ``TaskResult.done("今日已打卡", code="done.already_done")``；
+    - 扫描到底但未见到该任务行 → 抛 ``TaskUnavailableError``（
+      ``unavailable.entry_missing``，框架输出 UNAVAILABLE，原因「未找到任务入口」）；
     - 无法进入/离开福利中心、扫描未确认、页面加载超时、浮层未出现/确认
       超时/尝试耗尽 → ``TaskResult.blocked(...)`` + 证据；
-    - 活动页已打开但无法识别打卡按钮 → ``TaskResult.failed(...)``。
+    - 活动页已打开但无法识别打卡按钮 → ``TaskResult.failed(..., code="failed.rule_mismatch")``。
 
 不点浮层里的「看视频最高再领 N 金币」、不点「开启活动提醒」、不点「规则」、
 不领取其它奖励、不进入外部应用。
@@ -207,7 +207,9 @@ class SplitCoinTask(BaseTask):
                         **lookup.evidence(),
                     }
                     log.warning("福利中心未发现平分金币任务入口: %s", evidence)
-                    raise TaskUnavailableError("未找到任务入口", evidence)
+                    raise TaskUnavailableError(
+                        "未找到任务入口", evidence,
+                        code="unavailable.entry_missing")
                 if not lookup.found:
                     return TaskResult.blocked(
                         "无法确认平分金币入口状态", **lookup.evidence())
@@ -219,8 +221,9 @@ class SplitCoinTask(BaseTask):
                     log.info(
                         "福利中心「%s」行按钮为「%s」，今日已打卡，不重复点击",
                         row.title, row.button_text)
-                    return TaskResult.unavailable(
-                        "今日已打卡", **_lookup_evidence(lookup, "done"))
+                    return TaskResult.done(
+                        "今日已打卡", code="done.already_done",
+                        **_lookup_evidence(lookup, "done"))
                 if not self._click_entry(ctx, locator, view, lookup):
                     return TaskResult.blocked(
                         "平分金币入口不在安全点击区或被遮挡",
@@ -279,6 +282,7 @@ class SplitCoinTask(BaseTask):
                 log.warning("已进入平分金币活动页但未识别到打卡按钮")
                 return (TaskResult.failed(
                     "无法识别平分金币打卡按钮",
+                    code="failed.rule_mismatch",
                     **_page_evidence(screen, "button_unrecognized")), None)
             log.warning("点击「%s」后未进入平分金币活动页（第 %d/%d 次）",
                         config.SPLIT_COIN_ENTRY_TEXT, attempt,
@@ -291,8 +295,9 @@ class SplitCoinTask(BaseTask):
             log.info("平分金币活动页显示「%s」，今日已打卡",
                      config.SPLIT_COIN_PAGE_DONE_TEXT)
             self._leave_split_page(ctx, view)
-            return (TaskResult.unavailable(
-                "今日已打卡", **_page_evidence(screen, "page_done")), None)
+            return (TaskResult.done(
+                "今日已打卡", code="done.already_done",
+                **_page_evidence(screen, "page_done")), None)
 
         log.info("点击平分金币打卡按钮 @ %s", button.bounds)
         ctx.device.click_bounds(button.bounds)

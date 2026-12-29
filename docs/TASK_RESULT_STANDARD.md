@@ -86,4 +86,4 @@
 ## 7. 待做
 
 - 新增任务返回值契约静态测试（AST 校验 `run()` 注解、`TaskResult` 原因码前缀、禁止裸 return）。
-- 河马任务（hema）按本文件逐步对齐（当前框架归一已统一）。
+- 河马任务（hema）返回值已按本文件对齐（2026-12-29：已签到/已打卡/已领取统一归 DONE `done.already_done`；补齐 `unavailable.entry_missing`、`limit.cap`、`failed.env`、`failed.unsupported`、`failed.rule_mismatch` 等原因码与 `coin-balance` 标准证据字段）。

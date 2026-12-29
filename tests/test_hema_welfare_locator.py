@@ -944,6 +944,7 @@ class LocateTaskEntryTest(unittest.TestCase):
         with self.assertRaises(TaskUnavailableError) as raised:
             require_task_entry(missing, "watch-drama-reward", "看剧领金币")
         self.assertEqual(raised.exception.reason, "未找到任务入口")
+        self.assertEqual(raised.exception.code, "unavailable.entry_missing")
         self.assertEqual(raised.exception.evidence.get("task_key"),
                          "watch-drama-reward")
 

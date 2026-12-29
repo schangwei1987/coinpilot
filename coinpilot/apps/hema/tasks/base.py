@@ -112,7 +112,8 @@ def require_task_entry(view, task_key: str, label: str = "", **kwargs):
     if lookup.state == "not_found":
         evidence_data = {"task": label or task_key, "task_key": task_key}
         evidence_data.update(lookup.evidence())
-        raise TaskUnavailableError("未找到任务入口", evidence_data)
+        raise TaskUnavailableError("未找到任务入口", evidence_data,
+                                   code="unavailable.entry_missing")
     log.warning("未能确认任务入口（%s）：state=%s evidence=%s",
                 label or task_key, lookup.state, lookup.evidence())
     return None

@@ -21,10 +21,10 @@
     （title/description/button/state）。注册表为该任务声明
     ``max_recoveries=0``，框架只采证一次后终态结束，不再追加重启恢复，
     避免与任务内重启叠加。控件 ``welfare_ring`` 缺失属于确定性失配，
-    ``start()`` 抛 ``TaskFailedError``（不重启）。
+    ``start()`` 抛 ``TaskFailedError(..., code="failed.env")``（不重启）。
 
 结果语义
-    - 达到调试上限 ``max_episodes`` / ``max_minutes`` → ``TaskResult.limited``；
+    - 达到调试上限 ``max_episodes`` / ``max_minutes`` → ``TaskResult.limited(..., code="limit.cap")``；
     - 满环后连续领取没有可领奖励 → ``TaskResult.done("看剧任务已完成")``；
     - 异常（连续停滞/连续丢失/连续跳走/重启预算耗尽）→ ``TaskBlockedError``。
 
@@ -257,7 +257,7 @@ class WatchDramaTask(BaseTask):
                 "button": "",
                 "state": "no_widget",
                 "task_key": "watch-drama",
-            })
+            }, code="failed.env")
         if not self._at_drama(ctx):
             if not ctx.nav.ensure(ModuleId.DRAMA,
                                   timeout=config.ENTRY_TIMEOUT,
@@ -360,12 +360,20 @@ class WatchDramaTask(BaseTask):
                 return self._final_result()
 
     def _final_result(self) -> TaskResult:
-        """正常结束时的结果（满环领取完无可领等）；默认按完成收尾。"""
+        """正常结束时的结果（满环领取完无可领等）。
+
+        只有显式记录 ``_end_result``（今日已完成）才归 DONE；没有完成信号
+        却退出循环时按未达完成条件归 LIMIT，不得伪装成已完成。
+        """
         result = self._end_result
         self._end_result = None
         if result is not None:
             return result
-        return TaskResult.done("看剧任务结束", **self._stats_evidence())
+        evidence = self._stats_evidence()
+        evidence.update(state="limit", title=config.WELFARE_DRAMA_ROW_TEXT,
+                        description="", button=config.WELFARE_CLAIM_TEXT)
+        return TaskResult.limited("看剧任务未确认完成即结束",
+                                  code="limit.incomplete", **evidence)
 
     def _limit_result(self) -> TaskResult:
         reason = self._limit_reason()
@@ -373,7 +381,7 @@ class WatchDramaTask(BaseTask):
         evidence = self._stats_evidence()
         evidence.update(state="limit", title=config.WELFARE_DRAMA_ROW_TEXT,
                         description="", button=config.WELFARE_CLAIM_TEXT)
-        return TaskResult.limited(reason, **evidence)
+        return TaskResult.limited(reason, code="limit.cap", **evidence)
 
     def _stats_evidence(self) -> dict:
         return {

@@ -1025,6 +1025,7 @@ class WatchDramaTaskTest(unittest.TestCase):
             result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.cap")
         ctx.device.click_bounds.assert_called_once_with(
             (161, 2109, 919, 2236))
         self.assertEqual(task._episodes, 1)
@@ -1426,6 +1427,7 @@ class WatchDramaTaskTest(unittest.TestCase):
         result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.cap")
         self.assertIn("max_episodes=2", result.reason)
         self.assertEqual(result.evidence.get("episodes"), 2)
         self.assertEqual(result.evidence.get("state"), "limit")
@@ -1450,10 +1452,20 @@ class WatchDramaTaskTest(unittest.TestCase):
         ctx = FakeCtx(FakeNav(None))
         with self.assertRaises(TaskFailedError) as raised:
             make_task().start(ctx)
+        self.assertEqual(raised.exception.code, "failed.env")
         self.assertIn("welfare_ring", raised.exception.reason)
         self.assertEqual(raised.exception.evidence.get("state"), "no_widget")
         self.assertEqual(raised.exception.evidence.get("task_key"),
                          "watch-drama")
+
+    def test_final_result_without_completion_signal_is_limit(self):
+        ring = FakeRing([], [])
+        ctx = FakeCtx(FakeNav(ring))
+        task = make_task()
+        result = task._final_result()
+        self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.incomplete")
+        self.assertEqual(result.evidence.get("state"), "limit")
 
     def test_finish_returns_to_welfare(self):
         ring = FakeRing([], [])
@@ -1636,6 +1648,7 @@ class EnterFullSeriesTest(unittest.TestCase):
             result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.cap")
         ctx.device.click_bounds.assert_called_once_with(self.FULL_BOUNDS)
         output = "\n".join(logs.output)
         self.assertIn("进入看全集", output)
@@ -1661,6 +1674,7 @@ class EnterFullSeriesTest(unittest.TestCase):
             result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.cap")
         self.assertEqual(task._episodes, 2)
         ctx.device.click_bounds.assert_called_once_with(self.FULL_BOUNDS)
         self.assertEqual(ctx.device.swipes, 1)
@@ -1684,6 +1698,7 @@ class EnterFullSeriesTest(unittest.TestCase):
             result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.cap")
         ctx.device.click_bounds.assert_called_once_with(self.FULL_BOUNDS)
         self.assertIn("未进入播放页", "\n".join(logs.output))
 
@@ -1700,6 +1715,7 @@ class EnterFullSeriesTest(unittest.TestCase):
             result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.cap")
         ctx.device.click_bounds.assert_not_called()
 
     def test_feed_without_full_chapter_entry_skips_click(self):
@@ -1718,6 +1734,7 @@ class EnterFullSeriesTest(unittest.TestCase):
             result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.LIMIT)
+        self.assertEqual(result.code, "limit.cap")
         ctx.device.click_bounds.assert_not_called()
 
 

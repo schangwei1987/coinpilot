@@ -13,6 +13,7 @@ from coinpilot.apps.hema.modules.welfare import (WelfareModule, WelfareView,
                                                 find_signin_modal_close,
                                                 signin_modal_open,
                                                 signin_state)
+from coinpilot.apps.hema.tasks.coin_balance import CoinBalanceTask
 from coinpilot.apps.hema.tasks.daily_signin import DailySignInTask
 from coinpilot.apps.hema.tasks.registry import TASK_ALIASES
 from coinpilot.cli import build_parser, build_task_params
@@ -362,7 +363,8 @@ class DailySignInTaskTest(unittest.TestCase):
 
         result = task.run(ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已签到")
         self.assertEqual(result.evidence.get("state"), "done")
         self.assertTrue(result.evidence.get("reached_bottom"))
@@ -379,7 +381,8 @@ class DailySignInTaskTest(unittest.TestCase):
 
         result = DailySignInTask(max_scrolls=0).run(ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.evidence.get("state"), "done")
         self.assertEqual(result.evidence.get("button"), "明日再来")
         self.assertEqual(ctx.device.clicks, [])
@@ -394,7 +397,8 @@ class DailySignInTaskTest(unittest.TestCase):
 
         result = task.run(ctx)
 
-        self.assertEqual(result.status, TaskStatus.UNAVAILABLE)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已签到")
         self.assertEqual(result.evidence.get("state"), "done")
         self.assertEqual(ctx.device.clicks, [(807, 672, 1017, 774)])
@@ -446,6 +450,7 @@ class DailySignInTaskTest(unittest.TestCase):
             result = task.run(ctx)
 
         self.assertEqual(result.status, TaskStatus.FAILED)
+        self.assertEqual(result.code, "failed.unsupported")
         self.assertIn("无法识别确认按钮", result.reason)
         self.assertEqual(result.evidence.get("state"), "modal_unrecognized")
 
@@ -468,6 +473,7 @@ class DailySignInTaskTest(unittest.TestCase):
                 task.run(ctx)
 
         self.assertEqual(raised.exception.reason, "未找到任务入口")
+        self.assertEqual(raised.exception.code, "unavailable.entry_missing")
         self.assertEqual(raised.exception.evidence.get("task_key"),
                          "daily-signin")
         self.assertEqual(raised.exception.evidence.get("state"), "not_found")
@@ -723,6 +729,38 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(params["modal_timeout"], 2)
         self.assertEqual(params["confirm_timeout"], 7)
         self.assertEqual(params["max_scrolls"], 1)
+
+
+class CoinBalanceEvidenceTest(unittest.TestCase):
+    def test_done_evidence_has_standard_fields_and_balance(self):
+        xml = (node("福利中心", bounds="[0,0][1080,267]")
+               + node("21056金币", bounds="[84,276][270,324]"))
+        view = FakeWelfareView(make_screen(xml))
+        ctx = make_ctx(view, xml=xml)
+
+        result = CoinBalanceTask().run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.evidence.get("coins"), 21056)
+        self.assertEqual(result.evidence.get("source"), "21056金币")
+        for key in ("title", "description", "button", "state"):
+            self.assertIn(key, result.evidence)
+        self.assertEqual(result.evidence.get("state"), "read")
+
+    def test_blocked_evidence_has_standard_fields(self):
+        xml = node("福利中心", bounds="[0,0][1080,267]")
+        view = FakeWelfareView(make_screen(xml))
+        ctx = make_ctx(view, xml=xml)
+
+        with mock.patch.object(config, "BALANCE_READ_ATTEMPTS", 1):
+            result = CoinBalanceTask().run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.code, "blocked.transient")
+        for key in ("title", "description", "button", "state"):
+            self.assertIn(key, result.evidence)
+        self.assertEqual(result.evidence.get("state"), "missing")
 
 
 if __name__ == "__main__":

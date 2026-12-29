@@ -148,9 +148,11 @@
 
 | 任务 | 状态 | 说明 / 待办 |
 | --- | --- | --- |
-| `daily-signin` | 🚧 | 已迁移：入口来自声明式 `TASK_TITLE_RULES`；`run` 全路径返回 `TaskResult`/抛 `TaskError`（成功 DONE、已签到 UNAVAILABLE、入口确认不存在 `TaskUnavailableError`、未确认/浮层缺失/尝试耗尽 BLOCKED、浮层按钮无法识别 FAILED），证据含 title/description/button/state 与扫描报告；`capture_policy="on_blocked"`（仅 blocked/failed 采证）。待真机验收（OCR 依赖、已签到/入口消失路径） |
-| `watch-drama` | 🚧 | 已迁移：调试上限 `TaskResult.limited`；满环无可领 `TaskResult.done("看剧任务已完成")`；`welfare_ring` 缺失抛 `TaskFailedError`；异常证据补齐 title/description/button/state；声明 `max_recoveries=0`（任务内恢复主导，避免框架叠加重启）。待真机验收（恢复预算、满环语义真机依据） |
-| `surprise-signin` | 🚧 | 已实现：福利中心顶部「惊喜签到额外领」行来自声明式 `TASK_TITLE_RULES`；点击「去领取」后仅用快速控件树 dump（约 0.7s）识别浮层并在 3 秒自动进广告前关闭「取消」/匿名 X，不点追加视频；已领取（卡片消失/按钮变化）返回 `unavailable("今日已领取")`，保留自动广告放弃返回兜底；证据含 title/description/button/state 与浮层轮次；`capture_policy="on_blocked"`。真机已验已领取态，待领取全流程待次日复验 |
+| `daily-signin` | ✅ | 入口来自声明式 `TASK_TITLE_RULES`；`run` 全路径返回 `TaskResult`/抛 `TaskError`（成功 DONE `done.completed`、已签到 DONE `done.already_done`、入口确认不存在 `TaskUnavailableError(code="unavailable.entry_missing")`、未确认/浮层缺失/尝试耗尽 BLOCKED、浮层按钮无法识别 FAILED `failed.unsupported`），证据含 title/description/button/state 与扫描报告；`capture_policy="on_blocked"`（仅 blocked/failed 采证）。待真机验收（OCR 依赖、已签到/入口消失路径） |
+| `split-coin` | ✅ | 已打卡 DONE `done.already_done`；入口不存在 `TaskUnavailableError(code="unavailable.entry_missing")`；活动页按钮无法识别 FAILED `failed.rule_mismatch`；证据含 title/description/button/state、activity 与扫描报告；`capture_policy="on_blocked"` |
+| `watch-drama` | ✅ | 调试上限 `TaskResult.limited(..., code="limit.cap")`；满环无可领 `TaskResult.done("看剧任务已完成")`；无完成信号退出按 LIMIT 兜底；`welfare_ring` 缺失抛 `TaskFailedError(..., code="failed.env")`；异常证据补齐 title/description/button/state；声明 `max_recoveries=0`（任务内恢复主导，避免框架叠加重启）。待真机验收（恢复预算、满环语义真机依据） |
+| `surprise-signin` | ✅ | 福利中心顶部「惊喜签到额外领」行来自声明式 `TASK_TITLE_RULES`；点击「去领取」后仅用快速控件树 dump（约 0.7s）识别浮层并在 3 秒自动进广告前关闭「取消」/匿名 X，不点追加视频；已领取（卡片消失/按钮变化）返回 `done("今日已领取", code="done.already_done")`，保留自动广告放弃返回兜底；证据含 title/description/button/state 与浮层轮次；`capture_policy="on_blocked"`。真机已验已领取态，待领取全流程待次日复验 |
+| `coin-balance` | ✅ | 成功 DONE `done.completed`（证据保留 `coins`/`source` 硬契约）；证据补齐 title/description/button/state；无法进入/识别失败/未找到按 BLOCKED 由框架恢复 |
 
 **河马 H5 特殊约定**（后续河马任务按此实现，不要把河马的 H5 页面按快手
 原生列表假设重写）：

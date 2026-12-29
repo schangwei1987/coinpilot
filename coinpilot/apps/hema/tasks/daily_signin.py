@@ -14,15 +14,15 @@
     3. 浮层变成「明日签到可领」即视为成功，点右上角 X 关闭。
 
 结束条件与结果语义
-    - 签到成功 → ``TaskResult.done("今日签到成功")``；
+    - 签到成功 → ``TaskResult.done("今日签到成功")``（``done.completed``）；
     - 行还在但按钮已不是「去签到」，或扫到底确认整行消失（全部可读）
-      → ``TaskResult.unavailable("今日已签到")``；
+      → ``TaskResult.done("今日已签到", code="done.already_done")``；
     - 扫描到底但未见到日常任务列表 → 抛 ``TaskUnavailableError``
-      （框架输出 UNAVAILABLE，原因「未找到任务入口」）；
+      （``unavailable.entry_missing``，框架输出 UNAVAILABLE，原因「未找到任务入口」）；
     - 无法进入/离开福利中心、扫描未到底、存在不可读屏（H5 节点缺失且无
       OCR）、浮层未出现/确认超时/尝试耗尽 → ``TaskResult.blocked(...)``
       + 证据（含 title/description/button/state 与扫描报告）；
-    - 浮层已打开但无法识别确认按钮 → ``TaskResult.failed(...)``。
+    - 浮层已打开但无法识别确认按钮 → ``TaskResult.failed(..., code="failed.unsupported")``。
 
 不点「看小视频最高再领」、不领其它奖励、不进入外部应用。
 """
@@ -173,11 +173,12 @@ class DailySignInTask(BaseTask):
                     "task_key": welfare.SIGNIN_TASK_KEY,
                     "reason": "未找到任务入口",
                     **evidence,
-                })
+                }, code="unavailable.entry_missing")
             if lookup.state == "done":
                 log.info("今日已签到（按钮已变或行已移除），不重复点击")
-                return TaskResult.unavailable("今日已签到",
-                                              **lookup.evidence)
+                return TaskResult.done("今日已签到",
+                                       code="done.already_done",
+                                       **lookup.evidence)
 
             entry = lookup.target
             last_evidence = dict(lookup.evidence)
@@ -197,7 +198,9 @@ class DailySignInTask(BaseTask):
                     evidence = dict(last_evidence)
                     evidence.update(state="done",
                                     button=config.SIGNIN_DONE_TEXT)
-                    return TaskResult.unavailable("今日已签到", **evidence)
+                    return TaskResult.done("今日已签到",
+                                           code="done.already_done",
+                                           **evidence)
                 if welfare.signin_modal_open(screen):
                     log.warning("签到浮层状态异常（未找到「%s」），关闭后重试",
                                 config.SIGNIN_CONFIRM_TEXT)
@@ -235,7 +238,8 @@ class DailySignInTask(BaseTask):
         log.warning("今日签到尝试 %d 次仍未完成", self.max_attempts)
         if unrecognized_modal:
             return TaskResult.failed(
-                "签到浮层无法识别确认按钮", **last_evidence)
+                "签到浮层无法识别确认按钮",
+                code="failed.unsupported", **last_evidence)
         return TaskResult.blocked(
             f"今日签到尝试 {self.max_attempts} 次仍未完成", **last_evidence)
 

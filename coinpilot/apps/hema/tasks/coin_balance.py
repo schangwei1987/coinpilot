@@ -39,6 +39,19 @@ _WELFARE_TAB_RID = "com.dz.hmjc:id/lv_welfare_bottom"
 
 _ASSET_DIR = (Path(__file__).resolve().parent.parent
               / config.BALANCE_DIGIT_DIR)
+_BALANCE_TITLE = "金币余额"
+
+
+def _balance_evidence(state: str, **extra) -> dict:
+    """统一证据字段：title/description/button/state + 业务字段。"""
+    data = {
+        "title": _BALANCE_TITLE,
+        "description": "",
+        "button": "",
+        "state": state,
+    }
+    data.update(extra)
+    return data
 
 
 def _welfare_tab_bounds(screen):
@@ -319,21 +332,29 @@ class CoinBalanceTask(BaseTask):
         task_progress(ctx, "读取金币余额")
         view = ctx.nav.view(ModuleId.WELFARE)
         if view is None:
-            return TaskResult.blocked("福利中心页面门面缺失", state="no_view")
+            return TaskResult.blocked(
+                "福利中心页面门面缺失",
+                **_balance_evidence("no_view"))
         if not view.is_visible():
             if not self.start(ctx):
-                return TaskResult.blocked("无法进入福利中心", state="enter_failed")
+                return TaskResult.blocked(
+                    "无法进入福利中心",
+                    **_balance_evidence("enter_failed"))
         pending_coins = None
         pending_raw = ""
         saw_strip = False
         for attempt in range(config.BALANCE_READ_ATTEMPTS):
             screen = ctx.nav.snapshot()
             if not welfare.in_welfare_screen(screen):
-                return TaskResult.blocked("当前不在福利中心", state="left")
+                return TaskResult.blocked(
+                    "当前不在福利中心",
+                    **_balance_evidence("left"))
             coins, raw = parse_coin_balance(screen)
             if coins is not None:
                 log.info("读取到金币余额：%d（%s）", coins, raw)
-                return TaskResult.done("已读取金币余额", coins=coins, source=raw)
+                return TaskResult.done(
+                    "已读取金币余额",
+                    **_balance_evidence("read", coins=coins, source=raw))
             strip = find_coin_strip_node(screen)
             if strip is not None:
                 saw_strip = True
@@ -341,8 +362,9 @@ class CoinBalanceTask(BaseTask):
             if coins is not None:
                 if pending_coins == coins:
                     log.info("读取到金币余额：%d（%s）", coins, raw)
-                    return TaskResult.done("已读取金币余额",
-                                           coins=coins, source=raw)
+                    return TaskResult.done(
+                        "已读取金币余额",
+                        **_balance_evidence("read", coins=coins, source=raw))
                 pending_coins, pending_raw = coins, raw
             else:
                 pending_coins = None
@@ -351,13 +373,18 @@ class CoinBalanceTask(BaseTask):
                 task_progress(ctx, "等待金币余额渲染")
         if pending_coins is not None:
             log.info("读取到金币余额：%d（%s）", pending_coins, pending_raw)
-            return TaskResult.done("已读取金币余额",
-                                   coins=pending_coins, source=pending_raw)
+            return TaskResult.done(
+                "已读取金币余额",
+                **_balance_evidence("read", coins=pending_coins,
+                                    source=pending_raw))
         if saw_strip:
             log.warning("金币余额识别失败（置信度不足或字形不完整）")
-            return TaskResult.blocked("金币余额识别失败", state="unreadable")
+            return TaskResult.blocked(
+                "金币余额识别失败",
+                **_balance_evidence("unreadable"))
         log.warning("未找到金币余额文案")
-        return TaskResult.blocked("未找到金币余额", state="missing")
+        return TaskResult.blocked(
+            "未找到金币余额", **_balance_evidence("missing"))
 
     def finish(self, ctx) -> None:
         super().finish(ctx)
