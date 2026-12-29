@@ -84,6 +84,12 @@ DEFAULT_POPUP_RULES = (
         template="continuous_signin.png",
         relative_tap=(1001 / 1080.0, 352 / 2310.0),
     ),
+    PopupRule(
+        key="invite_reward",
+        xml_anchors=config.TASK_CENTER_POPUP_INVITE_REWARD_HINTS,
+        close=("center_x",) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
+        relative_tap=(539.5 / 1080.0, 1733.5 / 2310.0),
+    ),
 )
 
 # 未知新弹窗的通用规则：不猜相对坐标，也不允许按返回键。
@@ -328,6 +334,17 @@ class TaskCenterPopupGuard:
                 self.device.click_bounds(bounds)
                 return True
 
+            if strategy == "center_x":
+                if screen is None:
+                    return False
+                w, h = self.device.window_size()
+                bounds = self._find_centered_close(screen, w, h)
+                if bounds is None:
+                    return False
+                log.info("  点击底部居中关闭 X @ %s", bounds)
+                self.device.click_bounds(bounds)
+                return True
+
             if strategy == "relative_tap":
                 if not match.rule.relative_tap:
                     return False
@@ -345,6 +362,41 @@ class TaskCenterPopupGuard:
         except Exception as e:
             log.debug("弹窗关闭策略 %s 执行失败（忽略）: %s", strategy, e)
         return False
+
+    @staticmethod
+    def _find_centered_close(screen: Screen, w: int, h: int):
+        """屏幕下半部、水平居中的无文案方形图标（红包弹窗底部 X）。
+
+        实测 2026-12-29「成功邀请1位好友」弹窗：X 是 89x89 的匿名
+        ImageView（无 text/desc/rid），位于 y≈0.75h；同一弹窗的「开」
+        按钮是更大的 ViewGroup，勾选项是带文字的 ViewGroup，都不会命中。
+        """
+        best = None
+        for node in screen.nodes:
+            if not node.clickable or not node.bounds:
+                continue
+            if node.text or node.desc or node.rid:
+                continue
+            if node.cls not in config.CLOSE_CLASSES:
+                continue
+            x1, y1, x2, y2 = node.bounds
+            bw, bh = x2 - x1, y2 - y1
+            if not (config.CLOSE_MIN_PX <= bw <= config.CLOSE_MAX_PX):
+                continue
+            if not (config.CLOSE_MIN_PX <= bh <= config.CLOSE_MAX_PX):
+                continue
+            if abs(bw - bh) > max(bw, bh) * 0.25:
+                continue
+            cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            if abs(cx - w / 2.0) > (
+                    w * config.TASK_CENTER_POPUP_CENTER_X_MAX_OFFSET_RATIO):
+                continue
+            if cy < h * config.TASK_CENTER_POPUP_CENTER_X_MIN_Y_RATIO:
+                continue
+            area = bw * bh
+            if best is None or area < best[0]:
+                best = (area, node.bounds)
+        return best[1] if best else None
 
     def _wait_gone(self, match: PopupMatch) -> bool:
         """点击后轮询验证弹窗是否消失。"""

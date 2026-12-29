@@ -157,6 +157,15 @@ class DetectTest(GuardTestBase, unittest.TestCase):
                 self.assertEqual(match.key, key)
                 self.assertEqual(match.source, "xml")
 
+    def test_invite_reward_popup_detected_by_xml(self):
+        # 2026-12-29 43.122 实测：成功邀请1位好友红包弹窗
+        device = FakeDevice(hierarchy(node(text="成功邀请1位好友")))
+        guard = TaskCenterPopupGuard(device)
+        match = guard.detect(visual=False)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.key, "invite_reward")
+        self.assertEqual(match.source, "xml")
+
     def test_background_task_row_does_not_false_match(self):
         # 背景任务行里有「连续签到14天得5.4元」，但它不是弹窗独有文案
         device = FakeDevice(hierarchy(
@@ -260,6 +269,38 @@ class DismissTest(GuardTestBase, unittest.TestCase):
         guard = TaskCenterPopupGuard(device)
         self.assertTrue(guard.clear(settle=0.0, visual=False))
         self.assertEqual(device.clicks, [(960, 290, 1030, 360)])
+
+    def test_centered_bottom_x_closes_invite_reward_popup(self):
+        popup_xml = hierarchy(
+            node(text="成功邀请1位好友", bounds="[293,596][788,653]"),
+            node(text="恭喜获得", bounds="[429,842][651,895]"),
+            node(text="现金奖励", bounds="[360,917][720,1055]"),
+            node(cls="android.view.ViewGroup", clickable=True,
+                 bounds="[412,1190][667,1445]"),
+            node(text="30天内不再提醒我该消息", clickable=True,
+                 bounds="[318,1497][762,1545]"),
+            node(cls="android.widget.ImageView", clickable=True,
+                 bounds="[495,1689][584,1778]"),
+        )
+        device = FakeDevice(popup_xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        match = guard.detect(visual=False)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.key, "invite_reward")
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(495, 1689, 584, 1778)])
+        self.assertEqual(guard.last_cleared_count, 1)
+
+    def test_center_x_ignores_open_button_and_top_right_icons(self):
+        screen_ = screen(hierarchy(
+            node(cls="android.view.ViewGroup", clickable=True,
+                 bounds="[412,1190][667,1445]"),
+            node(cls="android.widget.ImageView", clickable=True,
+                 bounds="[852,840][1035,1011]"),
+        ))
+        self.assertIsNone(TaskCenterPopupGuard._find_centered_close(
+            screen_, 1080, 2310))
 
     def test_visual_x_click_closes_popup(self):
         device = FakeDevice(

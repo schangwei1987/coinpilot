@@ -79,7 +79,7 @@
 ## 6. 统计与展示
 
 - Web 统计分类：`done` → 完成；`failed`/历史 `blocked`/`interrupted`/`unknown` → 失败；`limit`/`unavailable` → 无效类。
-- 标签：`limit` =「未达完成条件」，`unavailable` =「不可用」，`failed` =「失败」。
+- 标签：`limit` =「部分完成」（语义仍是正常结束但未达完成条件），`unavailable` =「不可用」，`failed` =「失败」。
 - 副作用标记：`may_have_side_effects = entered && outcome in (done, limit, blocked, failed, interrupted)`；`done.already_done` 因 `entered=False` 不标记。
 
 ## 7. 待做

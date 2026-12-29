@@ -39,7 +39,7 @@ TASK_SCROLL_DRAG_HOLD = 0.18
 TASK_SCROLL_WAIT = 1.0                 # 每次滚动后的稳定等待（秒）
 TASK_SCROLL_TOP_MAX = 30               # 回顶最多下拉次数（到顶即停）
 TASK_SCROLL_STUCK_LIMIT = 2            # 连续 N 次下滑画面无变化 → 判定异常卡住
-TASK_ENTRY_SCROLLS = 30                # 统一入口查找默认最多下滑屏数
+TASK_ENTRY_SCROLLS = 60                # 统一入口查找默认最多下滑屏数（新版任务中心列表很长）
 # 回顶到顶判定：这些顶部锚点可见时不再继续下拉（「我的金币」等是当前版本
 # 顶部卡片文案，「日常任务」是旧版列表标题）。
 TASK_CENTER_TOP_HINTS = ("我的金币", "我的现金", "日常任务")
@@ -60,6 +60,11 @@ TASK_CENTER_POPUP_CHECKIN_HINTS = (
 TASK_CENTER_POPUP_SIGNIN_HINTS = (
     # 背景任务行也会出现「连续签到14天得5.4元」，这里只用弹窗独有文案
     "断签将无法得到最终大奖", "明日签到可领",
+)
+TASK_CENTER_POPUP_INVITE_REWARD_HINTS = (
+    # 2026-12-29 43.122 实测：「成功邀请1位好友 / 恭喜获得 / 现金奖励」
+    # 红色红包弹窗，底部居中圆形 X，关闭前会挡住任务中心滚动。
+    "成功邀请1位好友", "30天内不再提醒我该消息",
 )
 TASK_CENTER_POPUP_TEMPLATE_DIR = "assets/popups"
 TASK_CENTER_POPUP_TEMPLATE_THRESHOLD = 20.0  # 缩略灰度图平均绝对差（0~255）
@@ -82,6 +87,10 @@ TASK_CENTER_POPUP_VISUAL_SCAN_Y = (0.06, 0.30)  # 视觉扫描区域：顶部
 TASK_CENTER_POPUP_VISUAL_BRIGHT = (70, 235)    # 圆形底灰度范围
 TASK_CENTER_POPUP_VISUAL_CONTRAST = 25         # 圆底至少比周围背景亮这么多
 TASK_CENTER_POPUP_VISUAL_SATURATION = 40       # 中性灰容差（max-min）
+# 底部居中圆形 X（「成功邀请1位好友」红包弹窗）：位于屏幕下半部、水平居中、
+# 无文案的 ImageView 关闭按钮。
+TASK_CENTER_POPUP_CENTER_X_MAX_OFFSET_RATIO = 0.12  # 水平居中容差（占屏宽）
+TASK_CENTER_POPUP_CENTER_X_MIN_Y_RATIO = 0.50       # 位于屏幕下半部
 
 # ---- 公共：关闭按钮候选链（CloseButtonOverlay）----
 # 具名候选之后，用右上角匿名图标兜底；阈值合并了直播广告和宝箱弹窗两套。
@@ -369,7 +378,7 @@ CHECKIN_PENDING_PREFIX = "去"                  # 待完成按钮文案前缀
 CHECKIN_DONE_TEXT = "已完成"                   # 子任务完成后的按钮文案
 CHECKIN_ACTIVITY_HINT = "KwaiYodaWebViewActivity"  # H5 活动页 Activity
 CHECKIN_ENTER_TIMEOUT = 15.0                   # 点击入口后等待活动页渲染
-CHECKIN_ENTRY_SCROLLS = 30                     # 任务中心入口最多下滑查找屏数
+CHECKIN_ENTRY_SCROLLS = 60                     # 任务中心入口最多下滑查找屏数（新版列表很长）
 CHECKIN_ACTION_TIMEOUT = 15.0                  # 点击子任务后等待状态变化
 CHECKIN_ROUND_DELAY_MIN = 1.0                  # 两个子任务之间的随机间隔
 CHECKIN_ROUND_DELAY_MAX = 3.0
