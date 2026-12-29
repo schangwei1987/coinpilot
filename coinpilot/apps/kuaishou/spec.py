@@ -958,6 +958,70 @@ LIVE_RECOVERY_ATTEMPTS = 5          # 单次异常恢复循环内最大重进次
 LIVE_MAX_REENTRIES = 0              # 整场任务重进直播间总次数上限；0 = 不限制
 LIVE_MAX_MINUTES = 0.0              # 调试最长执行分钟数；0 = 不限制，直到挂件完成
 
+# ---- 天天抽大奖（lucky-draw）----
+# 活动页在 KwaiYodaWebViewActivity 的 H5 里，标题「天天抽大奖」。
+# 中心文案两态：
+#   「抽奖800金币/次」   = 获取抽奖机会阶段（绝对不能点中心）
+#   「抽奖可抽N次」      = 抽奖阶段（点中心抽奖）
+# 入口不在任务中心：从「朋友」→ 消息搜索关键字 → 聊天记录 → 目标好友的
+# 今日卡片进入；点击好友卡片即完成助力。分享在活动页底部无文案按钮 →
+# 分享面板「私信朋友」→ IMSharePanelActivity 搜索好友并点「分享」。
+LUCKY_DRAW_TASK_TITLE = "天天抽大奖"
+LUCKY_DRAW_KEYWORD = "抽大奖"
+LUCKY_DRAW_CARD_TITLE_KEYWORD = "抽大奖"
+LUCKY_DRAW_TARGETS_DEFAULT = ""
+LUCKY_DRAW_ACTIVITY_HINT = "KwaiYodaWebViewActivity"
+LUCKY_DRAW_PAGE_HINTS = ("天天抽大奖", "转盘抽大奖")
+LUCKY_DRAW_FRIENDS_TAB = "朋友"
+LUCKY_DRAW_START_TAB = "去赚钱"
+LUCKY_DRAW_FRIENDS_SEARCH_RID = "com.kuaishou.nebula:id/msg_search_btn"
+LUCKY_DRAW_MESSAGE_SEARCH_ACTIVITY = "MessageSearchActivity"
+LUCKY_DRAW_MESSAGE_SEARCH_HINT = "搜索联系人、群聊或聊天记录"
+LUCKY_DRAW_CHAT_RECORD_HEADER = "聊天记录"
+LUCKY_DRAW_CHAT_RECORD_SUFFIX_RE = r"(\d+)\s*条相关聊天记录"
+LUCKY_DRAW_CHAT_SEARCH_ACTIVITY = "KwaiRnActivity"
+LUCKY_DRAW_IM_CHAT_ACTIVITY = "IMChatActivity"
+LUCKY_DRAW_IM_SHARE_ACTIVITY = "IMSharePanelActivity"
+LUCKY_DRAW_CHAT_CARD_RID = "com.kuaishou.nebula.im_plugin:id/message_wrapper"
+LUCKY_DRAW_CHAT_CARD_TITLE_RID = "com.kuaishou.nebula:id/title"
+LUCKY_DRAW_CHAT_TIME_RID = "com.kuaishou.nebula:id/message_time"
+LUCKY_DRAW_SHARE_SHEET_TITLE = "分享至"
+LUCKY_DRAW_SHARE_SHEET_FRIEND = "私信朋友"
+LUCKY_DRAW_SHARE_CLOSE_RID = "com.kuaishou.nebula:id/share_close_btn"
+LUCKY_DRAW_SHARE_SEARCH_AREA_RID = (
+    "com.kuaishou.nebula.im_plugin:id/share_panel_search_area")
+LUCKY_DRAW_SHARE_SEARCH_EDIT_RID = (
+    "com.kuaishou.nebula.im_plugin:id/share_search_edit_text")
+LUCKY_DRAW_SHARE_SEARCH_CLEAR_RID = (
+    "com.kuaishou.nebula.im_plugin:id/share_search_clear_button")
+LUCKY_DRAW_SHARE_SEARCH_CANCEL_RID = (
+    "com.kuaishou.nebula.im_plugin:id/share_search_cancel")
+LUCKY_DRAW_SHARE_ITEM_NAME_RID = (
+    "com.kuaishou.nebula.im_plugin:id/share_item_name")
+LUCKY_DRAW_SHARE_ITEM_BUTTON_RID = (
+    "com.kuaishou.nebula.im_plugin:id/share_item_button")
+LUCKY_DRAW_SHARE_ACTION_TEXT = "分享"
+LUCKY_DRAW_SHARED_TEXT = "捎句话"
+LUCKY_DRAW_CENTER_COST_RE = r"抽奖\s*(\d+)\s*金币\s*/\s*次"
+LUCKY_DRAW_CENTER_CHANCE_RE = r"抽奖可抽\s*(\d+)\s*次"
+LUCKY_DRAW_TODAY_TIME_RE = r"^(?:今天\s*)?(\d{1,2})\s*:\s*(\d{2})$"
+LUCKY_DRAW_DRAW_POPUP_HINTS = ("恭喜你", "抽中")
+LUCKY_DRAW_DRAW_CLAIM_TEXT = "开心收下"
+LUCKY_DRAW_SHARE_BUTTON_TEXT = "邀好友得抽奖机会"
+LUCKY_DRAW_SHARE_BUTTON_MIN_WIDTH_RATIO = 0.55
+LUCKY_DRAW_SHARE_BUTTON_MIN_Y_RATIO = 0.55
+LUCKY_DRAW_SHARE_BUTTON_MAX_Y_RATIO = 0.95
+LUCKY_DRAW_ENTER_TIMEOUT = 15.0       # 进入活动页/分享面板/聊天页等待（秒）
+LUCKY_DRAW_ACTION_TIMEOUT = 12.0      # 单次动作（搜索/分享/抽奖弹窗）等待（秒）
+LUCKY_DRAW_POLL_INTERVAL = 0.5        # 轮询间隔（秒）
+LUCKY_DRAW_PAGE_SETTLE = 2.0          # 活动页识别后等待 H5 交互层就绪（秒）
+LUCKY_DRAW_MAX_ASSIST_PASSES = 2      # 助力轮次（分享前后各一轮，兼容双设备并发）
+LUCKY_DRAW_MAX_DRAWS = 20             # 单次运行最多抽奖次数（安全阀）
+LUCKY_DRAW_BACK_MAX_ATTEMPTS = 8      # 逐级返回搜索页的最大返回次数
+LUCKY_DRAW_TARGETS_SEPARATOR = ";"
+LUCKY_DRAW_TARGETS_PAIR_SEP = "="
+LUCKY_DRAW_TARGETS_FRIEND_SEP = ","
+
 # ---- 任务中心入口匹配规则（按任务键汇总）----
 # 每个任务的标题规则定义在各自任务节；由 task_matching.py 编译为 TaskTitleRule
 # （匹配前归一化空白、全半角与大小写）。

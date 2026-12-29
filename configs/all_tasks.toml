@@ -276,6 +276,21 @@ slot_update_timeout = 10.0    # 等待时段按钮状态更新（秒）
 round_delay_min = 1.0         # 轮间最短等待（秒）
 round_delay_max = 3.0         # 轮间最长等待（秒）
 
+# 天天抽大奖：朋友消息搜索助力 + 活动页私信好友 + 抽奖（需配置设备→好友）。
+[[tasks]]
+id = "ks-lucky-draw"
+app = "kuaishou"
+task = "lucky-draw"
+[tasks.params]
+targets = "43.122=兔子201;43.1=兔子202"  # 设备=好友1,好友2;设备=好友3
+keyword = "抽大奖"             # 消息搜索关键字
+card_title_keyword = "抽大奖"  # 聊天卡片标题关键字
+max_assist_passes = 2         # 分享前后各一轮助力
+max_draws = 20                # 单次运行最多抽奖次数
+enter_timeout = 15.0          # 进入页面/面板等待（秒）
+action_timeout = 12.0         # 搜索/分享/抽奖弹窗等待（秒）
+poll_interval = 0.5           # 轮询间隔（秒）
+
 # 13. 走路赚金币：按今日步数里程碑领取达标奖励（无广告）。
 [[tasks]]
 id = "ks-walk-coin"

@@ -2488,3 +2488,10 @@ table.stats-matrix {
 .dev-row.disabled { opacity: .82; }
 .dev-row.disabled .dev-name { color: var(--fg-2); }
 .dev-banner.muted-banner { background: var(--pill); color: var(--fg-2); }
+
+/* 天天抽大奖：设备→好友配置编辑器 */
+.device-targets { display: flex; flex-direction: column; gap: 6px; }
+.device-target-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.device-target-row .plan-value-input { flex: 1 1 140px; min-width: 0; }
+.device-target-eq { color: var(--faint); flex: none; }
+.device-target-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

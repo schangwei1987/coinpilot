@@ -5174,6 +5174,14 @@
       return;
     }
     const action = target.dataset.action;
+    if (action === "device-target-add") {
+      window.CoinpilotPlan.addDeviceTargetRow(target);
+      return;
+    }
+    if (action === "device-target-remove") {
+      window.CoinpilotPlan.removeDeviceTargetRow(target);
+      return;
+    }
     if (action === "view-screen") {
       const deviceId = target.dataset.deviceId;
       if (state.screenDeviceId === deviceId) {
@@ -8467,6 +8475,10 @@
       if (event.target.id === "log-query") {
         state.logQuery = event.target.value;
         renderLogs(false);
+        return;
+      }
+      if (event.target.closest && event.target.closest("[data-device-targets]")) {
+        window.CoinpilotPlan.syncDeviceTargets(event.target);
         return;
       }
       if (event.target.closest && event.target.closest("[data-value-editor]")) {

@@ -7,7 +7,10 @@ from .ad_video_feed import AdVideoFeedModule, AdVideoFeedView, FeedState
 from ....modules.base import BaseModule, ModuleMatch
 from .ids import ModuleId
 from .checkin import CheckinModule, CheckinView
+from .friends import (ChatSearchModule, FriendsModule, FriendsView,
+                      ImChatModule, ImShareModule, MessageSearchModule)
 from .live import LiveModule
+from .lucky_draw import LuckyDrawModule, LuckyDrawView
 from .meal import MealModule, MealView
 from .novel import NovelModule, NovelView
 from .other import OtherModule
@@ -26,6 +29,8 @@ __all__ = [
     "BaseModule",
     "CheckinView",
     "FeedState",
+    "FriendsView",
+    "LuckyDrawView",
     "MealView",
     "ModuleId",
     "ModuleMatch",
@@ -55,6 +60,12 @@ def build_modules() -> list[BaseModule]:
         WalkModule(),
         NovelModule(),
         SearchModule(),
+        FriendsModule(),
+        MessageSearchModule(),
+        ChatSearchModule(),
+        ImChatModule(),
+        ImShareModule(),
+        LuckyDrawModule(),
         OtherModule(),
     ]
 
@@ -72,4 +83,6 @@ def build_views(device, nav, overlays) -> dict[ModuleId, object]:
         ModuleId.WALK: WalkView(device, nav),
         ModuleId.NOVEL: NovelView(device, nav),
         ModuleId.SEARCH: SearchView(device, nav),
+        ModuleId.FRIENDS: FriendsView(device, nav),
+        ModuleId.LUCKY_DRAW: LuckyDrawView(device, nav),
     }

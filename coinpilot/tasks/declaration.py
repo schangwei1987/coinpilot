@@ -25,6 +25,7 @@ class ParamSpec:
     choices: tuple[Any, ...] = ()
     advanced: bool = False
     unit: str = ""
+    widget: str = ""
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name.strip():
@@ -54,6 +55,8 @@ class ParamSpec:
             raise TaskCatalogError(f"参数 {self.name} 的 advanced 必须是布尔值")
         if not isinstance(self.unit, str):
             raise TaskCatalogError(f"参数 {self.name} 的 unit 必须是字符串")
+        if not isinstance(self.widget, str):
+            raise TaskCatalogError(f"参数 {self.name} 的 widget 必须是字符串")
         self._check_value(self.default)
         if self.choices and self.default not in self.choices:
             raise TaskCatalogError(
@@ -109,6 +112,7 @@ class ParamSpec:
             "choices": list(self.choices),
             "advanced": self.advanced,
             "unit": self.unit,
+            "widget": self.widget,
         }
 
 

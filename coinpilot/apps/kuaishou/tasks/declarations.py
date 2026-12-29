@@ -6,13 +6,14 @@ from ....tasks.declaration import ParamSpec, TaskDeclaration
 
 
 def _meta(type, label, description, *, minimum=None, maximum=None,
-          advanced=False, unit=""):
+          advanced=False, unit="", widget=""):
     data = {
         "type": type,
         "label": label,
         "description": description,
         "advanced": advanced,
         "unit": unit,
+        "widget": widget,
     }
     if minimum is not None:
         data["minimum"] = minimum
@@ -268,6 +269,25 @@ _META = {
         "投币前检查未提现金币余额，不足目标档位时跳过投币（防止扣账户现金）。"),
     "handle_milestones": _meta(
         "bool", "领取累计里程碑", "是否尝试领取「累计参与额外得金币」里程碑奖励。"),
+    "targets": _meta(
+        "string", "设备好友配置",
+        "每台设备需要助力/分享的好友，格式：设备标识=好友1,好友2;设备标识=好友3"
+        "（例如 43.122=兔子201;43.1=兔子202）。",
+        widget="device_targets"),
+    "keyword": _meta(
+        "string", "搜索关键字",
+        "在朋友消息搜索中输入的聊天记录关键字。"),
+    "card_title_keyword": _meta(
+        "string", "卡片标题关键字",
+        "聊天页中用于定位抽奖卡片的标题关键字。"),
+    "max_assist_passes": _meta(
+        "int", "助力轮次",
+        "分享前后各执行一轮助力，兼容多台设备并发；默认 2。",
+        minimum=1, unit="轮"),
+    "max_draws": _meta(
+        "int", "最多抽奖次数",
+        "单次运行最多抽奖次数（安全阀）。",
+        minimum=1, unit="次"),
 }
 
 
@@ -581,6 +601,25 @@ TASK_DECLARATIONS = {
             P("entry_scrolls", 30),
             P("action_timeout", 12.0),
             P("poll_interval", 1.0),
+        ),
+    ),
+    "lucky-draw": TaskDeclaration(
+        key="lucky-draw",
+        label="天天抽大奖",
+        description="从朋友消息搜索进入好友的今日抽奖卡片完成助力，"
+                    "活动页为「抽奖800金币/次」时通过私信好友获取抽奖机会，"
+                    "中心显示「抽奖可抽N次」时点击抽奖；至少获奖一次即完成。",
+        resume_policy="checkpoint",
+        estimate_minutes=(2, 10),
+        params=(
+            P("targets", ""),
+            P("keyword", "抽大奖"),
+            P("card_title_keyword", "抽大奖"),
+            P("max_assist_passes", 2),
+            P("max_draws", 20),
+            P("enter_timeout", 15.0),
+            P("action_timeout", 12.0),
+            P("poll_interval", 0.5),
         ),
     ),
     "coin-balance": TaskDeclaration(

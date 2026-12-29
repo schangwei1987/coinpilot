@@ -10,6 +10,7 @@ from .coin_balance import CoinBalanceTask
 from .coin_split import CoinSplitTask
 from .continuous_signin import ContinuousSigninTask
 from .gold_challenge import GoldChallengeTask
+from .lucky_draw import LuckyDrawTask
 from .meal_subsidy import MealSubsidyTask
 from .open_xifan import OpenXifanTask
 from .search_coin import SearchCoinTask
@@ -82,6 +83,11 @@ TASK_SPECS: dict[str, TaskSpec] = {
         TaskSpec("meal-subsidy", "到饭点领饭补", MealSubsidyTask,
                  aliases=("meal_subsidy", "meal", "饭补", "领饭补",
                           "到饭点领饭补", "到饭店领饭补")),
+        TaskSpec("lucky-draw", "天天抽大奖", LuckyDrawTask,
+                 aliases=("lucky_draw", "lucky-draw", "抽大奖",
+                          "天天抽大奖", "转盘抽大奖", "开学季抽大奖"),
+                 resume_policy="checkpoint",
+                 max_recoveries=1),
         TaskSpec("walk-coin", "走路赚金币", WalkCoinTask,
                  aliases=("walk_coin", "walk", "走路", "走路赚金币",
                           "走路赚钱", "去走路")),

@@ -101,6 +101,16 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "handle_milestones": "coin_split_handle_milestones",
     },
     "meal-subsidy": {},
+    "lucky-draw": {
+        "targets": "lucky_draw_targets",
+        "keyword": "lucky_draw_keyword",
+        "card_title_keyword": "lucky_draw_card_title_keyword",
+        "max_assist_passes": "lucky_draw_max_assist_passes",
+        "max_draws": "lucky_draw_max_draws",
+        "enter_timeout": "lucky_draw_enter_timeout",
+        "action_timeout": "lucky_draw_action_timeout",
+        "poll_interval": "lucky_draw_poll_interval",
+    },
     "walk-coin": {},
     "continuous-signin": {},
     "open-xifan": {
@@ -315,4 +325,30 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    default=config.XIFAN_LAUNCH_TIMEOUT,
                    help=f"点击后等待跳转外部应用的秒数，"
                         f"默认 {config.XIFAN_LAUNCH_TIMEOUT:g}")
+
+    ld = p.add_argument_group("天天抽大奖")
+    ld.add_argument("--lucky-draw-targets",
+                    default=config.LUCKY_DRAW_TARGETS_DEFAULT,
+                    help="设备好友配置，格式 43.122=兔子201;43.1=兔子202")
+    ld.add_argument("--lucky-draw-keyword",
+                    default=config.LUCKY_DRAW_KEYWORD,
+                    help=f"消息搜索关键字，默认 {config.LUCKY_DRAW_KEYWORD}")
+    ld.add_argument("--lucky-draw-card-title-keyword",
+                    default=config.LUCKY_DRAW_CARD_TITLE_KEYWORD,
+                    help=f"聊天卡片标题关键字，默认 {config.LUCKY_DRAW_CARD_TITLE_KEYWORD}")
+    ld.add_argument("--lucky-draw-max-assist-passes", type=int,
+                    default=config.LUCKY_DRAW_MAX_ASSIST_PASSES,
+                    help=f"助力轮次，默认 {config.LUCKY_DRAW_MAX_ASSIST_PASSES}")
+    ld.add_argument("--lucky-draw-max-draws", type=int,
+                    default=config.LUCKY_DRAW_MAX_DRAWS,
+                    help=f"单次运行最多抽奖次数，默认 {config.LUCKY_DRAW_MAX_DRAWS}")
+    ld.add_argument("--lucky-draw-enter-timeout", type=float,
+                    default=config.LUCKY_DRAW_ENTER_TIMEOUT,
+                    help=f"进入页面/面板等待秒数，默认 {config.LUCKY_DRAW_ENTER_TIMEOUT:g}")
+    ld.add_argument("--lucky-draw-action-timeout", type=float,
+                    default=config.LUCKY_DRAW_ACTION_TIMEOUT,
+                    help=f"搜索/分享/抽奖弹窗等待秒数，默认 {config.LUCKY_DRAW_ACTION_TIMEOUT:g}")
+    ld.add_argument("--lucky-draw-poll-interval", type=float,
+                    default=config.LUCKY_DRAW_POLL_INTERVAL,
+                    help=f"轮询间隔秒数，默认 {config.LUCKY_DRAW_POLL_INTERVAL:g}")
 

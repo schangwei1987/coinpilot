@@ -38,8 +38,9 @@ class RegistryTest(unittest.TestCase):
              "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
              "watch-live",
              "checkin-phone", "gold-challenge", "coin-split", "watch-novel",
-             "search-coin", "claim-chest", "meal-subsidy", "walk-coin",
-             "continuous-signin", "open-xifan", "coin-balance"])
+             "search-coin", "claim-chest", "meal-subsidy", "lucky-draw",
+             "walk-coin", "continuous-signin", "open-xifan",
+             "coin-balance"])
 
     def test_parse_default_is_all(self):
         self.assertEqual(self.parse_tasks(None), list(TASK_SPECS))

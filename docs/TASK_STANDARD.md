@@ -142,6 +142,7 @@
 | `watch-video` | 🚧 | 第三批：连续无产出且挂件全程缺失返回 `BLOCKED`，不再误判 `DONE`；`run` 统一返回 `TaskResult` |
 | `claim-chest` | 🚧 | 第三批：`run` 清除裸 `return`，无宝箱返回 `DONE`、回不了任务中心返回 `BLOCKED`，带轮次证据 |
 | `gold-challenge` | 🚧 | 第三批：`GoldChallengeStageError` 改为 `TaskFailedError`；入口缺失 `TaskUnavailableError`；入口按钮未定义/多行歧义终态失败；`run` 返回 `UNAVAILABLE/DONE` |
+| `lucky-draw` | 🚧 | 新增：朋友消息搜索助力 + 活动页私信分享 + 抽奖；页面解析/状态机单测覆盖，待真机全流程验收 |
 
 ### 河马剧场
 

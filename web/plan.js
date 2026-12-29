@@ -423,6 +423,115 @@
     }
   }
 
+  function deviceTargetsRows(value) {
+    var text = displayValue(value).trim();
+    if (!text) return [{ device: "", friends: "" }];
+    var rows = [];
+    text.replace(/；/g, ";").split(/[;\n]+/).forEach(function (part) {
+      part = part.trim();
+      if (!part) return;
+      var idx = part.indexOf("=");
+      if (idx < 0) {
+        rows.push({ device: part, friends: "" });
+      } else {
+        rows.push({
+          device: part.slice(0, idx).trim(),
+          friends: part.slice(idx + 1).trim()
+        });
+      }
+    });
+    return rows.length ? rows : [{ device: "", friends: "" }];
+  }
+
+  function deviceTargetRowHtml(row) {
+    return '<div class="device-target-row" data-device-target-row>' +
+      '<input type="text" class="plan-value-input" data-dt-device ' +
+      'autocomplete="off" placeholder="设备标识，如 43.122" value="' +
+      escapeAttr(row.device || "") + '" aria-label="设备标识">' +
+      '<span class="device-target-eq">=</span>' +
+      '<input type="text" class="plan-value-input" data-dt-friends ' +
+      'autocomplete="off" placeholder="好友，逗号分隔，如 兔子201" value="' +
+      escapeAttr(row.friends || "") + '" aria-label="好友列表">' +
+      '<button type="button" class="link" data-action="device-target-remove" ' +
+      'title="移除该设备">移除</button></div>';
+  }
+
+  function deviceTargetsHtml(spec, params, prefix) {
+    var value = valueOf(params, spec);
+    var rows = deviceTargetsRows(value);
+    var rowsHtml = rows.map(deviceTargetRowHtml).join("");
+    var rawValue = displayValue(value);
+    return '<div class="device-targets" data-device-targets ' +
+      'data-param-name="' + escapeAttr(spec.name) + '">' +
+      '<div data-device-rows>' + rowsHtml + "</div>" +
+      '<div class="device-target-actions">' +
+      '<button type="button" class="link" data-action="device-target-add">' +
+      "+ 添加设备</button>" +
+      '<span class="plan-fx-explain">每行一台设备：设备标识 = 好友1,好友2；' +
+      "设备标识可写完整 IP 或末尾片段（如 43.122）。</span></div>" +
+      '<input type="hidden" data-plan-param="' + escapeAttr(spec.name) +
+      '" data-plan-kind="' + escapeAttr(spec.type) +
+      '" value="' + escapeAttr(rawValue) + '"></div>';
+  }
+
+  function serializeDeviceTargets(container) {
+    var rows = container.querySelectorAll("[data-device-target-row]");
+    var parts = [];
+    var error = "";
+    rows.forEach(function (row) {
+      var device = (row.querySelector("[data-dt-device]") || {}).value || "";
+      var friends = (row.querySelector("[data-dt-friends]") || {}).value || "";
+      device = device.trim();
+      friends = friends.replace(/，/g, ",").trim();
+      if (!device && !friends) return;
+      if (!device || !friends) {
+        if (!error) error = "每行都需要填写设备标识和好友（设备=好友1,好友2）";
+        return;
+      }
+      parts.push(device + "=" + friends);
+    });
+    return { text: parts.join(";"), error: error };
+  }
+
+  function syncDeviceTargets(target) {
+    var container = target.closest("[data-device-targets]");
+    if (!container) return;
+    var hidden = container.querySelector("[data-plan-param]");
+    if (!hidden) return;
+    var result = serializeDeviceTargets(container);
+    hidden.value = result.text;
+    hidden.dataset.paramError = result.error || "";
+    refreshField(hidden);
+  }
+
+  function addDeviceTargetRow(button) {
+    var container = button.closest("[data-device-targets]");
+    if (!container) return;
+    var rows = container.querySelector("[data-device-rows]");
+    if (!rows) return;
+    rows.insertAdjacentHTML("beforeend",
+      deviceTargetRowHtml({ device: "", friends: "" }));
+    syncDeviceTargets(button);
+    var inputs = rows.querySelectorAll("[data-dt-device]");
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  }
+
+  function removeDeviceTargetRow(button) {
+    var container = button.closest("[data-device-targets]");
+    if (!container) return;
+    var row = button.closest("[data-device-target-row]");
+    if (!row) return;
+    var rows = container.querySelectorAll("[data-device-target-row]");
+    if (rows.length <= 1) {
+      row.querySelectorAll("input").forEach(function (input) {
+        input.value = "";
+      });
+    } else {
+      row.remove();
+    }
+    syncDeviceTargets(button);
+  }
+
   function fieldHtml(spec, params, prefix, inAllView) {
     var id = prefix + "-" + spec.name;
     var value = valueOf(params, spec);
@@ -448,6 +557,8 @@
       }).join("");
       control = '<select id="' + id + '" data-plan-param="' + escapeAttr(spec.name) +
         '" data-plan-kind="string">' + options + "</select>";
+    } else if (spec.type === "string" && spec.widget === "device_targets") {
+      control = deviceTargetsHtml(spec, params, prefix);
     } else if (spec.type === "int" || spec.type === "float") {
       control = structuredEditorHtml(spec, params, prefix);
     } else {
@@ -736,6 +847,9 @@
     collectParams: collectParams,
     refreshField: refreshField,
     syncStructured: syncStructured,
+    syncDeviceTargets: syncDeviceTargets,
+    addDeviceTargetRow: addDeviceTargetRow,
+    removeDeviceTargetRow: removeDeviceTargetRow,
     setStructuredMode: setStructuredMode,
     summarizeStep: summarizeStep,
     renderStepList: renderStepList,
