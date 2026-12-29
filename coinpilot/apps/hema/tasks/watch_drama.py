@@ -43,6 +43,7 @@ from ..modules.ids import ModuleId
 from ..modules import welfare as welfare_module
 from ..modules.welfare import (enter_welfare, h5_ready, in_welfare,
                                leave_welfare, scroll_welfare_down)
+from ..overlays.page_popups import DramaPopupGuard, find_teen_mode_popup
 from .... import timing
 from ....tasks.base import (BaseTask, TaskBlockedError, TaskFailedError,
                             TaskResult, task_progress)
@@ -54,24 +55,7 @@ _POPUP_RESTART_REASON = "blocked_by_popup"
 
 def _teen_mode_popup(screen):
     """返回看剧页「青少年模式」弹窗的「我知道了」节点；没有返回 None。"""
-    if screen is None:
-        return None
-    nodes = getattr(screen, "nodes", None)
-    if not nodes:
-        return None
-    xml = getattr(screen, "xml", "") or ""
-    title = config.TEEN_MODE_POPUP_TITLE
-    has_title = title in xml or any(
-        title in (node.text or "") for node in nodes)
-    if not has_title:
-        return None
-    for node in nodes:
-        if ((node.text or "").strip() == config.TEEN_MODE_CONFIRM_TEXT
-                or (node.desc or "").strip()
-                == config.TEEN_MODE_CONFIRM_TEXT):
-            if node.bounds:
-                return node
-    return None
+    return find_teen_mode_popup(screen)
 
 
 _EPISODE_RE = re.compile(r"第\s*(\d+)\s*集")
@@ -852,17 +836,18 @@ class WatchDramaTask(BaseTask):
         return self._swipe_next(ctx)
 
     def _dismiss_teen_mode(self, ctx, screen) -> bool:
-        """看剧页「青少年模式」弹窗：只点「我知道了」，确认消失后返回 True。"""
-        node = _teen_mode_popup(screen)
-        if node is None:
+        """看剧页「青少年模式」弹窗：按规则点「我知道了」，确认消失后返回 True。"""
+        if _teen_mode_popup(screen) is None:
             return False
-        log.warning("检测到「%s」弹窗，点击「%s」关闭 @ %s",
-                    config.TEEN_MODE_POPUP_TITLE,
-                    config.TEEN_MODE_CONFIRM_TEXT, node.bounds)
-        ctx.device.click_bounds(node.bounds)
-        time.sleep(config.TEEN_MODE_DISMISS_WAIT)
+        guard = DramaPopupGuard(ctx.device)
+        match = guard.detect(screen)
+        if match is None:
+            return False
+        log.warning("检测到「%s」弹窗，按规则关闭（%s）",
+                    config.TEEN_MODE_POPUP_TITLE, match.key)
+        guard.dismiss(match, screen=screen)
         snap = ctx.nav.snapshot()
-        if _teen_mode_popup(snap) is None:
+        if guard.detect(snap) is None:
             log.info("「%s」弹窗已关闭，继续看剧",
                      config.TEEN_MODE_POPUP_TITLE)
             return True

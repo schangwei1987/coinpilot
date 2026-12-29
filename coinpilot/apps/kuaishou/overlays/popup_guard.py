@@ -155,7 +155,10 @@ class PopupRule:
         if not self.anchors:
             return False
         if self.anchor_mode == "xml":
-            return screen.contains_text(*self.anchors)
+            if hasattr(screen, "contains_text"):
+                return screen.contains_text(*self.anchors)
+            xml = getattr(screen, "xml", "") or ""
+            return any(anchor in xml for anchor in self.anchors if anchor)
         labels = short_labels(screen, self.exclude_rids, self.anchor_max_len)
         if self.anchor_mode == "contains":
             return any(anchor in label
