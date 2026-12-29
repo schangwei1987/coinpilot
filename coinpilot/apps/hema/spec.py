@@ -281,7 +281,10 @@ MODAL_CLOSE_Y_RATIO_MAX = 0.40
 #   「再看一个视频即可获得双倍金币」浮层，同样带 3 秒自动倒计时，绝不能
 #   点其中的「领取」。
 #   关闭浮层后整块「惊喜奖励」卡片从福利中心顶部消失（实测重新进入仍无），
-#   因此顶部可见「金币余额」但没有该行 → 视为今日已领取。
+#   因此顶部可见余额区但没有该行 → 视为今日已领取。
+#   2026-12-29 0.201 实测新版把顶部「金币余额」改名为「积分余额」（同时
+#   卡片整体下线，福利中心顶部直接是「积分余额 / 现金余额 / 日常任务」），
+#   顶部锚点需同时兼容两种文案，否则永远无法确认已回到顶部。
 SURPRISE_SIGNIN_TASK_KEY = "surprise-signin"
 SURPRISE_SIGNIN_ROW_TEXT = "惊喜签到额外领"
 SURPRISE_SIGNIN_ENTRY_TEXT = "去领取"
@@ -291,6 +294,7 @@ SURPRISE_SIGNIN_MODAL_HINTS = (
 )
 SURPRISE_SIGNIN_MODAL_CANCEL_TEXT = "取消"
 SURPRISE_SIGNIN_TOP_ANCHOR = "金币余额"
+SURPRISE_SIGNIN_TOP_ANCHORS = ("金币余额", "积分余额")
 SURPRISE_SIGNIN_ENTER_TIMEOUT = 8.0
 SURPRISE_SIGNIN_CONFIRM_TIMEOUT = 8.0
 SURPRISE_SIGNIN_CLOSE_TIMEOUT = 1.0

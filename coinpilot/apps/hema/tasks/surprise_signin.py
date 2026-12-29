@@ -6,8 +6,8 @@
     区域第一行：标题「惊喜签到额外领」+ 描述「12/14-12/20，每日签到领金币」
     + 右侧按钮「去领取」。入口身份由
     ``spec.TASK_TITLE_RULES["surprise-signin"]`` 声明；卡片位于福利中心
-    最顶部（「金币余额」下方、「日常任务」上方），定位时只在顶部区域查找，
-    不在当前屏时先小步向下拖拽回顶。
+    最顶部（「金币余额 / 积分余额」下方、「日常任务」上方），定位时只在
+    顶部区域查找，不在当前屏时先小步向下拖拽回顶。
 
 流程
     1. 找到「惊喜签到额外领」行并确认按钮是「去领取」；
@@ -24,8 +24,8 @@
 
 结束条件与结果语义
     - 领取成功 → ``TaskResult.done("惊喜签到成功")``（``done.completed``）；
-    - 顶部可见「金币余额」但没有该卡片，或行按钮已不是「去领取」
-      → ``TaskResult.done("今日已领取", code="done.already_done")``，不点击；
+    - 顶部可见余额区（「金币余额」或新版「积分余额」）但没有该卡片，
+      或行按钮已不是「去领取」→ ``TaskResult.done("今日已领取", code="done.already_done")``，不点击；
     - 无法进入/离开福利中心、扫描后未确认是否在顶部、同屏多行歧义、
       只有标题没有配对按钮、浮层无法关闭、自动广告无法关闭 → ``BLOCKED``
       + 证据（含 title/description/button/state、浮层轮次与关闭方式）；
@@ -291,7 +291,7 @@ class SurpriseSignInTask(BaseTask):
             if step >= self.max_scrolls:
                 break
 
-            # 卡片在「金币余额」下方：内容回顶（手指下拉）。
+            # 卡片在顶部余额区（金币余额 / 积分余额）下方：内容回顶（手指下拉）。
             width, height = window_size
             ctx.device.swipe(width // 2, int(height * 0.35),
                              width // 2, int(height * 0.70), duration=0.4)

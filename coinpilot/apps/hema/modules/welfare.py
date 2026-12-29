@@ -526,14 +526,17 @@ def surprise_signin_title_seen(screen: Screen) -> bool:
 
 
 def welfare_top_visible(screen: Screen, window_size) -> bool:
-    """福利中心顶部余额区是否可见（区分「确实在顶部」与「已滚出屏幕」）。"""
+    """福利中心顶部余额区是否可见（区分「确实在顶部」与「已滚出屏幕」）。
+
+    新版把顶部「金币余额」改名为「积分余额」，两种文案都算顶部锚点。
+    """
     _, height = window_size
-    anchor = config.SURPRISE_SIGNIN_TOP_ANCHOR
+    anchors = config.SURPRISE_SIGNIN_TOP_ANCHORS
     for node in getattr(screen, "nodes", ()) or ():
         if not node.bounds or node.area <= 0:
             continue
         label = ((node.text or "") + " " + (node.desc or "")).strip()
-        if (anchor in label
+        if (any(anchor in label for anchor in anchors)
                 and 0 <= node.bounds[1] <= height * 0.45):
             return True
     return False

@@ -48,17 +48,18 @@ def make_screen(xml: str, activity: str = config.HOME_ACTIVITY,
     return Screen(pkg, activity, xml, parse_nodes(xml))
 
 
-def balance_xml() -> str:
-    return node("金币余额(币)", bounds="[63,303][540,354]", clickable=True)
+def balance_xml(label: str = "金币余额(币)") -> str:
+    return node(label, bounds="[63,303][540,354]", clickable=True)
 
 
 def welfare_xml(title: str = "惊喜签到额外领",
                 desc: str = "12/14-12/20，每日签到领金币",
                 button: str = "去领取", card: bool = True,
-                top: bool = True) -> str:
+                top: bool = True,
+                balance_label: str = "金币余额(币)") -> str:
     parts = []
     if top:
-        parts.append(balance_xml())
+        parts.append(balance_xml(balance_label))
     parts.append(node("福利中心", bounds="[50,156][273,212]"))
     if card:
         parts.append(node("惊喜奖励", bounds="[27,522][1053,636]"))
@@ -300,9 +301,14 @@ class SurpriseSignInRowTest(unittest.TestCase):
     def test_top_visible_requires_balance_header_in_upper_area(self):
         screen = make_screen(welfare_xml())
         self.assertTrue(welfare.welfare_top_visible(screen, WINDOW))
+        points = make_screen(welfare_xml(balance_label="积分余额"))
+        self.assertTrue(welfare.welfare_top_visible(points, WINDOW))
         low = make_screen(
             node("金币余额(币)", bounds="[63,1500][540,1550]"))
         self.assertFalse(welfare.welfare_top_visible(low, WINDOW))
+        low_points = make_screen(
+            node("积分余额", bounds="[63,1500][540,1550]"))
+        self.assertFalse(welfare.welfare_top_visible(low_points, WINDOW))
         offscreen = make_screen(
             node("金币余额(币)", bounds="[0,0][0,0]"))
         self.assertFalse(welfare.welfare_top_visible(offscreen, WINDOW))
@@ -487,6 +493,41 @@ class SurpriseSignInTaskTest(unittest.TestCase):
         self.assertEqual(result.reason, "今日已领取")
         self.assertEqual(result.evidence.get("state"), "absent")
         self.assertEqual(ctx.device.clicks, [])
+
+    def test_absent_card_on_points_balance_device_is_already_done(self):
+        # 新版顶部为「积分余额」且卡片下线：应直接判 absent，不再回顶拖拽。
+        xml = (balance_xml("积分余额")
+               + node("福利中心", bounds="[50,156][273,212]")
+               + node("日常任务", bounds="[27,522][1053,636]"))
+        ctx = make_ctx(xml=xml)
+        result = run_with_clock(make_task(max_scrolls=3), ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日已领取")
+        self.assertEqual(result.evidence.get("state"), "absent")
+        self.assertEqual(ctx.device.swipes, [])
+        self.assertEqual(ctx.device.clicks, [])
+
+    def test_points_balance_device_still_claims_when_card_present(self):
+        ctx = make_ctx(
+            xml=welfare_xml(balance_label="积分余额"))
+        reward = make_screen(reward_modal_xml())
+        welfare_after = make_screen(
+            welfare_xml(card=False, balance_label="积分余额"))
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                ctx.view.screen = reward
+            elif bounds == cancel_bounds():
+                ctx.view.screen = welfare_after
+
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(), ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "惊喜签到成功")
+        self.assertEqual(ctx.device.clicks, [ROW_BUTTON, cancel_bounds()])
 
     def test_scrolled_page_swipes_to_top_then_finds_card(self):
         scrolled = make_screen(
