@@ -89,6 +89,27 @@ class MealCompletionTest(unittest.TestCase):
         self.assertNotEqual(states["夜宵"], "done")
         self.assertFalse(all_slots_claimed(screen))
 
+    def test_lunch_card_without_slot_label_is_matched_by_column(self):
+        """实测 2026-12-29：午饭卡只渲染「已补签」，不带时段名，不能判成 missing。"""
+        screen = make_screen(
+            node("明早5:00领补贴", bounds="[0,255][1080,384]"),
+            node("+48金币", bounds="[99,501][255,567]"),
+            node("早饭·已领", bounds="[99,579][258,633]"),
+            node("05:00-09:00", bounds="[96,627][258,672]"),
+            node("+32金币", bounds="[342,501][498,567]"),
+            node("已补签", bounds="[366,579][474,633]"),
+            node("11:00-14:00", bounds="[339,627][501,672]"),
+            node("+32金币", bounds="[582,501][738,567]"),
+            node("晚饭·已领", bounds="[582,579][741,633]"),
+            node("17:00-20:00", bounds="[579,627][741,672]"),
+            node("+48金币", bounds="[825,504][981,570]"),
+            node("夜宵·已领", bounds="[822,579][981,633]"),
+            node("21:00-24:00", bounds="[822,627][984,675]"),
+            node("明日5:00领早饭补贴", clickable=True,
+                 bounds="[183,1623][897,1806]"))
+        self.assertEqual(set(slot_states(screen).values()), {"done"})
+        self.assertTrue(all_slots_claimed(screen))
+
 
 class WalkCompletionTest(unittest.TestCase):
     def test_future_milestone_is_not_complete(self):

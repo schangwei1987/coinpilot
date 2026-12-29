@@ -220,6 +220,76 @@ def _node_text(node) -> str:
     return ((node.text or "") + " " + (node.desc or "")).strip()
 
 
+_MEAL_TIME_RANGE_RE = re.compile(
+    r"^\s*\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}\s*$")
+_MEAL_CARD_TOP_MARGIN = 200
+_MEAL_CARD_BOTTOM_MARGIN = 30
+_MEAL_STATE_PRIORITY = {"done": 3, "pending": 2, "upcoming": 1, "missing": 0}
+
+
+def _merge_state(old: str | None, new: str | None) -> str | None:
+    if new is None:
+        return old
+    if old is None:
+        return new
+    if _MEAL_STATE_PRIORITY.get(new, 0) > _MEAL_STATE_PRIORITY.get(old, 0):
+        return new
+    return old
+
+
+def _node_state(node) -> str | None:
+    """单个节点体现的时段状态；无状态文案返回 None。"""
+    text = _node_text(node)
+    if not text or _MEAL_TIME_RANGE_RE.match(text):
+        return None
+    if _is_done_text(text):
+        return "done"
+    if (any(h in text for h in config.MEAL_PENDING_HINTS)
+            or _is_actionable(node)):
+        return "pending"
+    if (config.MEAL_COUNTDOWN_HINT in text
+            or re.search(config.MEAL_COUNTDOWN_RE, text)):
+        return "upcoming"
+    return None
+
+
+def _states_by_columns(nodes) -> dict[str, str] | None:
+    """按四张时段卡的列位置归属状态。
+
+    实测（2026-12-29）：午饭补签后卡片文案只渲染成「已补签」，不带「午饭·」
+    前缀（早饭/晚饭/夜宵都是「早饭·已领」），靠文案里的时段名永远匹配不到
+    午饭。四张卡固定横排（早饭/午饭/晚饭/夜宵），每张卡都有 HH:MM-HH:MM
+    的时间段文案，用它们作列锚点，把同列卡片内的节点归到对应时段。
+    """
+    anchors = []
+    for node in nodes:
+        bounds = getattr(node, "bounds", None)
+        if not bounds or len(bounds) != 4:
+            continue
+        if _MEAL_TIME_RANGE_RE.match(_node_text(node)):
+            anchors.append(tuple(bounds))
+    if len(anchors) != len(MEAL_SLOT_GROUPS):
+        return None
+    anchors.sort(key=lambda b: (b[0] + b[2]) / 2)
+    states = {}
+    for (canonical, _aliases), (ax1, ay1, ax2, ay2) in zip(
+            MEAL_SLOT_GROUPS, anchors):
+        top = ay1 - _MEAL_CARD_TOP_MARGIN
+        bottom = ay2 + _MEAL_CARD_BOTTOM_MARGIN
+        status = None
+        for node in nodes:
+            bounds = getattr(node, "bounds", None)
+            if not bounds or len(bounds) != 4:
+                continue
+            cx = (bounds[0] + bounds[2]) / 2
+            cy = (bounds[1] + bounds[3]) / 2
+            if not (ax1 <= cx <= ax2 and top <= cy <= bottom):
+                continue
+            status = _merge_state(status, _node_state(node))
+        states[canonical] = status or "missing"
+    return states
+
+
 def slot_states(screen: Screen) -> dict[str, str]:
     """解析四个时段各自状态：done / pending / upcoming / missing。
 
@@ -233,20 +303,18 @@ def slot_states(screen: Screen) -> dict[str, str]:
             text = _node_text(node)
             if not text or not any(a in text for a in aliases):
                 continue
-            if _is_done_text(text):
-                status = "done"
-                break
-            if (any(h in text for h in config.MEAL_PENDING_HINTS)
-                    or _is_actionable(node)):
-                if status != "done":
-                    status = "pending"
-            elif (config.MEAL_COUNTDOWN_HINT in text
-                  or re.search(config.MEAL_COUNTDOWN_RE, text)):
-                if status in ("missing",):
-                    status = "upcoming"
-            elif status == "missing":
-                status = "upcoming"
+            state = _node_state(node)
+            if state is None and not _MEAL_TIME_RANGE_RE.match(text):
+                state = "upcoming"
+            status = _merge_state(status, state)
         states[canonical] = status
+    by_columns = _states_by_columns(nodes)
+    if by_columns:
+        for canonical, state in by_columns.items():
+            if states.get(canonical, "missing") == "missing":
+                states[canonical] = state
+            else:
+                states[canonical] = _merge_state(states[canonical], state)
     return states
 
 
