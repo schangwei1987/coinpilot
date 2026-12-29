@@ -17,6 +17,7 @@ _PROGRESS_RE = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
 _VIDEO_PROGRESS_RE = re.compile(config.GOLD_CHALLENGE_VIDEO_PROGRESS_RE)
 _VIDEO_COUNTDOWN_RE = re.compile(config.GOLD_CHALLENGE_VIDEO_COUNTDOWN_RE)
 _CLAIM_POPUP_RE = re.compile(config.GOLD_CHALLENGE_CLAIM_POPUP_RE)
+_CLAIM_COST_RE = re.compile(config.GOLD_CHALLENGE_CLAIM_POPUP_COST_RE)
 _CLAIM_RENEWED_RE = re.compile(config.GOLD_CHALLENGE_CLAIM_RENEWED_RE)
 _CLAIM_RENEWED_BUTTON_RE = re.compile(
     config.GOLD_CHALLENGE_CLAIM_RENEWED_BUTTON_RE)
@@ -161,6 +162,9 @@ class GoldChallengeTask(BaseTask):
         screen = self._ensure_daily_card(ctx, screen)
         for _ in range(_MAX_STEPS):
             stage, payload = self._event_action(ctx, screen)
+            if stage is None:
+                screen = self._wait_stage_ready(ctx, screen)
+                stage, payload = self._event_action(ctx, screen)
             if stage == "complete":
                 log.info("金币大挑战当前可见环节已完成或暂无待领奖项")
                 return TaskResult.done(
@@ -324,6 +328,27 @@ class GoldChallengeTask(BaseTask):
                     f"({screen.pkg}/{screen.activity})")
             task_progress(ctx, "等待金币大挑战活动页")
             time.sleep(config.GOLD_CHALLENGE_PAGE_POLL_INTERVAL)
+
+    def _wait_stage_ready(self, ctx, screen):
+        """活动页已识别但环节未出现时短暂等待 RN 浮层渲染。
+
+        实测 0.201：进入领奖活动页时主页面文案先可见，领奖浮层晚 1~2 秒
+        才渲染；期间既无领奖按钮也无今日任务，若立刻判失败会错过浮层。
+        """
+        if not _is_gold_challenge_page(screen):
+            return screen
+        deadline = (time.monotonic()
+                    + config.GOLD_CHALLENGE_STAGE_SETTLE_TIMEOUT)
+        while time.monotonic() < deadline:
+            task_progress(ctx, "等待金币大挑战页面加载")
+            time.sleep(config.GOLD_CHALLENGE_STAGE_SETTLE_POLL_INTERVAL)
+            screen = ctx.nav.snapshot()
+            if not _is_gold_challenge_page(screen):
+                continue
+            stage, _ = self._event_action(ctx, screen)
+            if stage is not None:
+                return screen
+        return screen
 
     def _event_action(self, ctx, screen):
         claim_bounds = _claim_button_bounds(screen)
@@ -943,7 +968,67 @@ def _claim_button_bounds(screen):
     if len(matches) > 1:
         raise GoldChallengeStageError(
             "活动页出现多个领奖控件，无法安全确定目标")
-    return next(iter(matches), None)
+    if matches:
+        return next(iter(matches))
+    if _claim_popup_visible(screen):
+        return _claim_popup_button_bounds(screen)
+    return None
+
+
+def _claim_popup_button_bounds(screen):
+    """按结构定位领奖浮层的「再来一轮」按钮（真机上是纯图片按钮）。
+
+    浮层按钮无可读文案，内部只有「1000金币」副标题和下方「审核成功后立刻
+    到账」说明；浮层底下活动主页面还有一个可点击的「1000金币」按钮，所以
+    必须选紧挨浮层说明文案（在说明正上方最近）的那个可点击容器。
+    """
+    below = _text_node_containing(
+        screen, config.GOLD_CHALLENGE_CLAIM_POPUP_BELOW_HINT)
+    above = None
+    if below is None:
+        above = _text_node_containing(
+            screen, config.GOLD_CHALLENGE_CLAIM_POPUP_ABOVE_HINT)
+    if below is None and above is None:
+        return None
+
+    candidates = set()
+    for node in screen.nodes:
+        if not node.bounds:
+            continue
+        if _CLAIM_COST_RE.fullmatch((node.text or "").strip()) is None:
+            continue
+        bounds = _enclosing_clickable_bounds(screen, node)
+        if bounds is not None:
+            candidates.add(bounds)
+    if not candidates:
+        return None
+
+    if below is not None:
+        anchor_y = below.bounds[1]
+        eligible = [b for b in candidates if b[3] <= anchor_y]
+        if not eligible:
+            return None
+        closest = max(b[3] for b in eligible)
+        chosen = [b for b in eligible if b[3] == closest]
+    else:
+        anchor_y = above.bounds[3]
+        eligible = [b for b in candidates if b[1] >= anchor_y]
+        if not eligible:
+            return None
+        closest = min(b[1] for b in eligible)
+        chosen = [b for b in eligible if b[1] == closest]
+    if len(chosen) > 1:
+        raise GoldChallengeStageError(
+            "领奖浮层出现多个候选按钮，无法安全确定目标",
+            evidence={"candidates": [list(b) for b in chosen]})
+    return chosen[0]
+
+
+def _text_node_containing(screen, hint):
+    for node in screen.nodes:
+        if node.bounds and hint in (node.text or ""):
+            return node
+    return None
 
 
 def _has_clickable_target(screen, node) -> bool:

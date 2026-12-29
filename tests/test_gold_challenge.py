@@ -215,6 +215,22 @@ def claim_popup_screen():
     ))
 
 
+def claim_popup_image_screen():
+    """复现 0.201 真机：领奖浮层标题和「再来一轮」按钮都是图片（无文本）。"""
+    return event_screen((
+        Node(text="领奖", bounds=(788, 471, 854, 515)),
+        Node(text="本期你淘汰了29800人，成功获得瓜分奖励",
+             bounds=(200, 715, 881, 761)),
+        # 浮层底下主页面的「1000金币」按钮（诱饵，不能点）
+        Node(clickable=True, bounds=(131, 1304, 950, 1520)),
+        Node(text="1000金币", bounds=(463, 1424, 619, 1473)),
+        # 浮层「再来一轮」图片按钮：无可读文案的可点击容器 + 内部副标题
+        Node(clickable=True, bounds=(257, 1536, 824, 1729)),
+        Node(text="1000金币", bounds=(467, 1646, 615, 1692)),
+        Node(text="审核成功后立刻到账", bounds=(392, 1757, 689, 1803)),
+    ))
+
+
 def claim_signup_success_screen():
     """点击「再来一轮」后的「报名成功」浮层。"""
     return event_screen((
@@ -808,9 +824,13 @@ class GoldChallengeTaskTest(unittest.TestCase):
                 event_screen(),
             ])
 
-        self.assertTrue(task.start(ctx))
-        with self.assertRaisesRegex(GoldChallengeStageError, "无法安全识别"):
-            task.run(ctx)
+        with mock.patch.object(
+                spec, "GOLD_CHALLENGE_STAGE_SETTLE_TIMEOUT", 0), \
+                mock.patch(
+                    "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep"):
+            self.assertTrue(task.start(ctx))
+            with self.assertRaisesRegex(GoldChallengeStageError, "无法安全识别"):
+                task.run(ctx)
         self.assertEqual(ctx.device.clicks, [(165, 960, 253, 1019)])
 
     def test_claim_stage_with_go_share_button_is_detected(self):
@@ -921,6 +941,42 @@ class GoldChallengeTaskTest(unittest.TestCase):
         self.assertEqual(
             _claim_button_bounds(claim_popup_screen()),
             (346, 1550, 737, 1620))
+
+    def test_claim_popup_image_button_is_recognized_above_page_decoy(self):
+        # 0.201 真机：按钮是图片，只能按「1000金币」副标题 + 下方说明定位，
+        # 且不能误选浮层底下主页面的「1000金币」按钮。
+        self.assertEqual(
+            _claim_button_bounds(claim_popup_image_screen()),
+            (257, 1536, 824, 1729))
+
+    def test_claim_popup_rendered_late_is_waited_and_clicked_once(self):
+        task = GoldChallengeTask()
+        clock = FakeClock()
+        page_before_popup = event_screen((
+            Node(text="领奖", bounds=(788, 471, 854, 515)),
+            Node(text="投入金币后，未完成挑战失去瓜分资格",
+                 bounds=(260, 1244, 821, 1291)),
+            Node(clickable=True, bounds=(131, 1304, 950, 1520)),
+            Node(text="1000金币", bounds=(463, 1424, 619, 1473)),
+        ))
+        ctx = make_context(
+            task, action="去领奖",
+            screens=[claim_entry_screen(), page_before_popup,
+                     claim_popup_image_screen(),
+                     claim_signup_success_screen()])
+        with mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.monotonic",
+                clock.monotonic), mock.patch(
+                "coinpilot.apps.kuaishou.tasks.gold_challenge.time.sleep",
+                clock.sleep):
+            self.assertTrue(task.start(ctx))
+            task.run(ctx)
+
+        self.assertEqual(ctx.device.clicks, [
+            (165, 1251, 253, 1310),
+            (257, 1536, 824, 1729),
+            (291, 1306, 791, 1478),
+        ])
 
     def test_signup_button_detector_requires_orange_cta_region(self):
         self.assertIsNotNone(_signup_button_bounds(signup_image()))
