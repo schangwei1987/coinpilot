@@ -110,6 +110,60 @@ class LoggingTest(unittest.TestCase):
         self.assertIn("准备开始", text)
         self.assertNotIn("[-/-]", text)
 
+    def test_task_runner_binds_app_task_context_for_console(self):
+        """非断点续跑路径也按任务绑定 [app/task]，避免同名任务无法区分。"""
+        import contextlib
+        import io
+        from types import SimpleNamespace
+
+        from coinpilot.runner import TaskRunner
+        from coinpilot.runtime.observer import StepRef
+
+        class _Task:
+            name = "读取金币余额"
+
+            def can_start(self, ctx):
+                return True
+
+            def start(self, ctx):
+                return True
+
+            def run(self, ctx):
+                logging.getLogger("test.runner").info("读取到金币余额：6096")
+
+            def finish(self, ctx):
+                pass
+
+        class _Ctx:
+            def __init__(self):
+                self.device = SimpleNamespace(serial="dev:5555")
+                self.nav = SimpleNamespace(ensure=lambda target: True)
+                self.center = None
+                self.app = SimpleNamespace(key="kuaishou",
+                                           home_module="welfare")
+                self.session = None
+                self.task_entry = None
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            run_log = setup_logging(
+                device="dev:5555", root_dir=self.root, plan_key="balance",
+                level=logging.INFO, console=True, file=False, jsonl=False,
+                force=True)
+            try:
+                runner = TaskRunner(
+                    _Ctx(), [_Task()],
+                    step_refs=[StepRef(app="hema", task="coin-balance",
+                                       name="读取金币余额")])
+                self.assertTrue(runner.run())
+            finally:
+                run_log.close()
+        text = buffer.getvalue()
+        self.assertIn("[hema/coin-balance] 检查任务：读取金币余额", text)
+        self.assertIn("[hema/coin-balance] 读取到金币余额：6096", text)
+        self.assertIn("[hema/coin-balance] 任务结束：读取金币余额", text)
+        self.assertNotIn("[kuaishou] 检查任务", text)
+
 
 if __name__ == "__main__":
     unittest.main()

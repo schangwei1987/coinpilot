@@ -6,6 +6,7 @@
 """
 import logging
 
+from .runtime.context import bind_context, reset_context
 from .runtime.observer import (STEP_BLOCKED, STEP_DONE, STEP_FAILED,
                                STEP_INTERRUPTED, STEP_LIMIT, STEP_UNAVAILABLE,
                                StepRef, notify)
@@ -106,6 +107,16 @@ class TaskRunner:
                 self.between_tasks()
             ref = self._step_ref(index, task)
             notify(self.observer, "on_step_begin", ref)
+            # 与控制面日志标签对齐：任务执行期间绑定 [app/task] 上下文，
+            # 否则非断点续跑路径（如余额快照）整段日志只有初始应用前缀。
+            device = getattr(self.ctx, "device", None)
+            token = bind_context(
+                device=getattr(device, "serial", "-") or "-",
+                app=ref.app or "-",
+                round=(ref.round_no if ref.round_no is not None else "-"),
+                item_id=ref.item_id or "-",
+                task=ref.task or "-",
+            )
             outcome = STEP_FAILED
             entered = False
             reason = ""
@@ -264,6 +275,7 @@ class TaskRunner:
                         task.finish(self.ctx)
                         log.info("任务结束：%s", task.name)
             finally:
+                reset_context(token)
                 notify(self.observer, "on_step_end", ref, outcome,
                        attempted=entered, entered=entered, reason=reason,
                        error=error, evidence=evidence,
