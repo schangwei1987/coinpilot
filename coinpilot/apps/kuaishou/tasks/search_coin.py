@@ -70,7 +70,7 @@ class SearchCoinTask(BaseTask):
         self._last_finished = False
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.SEARCH)
         if page.is_visible():
             return True
@@ -80,7 +80,9 @@ class SearchCoinTask(BaseTask):
         progress = ctx.center.daily_task_progress(config.SEARCH_TASK_TITLE)
         if progress is not None and progress[0] >= progress[1]:
             log.info("今日搜索任务已完成 %d/%d，跳过", *progress)
-            return False
+            return TaskResult.done(
+                "今日搜索任务已完成", code="done.already_done",
+                progress=list(progress))
         return True
 
     def is_done(self, ctx) -> bool | None:
@@ -95,7 +97,7 @@ class SearchCoinTask(BaseTask):
             return None
         return progress[0] >= progress[1]
 
-    def start(self, ctx) -> bool:
+    def start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.SEARCH)
         if page.is_visible():
             return True
@@ -108,9 +110,9 @@ class SearchCoinTask(BaseTask):
             log.info("今日搜索任务已完成（按钮「%s」），跳过",
                      entry.button_text)
             ctx.center.scroll_to_top()
-            raise TaskUnavailableError(
-                "今日搜索任务已完成",
-                {"title": entry.title, "button": entry.button_text})
+            return TaskResult.done(
+                "今日搜索任务已完成", code="done.already_done",
+                title=entry.title, button=entry.button_text)
         log.info("点击「%s」标题（按钮=%r）@ %s", entry.display_name,
                  entry.button_text, entry.title_click_bounds)
         ctx.device.click_bounds(entry.title_click_bounds)
@@ -120,7 +122,7 @@ class SearchCoinTask(BaseTask):
         log.warning("点击后未识别到搜索页")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.SEARCH)
         rounds = 0
         failures = 0
@@ -132,7 +134,8 @@ class SearchCoinTask(BaseTask):
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次搜索，结束「%s」",
                          self.max_rounds, self.name)
-                return TaskResult.limited("达到调试上限", rounds=rounds)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", rounds=rounds)
 
             # ---- 不在搜索页：回任务中心取进度，未完成则重新进入 ----
             if not page.is_visible():
@@ -150,7 +153,10 @@ class SearchCoinTask(BaseTask):
                                            progress=list(progress))
                 if progress is not None:
                     last_progress = progress
-                if not self.start(ctx):
+                started = self.start(ctx)
+                if isinstance(started, TaskResult):
+                    return started
+                if not started:
                     log.warning("未能进入搜索页（入口不可用），结束「%s」",
                                 self.name)
                     return TaskResult.blocked(

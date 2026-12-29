@@ -23,7 +23,8 @@ import time
 
 from .. import spec as config
 from ..modules.ids import ModuleId
-from ..modules.walk import node_label
+from ..modules.walk import (all_milestones_claimed, node_label,
+                            remaining_milestone_texts)
 from .base import require_task_entry
 from .... import timing
 from ....screen import Screen
@@ -65,10 +66,19 @@ class WalkCoinTask(BaseTask):
                 self.round_delay_max, self.round_delay_min)
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.WALK)
         if page is not None and page.is_visible():
-            return bool(page.claim_actions())
+            screen = page.snapshot()
+            if page.claim_actions(screen):
+                return True
+            remaining = remaining_milestone_texts(screen)
+            if all_milestones_claimed(screen):
+                return TaskResult.done(
+                    "今日里程碑奖励已全部领取", code="done.completed")
+            return TaskResult.limited(
+                "尚有里程碑未达标或未领取", code="limit.incomplete",
+                remaining=remaining)
         if not ctx.center.is_task_center():
             return False
         # 入口按钮始终是「去走路」，是否还有可领奖励需进入页面后判断
@@ -77,7 +87,7 @@ class WalkCoinTask(BaseTask):
     def is_done(self, ctx) -> bool | None:
         page = ctx.nav.view(ModuleId.WALK)
         if page is not None and page.is_visible():
-            return not page.claim_actions()
+            return all_milestones_claimed(page.snapshot())
         return None
 
     def start(self, ctx) -> bool:
@@ -99,7 +109,7 @@ class WalkCoinTask(BaseTask):
         log.warning("点击后未识别到走路赚金币活动页")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.WALK)
         rounds = 0
         failures = 0
@@ -109,7 +119,8 @@ class WalkCoinTask(BaseTask):
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次领取，结束「%s」",
                          self.max_rounds, self.name)
-                return TaskResult.limited("达到调试上限", rounds=rounds)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", rounds=rounds)
 
             screen = page.snapshot()
             if not page.is_visible(screen):
@@ -119,8 +130,17 @@ class WalkCoinTask(BaseTask):
 
             actions = page.claim_actions(screen)
             if not actions:
-                log.info("暂无可领取的步数奖励，结束「%s」", self.name)
-                return TaskResult.done("暂无可领取的步数奖励", rounds=rounds)
+                if all_milestones_claimed(screen):
+                    log.info("今日里程碑奖励已全部领取，结束「%s」", self.name)
+                    return TaskResult.done(
+                        "今日里程碑奖励已全部领取",
+                        code="done.completed", rounds=rounds)
+                remaining = remaining_milestone_texts(screen)
+                log.info("尚有里程碑未达标或未领取（%s），结束「%s」",
+                         remaining, self.name)
+                return TaskResult.limited(
+                    "尚有里程碑未达标或未领取", code="limit.incomplete",
+                    remaining=remaining, rounds=rounds)
 
             target = actions[0]
             text = node_label(target)

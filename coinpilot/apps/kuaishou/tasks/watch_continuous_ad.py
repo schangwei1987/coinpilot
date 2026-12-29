@@ -56,16 +56,6 @@ class WatchContinuousAdTask(BaseTask):
         # 查找，确实找不到再按「未找到任务入口」处理。
         return True
 
-    def is_done(self, ctx) -> bool | None:
-        """任务中心行进度达到 X/Y 时视为今天已完成。"""
-        if not ctx.center.is_task_center():
-            return None
-        progress = ctx.center.daily_task_progress(
-            config.CONTINUOUS_AD_TASK_TITLE)
-        if progress is None:
-            return None
-        return progress[0] >= progress[1]
-
     def start(self, ctx) -> bool:
         page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
         if page.form() == "feed":
@@ -87,7 +77,7 @@ class WatchContinuousAdTask(BaseTask):
         log.warning("点击后未进入连续刷广告页")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.AD_VIDEO_FEED)
         videos = 0
         failures = 0
@@ -108,8 +98,9 @@ class WatchContinuousAdTask(BaseTask):
                 return TaskResult.blocked("已离开广告视频页", videos=videos)
             if status == "finished":
                 log.info("页面提示今日任务已结束")
-                return TaskResult.done("页面提示今日任务已结束",
-                                       videos=videos)
+                return TaskResult.limited(
+                    "页面提示今日任务已结束，无完成目标",
+                    code="limit.incomplete", videos=videos)
             if status == "claimed":
                 failures = 0
             else:
@@ -124,16 +115,19 @@ class WatchContinuousAdTask(BaseTask):
 
             if self.max_videos and videos >= self.max_videos:
                 log.info("达到调试上限 %d 条广告，结束", self.max_videos)
-                return TaskResult.limited("达到调试上限", videos=videos)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", videos=videos)
             if videos >= config.AD_VIDEO_FEED_SAFETY_MAX:
                 log.info("达到单次运行上限 %d 条，结束",
                          config.AD_VIDEO_FEED_SAFETY_MAX)
                 return TaskResult.limited("达到单次运行上限",
-                                          videos=videos)
+                                          code="limit.cap", videos=videos)
 
             if not self._next_ad(ctx, page):
                 log.info("没有下一条广告，结束「%s」", self.name)
-                return TaskResult.done("没有下一条广告", videos=videos)
+                return TaskResult.limited("没有下一条广告",
+                                          code="limit.incomplete",
+                                          videos=videos)
 
     def finish(self, ctx) -> None:
         try:

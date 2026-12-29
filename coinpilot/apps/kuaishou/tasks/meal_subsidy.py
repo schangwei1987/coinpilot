@@ -41,7 +41,8 @@ from .. import spec as config
 from ..modules.ad_video import AdSession, is_live_ad_screen
 from ..modules.ids import ModuleId
 from ..modules.meal import (
-    find_reward_popup_close, is_reward_popup, slot_key)
+    all_slots_claimed, find_reward_popup_close, is_reward_popup, slot_key,
+    slot_states)
 from .base import require_task_entry
 from .... import timing
 from ....screen import Screen
@@ -89,10 +90,19 @@ class MealSubsidyTask(BaseTask):
                 self.round_delay_max, self.round_delay_min)
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.MEAL)
         if page is not None and page.is_visible():
-            return bool(page.slot_actions())
+            screen = page.snapshot()
+            if page.slot_actions(screen):
+                return True
+            states = slot_states(screen)
+            if all_slots_claimed(screen):
+                return TaskResult.done(
+                    "四个饭补时段均已领取", code="done.completed",
+                    slots=states)
+            return TaskResult.limited(
+                "尚有饭补时段未领取", code="limit.incomplete", slots=states)
         if not ctx.center.is_task_center():
             return False
         # 入口在长列表里且文案会随状态变化（去补签/去查看），
@@ -100,10 +110,10 @@ class MealSubsidyTask(BaseTask):
         return True
 
     def is_done(self, ctx) -> bool | None:
-        """在饭补页时可据此页是否还有可点时段判断；任务中心不脑补。"""
+        """在饭补页时按四个时段是否全部已领判断；任务中心不脑补。"""
         page = ctx.nav.view(ModuleId.MEAL)
         if page is not None and page.is_visible():
-            return not page.slot_actions()
+            return all_slots_claimed(page.snapshot())
         return None
 
     def start(self, ctx) -> bool:
@@ -125,7 +135,7 @@ class MealSubsidyTask(BaseTask):
         log.warning("点击后未识别到饭补活动页")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.MEAL)
         ad = ctx.nav.view(ModuleId.AD_VIDEO)
         session = AdSession(ad)
@@ -137,7 +147,8 @@ class MealSubsidyTask(BaseTask):
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次点击，结束「%s」",
                          self.max_rounds, self.name)
-                return TaskResult.limited("达到调试上限", rounds=rounds)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", rounds=rounds)
 
             screen = page.snapshot()
             if not page.is_visible(screen):
@@ -151,12 +162,17 @@ class MealSubsidyTask(BaseTask):
 
             actions = page.slot_actions(screen)
             if not actions:
-                log.info("没有可补签或可领取的饭补时段，结束「%s」", self.name)
-                if rounds == 0:
-                    return TaskResult.unavailable(
-                        "没有可操作的饭补时段", rounds=rounds)
-                return TaskResult.done("没有可操作的饭补时段",
-                                       rounds=rounds)
+                states = slot_states(screen)
+                if all_slots_claimed(screen):
+                    log.info("四个饭补时段均已领取，结束「%s」", self.name)
+                    return TaskResult.done(
+                        "四个饭补时段均已领取", code="done.completed",
+                        slots=states, rounds=rounds)
+                log.info("尚有饭补时段未领取（%s），结束「%s」", states,
+                         self.name)
+                return TaskResult.limited(
+                    "尚有饭补时段未领取", code="limit.incomplete",
+                    slots=states, rounds=rounds)
 
             target = actions[0]
             text = ((target.text or "") + " " + (target.desc or "")).strip()

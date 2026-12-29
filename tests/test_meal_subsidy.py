@@ -188,7 +188,9 @@ class FakeScreen:
     pkg = PKG
     activity = WEB_ACT
     xml = "<hierarchy></hierarchy>"
-    nodes = ()
+
+    def __init__(self, nodes=()):
+        self.nodes = tuple(nodes)
 
     def contains_text(self, *hints):
         return any(h in self.xml for h in hints if h)
@@ -215,9 +217,19 @@ class FakePage:
     def wait_visible(self, timeout=None):
         return self.visible
 
+    def make_screen(self):
+        nodes = []
+        for key in ("早饭", "午饭", "晚饭", "夜宵"):
+            bounds = self.bounds_by_key[key]
+            if key in self.pending:
+                nodes.append(FakeNode(f"{key}待补签", bounds))
+            else:
+                nodes.append(FakeNode(f"{key}已领", bounds, desc="已领"))
+        return FakeScreen(nodes)
+
     def snapshot(self):
         self.snapshot_calls += 1
-        return FakeScreen()
+        return self.make_screen()
 
     def slot_actions(self, screen=None):
         return [FakeNode(f"{k}待补签", self.bounds_by_key[k])
@@ -397,7 +409,9 @@ class MealTaskTest(unittest.TestCase):
         self.assertEqual(ad.watch_count, 4)
         self.assertEqual(device.backs, 4)
         self.assertEqual(result.status.value, "done")
-        self.assertEqual(result.evidence, {"rounds": 4})
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.evidence["rounds"], 4)
+        self.assertEqual(set(result.evidence["slots"].values()), {"done"})
 
     def test_run_stops_when_no_actionable_slots(self):
         page, ad, center, device, nav = self.make_env(pending=())
@@ -407,9 +421,11 @@ class MealTaskTest(unittest.TestCase):
             result = self.task().run(ctx)
         self.assertEqual(device.clicks, [])
         self.assertEqual(ad.watch_count, 0)
-        self.assertEqual(result.status.value, "unavailable")
-        self.assertEqual(result.reason, "没有可操作的饭补时段")
-        self.assertEqual(result.evidence, {"rounds": 0})
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.reason, "四个饭补时段均已领取")
+        self.assertEqual(result.evidence["rounds"], 0)
+        self.assertEqual(set(result.evidence["slots"].values()), {"done"})
 
     def test_run_respects_max_rounds(self):
         page, ad, center, device, nav = self.make_env()
@@ -438,7 +454,9 @@ class MealTaskTest(unittest.TestCase):
         self.assertFalse(task.is_done(ctx))
 
         page.pending = []
-        self.assertFalse(task.can_start(ctx))
+        can = task.can_start(ctx)
+        self.assertEqual(can.status.value, "done")
+        self.assertEqual(can.code, "done.completed")
         self.assertTrue(task.is_done(ctx))
 
         page.visible = False
@@ -505,7 +523,7 @@ class MealTaskTest(unittest.TestCase):
         device = FakeDevice(page=page, ad=None)
         popup = {"on": False}
         page.snapshot = lambda: (
-            reward_popup_screen() if popup["on"] else FakeScreen())
+            reward_popup_screen() if popup["on"] else page.make_screen())
 
         def click(bounds):
             device.clicks.append(bounds)
@@ -541,7 +559,7 @@ class MealTaskTest(unittest.TestCase):
 
         def snapshot():
             page.snapshot_calls += 1
-            return live_screen if state["live"] else FakeScreen()
+            return live_screen if state["live"] else page.make_screen()
 
         page.snapshot = snapshot
         ad = FakeAd()  # 普通奖励视频页始终不可见

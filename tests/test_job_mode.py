@@ -271,7 +271,8 @@ class JobModeTest(unittest.TestCase):
             (second.parent / "result.json").read_text("utf-8"))
         self.assertEqual(result_two["status"], "succeeded")
         step = result_two["steps"][0]
-        self.assertEqual(step["outcome"], "skipped")
+        self.assertEqual(step["outcome"], "done")
+        self.assertEqual(step["reason_code"], "done.already_done")
         self.assertFalse(step["attempted"])
         self.assertFalse(step["may_have_side_effects"])
         self.assertTrue(step["resumable"])
@@ -335,11 +336,13 @@ class JobModeTest(unittest.TestCase):
             (path.parent / "result.json").read_text("utf-8"))
         self.assertEqual(result["status"], "failed")
         step = result["steps"][0]
-        self.assertEqual(step["outcome"], "blocked")
+        self.assertEqual(step["outcome"], "failed")
+        self.assertEqual(step["reason_code"], "failed.recovery_exhausted")
         self.assertTrue(step["entered"])
         self.assertTrue(step["may_have_side_effects"])
         self.assertEqual(step["reason"], "弹窗挡路")
-        self.assertEqual(step["evidence"], {"popup": "x"})
+        self.assertEqual(step["evidence"]["popup"], "x")
+        self.assertEqual(step["evidence"]["cause_code"], "blocked.transient")
         self.assertGreaterEqual(step["recoveries"], 1)
 
     def test_task_failure_is_failed_result_with_normal_process_exit(self):
@@ -373,7 +376,9 @@ class JobModeTest(unittest.TestCase):
         self.assertEqual(result["status"], "cancelled")
         self.assertEqual(result["error"], "用户中断")
         step = result["steps"][0]
-        self.assertEqual(step["outcome"], "interrupted")
+        self.assertEqual(step["outcome"], "failed")
+        self.assertEqual(step["reason_code"], "failed.interrupted")
+        self.assertEqual(step["reason"], "用户中断")
         self.assertTrue(step["attempted"])
         self.assertTrue(step["may_have_side_effects"])
         # 取消时跳过收尾导航，保证 result.json 能在代理宽限内写出

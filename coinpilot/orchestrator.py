@@ -19,8 +19,13 @@ from . import timing
 from .apps.registry import get_app
 from .plan import PlanError, TaskPlan, render_params
 from .runner import TaskRunner
-from .runtime.checkpoint import StatefulTaskRunner, TaskExecution
-from .runtime.observer import STEP_SKIPPED, StepRef, notify
+from .runtime.checkpoint import (STATUS_BLOCKED, STATUS_DONE,
+                                STATUS_FAILED, STATUS_INTERRUPTED,
+                                STATUS_LIMIT, STATUS_UNAVAILABLE,
+                                StatefulTaskRunner, TaskExecution)
+from .runtime.observer import (STEP_DONE, STEP_FAILED,
+                              STEP_LIMIT, STEP_UNAVAILABLE,
+                              StepRef, notify)
 from .tasks.registry import build_task
 
 log = logging.getLogger(__name__)
@@ -99,8 +104,28 @@ class PlanRunner:
                               name=spec.label, item_id=item.item_id,
                               round_no=round_no)
                 notify(self.observer, "on_step_begin", ref)
-                notify(self.observer, "on_step_end", ref, STEP_SKIPPED,
-                       attempted=False, reason="本轮已完成，跳过")
+                record = self.state.item(round_no, item.item_id,
+                                         create=False)
+                status = record.get("status")
+                if status == STATUS_DONE:
+                    outcome, code = STEP_DONE, "done.already_done"
+                elif status == STATUS_LIMIT:
+                    outcome, code = STEP_LIMIT, "limit.incomplete"
+                elif status == STATUS_UNAVAILABLE:
+                    outcome = STEP_UNAVAILABLE
+                    code = "unavailable.cannot_enter"
+                else:
+                    outcome = STEP_FAILED
+                    code = "failed.generic"
+                notify(
+                    self.observer, "on_step_end", ref, outcome,
+                    attempted=False, entered=False,
+                    reason=str(record.get("reason") or "本轮已完成"),
+                    evidence=dict(record.get("evidence") or {}),
+                    recoveries=int(record.get("recoveries") or 0),
+                    incidents=list(record.get("incidents") or []),
+                    code=(code if status == STATUS_DONE
+                          else str(record.get("code") or code)))
             return True
 
         built = {}
@@ -223,7 +248,19 @@ class PlanRunner:
         if not session.ensure_home():
             return None
         self._active_app = app_key
-        self._active_ctx = session.make_context()
+        day_state = None
+        root = getattr(self.ctx, "_day_state_root", None)
+        if root is not None:
+            from .runtime.state import DayState
+            day_state = DayState(
+                root=root,
+                device=getattr(self.ctx, "_day_state_device", "-"),
+                app=app_key)
+        try:
+            self._active_ctx = session.make_context(day_state=day_state)
+        except TypeError:
+            self._active_ctx = session.make_context()
+            self._active_ctx.day_state = day_state
         return self._active_ctx
 
     # ---------- 间隔 ----------

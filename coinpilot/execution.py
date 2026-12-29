@@ -27,8 +27,8 @@ from .runtime.incident import IncidentRecorder
 from .runtime.logging import setup_logging
 from .runtime.observer import StepRef
 from .runtime.recovery import RecoverySettings
-from .runtime.state import (DeviceLockError, StateStore, device_lock,
-                            state_date)
+from .runtime.state import (DayState, DeviceLockError, StateStore,
+                            device_lock, state_date)
 from .tasks.registry import build_task
 
 log = logging.getLogger(__name__)
@@ -284,9 +284,18 @@ def _execute_locked(request: ExecutionRequest, app, plan, run_log, device,
     if removed:
         log.info("已清理 %d 个过期事故目录", removed)
 
-    ctx = session.make_context()
+    day_state = DayState(root=request.paths.state_root,
+                         device=state_device, app=app.key)
+    try:
+        ctx = session.make_context(day_state=day_state)
+    except TypeError:
+        ctx = session.make_context()
+        ctx.day_state = day_state
     ctx.recovery = recovery
     ctx.incident = incident
+    # 供切换应用时为新 TaskContext 重建 DayState
+    ctx._day_state_root = request.paths.state_root
+    ctx._day_state_device = state_device
 
     if plan is not None:
         log.info("按配置文件执行：%s", plan.source)

@@ -74,7 +74,7 @@ class AppSession:
             # 停用失败不阻断切换；下一次 ensure_home 会重新拉起目标应用
             pass
 
-    def make_context(self) -> TaskContext:
+    def make_context(self, day_state=None) -> TaskContext:
         return TaskContext(device=self.device, nav=self.nav,
                            center=self.center, app=self.profile,
-                           session=self)
+                           session=self, day_state=day_state)

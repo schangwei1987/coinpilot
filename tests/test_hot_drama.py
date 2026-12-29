@@ -483,7 +483,9 @@ class CanStartTest(unittest.TestCase):
         page = FakePage([])
         page.is_hot_page = lambda screen=None: False
         ctx = self.ctx(page, FakeCenter(progress=(5, 5), in_center=True))
-        self.assertFalse(self.task().can_start(ctx))
+        result = self.task().can_start(ctx)
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.already_done")
 
     def test_accepts_visible_entry(self):
         page = FakePage([])
@@ -535,10 +537,11 @@ class HotDramaEntryTest(unittest.TestCase):
     def test_missing_entry_with_full_progress_reports_done(self):
         center = FakeCenter(progress=(5, 5), entry=None)
         task = WatchHotDramaTask(entry_scrolls=7)
-        with self.assertRaises(TaskUnavailableError) as raised:
-            task.start(self.ctx(center))
-        self.assertEqual(raised.exception.reason, "今日已完成")
-        self.assertEqual(raised.exception.evidence.get("progress"), [5, 5])
+        result = task.start(self.ctx(center))
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日已完成")
+        self.assertEqual(result.evidence.get("progress"), [5, 5])
         self.assertEqual(center.progress_search_scrolls, [7])
 
     def test_missing_entry_with_partial_progress_keeps_missing_reason(self):
@@ -553,9 +556,10 @@ class HotDramaEntryTest(unittest.TestCase):
         # 入口行找不到、进度也读不到，但滚动查找到「明日再来」完成提示 → 今日已完成
         center = FakeCenter(progress=None, entry=None, done_hint=True)
         task = WatchHotDramaTask(entry_scrolls=7)
-        with self.assertRaises(TaskUnavailableError) as raised:
-            task.start(self.ctx(center))
-        self.assertEqual(raised.exception.reason, "今日已完成")
+        result = task.start(self.ctx(center))
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日已完成")
         self.assertEqual(center.done_hint_scrolls, [7])
 
 
@@ -613,9 +617,10 @@ class HotDramaDoneDetectionTest(unittest.TestCase):
         task = WatchHotDramaTask(entry_attempts=3, entry_scrolls=5)
         with mock.patch("coinpilot.apps.kuaishou.tasks.watch_hot_drama.time",
                         FakeTime(step=30.0)):
-            with self.assertRaises(TaskUnavailableError) as raised:
-                task.start(ctx)
-        self.assertEqual(raised.exception.reason, "今日已完成")
+            result = task.start(ctx)
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日已完成")
         self.assertEqual(clicked["n"], 1)
 
     def test_start_timeout_without_hint_only_done_after_max_attempts(self):
@@ -625,9 +630,10 @@ class HotDramaDoneDetectionTest(unittest.TestCase):
         task = WatchHotDramaTask(entry_attempts=3, entry_scrolls=5)
         with mock.patch("coinpilot.apps.kuaishou.tasks.watch_hot_drama.time",
                         FakeTime(step=30.0)):
-            with self.assertRaises(TaskUnavailableError) as raised:
-                task.start(ctx)
-        self.assertEqual(raised.exception.reason, "今日已完成")
+            result = task.start(ctx)
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日已完成")
         self.assertEqual(clicked["n"], 3)
 
     def test_start_timeout_still_has_progress_keeps_blocked(self):
@@ -653,8 +659,10 @@ class HotDramaDoneDetectionTest(unittest.TestCase):
         page = FakePage([])
         page.is_hot_page = lambda screen=None: False
         center = FakeCenter(progress=None, in_center=True, done_hint=True)
-        self.assertFalse(WatchHotDramaTask().can_start(
-            self.ctx_only(page, center)))
+        result = WatchHotDramaTask().can_start(
+            self.ctx_only(page, center))
+        self.assertEqual(result.status.value, "done")
+        self.assertEqual(result.code, "done.already_done")
 
     def test_is_done_true_for_done_hint(self):
         page = FakePage([])
@@ -684,7 +692,8 @@ class HotDramaDoneDetectionTest(unittest.TestCase):
                 mock.patch("coinpilot.runtime.recovery.TaskExecutor._capture"), \
                 mock.patch("coinpilot.runtime.recovery.TaskExecutor._finish"):
             result = TaskExecutor(ctx, _Settings(), None).execute(task)
-        self.assertEqual(result.outcome.value, "unavailable")
+        self.assertEqual(result.outcome.value, "done")
+        self.assertEqual(result.code, "done.already_done")
         self.assertEqual(result.reason, "今日已完成")
         self.assertEqual(result.recoveries, 0)
         self.assertEqual(clicked["n"], 1)

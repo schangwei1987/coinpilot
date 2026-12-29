@@ -1444,18 +1444,18 @@ class ControlStore:
                             reason: str, error: str, evidence: Any,
                             recoveries: int, source: str,
                             started_at: str, finished_at: str,
-                            ts: str) -> None:
+                            ts: str, reason_code: str = "") -> None:
         conn.execute(
             "INSERT OR IGNORE INTO task_records("
             "device_id, app, task, task_name, job_id, attempt_id, item_id, "
             "round_no, outcome, entered, may_have_side_effects, reason, "
-            "error, evidence, recoveries, source, started_at, finished_at, "
-            "day, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "reason_code, error, evidence, recoveries, source, started_at, "
+            "finished_at, day, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (device_id, app, task, task_name or task, job_id, attempt_id,
              item_id or "", round_no, outcome,
              1 if entered else 0, 1 if may_have_side_effects else 0,
-             reason or "", error or "", _safe_json(evidence),
+             reason or "", reason_code or "", error or "", _safe_json(evidence),
              int(recoveries or 0), source or "manual",
              started_at, finished_at, self.day_for(started_at), ts))
 
@@ -1550,6 +1550,7 @@ class ControlStore:
                     may_have_side_effects=bool(
                         step.get("may_have_side_effects", False)),
                     reason=str(step.get("reason") or ""),
+                    reason_code=str(step.get("reason_code") or ""),
                     error=str(step.get("error") or ""),
                     evidence=step.get("evidence") or {},
                     recoveries=int(step.get("recoveries") or 0),
@@ -1572,18 +1573,24 @@ class ControlStore:
         unknown_or_missing = (outcome == ATTEMPT_UNKNOWN
                               or (missing and outcome != ATTEMPT_CANCELLED))
         if unknown_or_missing:
-            synth_outcome = "unknown"
+            synth_outcome = "failed"
+            synth_code = "failed.unknown"
             entered = False
         else:
             synth_outcome = {
                 ATTEMPT_SUCCEEDED: "done",
                 ATTEMPT_FAILED: "failed",
-                ATTEMPT_CANCELLED: "interrupted",
-            }.get(outcome, "unknown")
+                ATTEMPT_CANCELLED: "failed",
+            }.get(outcome, "failed")
+            synth_code = {
+                ATTEMPT_SUCCEEDED: "done.completed",
+                ATTEMPT_FAILED: "failed.generic",
+                ATTEMPT_CANCELLED: "failed.interrupted",
+            }.get(outcome, "failed.unknown")
             entered = True
         event_states = (_event_step_states(events)
                         if unknown_or_missing else {})
-        reason = error or ("结果未知" if synth_outcome == "unknown" else "")
+        reason = error or ("结果未知" if unknown_or_missing else "")
         for item in plan_tasks:
             app = str(item.get("app") or "").strip()
             task = str(item.get("task") or "").strip()
@@ -1595,6 +1602,7 @@ class ControlStore:
                 "entered": entered,
                 "may_have_side_effects": False,
                 "reason": reason,
+                "reason_code": synth_code,
                 "error": error or "",
                 "evidence": {},
                 "recoveries": 0,
@@ -1613,7 +1621,9 @@ class ControlStore:
                 item_id=item_id, round_no=None,
                 outcome=record["outcome"], entered=record["entered"],
                 may_have_side_effects=record["may_have_side_effects"],
-                reason=record["reason"], error=record["error"],
+                reason=record["reason"],
+                reason_code=record.get("reason_code") or "",
+                error=record["error"],
                 evidence=record["evidence"],
                 recoveries=record["recoveries"],
                 source=source, started_at=record["started_at"],
@@ -1632,9 +1642,10 @@ class ControlStore:
         if state is None:
             return {
                 **default,
-                "outcome": "skipped",
+                "outcome": "failed",
                 "entered": False,
                 "reason": "结果文件缺失，未执行",
+                "reason_code": "failed.missing_result",
                 "error": "",
             }
         if state["finished"]:
@@ -1647,6 +1658,7 @@ class ControlStore:
                 "may_have_side_effects": bool(
                     fields.get("may_have_side_effects", False)),
                 "reason": str(fields.get("reason") or ""),
+                "reason_code": str(fields.get("reason_code") or ""),
                 "error": str(fields.get("error") or ""),
                 "evidence": fields.get("evidence") or {},
                 "recoveries": int(fields.get("recoveries") or 0),
@@ -1662,6 +1674,7 @@ class ControlStore:
             "entered": True,
             "may_have_side_effects": True,
             "reason": default["reason"] or "结果未知",
+            "reason_code": "failed.unknown",
             "error": job_error or "",
             "started_at": state["started_at"] or default["started_at"],
         }

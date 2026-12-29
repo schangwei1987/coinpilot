@@ -100,7 +100,7 @@ class ContinuousSigninTask(BaseTask):
         self._unsupported_row = None
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         if not ctx.center.is_task_center():
             return False
         state, row = self._screen_state(self._rows_on_screen(ctx))
@@ -108,7 +108,10 @@ class ContinuousSigninTask(BaseTask):
             return True
         if state == STATE_DONE:
             log.info("连续签到任务今日已完成（%s），跳过", row.title)
-            return False
+            return TaskResult.done(
+                "今日已签到", code="done.already_done",
+                title=row.title, description=row.description,
+                button=row.button_text, state=STATE_DONE)
         if state == STATE_UNKNOWN:
             # 可能是懒加载/弹窗等过渡态，交给 start() 重试确认，不能直接跳过
             self._log_unknown(row, "开始条件检查")
@@ -164,7 +167,8 @@ class ContinuousSigninTask(BaseTask):
     def run(self, ctx) -> TaskResult:
         if self._already_done:
             evidence = {"title": self._done_title} if self._done_title else {}
-            return TaskResult.unavailable("今日已签到", **evidence)
+            return TaskResult.done("今日已签到", code="done.already_done",
+                                   **evidence)
         row = self._row
         if row is None:
             log.warning("连续签到入口未定位，结束「%s」", self.name)
@@ -177,8 +181,9 @@ class ContinuousSigninTask(BaseTask):
             state = self._row_state(target)
             if current is not None and state == STATE_DONE:
                 log.info("「%s」今日已签到，跳过", current.title)
-                return TaskResult.unavailable("今日已签到",
-                                              title=current.title)
+                return TaskResult.done("今日已签到",
+                                       code="done.already_done",
+                                       title=current.title)
             if state == STATE_PENDING_VIDEO:
                 log.info("「%s」需看视频领取（按钮=%r 描述=%r）",
                          target.title, target.button_text,

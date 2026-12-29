@@ -148,12 +148,15 @@ class WatchVideoTask(VideoTaskBase):
                         dead_streak=dead_streak, videos=videos,
                         no_widget_streak=no_widget_streak)
                 log.info("连续 %d 个视频无法产生金币，结束「%s」", self.max_dead, self.name)
-                return TaskResult.done("连续无产出视频达到上限",
-                                       dead_streak=dead_streak, videos=videos)
+                return TaskResult.limited(
+                    "连续无产出视频达到上限，未达完成条件",
+                    code="limit.incomplete",
+                    dead_streak=dead_streak, videos=videos)
 
             if self.max_videos and videos >= self.max_videos:
                 log.info("达到调试上限 %d 个视频，结束", self.max_videos)
                 return TaskResult.limited("达到调试上限",
+                                          code="limit.cap",
                                           videos=videos)
 
             timing.pause(self.swipe_delay_min, self.swipe_delay_max,

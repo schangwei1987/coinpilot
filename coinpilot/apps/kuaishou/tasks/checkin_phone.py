@@ -115,12 +115,14 @@ class CheckinPhoneTask(BaseTask):
                 self.round_delay_max, self.round_delay_min)
 
     # ---------- 生命周期 ----------
-    def can_start(self, ctx) -> bool:
+    def can_start(self, ctx) -> bool | TaskResult:
         page = ctx.nav.view(ModuleId.CHECKIN)
         if page.is_checkin_page():
             if page.is_finished():
                 log.info("今日打卡任务已完成，跳过「%s」", self.name)
-                return False
+                return TaskResult.done(
+                    "今日打卡任务已完成", code="done.already_done",
+                    state="checkin_finished")
             return True
         if not ctx.center.is_task_center():
             return False
@@ -162,7 +164,7 @@ class CheckinPhoneTask(BaseTask):
         log.warning("点击后未识别到打卡活动页")
         return False
 
-    def run(self, ctx) -> None:
+    def run(self, ctx) -> TaskResult:
         page = ctx.nav.view(ModuleId.CHECKIN)
         rounds = 0
         attempts = {}
@@ -173,7 +175,8 @@ class CheckinPhoneTask(BaseTask):
             task_progress(ctx, "打卡任务")
             if self.max_rounds and rounds >= self.max_rounds:
                 log.info("达到调试上限 %d 次，结束「%s」", self.max_rounds, self.name)
-                return TaskResult.limited("达到调试上限", rounds=rounds)
+                return TaskResult.limited("达到调试上限",
+                                          code="limit.cap", rounds=rounds)
 
             screen = page.snapshot()
             if not page.is_checkin_page(screen):
@@ -214,7 +217,10 @@ class CheckinPhoneTask(BaseTask):
                 if not remaining:
                     log.info("剩余打卡子任务均为已跳过的下载体验任务，结束「%s」",
                              self.name)
-                    return TaskResult.done("仅剩已跳过的下载体验任务")
+                    return TaskResult.limited(
+                        "仅剩已跳过的下载体验任务，未达完成条件",
+                        code="limit.incomplete",
+                        progress=list(progress) if progress else [])
                 log.warning("剩余打卡子任务多次尝试仍未完成：%s，结束「%s」",
                             "、".join(s.title for s in remaining), self.name)
                 return TaskResult.blocked(

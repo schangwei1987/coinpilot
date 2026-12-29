@@ -242,6 +242,45 @@ class ChestOverlay(BaseOverlay):
         return timing.poll(response, timeout, interval=0.5,
                            desc="等待宝箱奖励/视频选择/冷却提示") or ""
 
+    # ---------- 领取成功弹窗的进度 ----------
+    def reward_progress(self, screen: Screen = None):
+        """从「开宝箱奖励已到账」弹窗解析当日宝箱进度。
+
+        返回 ``{"index": N, "total": 20}``；不在该弹窗或解析不到返回 None。
+        实测节点：
+        - TextView ``今天共有20个宝箱可开启``
+        - ViewGroup.content-desc ``41金币 第3个 `` / ``89金币 第4个 ``
+        """
+        screen = screen or Screen.capture(self.device)
+        texts = []
+        for node in screen.nodes:
+            texts.append(node.text or "")
+            texts.append(node.desc or "")
+        joined = "\n".join(texts)
+        total_match = re.search(config.CHEST_TOTAL_RE, joined)
+        if not total_match:
+            return None
+        indices = [int(m) for m in
+                   re.findall(config.CHEST_INDEX_RE, joined)]
+        if not indices:
+            return None
+        return {"index": min(indices),
+                "total": int(total_match.group(1))}
+
+    def summary_info(self, screen: Screen = None):
+        """「明天领金币」汇总弹窗：今日共领金币数（可选）。"""
+        screen = screen or Screen.capture(self.device)
+        text = screen.joined_text()
+        if config.CHEST_SUMMARY_TOMORROW not in text \
+                and config.CHEST_SUMMARY_TITLE not in text:
+            return None
+        coins = None
+        m = re.search(r"今天开宝箱共领\s*(\d+)", text)
+        if m:
+            coins = int(m.group(1))
+        return {"today_coins": coins,
+                "tomorrow": config.CHEST_SUMMARY_TOMORROW in text}
+
     # ---------- 奖励弹窗 ----------
     def reward_visible(self, screen: Screen = None) -> bool:
         screen = screen or Screen.capture(self.device)

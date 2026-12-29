@@ -371,6 +371,11 @@ _DEVICE_DISABLE = (
     "ALTER TABLE devices ADD COLUMN disabled_reason TEXT",
 )
 
+# 12：任务记录增加稳定原因码（done.completed / limit.incomplete 等）。
+_TASK_REASON_CODE = (
+    "ALTER TABLE task_records ADD COLUMN reason_code TEXT NOT NULL DEFAULT ''",
+)
+
 # (版本, 名称, 语句序列)。新增结构只能追加条目。
 MIGRATIONS = (
     (1, "initial", _INITIAL),
@@ -384,6 +389,7 @@ MIGRATIONS = (
     (9, "task_status", _TASK_STATUS),
     (10, "device_reconnect", _DEVICE_RECONNECT),
     (11, "device_disable", _DEVICE_DISABLE),
+    (12, "task_reason_code", _TASK_REASON_CODE),
 )
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 

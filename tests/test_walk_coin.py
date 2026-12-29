@@ -126,8 +126,9 @@ class FakeNode:
 
 
 class FakeScreen:
-    def __init__(self, text=""):
+    def __init__(self, text="", nodes=()):
         self._text = text
+        self.nodes = tuple(nodes)
 
     def joined_text(self, sep=""):
         return self._text
@@ -150,7 +151,7 @@ class FakePage:
         return self.visible
 
     def snapshot(self):
-        return self.screen
+        return FakeScreen(nodes=[FakeNode(b) for b in self.buttons])
 
     def claim_actions(self, screen=None):
         if not self.buttons:
@@ -285,7 +286,9 @@ class WalkTaskTest(unittest.TestCase):
         self.assertFalse(task.is_done(ctx))
 
         page.buttons = []
-        self.assertFalse(task.can_start(ctx))
+        can = task.can_start(ctx)
+        self.assertEqual(can.status.value, "done")
+        self.assertEqual(can.code, "done.completed")
         self.assertTrue(task.is_done(ctx))
 
         page.visible = False

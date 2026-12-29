@@ -91,7 +91,7 @@ class TaskRunnerObserverTest(unittest.TestCase):
         self.assertEqual(observer.begins, refs)
         self.assertEqual([item[0] for item in observer.ends], refs)
         self.assertEqual([item[1] for item in observer.ends],
-                         [STEP_DONE, STEP_UNAVAILABLE, STEP_BLOCKED])
+                         [STEP_DONE, STEP_UNAVAILABLE, STEP_FAILED])
         self.assertEqual([item[2]["attempted"] for item in observer.ends],
                          [True, False, False])
         self.assertEqual([item[2]["entered"] for item in observer.ends],
@@ -197,7 +197,8 @@ class CheckpointObserverTest(unittest.TestCase):
         self.task = _FakeTask()
         second = Collector()
         self.assertTrue(self._run(second))
-        self.assertEqual(second.ends[0][1], STEP_SKIPPED)
+        self.assertEqual(second.ends[0][1], STEP_DONE)
+        self.assertEqual(second.ends[0][2]["code"], "done.already_done")
         self.assertFalse(second.ends[0][2]["attempted"])
         self.assertEqual(self.task.runs, 0)
 

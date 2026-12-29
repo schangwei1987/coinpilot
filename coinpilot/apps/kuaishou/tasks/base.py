@@ -67,6 +67,7 @@ def require_task_entry(ctx, task_key: str, label: str, *, scrolls: int = 0):
         raise TaskUnavailableError(
             "未找到任务入口",
             {"task": label, "task_key": task_key},
+            code="unavailable.entry_missing",
         )
     ctx.task_entry = entry
     return entry

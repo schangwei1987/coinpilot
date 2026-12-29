@@ -154,7 +154,8 @@ class LockedStartReasonTest(unittest.TestCase):
             ctx, RecoverySettings(io_timeout=10, progress_timeout=20),
             _FakeIncident()).execute(_FakeTask(), spec=spec)
 
-        self.assertIs(result.outcome, TaskOutcome.BLOCKED)
+        self.assertIs(result.outcome, TaskOutcome.FAILED)
+        self.assertEqual(result.code, "failed.recovery_exhausted")
         self.assertEqual(result.reason, "设备锁屏，无法进入任务页面")
         self.assertEqual(result.evidence, {"locked": True})
 

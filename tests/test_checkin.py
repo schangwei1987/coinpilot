@@ -15,7 +15,7 @@ from coinpilot.apps.kuaishou.modules.checkin import (
                                     parse_subtask_progress)
 from coinpilot.screen import Screen, parse_nodes
 from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
-from coinpilot.tasks.base import TaskUnavailableError
+from coinpilot.tasks.base import TaskStatus, TaskUnavailableError
 from coinpilot.tasks.entry import TaskEntry
 
 PKG = "com.kuaishou.nebula"
@@ -268,7 +268,9 @@ class CheckinTaskTest(unittest.TestCase):
         task = CheckinPhoneTask()
         ctx = FakeCtx(FakeCenter(in_center=False),
                       CheckinView(FakeDevice([page_xml(1, 1, "已完成")]), None))
-        self.assertFalse(task.can_start(ctx))
+        result = task.can_start(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.already_done")
 
     def test_can_start_when_entry_found(self):
         task = CheckinPhoneTask()

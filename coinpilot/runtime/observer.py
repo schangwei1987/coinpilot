@@ -12,7 +12,8 @@ from typing import Protocol
 
 log = logging.getLogger(__name__)
 
-# 步骤结果；与断点状态、TaskOutcome 的取值保持一致，跳过单独记录。
+# 步骤最终结果：只使用 done / unavailable / limit / failed 四个值；
+# skipped / blocked / interrupted 仅用于兼容历史结果。
 STEP_DONE = "done"
 STEP_FAILED = "failed"
 STEP_SKIPPED = "skipped"
@@ -59,7 +60,8 @@ class ExecutionObserver(Protocol):
                     attempted: bool = False, entered: bool | None = None,
                     reason: str = "", error: str = "",
                     evidence: dict | None = None, recoveries: int = 0,
-                    incidents: list[str] | None = None) -> None: ...
+                    incidents: list[str] | None = None,
+                    code: str = "") -> None: ...
 
 
 def notify(observer, method: str, *args, **kwargs) -> None:
