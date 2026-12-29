@@ -21,6 +21,7 @@ import time
 import unicodedata
 
 from .. import spec as config
+from ..overlays.page_popups import LivePopupGuard
 from .base import bring_app_back
 from ....tasks.base import (BaseTask, TaskResult, TaskUnavailableError,
                             task_progress)
@@ -440,20 +441,16 @@ class WatchLiveTask(BaseTask):
 
     def _after_exit_settle(self, ctx) -> None:
         time.sleep(config.LIVE_EXIT_SETTLE)
-        # 退出直播间偶尔弹挽留弹窗；若存在明确「退出/离开」按钮则点掉
+        # 退出直播间偶尔弹挽留弹窗；按规则点明确的「退出/离开」按钮
         try:
             snap = ctx.nav.snapshot() if ctx.nav is not None else None
         except Exception:
             return
         if snap is None or is_live_room(snap):
             return
-        for node in snap.nodes:
-            text = (node.text or "").strip()
-            if text in ("退出直播间", "离开直播间", "狠心离开", "确认离开"):
-                log.info("关闭直播挽留弹窗「%s」@ %s", text, node.bounds)
-                ctx.device.click_bounds(node.bounds)
-                time.sleep(1.0)
-                break
+        guard = LivePopupGuard(ctx.device)
+        if guard.clear(screen=snap, settle=0.0) and guard.last_cleared_count:
+            log.info("关闭直播挽留弹窗（%s）", guard.last_cleared[0])
 
     # ---------- 入口行完成态 ----------
     @staticmethod

@@ -71,6 +71,10 @@ class PopupRule:
     exclude_rids: tuple[str, ...] = ()
     confirm_texts: tuple[str, ...] = ()
     confirm_rids: tuple[str, ...] = ()
+    # 确认按钮必须是可点击节点（奖励确认弹窗用，避免点到说明文案）
+    confirm_clickable: bool = False
+    # 确认文案在不可点击 TextView 里时，点包住它的最小可点击容器
+    confirm_enclosing: bool = False
     # 标题命中但确认按钮不在无障碍树时，若还有非 confirm 的兜底策略也允许命中
     allow_without_confirm: bool = False
     # 走作用域注入的分享浮层检测（短剧「分享给朋友」）
@@ -118,8 +122,9 @@ class PopupRule:
         """只读判断当前快照是否命中该弹窗规则。"""
         if screen is None:
             return False
+        pkg = getattr(screen, "pkg", "")
         if (scope is not None and scope.package
-                and screen.pkg != scope.package):
+                and pkg and pkg != scope.package):
             return False
         if self.share_panel:
             detector = getattr(scope, "share_panel_detector", None)
@@ -229,12 +234,15 @@ def short_labels(screen: Screen, exclude_rids=(), max_len: int = _SHORT_LABEL_MA
     return labels
 
 
-def _find_by_text(screen: Screen, texts) -> Node | None:
+def _find_by_text(screen: Screen, texts,
+                  clickable_only: bool = False) -> Node | None:
     if screen is None or not texts:
         return None
     for text in texts:
         for node in screen.nodes:
             if not node.bounds:
+                continue
+            if clickable_only and not node.clickable:
                 continue
             if (text in ((node.text or "").strip(),
                          (node.desc or "").strip())):
@@ -259,7 +267,28 @@ def find_confirm_node(screen: Screen, rule: PopupRule,
     node = _find_by_rid(screen, rule.confirm_rids)
     if node is not None:
         return node
-    return _find_by_text(screen, rule.effective_confirm_texts(purpose))
+    return _find_by_text(screen, rule.effective_confirm_texts(purpose),
+                         clickable_only=rule.confirm_clickable)
+
+
+def _enclosing_clickable_bounds(screen: Screen,
+                                node: Node) -> Bounds | None:
+    """节点本身或包住它的最小可点击容器 bounds（按钮文案在不可点击 TextView 里时用）。"""
+    if node is None or not node.bounds:
+        return None
+    if node.clickable:
+        return node.bounds
+    x1, y1, x2, y2 = node.bounds
+    best = None
+    for other in screen.nodes:
+        if not other.clickable or not other.bounds:
+            continue
+        ox1, oy1, ox2, oy2 = other.bounds
+        if ox1 <= x1 and oy1 <= y1 and x2 <= ox2 and y2 <= oy2:
+            area = max(0, ox2 - ox1) * max(0, oy2 - oy1)
+            if best is None or area < best[0]:
+                best = (area, other.bounds)
+    return best[1] if best is not None else node.bounds
 
 
 def find_centered_close(screen: Screen, width: int, height: int,
@@ -373,6 +402,7 @@ class PopupGuard:
             "confirm_rid": self._strategy_confirm_rid,
             "positive_rid": self._strategy_confirm_rid,
             "label": self._strategy_label,
+            "close_view": self._strategy_close_view,
             "anonymous": self._strategy_anonymous,
             "visual_x": self._strategy_visual_x,
             "center_x": self._strategy_center_x,
@@ -391,8 +421,9 @@ class PopupGuard:
         screen = screen or self._snapshot()
         if screen is None:
             return None
-        if (self.scope.package and screen.pkg
-                and screen.pkg != self.scope.package):
+        pkg = getattr(screen, "pkg", "")
+        if (self.scope.package and pkg
+                and pkg != self.scope.package):
             return None
         if self._excluded(screen):
             return None
@@ -525,11 +556,15 @@ class PopupGuard:
             return False
 
     # ---------- 关闭 ----------
-    def dismiss(self, match_or_screen=None, purpose: str = "keep") -> bool:
+    def dismiss(self, match_or_screen=None, purpose: str = "keep",
+                screen: Screen = None) -> bool:
         """按规则策略顺序关闭一个弹窗；点击后必须验证弹窗消失。"""
         match = match_or_screen
-        if match is None or isinstance(match, Screen):
-            match = self.detect(match, purpose=purpose)
+        fallback_screen = screen
+        if isinstance(match_or_screen, Screen):
+            fallback_screen = match_or_screen
+        if match is None or isinstance(match_or_screen, Screen):
+            match = self.detect(match_or_screen, purpose=purpose)
         if match is None:
             return False
         rule = match.rule
@@ -542,8 +577,8 @@ class PopupGuard:
             if strategy == "relative_tap" and not rule.relative_tap:
                 continue
 
-            screen = self._snapshot()
-            if not self._perform(strategy, match, screen):
+            current = self._snapshot() or fallback_screen
+            if not self._perform(strategy, match, current):
                 continue
 
             time.sleep(self.scope.timings.click_wait)
@@ -590,12 +625,16 @@ class PopupGuard:
         if screen is None:
             return False
         node = _find_by_text(
-            screen, match.rule.effective_confirm_texts(match.purpose))
+            screen, match.rule.effective_confirm_texts(match.purpose),
+            clickable_only=match.rule.confirm_clickable)
         if node is None:
             return False
         label = (node.text or node.desc or "").strip()
-        log.info("  点击弹窗确认按钮「%s」@ %s", label, node.bounds)
-        self.device.click_bounds(node.bounds)
+        bounds = node.bounds
+        if match.rule.confirm_enclosing:
+            bounds = _enclosing_clickable_bounds(screen, node) or bounds
+        log.info("  点击弹窗确认按钮「%s」@ %s", label, bounds)
+        self.device.click_bounds(bounds)
         return True
 
     def _strategy_confirm_rid(self, match: PopupMatch,
@@ -631,6 +670,17 @@ class PopupGuard:
             return True
         return False
 
+    def _strategy_close_view(self, match: PopupMatch,
+                             screen: Screen | None) -> bool:
+        if screen is None or self.close_button is None:
+            return False
+        cand = self.close_button.find(
+            screen=screen, kinds=("close_view",))
+        if cand is None:
+            return False
+        self.close_button.click(cand)
+        return True
+
     def _strategy_anonymous(self, match: PopupMatch,
                             screen: Screen | None) -> bool:
         if screen is None:
@@ -665,11 +715,26 @@ class PopupGuard:
         self.device.click_bounds(bounds)
         return True
 
+    def _window_size(self, screen: Screen | None = None) -> tuple[int, int]:
+        """优先用设备窗口尺寸；测试替身缺失时按快照节点范围兜底。"""
+        try:
+            return self.device.window_size()
+        except Exception:
+            pass
+        if screen is not None:
+            w = max((n.bounds[2] for n in screen.nodes if n.bounds),
+                    default=0)
+            h = max((n.bounds[3] for n in screen.nodes if n.bounds),
+                    default=0)
+            if w and h:
+                return w, h
+        return 1080, 2310
+
     def _strategy_center_x(self, match: PopupMatch,
                            screen: Screen | None) -> bool:
         if screen is None:
             return False
-        w, h = self.device.window_size()
+        w, h = self._window_size(screen)
         bounds = find_centered_close(screen, w, h, match.rule)
         if bounds is None:
             return False
@@ -691,7 +756,7 @@ class PopupGuard:
                                screen: Screen | None) -> bool:
         if not match.rule.relative_tap:
             return False
-        w, h = self.device.window_size()
+        w, h = self._window_size(screen)
         xr, yr = match.rule.relative_tap
         x, y = int(round(w * xr)), int(round(h * yr))
         log.info("  点击弹窗相对坐标 (%d, %d)", x, y)
@@ -717,7 +782,8 @@ class PopupGuard:
         screen = screen or self._snapshot()
         if screen is None:
             return False
-        if self.scope.package and screen.pkg != self.scope.package:
+        if (self.scope.package
+                and getattr(screen, "pkg", "") != self.scope.package):
             return False
         if self._excluded(screen):
             return False
@@ -822,7 +888,7 @@ class PopupGuard:
                 self._capture_unresolved(match, "未知弹窗，未匹配规则",
                                          incident=incident)
                 return False
-            if not self.dismiss(match, purpose=purpose):
+            if not self.dismiss(match, purpose=purpose, screen=screen):
                 log.warning("%s「%s」无法关闭", self.scope.display_name,
                             match.key)
                 self._capture_unresolved(match, "所有关闭策略失败",

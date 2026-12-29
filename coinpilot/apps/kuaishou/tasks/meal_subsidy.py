@@ -41,8 +41,9 @@ from .. import spec as config
 from ..modules.ad_video import AdSession, is_live_ad_screen
 from ..modules.ids import ModuleId
 from ..modules.meal import (
-    all_slots_claimed, find_reward_popup_close, is_reward_popup, slot_key,
-    slot_states)
+    all_slots_claimed, is_reward_popup, slot_key, slot_states)
+from ..overlays.page_popups import (
+    MEAL_REWARD_POPUP_RULES, MealPopupGuard)
 from .base import require_task_entry
 from .... import timing
 from ....screen import Screen
@@ -284,28 +285,21 @@ class MealSubsidyTask(BaseTask):
             time.sleep(config.MEAL_POLL_INTERVAL)
 
     def _close_reward_popup(self, ctx, screen: Screen) -> bool:
-        """关闭「恭喜获得X补贴」浮层：点底部居中的无文案 X。
+        """关闭「恭喜获得X补贴」浮层：按规则点底部居中的无文案 X。
 
         浮层里的「看广告最多再得…金币」是加码入口，不能点。
         """
-        node = find_reward_popup_close(screen)
-        if node is None or node.bounds is None:
-            log.warning("识别到饭补领奖浮层，但未找到关闭按钮")
-            return False
-        log.info("关闭饭补领奖浮层 @ %s", node.bounds)
-        ctx.device.click_bounds(node.bounds)
-        time.sleep(0.8)
-        return True
+        guard = MealPopupGuard(ctx.device, rules=MEAL_REWARD_POPUP_RULES)
+        if guard.clear(screen=screen, settle=0.0) and guard.last_cleared_count:
+            log.info("关闭饭补领奖浮层（%s）", guard.last_cleared[0])
+            return True
+        log.warning("识别到饭补领奖浮层，但未能按规则关闭")
+        return False
 
     def _close_popup_if_any(self, ctx, screen: Screen) -> bool:
-        """点击后如果出现奖励确认弹窗，点明确的确认按钮关闭。"""
-        if is_reward_popup(screen):
-            return self._close_reward_popup(ctx, screen)
-        for text in config.MEAL_POPUP_OK_TEXTS:
-            node = screen.find_text(text)
-            if node is not None and node.clickable and node.bounds:
-                log.info("关闭饭补弹窗「%s」", text)
-                ctx.device.click_bounds(node.bounds)
-                time.sleep(0.8)
-                return True
+        """点击后如果出现奖励确认弹窗，按规则表点确认按钮/关闭 X。"""
+        guard = MealPopupGuard(ctx.device)
+        if guard.clear(screen=screen, settle=0.0) and guard.last_cleared_count:
+            log.info("关闭饭补弹窗（%s）", guard.last_cleared[0])
+            return True
         return False

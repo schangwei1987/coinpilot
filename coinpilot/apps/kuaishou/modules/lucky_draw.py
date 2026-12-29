@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 
 from .. import spec as config
+from ..overlays.page_popups import LuckyDrawPopupGuard
 from .... import timing
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
@@ -228,18 +229,14 @@ class LuckyDrawView:
         return result["screen"]
 
     def claim_draw_result(self, screen=None) -> bool:
+        """关闭抽奖结果弹窗（规则表：开心收下 / 外层可点击容器 / 右上角 X）。"""
         screen = screen or self.snapshot()
-        button = find_draw_popup_claim(screen)
-        if button is None:
-            log.warning("抽奖结果弹窗未找到「%s」或关闭按钮",
-                        config.LUCKY_DRAW_DRAW_CLAIM_TEXT)
+        overlays = getattr(self.nav, "overlays", None)
+        close_button = (getattr(overlays, "close_button", None)
+                        if overlays is not None else None)
+        guard = LuckyDrawPopupGuard(self.device,
+                                    close_button=close_button)
+        if not guard.clear(screen=screen, settle=0.0):
+            log.warning("抽奖结果弹窗未能按规则关闭")
             return False
-        log.info("点击抽奖结果弹窗按钮 @ %s", button.bounds)
-        self.device.click_bounds(button.bounds)
-
-        def gone():
-            current = self.snapshot()
-            return not has_draw_popup(current)
-
-        return timing.wait_until(gone, self.timeout,
-                                 interval=self.poll_interval)
+        return guard.last_cleared_count > 0

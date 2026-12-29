@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from .. import spec as config
 from .... import timing
 from .. import vision
+from ..overlays.page_popups import close_ad_retention
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
 from .ids import ModuleId
@@ -67,10 +68,7 @@ class AdVideoFeedModule(BaseModule):
         close = nav.overlays.close_button
 
         # 1) 挽留框 / 「再看1个」弹窗
-        cand = close.find(screen=screen, kinds=("close_view",))
-        if cand is not None:
-            close.click(cand)
-            time.sleep(config.CLOSE_TAP_WAIT)
+        if close_ad_retention(nav.device, close, screen=screen):
             return True
 
         # 2) 新形态：左上角 video_close_icon
@@ -96,12 +94,8 @@ class AdVideoFeedModule(BaseModule):
         #    弹窗动画约 1~2 秒，不能连续按返回（会把挽留框按掉）。
         nav.device.press_back()
         time.sleep(1.0)
-        cand = timing.poll(lambda: close.find(kinds=("close_view",)),
-                           config.AD_POPUP_TIMEOUT, interval=0.5,
-                           desc="等待广告视频挽留弹窗")
-        if cand is not None:
-            close.click(cand)
-            time.sleep(config.CLOSE_TAP_WAIT)
+        close_ad_retention(nav.device, close,
+                           timeout=config.AD_POPUP_TIMEOUT)
         return True
 
 

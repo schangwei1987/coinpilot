@@ -101,11 +101,13 @@ def is_reward_popup(screen: Screen) -> bool:
     实测（2026-12-28）：点「领取饭补48金币」后不一定进广告页，而是直接盖
     这层浮层，里面除「看广告最多再得…金币」加码入口外，唯一的关闭控件是
     底部无文案、水平居中的圆形 X。不关掉它，下层「领取饭补48金币」按钮
-    仍在无障碍树里，会被当成未完成反复点击。
+    仍在无障碍树里，会被当成未完成反复点击。识别规则见
+    ``overlays/page_popups.py`` 的 ``MEAL_REWARD_POPUP_RULES``。
     """
-    if screen.pkg != config.APP_PACKAGE:
-        return False
-    return screen.contains_text(*config.MEAL_REWARD_POPUP_HINTS)
+    from ..overlays.page_popups import (
+        MEAL_POPUP_SCOPE, MEAL_REWARD_POPUP_RULES)
+    return MEAL_REWARD_POPUP_RULES[0].matches_xml(screen,
+                                                   scope=MEAL_POPUP_SCOPE)
 
 
 def find_reward_popup_close(screen: Screen):

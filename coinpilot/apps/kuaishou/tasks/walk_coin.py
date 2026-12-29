@@ -25,6 +25,7 @@ from .. import spec as config
 from ..modules.ids import ModuleId
 from ..modules.walk import (all_milestones_claimed, node_label,
                             remaining_milestone_texts)
+from ..overlays.page_popups import WalkPopupGuard
 from .base import require_task_entry
 from .... import timing
 from ....screen import Screen
@@ -196,11 +197,8 @@ class WalkCoinTask(BaseTask):
             time.sleep(config.WALK_POLL_INTERVAL)
 
     def _close_popup_if_any(self, ctx, screen: Screen) -> bool:
-        for text in config.WALK_POPUP_OK_TEXTS:
-            node = screen.find_text(text)
-            if node is not None and node.clickable and node.bounds:
-                log.info("关闭走路奖励弹窗「%s」", text)
-                ctx.device.click_bounds(node.bounds)
-                time.sleep(0.8)
-                return True
+        guard = WalkPopupGuard(ctx.device)
+        if guard.clear(screen=screen, settle=0.0) and guard.last_cleared_count:
+            log.info("关闭走路奖励弹窗（%s）", guard.last_cleared[0])
+            return True
         return False

@@ -953,6 +953,8 @@ LIVE_SAMPLE_INTERVAL = 30.0         # 直播间时间控件读取间隔（秒）
 LIVE_STALL_POLLS = 3                # 连续 N 次时间不变判定异常
 LIVE_MISSING_GRACE = 10.0           # 刚进直播间挂件尚未挂载时的宽限等待（秒）
 LIVE_EXIT_SETTLE = 2.0              # 退出直播间后的稳定等待（秒）
+# 退出直播间偶尔弹挽留弹窗：点其中明确的退出/离开按钮关闭（规则见 overlays/page_popups.py）
+LIVE_EXIT_POPUP_TEXTS = ("退出直播间", "离开直播间", "狠心离开", "确认离开")
 LIVE_REENTER_SETTLE = 2.0           # 重新进入前的额外等待（秒）
 LIVE_RECOVERY_ATTEMPTS = 5          # 单次异常恢复循环内最大重进次数
 LIVE_MAX_REENTRIES = 0              # 整场任务重进直播间总次数上限；0 = 不限制

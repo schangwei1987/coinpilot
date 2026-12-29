@@ -151,6 +151,12 @@ DEFAULT_POPUP_RULES = (
         close=("center_x",) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
         relative_tap=(539.5 / 1080.0, 1733.5 / 2310.0),
     ),
+    # 任务中心「请选择宝箱奖励」选择框：X 是文案为「关闭弹窗」的按钮，
+    # 由默认关闭策略里的 label 命中（content-desc/text 含「关闭」）。
+    PopupRule(
+        key="chest_choice",
+        xml_anchors=config.CHEST_CHOICE_TITLE_HINTS,
+    ),
 )
 
 # 未知新弹窗的通用规则：不猜相对坐标，也不允许按返回键。

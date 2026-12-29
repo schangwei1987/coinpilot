@@ -458,7 +458,19 @@ class WatchHotDramaTask(BaseTask):
         return (last <= 60 and rem >= 240) or rem > last + 120
 
     def _dismiss_blockers(self, ctx) -> None:
-        """关掉任务中心上挡路的弹窗（宝箱选择框的 X 是「关闭弹窗」）。"""
+        """关掉任务中心上挡路的弹窗（规则表优先，未命中再按关闭文案兜底）。"""
+        overlays = getattr(ctx.nav, "overlays", None)
+        guard = (getattr(overlays, "task_center_popups", None)
+                 if overlays is not None else None)
+        if guard is not None:
+            try:
+                guard.clear(settle=0.0, visual=False)
+                if guard.last_cleared_count:
+                    log.info("已按规则关闭任务中心挡路弹窗（%s）",
+                             guard.last_cleared[0])
+                    return
+            except Exception as e:
+                log.debug("按规则关闭任务中心弹窗失败（忽略）: %s", e)
         try:
             ctx.nav.overlays.close_button.dismiss(
                 kinds=("label",), timeout=2.0)

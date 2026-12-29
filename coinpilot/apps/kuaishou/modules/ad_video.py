@@ -13,11 +13,20 @@ from .. import spec as config
 from .... import runtime_defaults
 from .... import timing
 from ..overlays import OverlayRegistry
+from ..overlays.page_popups import close_ad_retention
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
 from .ids import ModuleId
 
 log = logging.getLogger(__name__)
+
+
+def _nav_screen(nav):
+    """取当前快照；测试替身没有 snapshot 时返回 None（由守卫按设备兜底）。"""
+    try:
+        return nav.snapshot()
+    except Exception:
+        return None
 
 
 def is_live_ad_screen(screen: Screen) -> bool:
@@ -59,24 +68,17 @@ class AdVideoModule(BaseModule):
 
         按返回会弹出「再看1个」挽留框，弹窗动画约 1~2 秒，所以按完必须
         轮询 close_view 而不是继续按返回——连续按返回会把刚弹出的挽留框
-        按掉，导致一直退不出去。
+        按掉，导致一直退不出去。挽留框规则见 ``overlays/page_popups.py``。
         """
         close = nav.overlays.close_button
-
-        cand = close.find(kinds=("close_view",))
-        if cand is not None:
-            close.click(cand)
-            time.sleep(config.CLOSE_TAP_WAIT)
+        screen = _nav_screen(nav)
+        if close_ad_retention(nav.device, close, screen=screen):
             return True
 
         nav.device.press_back()
         time.sleep(1.0)
-        cand = timing.poll(lambda: close.find(kinds=("close_view",)),
-                           config.AD_POPUP_TIMEOUT, interval=0.5,
-                           desc="等待广告挽留弹窗")
-        if cand is not None:
-            close.click(cand)
-            time.sleep(config.CLOSE_TAP_WAIT)
+        close_ad_retention(nav.device, close,
+                           timeout=config.AD_POPUP_TIMEOUT)
         return True
 
 
@@ -169,7 +171,9 @@ class AdVideoView:
 
     def close_popup(self, timeout: float = None) -> bool:
         """点击「再看1个」弹窗右上角的 X（content-desc=close_view）。"""
-        return self.close_button.dismiss(timeout, kinds=("close_view",))
+        timeout = config.AD_POPUP_TIMEOUT if timeout is None else timeout
+        return close_ad_retention(self.device, self.close_button,
+                                  timeout=timeout)
 
     # ---------- 直播形式广告 ----------
     def is_live_form(self) -> bool:
@@ -410,10 +414,9 @@ class AdSession:
             return False
 
         close = nav.overlays.close_button
-        cand = close.find(kinds=("close_view",))
-        if cand is not None:
-            close.click(cand)
-            time.sleep(config.CLOSE_TAP_WAIT)
+        if close_ad_retention(nav.device, close,
+                              screen=_nav_screen(nav)):
+            pass
         else:
             nav.device.press_back()
             time.sleep(1.0)
@@ -421,12 +424,7 @@ class AdSession:
             # close_view 弹窗的轮询超时。
             if nav.wait_target(target, timeout=3.0):
                 return True
-            cand = timing.poll(lambda: close.find(kinds=("close_view",)),
-                               2.0, interval=0.3,
-                               desc="等待广告挽留弹窗")
-            if cand is not None:
-                close.click(cand)
-                time.sleep(config.CLOSE_TAP_WAIT)
+            close_ad_retention(nav.device, close, timeout=2.0)
 
         # 返回后可能直接落到任务中心（惊喜活动页常见）；到任务中心就不再
         # 按返回，交给上层重新进入目标页面。
