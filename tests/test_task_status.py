@@ -208,13 +208,149 @@ class TaskRecordStoreTest(TaskStatusTestBase):
         self.assertTrue(by_task["watch-novel"]["entered"])
         self.assertTrue(by_task["watch-novel"]["may_have_side_effects"])
         self.assertEqual(by_task["watch-novel"]["reason"], "结果文件缺失")
-        # 从未开始的任务按失败（未执行）记录
-        self.assertEqual(by_task["gold-challenge"]["outcome"], "failed")
-        self.assertFalse(by_task["gold-challenge"]["entered"])
-        self.assertEqual(by_task["gold-challenge"]["reason_code"],
-                         "failed.missing_result")
-        self.assertEqual(by_task["gold-challenge"]["reason"],
-                         "结果文件缺失，未执行")
+        # 从未开始的任务不合成失败记录，保持矩阵「未执行」
+        self.assertNotIn("gold-challenge", by_task)
+
+    def test_progress_step_writes_task_record_immediately(self):
+        snapshot = {"plan": {
+            "version": 2, "name": "日常", "default_app": "kuaishou",
+            "rounds": 1, "tasks": [
+                {"id": "ad", "app": "kuaishou", "task": "watch-ad"},
+                {"id": "signin", "app": "hema", "task": "daily-signin"},
+            ],
+        }}
+        job, attempt = self._start_attempt(
+            job_id="job-progress", snapshot=snapshot)
+        events = [
+            {"event": "step_started", "seq": 1,
+             "ts": "2026-12-18T12:00:05+08:00", "app": "kuaishou",
+             "task": "watch-ad", "name": "看广告得金币", "item_id": "ad",
+             "round_no": 1},
+            {"event": "step_finished", "seq": 2,
+             "ts": "2026-12-18T12:01:05+08:00", "app": "kuaishou",
+             "task": "watch-ad", "name": "看广告得金币", "item_id": "ad",
+             "round_no": 1, "outcome": "done", "entered": True,
+             "reason": "完成 3 轮", "evidence": {"rounds": 3}},
+        ]
+        payload = {"attempt_id": attempt["id"],
+                   "lease_token": attempt["lease_token"], "events": events}
+        self.store.record_attempt_progress("a1", payload)
+        self.store.record_attempt_progress("a1", payload)  # 重复上报幂等
+        records = self.store.list_task_records(day="2026-12-18")
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record["outcome"], "done")
+        self.assertEqual(record["job_id"], job["id"])
+        self.assertEqual(record["item_id"], "ad")
+        self.assertEqual(record["round_no"], 1)
+        self.assertEqual(record["started_at"], "2026-12-18T12:00:05+08:00")
+        self.assertEqual(record["finished_at"], "2026-12-18T12:01:05+08:00")
+        self.assertEqual(record["reason"], "完成 3 轮")
+        self.assertEqual(record["evidence"], {"rounds": 3})
+
+        # 结束时最终结果仍写入，已落库的步骤被唯一索引忽略
+        result = {
+            "result": {"status": "succeeded", "steps": [
+                self._step("kuaishou", "watch-ad", item_id="ad",
+                           round_no=1, reason="完成 3 轮",
+                           evidence={"rounds": 3}),
+                self._step("hema", "daily-signin", item_id="signin",
+                           round_no=1),
+            ]},
+            "result_missing": False, "events": events, "exit_code": 0,
+        }
+        self.store.finish_attempt(
+            attempt["id"], attempt["lease_token"], "succeeded",
+            result=result, now=BASE + timedelta(minutes=10))
+        records = self.store.list_task_records(day="2026-12-18")
+        self.assertEqual(len(records), 2)
+        by_task = {item["task"]: item for item in records}
+        self.assertEqual(by_task["watch-ad"]["outcome"], "done")
+        self.assertEqual(by_task["daily-signin"]["outcome"], "done")
+
+    def test_cancelled_with_progress_keeps_per_task_outcomes(self):
+        snapshot = {"plan": {
+            "version": 2, "name": "日常", "default_app": "kuaishou",
+            "rounds": 1, "tasks": [
+                {"id": "ad", "app": "kuaishou", "task": "watch-ad"},
+                {"id": "novel", "app": "kuaishou", "task": "watch-novel"},
+                {"id": "gold", "app": "kuaishou", "task": "gold-challenge"},
+            ],
+        }}
+        job, attempt = self._start_attempt(
+            job_id="job-cancel-progress", snapshot=snapshot)
+        events = [
+            {"event": "step_started", "seq": 1,
+             "ts": "2026-12-18T12:00:05+08:00", "app": "kuaishou",
+             "task": "watch-ad", "item_id": "ad", "round_no": 1},
+            {"event": "step_finished", "seq": 2,
+             "ts": "2026-12-18T12:01:05+08:00", "app": "kuaishou",
+             "task": "watch-ad", "item_id": "ad", "round_no": 1,
+             "outcome": "done", "entered": True, "reason": "完成"},
+            {"event": "step_started", "seq": 3,
+             "ts": "2026-12-18T12:01:10+08:00", "app": "kuaishou",
+             "task": "watch-novel", "item_id": "novel", "round_no": 1},
+        ]
+        self.store.record_attempt_progress("a1", {
+            "attempt_id": attempt["id"],
+            "lease_token": attempt["lease_token"], "events": events,
+        })
+        # 取消后结果文件缺失：已完成任务保留 done，已开始的记中断，
+        # 从未开始的任务不写入记录。
+        self.store.finish_attempt(
+            attempt["id"], attempt["lease_token"], "cancelled",
+            result={"result": None, "result_missing": True, "events": []},
+            error="用户中断", now=BASE + timedelta(minutes=5))
+        records = self.store.list_task_records(day="2026-12-18")
+        by_task = {item["task"]: item for item in records}
+        self.assertEqual(set(by_task), {"watch-ad", "watch-novel"})
+        self.assertEqual(by_task["watch-ad"]["outcome"], "done")
+        self.assertEqual(by_task["watch-novel"]["outcome"], "failed")
+        self.assertEqual(by_task["watch-novel"]["reason_code"],
+                         "failed.interrupted")
+        self.assertTrue(by_task["watch-novel"]["entered"])
+        self.assertNotIn("gold-challenge", by_task)
+
+    def test_coin_snapshot_not_duplicated_by_progress_and_finish(self):
+        snapshot = {"plan": {
+            "version": 2, "name": "余额快照", "default_app": "kuaishou",
+            "rounds": 1, "tasks": [
+                {"id": "balance-kuaishou", "app": "kuaishou",
+                 "task": BALANCE_TASK_KEY},
+            ],
+        }}
+        job, attempt = self._start_attempt(
+            job_id="job-balance-progress", snapshot=snapshot)
+        events = [
+            {"event": "step_started", "seq": 1,
+             "ts": "2026-12-18T12:00:05+08:00", "app": "kuaishou",
+             "task": BALANCE_TASK_KEY, "item_id": "balance-kuaishou",
+             "round_no": 1},
+            {"event": "step_finished", "seq": 2,
+             "ts": "2026-12-18T12:00:10+08:00", "app": "kuaishou",
+             "task": BALANCE_TASK_KEY, "item_id": "balance-kuaishou",
+             "round_no": 1, "outcome": "done", "entered": True,
+             "evidence": {"coins": 12345}},
+        ]
+        self.store.record_attempt_progress("a1", {
+            "attempt_id": attempt["id"],
+            "lease_token": attempt["lease_token"], "events": events,
+        })
+        self.assertEqual(
+            len(self.store.list_coin_snapshots(day="2026-12-18")), 1)
+        result = {
+            "result": {"status": "succeeded", "steps": [
+                self._step("kuaishou", BALANCE_TASK_KEY,
+                           item_id="balance-kuaishou", round_no=1,
+                           evidence={"coins": 12345}),
+            ]},
+            "result_missing": False, "events": events, "exit_code": 0,
+        }
+        self.store.finish_attempt(
+            attempt["id"], attempt["lease_token"], "succeeded",
+            result=result, now=BASE + timedelta(minutes=1))
+        self.assertEqual(
+            len(self.store.list_coin_snapshots(day="2026-12-18")), 1)
 
     def test_day_boundary_uses_timezone_and_reset_hour(self):
         store = ControlStore(self.root / "tz.db", day_reset_hour=4)
@@ -500,6 +636,61 @@ class TaskStatusApiTest(unittest.TestCase):
         self.assertEqual(ks["coins"], 50000)
         self.assertEqual(ks["amount_yuan"], "5.0000")
         self.assertIsNotNone(income["summary"]["latest_captured_at"])
+
+    def test_task_status_reports_device_state_and_running_step(self):
+        self.login()
+        snapshot = {"plan": {
+            "version": 2, "name": "日常", "default_app": "kuaishou",
+            "rounds": 1, "tasks": [
+                {"id": "ad", "app": "kuaishou", "task": "watch-ad"},
+                {"id": "signin", "app": "hema", "task": "daily-signin"},
+            ],
+        }}
+        job = self.store.create_job(
+            "d1", snapshot, job_id="job-running", now=BASE)
+        dispatched = self.store.dispatch_next("a1", device_id="d1", now=BASE)
+        attempt = dispatched["attempt"]
+        self.store.accept_attempt(
+            attempt["id"], attempt["lease_token"],
+            now=BASE + timedelta(seconds=1))
+        self.store.start_attempt(
+            attempt["id"], attempt["lease_token"],
+            now=BASE + timedelta(seconds=2))
+        self.store.record_attempt_progress("a1", {
+            "attempt_id": attempt["id"],
+            "lease_token": attempt["lease_token"],
+            "events": [
+                {"event": "step_started", "seq": 1,
+                 "ts": "2026-12-18T12:00:05+08:00", "app": "kuaishou",
+                 "task": "watch-ad", "item_id": "ad", "round_no": 1},
+                {"event": "step_finished", "seq": 2,
+                 "ts": "2026-12-18T12:01:05+08:00", "app": "kuaishou",
+                 "task": "watch-ad", "item_id": "ad", "round_no": 1,
+                 "outcome": "done", "entered": True, "reason": "完成"},
+                {"event": "step_started", "seq": 3,
+                 "ts": "2026-12-18T12:01:10+08:00", "app": "hema",
+                 "task": "daily-signin", "item_id": "signin",
+                 "round_no": 1},
+            ],
+        })
+        status, data, _ = self.client.request(
+            "GET", "/api/task-status?day=2026-12-18")
+        self.assertEqual(status, 200)
+        device = {d["id"]: d for d in data["devices"]}["d1"]
+        self.assertEqual(device["connection_status"], "online")
+        self.assertFalse(device["dispatch_paused"])
+        self.assertIsNone(device["disabled_at"])
+        self.assertIsInstance(device["reconnect"], dict)
+        self.assertIn("agent_upgrade_required", device)
+        self.assertEqual(device["cells"]["kuaishou:watch-ad"]["state"], "done")
+        active = device["active_job"]
+        self.assertEqual(active["id"], job["id"])
+        self.assertEqual(active["status"], "running")
+        self.assertEqual(active["progress"]["index"], 2)
+        self.assertEqual(active["progress"]["total"], 2)
+        self.assertEqual(active["current"]["app"], "hema")
+        self.assertEqual(active["current"]["task"], "daily-signin")
+        self.assertEqual(active["current"]["item_id"], "signin")
 
     def test_income_collect_endpoint(self):
         ensure_balance_defaults(self.store, now=BASE)

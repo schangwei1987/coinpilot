@@ -284,6 +284,42 @@ def _job_progress(job: dict, tasks: list[dict],
             "current": current}
 
 
+def _stats_active_job(job: dict | None, live: dict | None) -> dict | None:
+    """统计页设备列需要的轻量活动作业信息（当前步骤与进度）。"""
+    if not job:
+        return None
+    tasks = _job_tasks_from_snapshot(job.get("plan_snapshot"))
+    progress = _job_progress(job, tasks, live)
+    current = None
+    if isinstance(live, dict):
+        step = live.get("current_step")
+        if isinstance(step, dict) and step.get("app") and step.get("task"):
+            round_no = step.get("round_no")
+            if isinstance(round_no, bool) or not isinstance(round_no, int):
+                round_no = None
+            current = {
+                "app": str(step.get("app") or ""),
+                "task": str(step.get("task") or ""),
+                "item_id": str(step.get("item_id") or ""),
+                "round_no": round_no,
+                "label": _step_display_label(step),
+            }
+    return {
+        "id": job.get("id") or "",
+        "status": job.get("status") or "",
+        "title": (job.get("title")
+                  or _job_title_from_snapshot(job.get("plan_snapshot"))),
+        "started_at": job.get("started_at"),
+        "progress": {
+            "state": progress.get("state") or "",
+            "index": progress.get("index") or 0,
+            "total": progress.get("total") or 0,
+            "current": progress.get("current") or "",
+        },
+        "current": current,
+    }
+
+
 def _job_summary(job: dict, device_name: str | None = None,
                  schedule_names: dict | None = None,
                  live_progress: dict | None = None) -> dict:
@@ -1764,6 +1800,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                 "tasks": tasks,
             })
         devices = self.app.store.list_devices()
+        active_jobs = self.app.store.active_jobs_by_device()
+        agents = {agent["id"]: agent
+                  for agent in self.app.store.list_agents()}
         records = self.app.store.list_task_records(day=day)
         by_cell: dict[tuple, list[dict]] = {}
         for record in records:
@@ -1804,11 +1843,28 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
                         "last_finished_at": (last["finished_at"]
                                              if last else None),
                     }
+            active_job = active_jobs.get(device["id"])
+            live = (self.app.store.latest_step_progress(active_job["id"])
+                    if active_job
+                    and active_job.get("status") == "running" else None)
+            agent = agents.get(device.get("agent_id"))
             device_rows.append({
                 "id": device["id"],
                 "name": device.get("name") or device.get("id"),
                 "connection_status": device.get("connection_status"),
                 "blocked": bool(device.get("blocked_by_job_id")),
+                "archived_at": device.get("archived_at"),
+                "disabled_at": device.get("disabled_at"),
+                "dispatch_paused": bool(device.get("dispatch_paused")),
+                "paused_reason": device.get("paused_reason") or "",
+                "blocked_by_job_id": device.get("blocked_by_job_id"),
+                "blocked_reason": device.get("blocked_reason") or "",
+                "reconnect": _decode_reconnect_info(
+                    device.get("reconnect_info")),
+                "agent_upgrade_required": bool(
+                    agent and not agent_compatibility_detail(agent)[
+                        "compatible"]),
+                "active_job": _stats_active_job(active_job, live),
                 "stats": {
                     "executed": executed,
                     "valid": valid,
@@ -1819,6 +1875,7 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             })
         self._send_json(200, {
             "day": day,
+            "today": self.app.store.day_for(None),
             "timezone": self.app.store.day_timezone,
             "apps": apps,
             "devices": device_rows,

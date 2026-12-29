@@ -213,11 +213,17 @@ CREATE INDEX idx_coin_snapshots_day
    `app/task/item_id/round_no` 顺序匹配 `step_started/step_finished` 的 `ts`；
    匹配不到回退为尝试/作业时间。
 3. 唯一索引 + `INSERT OR IGNORE` 保证重复回报幂等。
-4. **结果未知（`unknown`）**：没有 `steps` 时，按作业计划快照中的任务合成
+4. **运行中逐条写入**：`record_attempt_progress` 收到 `step_finished` 事件时
+   立即写入对应 `task_records`（同一唯一索引幂等），页面无需等整批作业结束
+   才更新；`finish_attempt` 保留为兜底，旧代理不上报进度时仍在结束时补写。
+   结果文件缺失时回退读取 `events` 表已上报的步骤事件。
+5. **结果未知（`unknown`）**：没有 `steps` 时，按作业计划快照中的任务合成
    `outcome = "unknown"` 的记录（`reason/error` 取作业错误），让矩阵显示为失败类
-   状态而不是未执行。
-5. `task_name` 从任务目录解析，找不到时回退 `steps[].name`。
-6. 提供一次性历史回填命令/任务，从已有 `jobs/attempts.result` 的 `steps` 补写
+   状态而不是未执行。若已有步骤事件，已完成步骤按事件结果写入、已开始未结束
+   记 `unknown`/中断，**从未开始的任务不写入记录**（保持「未执行」），避免取消
+   或失败时整批任务同色。
+6. `task_name` 从任务目录解析，找不到时回退 `steps[].name`。
+7. 提供一次性历史回填命令/任务，从已有 `jobs/attempts.result` 的 `steps` 补写
    `task_records`，便于直接查看历史日期。
 
 ### 6.2 金币快照

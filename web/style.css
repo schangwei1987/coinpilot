@@ -1774,6 +1774,18 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 28px; }
 .stats-legend-box.failed { background: var(--red); }
 .stats-legend-box.invalid { background: var(--invalid-fill); }
 .stats-legend-box.notrun { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.stats-legend-run {
+  position: relative; width: 12px; height: 12px; display: inline-flex;
+  align-items: center; justify-content: center; flex: none;
+}
+.stats-legend-run::before {
+  content: ""; width: 7px; height: 7px; border-radius: 2px;
+  background: var(--blue-soft); box-shadow: inset 0 0 0 1.5px var(--blue);
+}
+.stats-legend-run::after {
+  content: ""; position: absolute; inset: -1px; border-radius: 4px;
+  border: 1.5px solid var(--blue); animation: stats-ring-pulse 1.6s ease-in-out infinite;
+}
 
 .stats-matrix-scroll {
   overflow: auto; max-height: calc(100vh - 290px); min-height: 320px;
@@ -1806,9 +1818,13 @@ table.stats-matrix {
   font-size: 11px; font-weight: 600; line-height: 1.2; color: var(--fg); white-space: nowrap;
 }
 .stats-device-th .stats-dev-head { display: inline-flex; align-items: center; justify-content: center; gap: 4px; max-width: 100%; }
-.stats-dev-head .stats-online-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
-.stats-dev-head .stats-online-dot.off { background: var(--faint); }
+.stats-dev-head .dot { width: 7px; height: 7px; }
 .stats-dev-head .stats-dev-name { overflow: hidden; text-overflow: ellipsis; }
+.stats-dev-head .stats-dev-progress {
+  display: inline-flex; align-items: center; height: 15px; padding: 0 4px;
+  border-radius: 999px; background: var(--blue-soft); color: var(--blue);
+  font-size: 9.5px; font-weight: 700; font-variant-numeric: tabular-nums; flex: none;
+}
 .stats-matrix tbody td { background: var(--card); }
 
 .stats-matrix tbody.stats-summary-body > tr > * {
@@ -1856,7 +1872,7 @@ table.stats-matrix {
 .stats-task-head .stats-task-label { display: block; overflow: hidden; text-overflow: ellipsis; max-width: 118px; }
 
 .stats-cell-btn {
-  display: flex; align-items: center; justify-content: center;
+  position: relative; display: flex; align-items: center; justify-content: center;
   width: 100%; height: 32px; padding: 0; border: 0; background: transparent; cursor: pointer;
 }
 .stats-cell-box { width: 14px; height: 14px; border-radius: 4px; transition: box-shadow .12s ease; }
@@ -1869,6 +1885,29 @@ table.stats-matrix {
 .stats-cell-btn.selected { background: var(--accent-soft); }
 .stats-cell-btn.selected .stats-cell-box { box-shadow: 0 0 0 2px var(--accent); }
 .stats-cell-btn.selected.state-notrun .stats-cell-box { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 2px var(--accent); }
+/* 执行中：保留当天已有状态色，叠加蓝色脉冲环与右上角蓝点。 */
+.stats-cell-btn.running .stats-cell-box { position: relative; z-index: 1; }
+.stats-cell-btn.running.state-notrun .stats-cell-box { background: var(--blue-soft); box-shadow: inset 0 0 0 1.5px var(--blue); }
+.stats-cell-btn.running .stats-cell-box::after {
+  content: ""; position: absolute; inset: -4px; border-radius: 7px;
+  border: 1.5px solid var(--blue); animation: stats-ring-pulse 1.6s ease-in-out infinite;
+}
+.stats-cell-btn.running::after {
+  content: ""; position: absolute; top: 5px; left: calc(50% + 7px);
+  width: 6px; height: 6px; border-radius: 50%; background: var(--blue);
+  box-shadow: 0 0 0 2px var(--card); animation: stats-dot-pulse 1.5s ease-in-out infinite;
+}
+.stats-cell-btn.running.selected .stats-cell-box::after { border-color: var(--accent); }
+.stats-cell-btn.running.selected::after { background: var(--accent); }
+.stats-cell-btn.running:hover .stats-cell-box::after { animation-play-state: paused; }
+@keyframes stats-ring-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .4; transform: scale(1.18); }
+}
+@keyframes stats-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
 
 /* 右侧详情 */
 .stats-detail {
@@ -1890,6 +1929,7 @@ table.stats-matrix {
 .stats-state-dot.failed { background: var(--red); }
 .stats-state-dot.invalid { background: var(--invalid-fill); }
 .stats-state-dot.notrun { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); }
+.stats-state-dot.running { background: var(--blue); animation: stats-dot-pulse 1.5s ease-in-out infinite; }
 .stats-mini {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
   padding: 10px 14px; border-bottom: 1px solid var(--line-2); background: var(--card-2);
@@ -1902,6 +1942,18 @@ table.stats-matrix {
 .stats-records { overflow: auto; flex: 1; min-height: 180px; }
 .stats-record { padding: 10px 14px; border-bottom: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 5px; }
 .stats-record:last-child { border-bottom: 0; }
+.stats-record-live { background: var(--blue-soft); }
+.stats-record-live .stats-record-outcome { color: var(--blue); }
+.stats-live-spinner {
+  width: 11px; height: 11px; border-radius: 50%; flex: none;
+  border: 1.5px solid var(--blue); border-right-color: transparent;
+  animation: spin .9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stats-legend-run::after, .stats-cell-btn.running .stats-cell-box::after,
+  .stats-cell-btn.running::after, .stats-state-dot.running,
+  .stats-live-spinner { animation: none; }
+}
 .stats-record-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .stats-outcome-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .stats-outcome-dot.done { background: var(--green); }

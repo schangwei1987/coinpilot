@@ -1465,6 +1465,13 @@ class ControlStore:
                               ts: str) -> None:
         if not isinstance(evidence, dict):
             return
+        if attempt_id and job_id and captured_at:
+            existing = conn.execute(
+                "SELECT 1 FROM coin_snapshots WHERE attempt_id = ? "
+                "AND app = ? AND job_id = ? AND captured_at = ? LIMIT 1",
+                (attempt_id, app, job_id, captured_at)).fetchone()
+            if existing is not None:
+                return
         rate = self._coins_per_yuan(app)
         if not rate:
             return
@@ -1510,6 +1517,10 @@ class ControlStore:
                                      ts: str) -> None:
         """把一次尝试的结果拆成单任务记录，并提取金币余额快照。"""
         inner, events, missing = _unwrap_job_result(result)
+        if not events:
+            # 结果文件缺失/被强杀时，用运行中已上报到 events 表的步骤事件
+            # 还原每个任务的真实状态，避免整批被合成同一种失败。
+            events = self._stored_step_events(conn, job["id"], attempt["id"])
         steps = inner.get("steps") if isinstance(inner, dict) else None
         plan_tasks = _plan_tasks(job.get("plan_snapshot"))
         device_id = job["device_id"]
@@ -1588,8 +1599,7 @@ class ControlStore:
                 ATTEMPT_CANCELLED: "failed.interrupted",
             }.get(outcome, "failed.unknown")
             entered = True
-        event_states = (_event_step_states(events)
-                        if unknown_or_missing else {})
+        event_states = _event_step_states(events) if events else {}
         reason = error or ("结果未知" if unknown_or_missing else "")
         for item in plan_tasks:
             app = str(item.get("app") or "").strip()
@@ -1611,9 +1621,12 @@ class ControlStore:
             }
             if event_states:
                 # 有执行事件时按事件还原每个计划任务的真实状态：已完成步骤用
-                # 事件里的结果，已开始未结束的才是 unknown，从未开始的不算失败。
+                # 事件里的结果，已开始未结束的才是 unknown/中断，从未开始的
+                # 任务不写入记录（保持「未执行」），避免整批同色。
                 record = self._event_plan_record(
                     event_states, app, task, item_id, record, error)
+                if record is None:
+                    continue
             self._insert_task_record(
                 conn, device_id=device_id, app=app, task=task,
                 task_name=self._task_label(app, task),
@@ -1629,6 +1642,86 @@ class ControlStore:
                 source=source, started_at=record["started_at"],
                 finished_at=record["finished_at"], ts=ts)
 
+    def _stored_step_events(self, conn, job_id: str,
+                            attempt_id: str) -> list[dict[str, Any]]:
+        """读取运行中已上报的 step 事件，按 attempt 过滤。"""
+        rows = conn.execute(
+            "SELECT kind, detail, ts FROM events WHERE job_id = ? "
+            "AND kind IN ('step_started', 'step_finished') ORDER BY id ASC",
+            (job_id,)).fetchall()
+        events: list[dict[str, Any]] = []
+        for row in rows:
+            detail = _loads(row["detail"]) or {}
+            if not isinstance(detail, dict):
+                continue
+            if str(detail.get("attempt_id") or "") != attempt_id:
+                continue
+            event = dict(detail)
+            event["event"] = row["kind"]
+            if not event.get("ts"):
+                event["ts"] = row["ts"]
+            events.append(event)
+        return events
+
+    @staticmethod
+    def _step_event_key(data: Mapping[str, Any]):
+        app = str(data.get("app") or "").strip()
+        task = str(data.get("task") or "").strip()
+        if not app or not task:
+            return None
+        round_no = data.get("round_no")
+        if isinstance(round_no, bool) or not isinstance(round_no, int):
+            round_no = None
+        return (app, task, str(data.get("item_id") or ""), round_no)
+
+    @staticmethod
+    def _pop_step_event_time(mapping, key):
+        if key is None:
+            return None
+        values = mapping.get(key)
+        if values:
+            return values.pop(0)
+        return None
+
+    def _record_progress_step(self, conn, job: dict, attempt: dict,
+                              detail: Mapping[str, Any], source: str,
+                              started_at: str, finished_at: str,
+                              ts: str) -> None:
+        """运行中收到 step_finished 时立即写入单任务记录（幂等）。"""
+        app = str(detail.get("app") or "").strip()
+        task = str(detail.get("task") or "").strip()
+        step_outcome = str(detail.get("outcome") or "").strip()
+        if not app or not task or not step_outcome:
+            return
+        item_id = str(detail.get("item_id") or "")
+        round_no = detail.get("round_no")
+        if isinstance(round_no, bool) or not isinstance(round_no, int):
+            round_no = None
+        self._insert_task_record(
+            conn, device_id=job["device_id"], app=app, task=task,
+            task_name=(str(detail.get("name") or "")
+                       or self._task_label(app, task)),
+            job_id=job["id"], attempt_id=attempt["id"],
+            item_id=item_id, round_no=round_no,
+            outcome=step_outcome,
+            entered=bool(detail.get("entered",
+                                    detail.get("attempted", False))),
+            may_have_side_effects=bool(
+                detail.get("may_have_side_effects", False)),
+            reason=str(detail.get("reason") or ""),
+            reason_code=str(detail.get("reason_code") or ""),
+            error=str(detail.get("error") or ""),
+            evidence=detail.get("evidence") or {},
+            recoveries=int(detail.get("recoveries") or 0),
+            source=source, started_at=started_at,
+            finished_at=finished_at, ts=ts)
+        if task == "coin-balance" and step_outcome == "done":
+            self._record_coin_snapshot(
+                conn, device_id=job["device_id"], app=app,
+                evidence=detail.get("evidence") or {},
+                captured_at=finished_at, job_id=job["id"],
+                attempt_id=attempt["id"], source=source, ts=ts)
+
     @staticmethod
     def _event_plan_record(event_states, app, task, item_id, default,
                            job_error):
@@ -1640,14 +1733,8 @@ class ControlStore:
             if len(matches) == 1:
                 state = matches[0]
         if state is None:
-            return {
-                **default,
-                "outcome": "failed",
-                "entered": False,
-                "reason": "结果文件缺失，未执行",
-                "reason_code": "failed.missing_result",
-                "error": "",
-            }
+            # 有事件但该任务从未开始：不合成失败记录，保持矩阵「未执行」。
+            return None
         if state["finished"]:
             fields = state["fields"]
             outcome = str(fields.get("outcome") or "").strip() or "unknown"
@@ -1666,6 +1753,17 @@ class ControlStore:
                                or default["started_at"]),
                 "finished_at": (state["finished_at"]
                                 or default["finished_at"]),
+            }
+        if default.get("reason_code") == "failed.interrupted":
+            # 取消场景：已开始但未结束的步骤按中断记录。
+            return {
+                **default,
+                "entered": True,
+                "may_have_side_effects": True,
+                "reason": default["reason"] or "用户中断",
+                "reason_code": "failed.interrupted",
+                "error": job_error or "",
+                "started_at": state["started_at"] or default["started_at"],
             }
         # 已开始但未结束：真正的中断点，按结果未知记录。
         return {
@@ -2658,14 +2756,28 @@ class ControlStore:
                 return
             job = self._job_row(conn, attempt["job_id"])
             existing = conn.execute(
-                "SELECT detail FROM events WHERE job_id = ? AND kind IN "
-                "('step_started', 'step_finished') ORDER BY id DESC LIMIT 500",
+                "SELECT kind, detail FROM events WHERE job_id = ? AND kind IN "
+                "('step_started', 'step_finished') ORDER BY id ASC",
                 (attempt["job_id"],)).fetchall()
             seen: set[tuple] = set()
+            started: dict[tuple, list[str]] = {}
             for row in existing:
                 data = _loads(row["detail"]) or {}
+                if not isinstance(data, dict):
+                    continue
                 seen.add((data.get("attempt_id"), data.get("seq")))
+                if row["kind"] != "step_started":
+                    continue
+                if str(data.get("attempt_id") or "") != attempt_id:
+                    continue
+                step_key = self._step_event_key(data)
+                stamp = data.get("ts") or row.get("ts")
+                if step_key is not None and isinstance(stamp, str) and stamp:
+                    started.setdefault(step_key, []).append(stamp)
             ts = _stamp()
+            source = job.get("source") or "manual"
+            default_start = (attempt.get("started_at")
+                             or job.get("started_at") or ts)
             for event in events:
                 if not isinstance(event, dict):
                     continue
@@ -2679,10 +2791,21 @@ class ControlStore:
                 seen.add(key)
                 detail = {k: v for k, v in event.items() if k != "schema"}
                 detail["attempt_id"] = attempt_id
-                self._event(conn, name, str(event.get("ts") or ts),
+                stamp = str(event.get("ts") or ts)
+                self._event(conn, name, stamp,
                             job_id=attempt["job_id"],
                             device_id=job["device_id"],
                             agent_id=agent_id, detail=detail)
+                step_key = self._step_event_key(detail)
+                if name == "step_started":
+                    if step_key is not None:
+                        started.setdefault(step_key, []).append(stamp)
+                    continue
+                started_at = (self._pop_step_event_time(started, step_key)
+                              or default_start)
+                self._record_progress_step(
+                    conn, job, attempt, detail, source,
+                    started_at, stamp, ts)
 
     def prune_events(self, before_iso: str) -> int:
         """清理过期事件，但保留排队、运行和结果未知作业关联的事件。"""

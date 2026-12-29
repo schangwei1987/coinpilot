@@ -1295,6 +1295,44 @@
     return device.active_job ? "busy" : "online";
   }
 
+  function deviceStatusText(device) {
+    if (device.archived_at) return "已删除";
+    if (device.disabled_at) return "已下线";
+    const status = device.connection_status || "offline";
+    if (status === "identity_conflict") return "身份冲突";
+    if (status === "offline") {
+      const info = reconnectInfo(device);
+      if (info && info.active) return "离线 · 自动重连中";
+      if (info && info.last_error) return "离线 · 重连失败";
+      return "离线";
+    }
+    return device.active_job ? "在线 · 执行中" : "在线 · 空闲";
+  }
+
+  function deviceStatusTitle(device) {
+    const parts = [deviceStatusText(device)];
+    if (device.dispatch_paused && !device.disabled_at) {
+      parts.push(device.paused_reason
+        ? `已暂停派发（${device.paused_reason}）` : "已暂停派发");
+    }
+    if (device.blocked_by_job_id) {
+      parts.push(device.blocked_reason
+        ? `结果未知封锁（${device.blocked_reason}）` : "结果未知封锁");
+    }
+    if (device.agent_upgrade_required) parts.push("代理需升级");
+    const job = device.active_job;
+    if (job) {
+      const progress = job.progress || {};
+      let text = job.id ? `作业 ${String(job.id).slice(0, 8)}` : "作业";
+      if (job.status) text += ` · ${STATUS_LABELS[job.status] || job.status}`;
+      if (progress.total) {
+        text += ` · 第 ${progress.index || 0}/${progress.total} 步`;
+      }
+      parts.push(text);
+    }
+    return parts.join(" · ");
+  }
+
   function deviceFlags(device, selected) {
     const flags = [];
     if (device.archived_at) flags.push(`<span class="badge status-cancelled">已删除</span>`);
@@ -6747,6 +6785,22 @@
     return list;
   }
 
+  function statsIsToday(data) {
+    if (!state.statsDay) return true;
+    return state.statsDay === ((data && (data.today || data.day)) || "");
+  }
+
+  function statsRunningStep(device, appKey, taskKey, data) {
+    if (!statsIsToday(data)) return null;
+    const job = device && device.active_job;
+    if (!job || job.status !== "running") return null;
+    const current = job.current;
+    if (!current || current.app !== appKey || current.task !== taskKey) {
+      return null;
+    }
+    return { job, current, progress: job.progress || {} };
+  }
+
   function ensureStatsSelection() {
     const data = state.statsData;
     if (!data) {
@@ -6841,7 +6895,9 @@
       return `<div class="stats-empty">${STATS_PHONE_ICON}<span>请选择设备与任务</span></div>`;
     }
     const cell = (device.cells || {})[appKey + ":" + taskKey] || { state: "notrun" };
-    const stateLabel = STATS_STATE_LABELS[cell.state] || cell.state;
+    const running = statsRunningStep(device, appKey, taskKey, data);
+    const stateKey = running ? "running" : cell.state;
+    const stateLabel = running ? "执行中" : (STATS_STATE_LABELS[cell.state] || cell.state);
     const records = state.statsRecords || [];
     let doneCount = 0;
     let failCount = 0;
@@ -6853,11 +6909,35 @@
       else otherCount += 1;
     });
 
+    let liveHtml = "";
+    if (running) {
+      const job = running.job;
+      const progress = running.progress;
+      const stepText = progress.total
+        ? `第 ${progress.index || 0}/${progress.total} 步` : "";
+      const currentLabel = running.current.label || task.label;
+      liveHtml = `
+        <article class="stats-record stats-record-live">
+          <div class="stats-record-top">
+            <span class="stats-live-spinner" aria-hidden="true"></span>
+            <span class="stats-record-outcome">执行中</span>
+            <span class="stats-record-time">${esc(statsClock(job.started_at))}</span>
+            ${stepText ? `<span class="stats-record-dur">${esc(stepText)}</span>` : ""}
+            ${job.id ? `<button type="button" class="stats-link-btn stats-record-job" data-action="stats-open-job" data-job-id="${esc(job.id)}" title="作业 ${esc(job.id)} · 点击打开作业详情">作业详情</button>` : ""}
+          </div>
+          <div class="stats-record-reason">${esc(currentLabel)} · 完成后自动写入记录</div>
+          <div class="stats-record-foot">
+            <span>${esc(job.title || "批次任务")}</span>
+            <span>当前步骤已上报</span>
+          </div>
+        </article>`;
+    }
+
     let recordsHtml = "";
-    if (!records.length) {
+    if (!records.length && !running) {
       recordsHtml = `<div class="stats-empty">${STATS_PHONE_ICON}<span>${esc(state.statsDay || data.day)} 无记录</span></div>`;
     } else {
-      recordsHtml = records.map((record) => {
+      recordsHtml = liveHtml + records.map((record) => {
         const cat = statsOutcomeCategory(record.outcome);
         const duration = statsDuration(record.started_at, record.finished_at);
         const evidence = statsEvidenceHtml(record.evidence);
@@ -6891,7 +6971,7 @@
           <span class="stats-detail-device">${STATS_PHONE_ICON}${esc(device.name)}</span>
           <span class="stats-detail-task">${esc(task.label)}</span>
           <span class="stats-detail-meta">
-            <span class="stats-state-badge"><span class="stats-state-dot ${esc(cell.state)}"></span>${esc(stateLabel)}</span>
+            <span class="stats-state-badge"><span class="stats-state-dot ${esc(stateKey)}"></span>${esc(stateLabel)}</span>
             <span>·</span>
             <span>${esc(app.label)}</span>
             <span class="row-sub-inline">${esc(appKey)}/${esc(taskKey)}</span>
@@ -7000,9 +7080,17 @@
     });
     let html = "<thead><tr>";
     html += `<th class="corner" scope="col"><span class="stats-corner-inner">${STATS_PHONE_ICON}设备</span></th>`;
+    const viewingToday = statsIsToday(data);
     devices.forEach((device) => {
-      const online = device.connection_status === "online";
-      html += `<th class="stats-device-th" scope="col" title="${esc(device.name)}"><span class="stats-dev-head"><span class="stats-online-dot${online ? "" : " off"}"></span><span class="stats-dev-name">${esc(device.name)}</span></span></th>`;
+      const dot = deviceDot(device);
+      const job = device.active_job;
+      const progress = job && job.progress ? job.progress : {};
+      const showProgress = Boolean(
+        viewingToday && job && job.status === "running" && progress.total);
+      const progressText = showProgress
+        ? `${progress.index || 0}/${progress.total}` : "";
+      const title = deviceStatusTitle(device);
+      html += `<th class="stats-device-th" scope="col" title="${esc(title)}"><span class="stats-dev-head"><span class="dot ${esc(dot)}" aria-hidden="true"></span><span class="stats-dev-name">${esc(device.name)}</span>${showProgress ? `<span class="stats-dev-progress" title="当前批次进度">${esc(progressText)}</span>` : ""}</span></th>`;
     });
     html += "</tr></thead>";
 
@@ -7057,8 +7145,14 @@
             state.statsSelected.deviceId === device.id &&
             state.statsSelected.app === app.key &&
             state.statsSelected.task === task.key;
-          const title = `${device.name} · ${app.label} / ${task.label}：${STATS_STATE_LABELS[cell.state] || cell.state}`;
-          html += `<td><button type="button" class="stats-cell-btn state-${esc(cell.state)}${selected ? " selected" : ""}" data-action="stats-cell" data-device="${esc(device.id)}" data-app="${esc(app.key)}" data-task="${esc(task.key)}" title="${esc(title)}" aria-label="${esc(title)}" aria-pressed="${selected ? "true" : "false"}"><span class="stats-cell-box"></span></button></td>`;
+          const running = statsRunningStep(device, app.key, task.key, data);
+          let title = `${device.name} · ${app.label} / ${task.label}：${STATS_STATE_LABELS[cell.state] || cell.state}`;
+          if (running) {
+            const p = running.progress;
+            title += ` · 执行中${p.total ? `（第 ${p.index || 0}/${p.total} 步）` : ""}`;
+          }
+          const cls = `stats-cell-btn state-${esc(cell.state)}${running ? " running" : ""}${selected ? " selected" : ""}`;
+          html += `<td><button type="button" class="${cls}" data-action="stats-cell" data-device="${esc(device.id)}" data-app="${esc(app.key)}" data-task="${esc(task.key)}" title="${esc(title)}" aria-label="${esc(title)}" aria-pressed="${selected ? "true" : "false"}"><span class="stats-cell-box"></span></button></td>`;
         });
         html += "</tr>";
       });
@@ -7191,6 +7285,7 @@
               <span class="stats-legend-item"><span class="stats-legend-box failed"></span>失败</span>
               <span class="stats-legend-item"><span class="stats-legend-box invalid"></span>无效</span>
               <span class="stats-legend-item"><span class="stats-legend-box notrun"></span>未执行</span>
+              <span class="stats-legend-item"><span class="stats-legend-run" aria-hidden="true"></span>执行中</span>
             </div>
           </div>
           <div class="stats-matrix-scroll" tabindex="0" aria-label="任务状态矩阵，可横向与纵向滚动">
@@ -7430,9 +7525,14 @@
       if (state.view === "users") {
         await refreshUsers();
       }
-      if (state.view === "stats" &&
-          Date.now() - state.statsLastFetch >= 10000) {
-        await refreshStats();
+      if (state.view === "stats") {
+        const anyRunning = ((state.statsData && state.statsData.devices) || [])
+          .some((device) => device.active_job &&
+            device.active_job.status === "running");
+        const statsInterval = anyRunning ? 3000 : 10000;
+        if (Date.now() - state.statsLastFetch >= statsInterval) {
+          await refreshStats();
+        }
       }
       setOnline(true);
     } catch (e) {
