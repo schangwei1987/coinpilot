@@ -1416,5 +1416,68 @@ class NovelTaskTest(unittest.TestCase):
         self.assertEqual(view.turns, 0)
 
 
+class NovelLeaveStepTest(unittest.TestCase):
+    class _Device:
+        def __init__(self, screen, after_click=None):
+            self.screen = screen
+            self.after_click = after_click
+            self.clicks = []
+            self.backs = 0
+
+        def app_current(self):
+            return self.screen.pkg, self.screen.activity
+
+        def dump(self):
+            return self.screen.xml
+
+        def click_bounds(self, bounds):
+            self.clicks.append(bounds)
+            if self.after_click is not None:
+                self.screen = self.after_click
+
+        def press_back(self):
+            self.backs += 1
+
+    class _Nav:
+        def __init__(self, device, screen):
+            self.device = device
+            self._screen = screen
+
+        def snapshot(self):
+            return self._screen
+
+    def test_leave_step_closes_exit_confirm_via_rules(self):
+        dialog = make_screen(
+            node("确定要退出阅读吗？", bounds="[84,833][996,932]"),
+            node("确定", clickable=True, bounds="[240,1484][432,1550]"),
+            node("取消", clickable=True, bounds="[648,1484][840,1550]"))
+        normal = make_screen(node("第1章", bounds="[60,300][1020,1800]"))
+        device = self._Device(dialog, after_click=normal)
+        nav = self._Nav(device, dialog)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
+            self.assertTrue(NovelModule().leave_step(nav))
+        self.assertEqual(device.clicks, [(240, 1484, 432, 1550)])
+        self.assertEqual(device.backs, 0)
+
+    def test_leave_step_presses_back_without_exit_confirm(self):
+        normal = make_screen(node("第1章", bounds="[60,300][1020,1800]"))
+        device = self._Device(normal)
+        nav = self._Nav(device, normal)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
+            self.assertTrue(NovelModule().leave_step(nav))
+        self.assertEqual(device.clicks, [])
+        self.assertEqual(device.backs, 1)
+
+    def test_exit_confirm_without_button_falls_back_to_back(self):
+        dialog = make_screen(
+            node("确定要退出阅读吗？", bounds="[84,833][996,932]"))
+        device = self._Device(dialog)
+        nav = self._Nav(device, dialog)
+        with mock.patch("coinpilot.apps.kuaishou.modules.novel.time.sleep"):
+            self.assertTrue(NovelModule().leave_step(nav))
+        self.assertEqual(device.clicks, [])
+        self.assertEqual(device.backs, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

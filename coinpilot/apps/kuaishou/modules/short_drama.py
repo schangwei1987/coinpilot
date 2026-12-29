@@ -433,18 +433,27 @@ class ShortDramaModule(BaseModule):
         return None
 
     def leave_step(self, nav) -> bool:
-        """退出短剧页：挽留弹窗 → 顶部返回 → 返回键。
+        """退出短剧页：挽留弹窗（规则守卫 purpose=leave）→ 顶部返回 → 返回键。
 
         返回时会弹「确定要离开吗」；必须点弹窗里的离开按钮（兼容
         「狠心离开」/「直接退出」/「坚持离开」），否则会一直停在
-        短剧频道。弹窗文字在无障碍树里，可直接按 bounds 点击。
+        短剧频道。弹窗识别与关闭走短剧规则表，退出意图用 ``purpose="leave"``。
         """
         screen = nav.snapshot()
-
-        leave, leave_text = find_leave_button(screen)
-        if leave is not None:
-            log.info("短剧页挽留弹窗：点击「%s」", leave_text)
-            nav.device.click_bounds(leave.bounds)
+        overlays = getattr(nav, "overlays", None)
+        guard = (getattr(overlays, "short_drama_popups", None)
+                 if overlays is not None else None)
+        if guard is None:
+            close_button = (getattr(overlays, "close_button", None)
+                            if overlays is not None else None)
+            guard = ShortDramaPopupGuard(nav.device,
+                                         close_button=close_button)
+        cleared = guard.clear(screen=screen, purpose="leave", settle=0.0)
+        if not cleared:
+            log.warning("短剧页退出弹窗未能关闭，交由导航重试")
+            return True
+        if guard.last_cleared_count:
+            log.info("短剧页退出弹窗已按规则关闭")
             time.sleep(1.5)
             return True
 

@@ -193,16 +193,26 @@ class ShortDramaParsingTest(unittest.TestCase):
 
     def test_leave_step_clicks_any_dialog_variant(self):
         class _Nav:
-            def __init__(self, screen):
+            def __init__(self, screen, normal):
                 self._screen = screen
-                self.device = FakeDevice()
+                self.device = FakeDevice(screen=screen)
+
+                def on_click(_bounds):
+                    self._screen = normal
+                    self.device.screen = normal
+
+                self.device.on_click = on_click
 
             def snapshot(self):
                 return self._screen
 
+        normal = make_screen(node("第1集", bounds="[60,2040][200,2100]"))
         for text in config.SHORT_DRAMA_LEAVE_TEXTS:
-            screen = make_screen(node(text, bounds="[200,1200][800,1300]"))
-            nav = _Nav(screen)
+            screen = make_screen(
+                node(config.SHORT_DRAMA_LEAVE_CONFIRM,
+                     bounds="[84,833][996,932]"),
+                node(text, bounds="[200,1200][800,1300]"))
+            nav = _Nav(screen, normal)
             with mock.patch("coinpilot.apps.kuaishou.modules.short_drama.time.sleep"):
                 self.assertTrue(ShortDramaModule().leave_step(nav))
             self.assertEqual(nav.device.clicks, 1, text)
@@ -398,12 +408,23 @@ class FakeNav:
 
 
 class FakeDevice:
-    def __init__(self, page=None, on_click=None):
+    def __init__(self, page=None, on_click=None, screen=None):
         self.page = page
         self.on_click = on_click
+        self.screen = screen
         self.swipes = 0
         self.clicks = 0
         self.backs = 0
+
+    def app_current(self):
+        if self.screen is None:
+            return "com.kuaishou.nebula", ""
+        return self.screen.pkg, self.screen.activity
+
+    def dump(self):
+        if self.screen is None:
+            return "<hierarchy/>"
+        return self.screen.xml
 
     def swipe_up(self):
         self.swipes += 1

@@ -57,7 +57,8 @@ from .. import spec as config
 from .... import timing
 from ....screen import Screen
 from ....modules.base import BaseModule, ModuleMatch
-from ..overlays.novel_popups import NovelPopupGuard
+from ..overlays.novel_popups import (
+    NOVEL_LEAVE_POPUP_RULES, NovelPopupGuard)
 from .ids import ModuleId
 
 log = logging.getLogger(__name__)
@@ -734,17 +735,21 @@ class NovelModule(BaseModule):
         return None
 
     def leave_step(self, nav) -> bool:
-        """退出阅读页/频道页：先处理退出确认弹窗，再按返回键。"""
+        """退出阅读页/频道页：先按规则关闭退出确认弹窗，再按返回键。"""
         screen = nav.snapshot()
-
-        if screen.contains_text(*config.NOVEL_EXIT_CONFIRM_HINTS):
-            for text in config.NOVEL_EXIT_CONFIRM_BUTTONS:
-                node = screen.find_text(text)
-                if node is not None and node.bounds:
-                    log.info("小说退出确认弹窗：点击「%s」", text)
-                    nav.device.click_bounds(node.bounds)
-                    time.sleep(1.2)
-                    return True
+        overlays = getattr(nav, "overlays", None)
+        close_button = (getattr(overlays, "close_button", None)
+                        if overlays is not None else None)
+        guard = NovelPopupGuard(nav.device, close_button=close_button,
+                                rules=NOVEL_LEAVE_POPUP_RULES)
+        cleared = guard.clear(screen=screen, settle=0.0)
+        if not cleared:
+            log.warning("小说退出确认弹窗未能关闭，交由导航重试")
+            return True
+        if guard.last_cleared_count:
+            log.info("小说退出确认弹窗已按规则关闭")
+            time.sleep(1.2)
+            return True
 
         log.info("从小说页返回")
         nav.device.press_back()

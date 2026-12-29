@@ -65,6 +65,7 @@ class NovelPopupRule:
     """一个小说页弹窗的声明式规则（应用侧字段，转换为通用 PopupRule）。"""
 
     def __init__(self, key: str, title_anchors: tuple[str, ...] = (),
+                 anchor_mode: str = "exact",
                  confirm_texts: tuple[str, ...] = (),
                  confirm_rids: tuple[str, ...] = (),
                  close: tuple[str, ...] = ("confirm",),
@@ -73,6 +74,7 @@ class NovelPopupRule:
                  enabled: bool = True, priority: int = 100):
         self.key = key
         self.title_anchors = title_anchors
+        self.anchor_mode = anchor_mode
         self.confirm_texts = confirm_texts
         self.confirm_rids = confirm_rids
         self.close = close
@@ -88,7 +90,7 @@ class NovelPopupRule:
             priority=self.priority,
             enabled=self.enabled,
             anchors=self.title_anchors,
-            anchor_mode="exact",
+            anchor_mode=self.anchor_mode,
             exclude_rids=config.NOVEL_CONTENT_RIDS,
             confirm_texts=self.confirm_texts,
             confirm_rids=self.confirm_rids,
@@ -134,6 +136,19 @@ DEFAULT_NOVEL_POPUP_RULES = (
         confirm_rids=(config.NOVEL_POPUP_POSITIVE_RID,),
         close=("confirm", "positive_rid", "relative_tap"),
         relative_tap=(0.5, 0.694),
+    ),
+)
+
+# 退出阅读页/频道页时的确认弹窗：只在 NovelModule.leave_step 退出场景使用，
+# 不放进 DEFAULT_NOVEL_POPUP_RULES，避免观看/选书流程把退出确认当成普通
+# 阻断弹窗点掉。标题是原始 XML 子串（「确定要退出阅读吗」等长文案）。
+NOVEL_LEAVE_POPUP_RULES = (
+    NovelPopupRule(
+        key="exit_confirm",
+        title_anchors=config.NOVEL_EXIT_CONFIRM_HINTS,
+        anchor_mode="xml",
+        confirm_texts=config.NOVEL_EXIT_CONFIRM_BUTTONS,
+        close=("confirm",),
     ),
 )
 
