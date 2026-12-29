@@ -7090,7 +7090,7 @@
       const progressText = showProgress
         ? `${progress.index || 0}/${progress.total}` : "";
       const title = deviceStatusTitle(device);
-      html += `<th class="stats-device-th" scope="col" title="${esc(title)}"><span class="stats-dev-head"><span class="dot ${esc(dot)}" aria-hidden="true"></span><span class="stats-dev-name">${esc(device.name)}</span>${showProgress ? `<span class="stats-dev-progress" title="当前批次进度">${esc(progressText)}</span>` : ""}</span></th>`;
+      html += `<th class="stats-device-th" scope="col" title="${esc(title)}"><span class="stats-dev-head"><span class="stats-dev-who"><span class="dot ${esc(dot)}" aria-hidden="true"></span><span class="stats-dev-name">${esc(device.name)}</span></span>${showProgress ? `<span class="stats-dev-progress" title="当前批次进度">${esc(progressText)}</span>` : ""}</span></th>`;
     });
     html += "</tr></thead>";
 

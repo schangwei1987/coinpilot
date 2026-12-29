@@ -1818,6 +1818,7 @@ table.stats-matrix {
   font-size: 11px; font-weight: 600; line-height: 1.2; color: var(--fg); white-space: nowrap;
 }
 .stats-device-th .stats-dev-head { display: inline-flex; align-items: center; justify-content: center; gap: 4px; max-width: 100%; }
+.stats-dev-head .stats-dev-who { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; max-width: 100%; }
 .stats-dev-head .dot { width: 7px; height: 7px; }
 .stats-dev-head .stats-dev-name { overflow: hidden; text-overflow: ellipsis; }
 .stats-dev-head .stats-dev-progress {
@@ -2325,8 +2326,10 @@ table.stats-matrix {
   .stats-matrix th.stats-app-label,
   .stats-matrix th.stats-task-head { width: 98px; min-width: 98px; max-width: 98px; padding: 0 6px; }
   .stats-matrix th.corner { padding: 5px 6px; font-size: 10.5px; }
-  .stats-matrix th.stats-device-th { width: 68px; min-width: 68px; padding: 4px 2px; }
-  .stats-matrix th.stats-device-th .stats-dev-head { max-width: 64px; font-size: 10.5px; }
+  .stats-matrix th.stats-device-th { width: 72px; min-width: 72px; padding: 4px 2px; }
+  .stats-matrix th.stats-device-th .stats-dev-head { flex-direction: column; gap: 2px; max-width: 68px; font-size: 10.5px; }
+  .stats-matrix th.stats-device-th .stats-dev-who { max-width: 68px; }
+  .stats-matrix th.stats-device-th .stats-dev-progress { height: 14px; padding: 0 4px; font-size: 9px; }
   .stats-matrix tbody td { height: 30px; }
   .stats-cell-btn { height: 30px; }
   .stats-matrix th.stats-task-head { height: 30px; }
