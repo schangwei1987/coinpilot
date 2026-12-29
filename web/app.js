@@ -3852,6 +3852,8 @@
   // ------------------------------------------------------------ 日志
   const LOG_FILTERS = [["all", "全部"], ["warn", "告警及以上"], ["error", "仅错误"]];
   const LOG_TAG_RE = /\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]\s*\[([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\]\s?/;
+  // 仅应用级（无任务上下文）的前缀，如 [INFO] [hema]。
+  const LOG_APP_TAG_RE = /\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]\s*\[([A-Za-z0-9_.-]+)\]\s?/;
 
   function logFilterLabel(key) {
     const found = LOG_FILTERS.find(([value]) => value === key);
@@ -3908,6 +3910,37 @@
     const match = LOG_TAG_RE.exec(text || "");
     if (!match) return null;
     return { app: match[2], task: match[3], match: match[0], index: match.index };
+  }
+
+  function isAppScopedLog(text) {
+    return !parseLogTag(text) && LOG_APP_TAG_RE.test(text || "");
+  }
+
+  // 按步骤事件时间轴定位一条日志所属阶段：
+  // -1 准备阶段；0..n-1 对应步骤；n 收尾阶段（最后一步结束后）。
+  function spanIndexAt(ts, spans) {
+    if (Number.isNaN(ts) || !spans.length) return -1;
+    const first = spans[0];
+    const last = spans[spans.length - 1];
+    if (ts < first.start - 500) return -1;
+    if (Number.isFinite(last.end) && ts > last.end + 50) return spans.length;
+    for (let i = 0; i < spans.length; i += 1) {
+      const span = spans[i];
+      let end = Number.isFinite(span.end) ? span.end + 50 : Infinity;
+      const next = spans[i + 1];
+      // 宽限窗不能跨进下一步：下一步已开始后，未打标的日志按时间归下一步。
+      if (next && next.start > span.start) end = Math.min(end, next.start - 1);
+      if (ts >= span.start - 500 && ts <= end) return i;
+    }
+    return -1;
+  }
+
+  // 应用级日志（[INFO] [hema]）不归属任何步骤：仅最后一步结束后归入收尾阶段。
+  function appScopedIndexAt(ts, spans) {
+    if (Number.isNaN(ts) || !spans.length) return -1;
+    const last = spans[spans.length - 1];
+    if (Number.isFinite(last.end) && ts >= last.end) return spans.length;
+    return -1;
   }
 
   // 用步骤事件时间轴给历史日志回填任务归属（新日志已在行内带 [app/task]）。
@@ -3970,11 +4003,14 @@
           text.slice(tag.index + tag.match.length),
       };
     }
+    if (isAppScopedLog(text)) {
+      return { app: "", task: "", text };
+    }
     if (entry.ts && spans.length) {
       const ts = Date.parse(entry.ts);
       if (!Number.isNaN(ts)) {
-        const span = spans.find((item) =>
-          ts >= item.start - 500 && ts <= item.end + 2000);
+        const index = spanIndexAt(ts, spans);
+        const span = index >= 0 && index < spans.length ? spans[index] : null;
         if (span) return { app: span.app || "", task: span.task || "", text };
       }
     }
@@ -4026,12 +4062,29 @@
 
   function entryStepIndex(entry, spans) {
     const ts = entry.ts ? Date.parse(entry.ts) : NaN;
-    if (!Number.isNaN(ts)) {
+    // 行内已有 [app/task] 标签时以标签为准：相邻步骤的 step_finished /
+    // step_started 往往落在同一毫秒，单靠时间戳 + 宽限窗会把下一步开头的
+    // 日志归到上一步。
+    const text = String(entry.text || "").replace(/^\d{1,2}:\d{2}:\d{2}\s+/, "");
+    const tag = parseLogTag(text);
+    if (tag && tag.app && tag.task) {
+      let fallback = -1;
       for (let i = 0; i < spans.length; i += 1) {
-        const span = spans[i];
-        const end = Number.isFinite(span.end) ? span.end + 2000 : Infinity;
-        if (ts >= span.start - 500 && ts <= end) return i;
+        if (spans[i].app !== tag.app || spans[i].task !== tag.task) continue;
+        if (fallback < 0) fallback = i;
+        if (!Number.isNaN(ts)) {
+          const end = Number.isFinite(spans[i].end) ? spans[i].end + 2000 : Infinity;
+          if (ts >= spans[i].start - 500 && ts <= end) return i;
+        }
       }
+      if (fallback >= 0) return fallback;
+    }
+    if (isAppScopedLog(text)) {
+      return appScopedIndexAt(ts, spans);
+    }
+    if (!Number.isNaN(ts)) {
+      const index = spanIndexAt(ts, spans);
+      if (index >= 0) return index;
     }
     const info = logAttribution(entry, spans);
     if (info.app && info.task) {
@@ -4114,7 +4167,7 @@
       <button type="button" class="log-float-latest hidden" id="log-float-latest" data-action="log-jump-latest">回到底部</button>`;
   }
 
-  function renderLogRow(entry, spans) {
+  function renderLogRow(entry, spans, stepKey) {
     const info = logAttribution(entry, spans);
     let taskHtml = `<span class="task-chip cn rt" title="未绑定任务">准备</span>`;
     if (info.app && info.task) {
@@ -4122,6 +4175,8 @@
       const taskName = taskLabelFor(info.app, info.task) || info.task;
       const appCls = info.app === "hema" ? " hm" : "";
       taskHtml = `<span class="task-chip cn${appCls}" title="${esc(label + " · " + taskName + " (" + info.app + "/" + info.task + ")")}">${esc(taskName)}</span>`;
+    } else if (stepKey >= 0 && stepKey === spans.length) {
+      taskHtml = `<span class="task-chip cn rt" title="未绑定任务">收尾</span>`;
     }
     const msg = esc(info.text)
       .replace(/\[WARNING\]/g, '<span class="lvl-warn">[WARNING]</span>')
@@ -4206,7 +4261,7 @@
     filtered.forEach((entry) => {
       const key = entryStepIndex(entry, spans);
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push({ entry, rowHtml: renderLogRow(entry, spans) });
+      groups.get(key).push({ entry, rowHtml: renderLogRow(entry, spans, key) });
     });
     const orderedKeys = Array.from(groups.keys()).sort((a, b) => a - b);
     const attemptId = attempt ? attempt.id : "";
@@ -4225,6 +4280,18 @@
         const open = state.logStepOpen[openKey] === true;
         html += `<button type="button" class="log-step-fold log-prep-fold" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
           `<span class="st prep-st">准备</span><b>准备阶段</b>` +
+          `<span>${items.length} 行${open ? "" : " · 已折叠"}</span>` +
+          `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
+        if (open) html += items.map((item) => item.rowHtml).join("");
+        return;
+      }
+      if (stepInfos.length && key === stepInfos.length) {
+        // 收尾阶段（最后一步结束后的应用级/整体日志），不归并到最后一个任务。
+        const openKey = `${attemptId}:tail`;
+        const open = filtering || (typeof state.logStepOpen[openKey] === "boolean"
+          ? state.logStepOpen[openKey] : true);
+        html += `<button type="button" class="log-step-fold log-prep-fold log-tail-fold" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
+          `<span class="st prep-st">收尾</span><b>收尾阶段</b>` +
           `<span>${items.length} 行${open ? "" : " · 已折叠"}</span>` +
           `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
         if (open) html += items.map((item) => item.rowHtml).join("");
