@@ -13,7 +13,8 @@ from coinpilot.apps.hema.modules.welfare import (WelfareModule, WelfareView,
                                                 find_signin_modal_close,
                                                 signin_modal_open,
                                                 signin_state)
-from coinpilot.apps.hema.tasks.coin_balance import CoinBalanceTask
+from coinpilot.apps.hema.tasks.coin_balance import (CoinBalanceTask,
+                                                    parse_coin_balance)
 from coinpilot.apps.hema.tasks.daily_signin import DailySignInTask
 from coinpilot.apps.hema.tasks.registry import TASK_ALIASES
 from coinpilot.cli import build_parser, build_task_params
@@ -234,6 +235,7 @@ class FakeDevice:
         self.backs = 0
         self._activity = screen.activity
         self.on_click = None
+        self.on_swipe = None
 
     def app_current(self):
         return self.screen.pkg, self._activity
@@ -248,6 +250,8 @@ class FakeDevice:
 
     def swipe(self, *args, **kwargs):
         self.swipes += 1
+        if self.on_swipe is not None:
+            self.on_swipe()
 
     def press_back(self):
         self.backs += 1
@@ -753,7 +757,8 @@ class CoinBalanceEvidenceTest(unittest.TestCase):
         view = FakeWelfareView(make_screen(xml))
         ctx = make_ctx(view, xml=xml)
 
-        with mock.patch.object(config, "BALANCE_READ_ATTEMPTS", 1):
+        with mock.patch.object(config, "BALANCE_READ_ATTEMPTS", 1), \
+                mock.patch("coinpilot.apps.hema.modules.welfare_locator.time.sleep"):
             result = CoinBalanceTask().run(ctx)
 
         self.assertEqual(result.status, TaskStatus.BLOCKED)
@@ -761,6 +766,61 @@ class CoinBalanceEvidenceTest(unittest.TestCase):
         for key in ("title", "description", "button", "state"):
             self.assertIn(key, result.evidence)
         self.assertEqual(result.evidence.get("state"), "missing")
+
+    def test_reads_jifen_balance_top_text(self):
+        xml = (node("福利中心", bounds="[0,0][1080,267]")
+               + node("16067积分", bounds="[84,273][270,324]"))
+        view = FakeWelfareView(make_screen(xml))
+        ctx = make_ctx(view, xml=xml)
+
+        result = CoinBalanceTask().run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.evidence.get("coins"), 16067)
+        self.assertEqual(result.evidence.get("source"), "16067积分")
+        self.assertEqual(result.evidence.get("state"), "read")
+
+    def test_starts_mid_list_scrolls_to_top_before_reading(self):
+        top_xml = (node("福利中心", bounds="[0,0][1080,267]")
+                   + node("16067积分", bounds="[84,273][270,324]")
+                   + node("日常任务", bounds="[27,522][1053,636]"))
+        mid_xml = (node("福利中心", bounds="[0,0][1080,267]")
+                   + node("看小视频领积分 最高3300",
+                          bounds="[63,900][789,966]")
+                   + node("去观看", bounds="[807,909][1017,1011]",
+                          clickable=True)
+                   + node("0积分", bounds="[573,1614][648,1653]"))
+        top = make_screen(top_xml)
+        mid = make_screen(mid_xml)
+        view = FakeWelfareView(mid)
+        nav = FakeNav(mid, view)
+        device = FakeDevice(mid)
+
+        def swipe():
+            nav.screen = top
+            view.screen = top
+            device.screen = top
+
+        device.on_swipe = swipe
+        ctx = FakeCtx(nav, device)
+        with mock.patch(
+                "coinpilot.apps.hema.modules.welfare_locator.time.sleep"):
+            result = CoinBalanceTask().run(ctx)
+
+        self.assertGreaterEqual(device.swipes, 1)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.evidence.get("coins"), 16067)
+        self.assertEqual(result.evidence.get("source"), "16067积分")
+
+    def test_mid_list_jifen_not_misread_as_balance(self):
+        # 顶部余额滚出屏幕时，列表里的「0积分」不能被当作余额。
+        xml = (node("福利中心", bounds="[0,0][1080,267]")
+               + node("看小视频领积分 最高3300",
+                      bounds="[63,900][789,966]")
+               + node("0积分", bounds="[573,1614][648,1653]"))
+        screen = make_screen(xml)
+        self.assertEqual(parse_coin_balance(screen, (1080, 2310)),
+                         (None, ""))
 
 
 if __name__ == "__main__":

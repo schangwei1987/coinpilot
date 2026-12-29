@@ -21,7 +21,7 @@
 - 明确排除签到业务浮层（「连续签到得金币」/「立即签到」/「明日签到可领」），
   避免提前关掉任务要操作的弹窗；
 - 未知弹窗不盲点：没有匹配规则的遮挡层只记录日志/事故现场并返回未清除；
-- ``DEFAULT_WELFARE_POPUP_RULES`` 为空（尚无真机确认规则）时等价空操作。
+- 规则表 ``DEFAULT_WELFARE_POPUP_RULES`` 目前只含真机确认的翻卡结果浮层。
 """
 from __future__ import annotations
 
@@ -75,6 +75,8 @@ class PopupRule:
     def __init__(self, key: str, xml_anchors: tuple[str, ...] = (),
                  template: str | None = None,
                  threshold: float | None = None,
+                 confirm_texts: tuple[str, ...] = (),
+                 confirm_clickable: bool = False,
                  close: tuple[str, ...] | None = None,
                  relative_tap: tuple[float, float] | None = None,
                  back_safe: bool = False, enabled: bool = True):
@@ -83,6 +85,8 @@ class PopupRule:
         self.template = template
         self.threshold = (config.WELFARE_POPUP_TEMPLATE_THRESHOLD
                           if threshold is None else threshold)
+        self.confirm_texts = confirm_texts
+        self.confirm_clickable = confirm_clickable
         self.close = (config.WELFARE_POPUP_CLOSE_STRATEGIES
                       if close is None else close)
         self.relative_tap = relative_tap
@@ -102,6 +106,8 @@ class PopupRule:
             enabled=self.enabled,
             anchors=self.xml_anchors,
             anchor_mode="xml",
+            confirm_texts=self.confirm_texts,
+            confirm_clickable=self.confirm_clickable,
             template=self.template,
             threshold=self.threshold,
             close=self.close,
@@ -122,9 +128,19 @@ def _to_engine_rule(rule) -> EnginePopupRule:
     return rule.to_rule()
 
 
-# 已知入口弹窗：待真机 --dump-ui / --inspect 采集后再补规则。
-# 首版为空，守卫等价于空操作（不盲点，不引入风险）。
-DEFAULT_WELFARE_POPUP_RULES: tuple[PopupRule, ...] = ()
+# 已知入口弹窗：只落地真机确认过的规则，不盲点未知遮挡层。
+# 翻卡领金币结果浮层（2026-12-29 设备 201 实测）：
+#   「太幸运了，恭喜你直接翻出 8金币」+「放弃翻卡」/「继续看视频翻十位」，
+#   盖住福利中心任务列表；只点左侧「放弃翻卡」，绝不点右侧继续看视频。
+DEFAULT_WELFARE_POPUP_RULES: tuple[PopupRule, ...] = (
+    PopupRule(
+        key="flip_card_result",
+        xml_anchors=(config.WELFARE_FLIP_CARD_POPUP_ANCHOR,),
+        confirm_texts=(config.WELFARE_FLIP_CARD_POPUP_CONFIRM,),
+        confirm_clickable=True,
+        close=("confirm", "anonymous", "label"),
+    ),
+)
 
 # 未知新弹窗：不猜相对坐标、不点视觉 X、也不允许按返回键。
 UNKNOWN_POPUP_RULE = PopupRule(

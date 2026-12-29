@@ -312,6 +312,11 @@ SURPRISE_SIGNIN_AD_WAIT = 0.6
 # text 恒为「0123456789」重复 N 次（N = 余额位数），真实数字只画在画布上。
 # 因此按「金币余额(币)」下方该节点的 bounds 裁剪截图、分割白色字形并做
 # 0~9 模板匹配（模板见 assets/balance_digits/，40×40 灰度归一化字形）。
+# 2026-12-29 新版把「金币」改名为「积分」（顶部「16067积分」/「积分余额」），
+# 解析时两种单位与标签都要兼容。
+BALANCE_LABELS = ("金币余额", "积分余额")
+BALANCE_UNITS = ("金币", "积分")
+BALANCE_TOP_Y_RATIO = 0.45         # 余额区只可能出现在屏幕上半部分（防列表里的「N积分」误判）
 BALANCE_DIGIT_DIR = "assets/balance_digits"
 BALANCE_DIGIT_SIZE = (40, 40)
 BALANCE_DIGIT_MAX_DIFF = 0.06     # 最佳模板平均像素差上限（0~1）
@@ -320,9 +325,13 @@ BALANCE_READ_ATTEMPTS = 6
 BALANCE_READ_INTERVAL = 0.8
 
 # ---- 福利中心入口弹窗守卫（参考快手 TaskCenterPopupGuard）----
-# 首版只落地真机已确认的规则（见 overlays/welfare_popups.py）；未确认前
-# DEFAULT_WELFARE_POPUP_RULES 为空，守卫等价于空操作，不盲点未知遮挡层。
+# 规则表见 overlays/welfare_popups.py；只落地真机确认过的弹窗，不盲点未知遮挡层。
 # 明确排除签到业务浮层（「连续签到得金币」/「立即签到」等），避免误关。
+# 翻卡领金币结果浮层：「太幸运了，恭喜你直接翻出 8金币」+「放弃翻卡」/
+# 「继续看视频翻十位」，会盖住福利中心任务列表；只点「放弃翻卡」，绝不点
+# 右侧继续看视频。
+WELFARE_FLIP_CARD_POPUP_ANCHOR = "放弃翻卡"
+WELFARE_FLIP_CARD_POPUP_CONFIRM = "放弃翻卡"
 WELFARE_POPUP_CLOSE_LABELS = ("关闭", "关闭弹窗", "跳过", "×", "x")
 WELFARE_POPUP_CLOSE_STRATEGIES = ("label", "anonymous", "visual_x",
                                   "relative_tap")

@@ -109,8 +109,9 @@ class GuardTestBase:
 
 
 class DefaultNoOpTest(GuardTestBase, unittest.TestCase):
-    def test_default_rules_are_empty_and_guard_is_noop(self):
-        self.assertEqual(DEFAULT_WELFARE_POPUP_RULES, ())
+    def test_default_rules_only_flip_card_and_unknown_is_noop(self):
+        self.assertEqual([rule.key for rule in DEFAULT_WELFARE_POPUP_RULES],
+                         ["flip_card_result"])
         xml = hierarchy(
             node(text="福利中心"),
             node(text="日常任务"),
@@ -125,6 +126,32 @@ class DefaultNoOpTest(GuardTestBase, unittest.TestCase):
         self.assertEqual(device.clicks, [])
         self.assertEqual(device.taps, [])
         self.assertEqual(device.backs, 0)
+
+    def test_flip_card_result_popup_closed_via_abandon_button(self):
+        popup = hierarchy(
+            node(text="福利中心"),
+            node(text="日常任务"),
+            node(text="太幸运了，恭喜你直接翻出",
+                 rid="com.dz.hmjc:id/tvTitle"),
+            node(text="放弃翻卡", rid="com.dz.hmjc:id/btnStyle2Left",
+                 cls="android.widget.Button", clickable=True,
+                 bounds="[155,1377][429,1504]"),
+            node(text="继续看视频翻十位",
+                 rid="com.dz.hmjc:id/btnStyle2Right",
+                 cls="android.widget.Button", clickable=True,
+                 bounds="[453,1377][925,1504]"),
+        )
+        device = FakeDevice(popup)
+        device.on_click = lambda b: setattr(device, "xml", WELFARE_CLEAN)
+        guard = WelfarePopupGuard(device)
+
+        match = guard.detect(visual=False)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.key, "flip_card_result")
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        # 只点左侧「放弃翻卡」，绝不点右侧继续看视频
+        self.assertEqual(device.clicks, [(155, 1377, 429, 1504)])
+        self.assertEqual(guard.last_cleared_count, 1)
 
     def test_registry_exposes_generic_home_hooks(self):
         device = FakeDevice(WELFARE_CLEAN)

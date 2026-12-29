@@ -790,10 +790,10 @@ class CoinBalanceParseTest(unittest.TestCase):
             (None, ""))
 
     def test_hema_balance_from_custom_digit_strip_image(self):
-        def strip_screen(digits):
+        def strip_screen(digits, label="金币余额(币)"):
             count = len(digits)
             return Screen("com.dz.hmjc", "WelfareActivity", "", (
-                Node(text="金币余额(币)", bounds=(63, 303, 540, 354)),
+                Node(text=label, bounds=(63, 303, 540, 354)),
                 Node(text="0123456789" * count,
                      bounds=(63, 351, 63 + 12 + 48 * count, 468)),
                 Node(text="现金余额(元)", bounds=(549, 303, 1053, 354)),
@@ -832,6 +832,27 @@ class CoinBalanceParseTest(unittest.TestCase):
         # 位数不匹配（缺字形）时拒绝猜测
         self.assertEqual(
             parse_hema_balance_image(screen, strip_image("7932")), (None, ""))
+        # 2026-12-29 新版把「金币余额」改名为「积分余额」，同样支持
+        jifen = strip_screen("6096", label="积分余额")
+        self.assertIsNotNone(find_coin_strip_node(jifen))
+        self.assertEqual(
+            parse_hema_balance_image(jifen, strip_image("6096"),
+                                     (1080, 2310)),
+            (6096, "6096"))
+
+    def test_hema_jifen_top_text_and_top_region_guard(self):
+        top = Screen("com.dz.hmjc", "WelfareActivity", "", (
+            Node(text="16067积分", bounds=(84, 273, 270, 324)),
+            Node(text="0积分", bounds=(573, 1614, 648, 1653)),
+        ))
+        self.assertEqual(parse_hema_balance(top, (1080, 2310)),
+                         (16067, "16067积分"))
+        # 顶部余额滚出屏幕后，列表里的「0积分」不能被当成余额
+        mid = Screen("com.dz.hmjc", "WelfareActivity", "", (
+            Node(text="看小视频领积分 最高3300", bounds=(63, 900, 789, 966)),
+            Node(text="0积分", bounds=(573, 1614, 648, 1653)),
+        ))
+        self.assertEqual(parse_hema_balance(mid, (1080, 2310)), (None, ""))
 
     def test_hema_digit_templates_cover_all_digits(self):
         templates = _load_digit_templates()

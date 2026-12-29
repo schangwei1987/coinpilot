@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """读取河马剧场账户金币余额（内部任务，供收益统计快照使用）。
 
-只读任务：停在福利中心，读取顶部「金币余额(币)」并写入 ``evidence.coins``。
+只读任务：停在福利中心顶部，读取顶部「金币余额(币)」/新版「积分余额」
+并写入 ``evidence.coins``。开始读取前先回顶，保证不是从列表中部开始；
 不点击、不领取；**绝不读取现金余额**（现金与金币是独立余额）。
 
 读取来源（按优先级）：
-1. 旧版无障碍文本 ``N金币``（顶部纯文本节点）；
+1. 旧版无障碍文本 ``N金币`` / 新版 ``N积分``（顶部纯文本节点）；
 2. 新版自定义滚动数字控件：无障碍 ``text`` 恒为「0123456789」重复 N 次
    （N = 余额位数），真实数字只在画布上。按该节点 bounds 裁剪截图，分割
    白色字形并与 ``assets/balance_digits/`` 的 0~9 模板比对（纯 Pillow，
@@ -30,9 +31,11 @@ from ....tasks.base import BaseTask, TaskResult, task_progress
 
 log = logging.getLogger(__name__)
 
-# 福利中心顶部余额文案实测为「21056金币」；排除「今日还可领取 N 金币」等
-# 带前缀的文案，要求整段就是「数字+金币」。
-_BALANCE_RE = re.compile(r"^([\d,]+)\s*金币$")
+# 福利中心顶部余额文案实测为「21056金币」；新版（2026-12-29）改名为
+# 「16067积分」/「积分余额」。排除「今日还可领取 N 金币」等带前缀的文案，
+# 要求整段就是「数字+金币/积分」。
+_BALANCE_RE = re.compile(
+    r"^([\d,]+)\s*(?:%s)$" % "|".join(config.BALANCE_UNITS))
 # 新版自定义滚动数字控件：text 是「0123456789」重复 N 次（每列 10 个字符）。
 _DIGIT_STRIP_RE = re.compile(r"^(?:0123456789)+$")
 _WELFARE_TAB_RID = "com.dz.hmjc:id/lv_welfare_bottom"
@@ -59,14 +62,19 @@ def _welfare_tab_bounds(screen):
     return welfare.welfare_tab_bounds(screen)
 
 
-def find_coin_strip_node(screen):
-    """定位「金币余额(币)」下方自定义滚动数字节点；没有返回 None。"""
+def find_coin_strip_node(screen, window_size=None):
+    """定位「金币余额/积分余额」下方自定义滚动数字节点；没有返回 None。"""
     if screen is None:
         return None
+    _, height = window_size if window_size else (0, 0)
     header = None
     for node in screen.nodes:
         labels = ((node.text or "").strip(), (node.desc or "").strip())
-        if not any("金币余额" in label for label in labels):
+        if not any(hint in label for label in labels
+                   for hint in config.BALANCE_LABELS):
+            continue
+        if (window_size is not None and node.bounds
+                and node.bounds[1] > height * config.BALANCE_TOP_Y_RATIO):
             continue
         if node.bounds:
             header = node
@@ -93,10 +101,11 @@ def find_coin_strip_node(screen):
     return candidates[0][1]
 
 
-def parse_coin_balance(screen):
+def parse_coin_balance(screen, window_size=None):
     """从福利中心快照解析金币余额，返回 (coins, 原始文案) 或 (None, "")。"""
     if screen is None:
         return None, ""
+    _, height = window_size if window_size else (0, 0)
     candidates = []
     for node in screen.nodes:
         text = (node.text or "").strip()
@@ -107,6 +116,10 @@ def parse_coin_balance(screen):
             continue
         digits = match.group(1).replace(",", "")
         if not digits.isdigit():
+            continue
+        if (window_size is not None and node.bounds
+                and node.bounds[1] > height * config.BALANCE_TOP_Y_RATIO):
+            # 列表里的「0积分」等不是顶部余额，滚到中部时不能误读。
             continue
         y = node.bounds[1] if node.bounds else 10 ** 9
         candidates.append((y, int(digits), text))
@@ -253,14 +266,14 @@ def _match_digit(glyph, templates):
     return best_digit, best_diff, margin
 
 
-def parse_coin_balance_image(screen, image):
+def parse_coin_balance_image(screen, image, window_size=None):
     """从福利中心截图识别金币余额，返回 (coins, 原始数字串) 或 (None, "")。
 
     ``image`` 为整屏截图（与节点 bounds 同一像素坐标系）。仅在找到
-    「金币余额」下方自定义滚动数字节点时尝试；位数由节点 text 长度推出，
-    每个字形都必须通过置信度门槛，否则返回 (None, "") 由调用方重试。
+    「金币余额 / 积分余额」下方自定义滚动数字节点时尝试；位数由节点 text
+    长度推出，每个字形都必须通过置信度门槛，否则返回 (None, "") 由调用方重试。
     """
-    strip = find_coin_strip_node(screen)
+    strip = find_coin_strip_node(screen, window_size)
     if strip is None or image is None:
         return None, ""
     text = (strip.text or "").strip()
@@ -291,6 +304,17 @@ def parse_coin_balance_image(screen, image):
     return int(raw), raw
 
 
+def _window_size(ctx):
+    """取设备窗口尺寸；测试桩缺失时返回 None（不启用顶部区域约束）。"""
+    try:
+        size = ctx.device.window_size()
+        if size and len(size) == 2 and size[0] > 0 and size[1] > 0:
+            return int(size[0]), int(size[1])
+    except Exception:
+        pass
+    return None
+
+
 class CoinBalanceTask(BaseTask):
     name = "读取金币余额"
 
@@ -317,16 +341,27 @@ class CoinBalanceTask(BaseTask):
         log.warning("未找到福利中心入口")
         return False
 
-    def _read_from_image(self, ctx, screen):
+    def _read_from_image(self, ctx, screen, window_size=None):
         """截图识别自定义滚动数字控件；低置信/失败返回 (None, "")。"""
-        if find_coin_strip_node(screen) is None:
+        if find_coin_strip_node(screen, window_size) is None:
             return None, ""
         try:
             image = screen.ensure_image(ctx.device)
         except Exception as e:
             log.debug("金币余额截图失败: %s", e)
             return None, ""
-        return parse_coin_balance_image(screen, image)
+        return parse_coin_balance_image(screen, image, window_size)
+
+    @staticmethod
+    def _scroll_to_top(ctx, view, screen):
+        """余额区不在当前屏时回顶：福利中心是长列表，余额只在最顶部。
+
+        其他河马任务都会先 ``ensure_top`` 再扫描；若任务从列表中部开始
+        （例如上一个任务滚到底），直接读当前屏必然找不到余额。
+        """
+        locator = welfare.WelfareTaskLocator(ctx.device, view=view)
+        locator.scroll_to_top(screen=screen)
+        return locator.last_screen or screen
 
     def run(self, ctx) -> TaskResult:
         task_progress(ctx, "读取金币余额")
@@ -340,25 +375,33 @@ class CoinBalanceTask(BaseTask):
                 return TaskResult.blocked(
                     "无法进入福利中心",
                     **_balance_evidence("enter_failed"))
+        window_size = _window_size(ctx)
+        screen = ctx.nav.snapshot()
+        if not welfare.in_welfare_screen(screen):
+            return TaskResult.blocked(
+                "当前不在福利中心",
+                **_balance_evidence("left"))
         pending_coins = None
         pending_raw = ""
         saw_strip = False
+        scrolled = False
         for attempt in range(config.BALANCE_READ_ATTEMPTS):
-            screen = ctx.nav.snapshot()
-            if not welfare.in_welfare_screen(screen):
-                return TaskResult.blocked(
-                    "当前不在福利中心",
-                    **_balance_evidence("left"))
-            coins, raw = parse_coin_balance(screen)
+            if attempt > 0:
+                screen = ctx.nav.snapshot()
+                if not welfare.in_welfare_screen(screen):
+                    return TaskResult.blocked(
+                        "当前不在福利中心",
+                        **_balance_evidence("left"))
+            coins, raw = parse_coin_balance(screen, window_size)
             if coins is not None:
                 log.info("读取到金币余额：%d（%s）", coins, raw)
                 return TaskResult.done(
                     "已读取金币余额",
                     **_balance_evidence("read", coins=coins, source=raw))
-            strip = find_coin_strip_node(screen)
+            strip = find_coin_strip_node(screen, window_size)
             if strip is not None:
                 saw_strip = True
-                coins, raw = self._read_from_image(ctx, screen)
+                coins, raw = self._read_from_image(ctx, screen, window_size)
             if coins is not None:
                 if pending_coins == coins:
                     log.info("读取到金币余额：%d（%s）", coins, raw)
@@ -368,6 +411,15 @@ class CoinBalanceTask(BaseTask):
                 pending_coins, pending_raw = coins, raw
             else:
                 pending_coins = None
+            if coins is None and not scrolled and attempt > 0:
+                # 先给页面一屏渲染时间；仍未找到余额区说明不在顶部，回顶重读。
+                scrolled = True
+                screen = self._scroll_to_top(ctx, view, screen)
+                if not welfare.in_welfare_screen(screen):
+                    return TaskResult.blocked(
+                        "当前不在福利中心",
+                        **_balance_evidence("left"))
+                continue
             if attempt < config.BALANCE_READ_ATTEMPTS - 1:
                 time.sleep(config.BALANCE_READ_INTERVAL)
                 task_progress(ctx, "等待金币余额渲染")
