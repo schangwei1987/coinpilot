@@ -100,6 +100,47 @@ _SURPRISE_SIGNIN = (
 )
 
 
+_FLIP_CARD = (
+    _p("enter_timeout", "float", 8.0, "进入超时",
+       "等待进入福利中心的最长时间。", minimum=0, advanced=True, unit="秒"),
+    _p("dialog_timeout", "float", 5.0, "浮层超时",
+       "点击「领金币」后等待翻卡浮层出现的最长时间。",
+       minimum=0, unit="秒"),
+    _p("ad_enter_timeout", "float", 20.0, "广告进入超时",
+       "点击「继续看视频翻X位」后等待广告出现的最长时间。",
+       minimum=0, unit="秒"),
+    _p("ad_wait_seconds", "float", 32.0, "广告等待时间",
+       "不读取广告进度，进入广告后固定等待多少秒再关闭。",
+       minimum=0, unit="秒"),
+    _p("close_verify_timeout", "float", 2.0, "关闭确认超时",
+       "关闭翻卡浮层/结果浮层后等待其消失的最长时间。",
+       minimum=0, advanced=True, unit="秒"),
+    _p("poll_interval", "float", 0.5, "轮询间隔",
+       "等待广告关闭/页面状态时的轮询间隔。",
+       minimum=0.05, advanced=True, unit="秒"),
+    _p("max_close_steps", "int", 10, "广告关闭步数上限",
+       "关闭广告（跳过→挽留确认→返回）最多尝试的步数。",
+       minimum=1, advanced=True, unit="步"),
+    _p("max_flips", "int", 6, "最多翻卡次数",
+       "单次执行最多翻卡轮次（正常 4 位，安全上限）。",
+       minimum=1, advanced=True, unit="次"),
+    _p("max_incomplete_retries", "int", 5, "未完成重试上限",
+       "出现「你未完成」浮层时继续看视频重试的最多次数。",
+       minimum=0, advanced=True, unit="次"),
+    _p("claim_timeout", "float", 6.0, "领取确认超时",
+       "点击「立即领取」后等待浮层关闭/变化的最长时间。",
+       minimum=0, advanced=True, unit="秒"),
+    _p("max_attempts", "int", 2, "最大尝试次数",
+       "整个翻卡流程最多尝试的次数。", minimum=1, unit="次"),
+    _p("max_scrolls", "int", 30, "最多滑动次数",
+       "查找任务入口时最多回顶/扫描多少次。",
+       minimum=0, advanced=True, unit="次"),
+    _p("scroll_interval", "float", 0.8, "滑动间隔",
+       "扫描任务列表时每次滑动后的等待时间。",
+       minimum=0, advanced=True, unit="秒"),
+)
+
+
 _WATCH_DRAMA = (
     _p("min_watch_seconds", "float", 30.0, "每集最短观看",
        "每一集至少观看的时间。", minimum=0, unit="秒"),
@@ -204,6 +245,16 @@ TASK_DECLARATIONS = {
         resume_policy="checkpoint",
         estimate_minutes=(1, 2),
         params=_SURPRISE_SIGNIN,
+    ),
+    "flip-card": TaskDeclaration(
+        key="flip-card",
+        label="翻卡领积分",
+        description="在福利中心点「翻卡领积分」的「领金币」，逐位看视频翻卡，"
+                    "广告固定等待 32 秒后按「跳过→残忍离开」关闭，"
+                    "全部翻完后点「立即领取」。",
+        resume_policy="checkpoint",
+        estimate_minutes=(3, 6),
+        params=_FLIP_CARD,
     ),
     "watch-drama": TaskDeclaration(
         key="watch-drama",

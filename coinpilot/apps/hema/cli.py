@@ -36,6 +36,21 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "scroll_interval": "hema_surprise_scroll_interval",
         "max_ad_steps": "hema_surprise_max_ad_steps",
     },
+    "flip-card": {
+        "enter_timeout": "hema_flip_enter_timeout",
+        "dialog_timeout": "hema_flip_dialog_timeout",
+        "ad_enter_timeout": "hema_flip_ad_enter_timeout",
+        "ad_wait_seconds": "hema_flip_ad_wait",
+        "close_verify_timeout": "hema_flip_close_verify_timeout",
+        "poll_interval": "hema_flip_poll_interval",
+        "max_close_steps": "hema_flip_max_close_steps",
+        "max_flips": "hema_flip_max_flips",
+        "max_incomplete_retries": "hema_flip_max_incomplete_retries",
+        "claim_timeout": "hema_flip_claim_timeout",
+        "max_attempts": "hema_flip_attempts",
+        "max_scrolls": "hema_flip_max_scrolls",
+        "scroll_interval": "hema_flip_scroll_interval",
+    },
     "watch-drama": {
         "min_watch_seconds": "hema_watch_min",
         "max_watch_seconds": "hema_watch_max",
@@ -173,6 +188,76 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=int, default=config.SURPRISE_SIGNIN_MAX_AD_STEPS, metavar="N",
         help=f"被自动带进广告后放弃奖励返回的最多步数"
              f"（默认 {config.SURPRISE_SIGNIN_MAX_AD_STEPS}）")
+
+    flip = parser.add_argument_group("河马剧场翻卡领积分任务")
+    flip.add_argument(
+        "--hema-flip-enter-timeout", dest="hema_flip_enter_timeout",
+        type=float, default=config.FLIP_CARD_ENTER_TIMEOUT, metavar="SEC",
+        help=f"进入福利中心的等待秒数"
+             f"（默认 {config.FLIP_CARD_ENTER_TIMEOUT:g}）")
+    flip.add_argument(
+        "--hema-flip-dialog-timeout", dest="hema_flip_dialog_timeout",
+        type=float, default=config.FLIP_CARD_DIALOG_TIMEOUT, metavar="SEC",
+        help=f"点击「领金币」后等待翻卡浮层的秒数"
+             f"（默认 {config.FLIP_CARD_DIALOG_TIMEOUT:g}）")
+    flip.add_argument(
+        "--hema-flip-ad-enter-timeout",
+        dest="hema_flip_ad_enter_timeout", type=float,
+        default=config.FLIP_CARD_AD_ENTER_TIMEOUT, metavar="SEC",
+        help=f"点击「继续看视频翻X位」后等待广告的秒数"
+             f"（默认 {config.FLIP_CARD_AD_ENTER_TIMEOUT:g}）")
+    flip.add_argument(
+        "--hema-flip-ad-wait", dest="hema_flip_ad_wait", type=float,
+        default=config.FLIP_CARD_AD_WAIT_SECONDS, metavar="SEC",
+        help=f"进入广告后固定等待多少秒再关闭（不读进度）"
+             f"（默认 {config.FLIP_CARD_AD_WAIT_SECONDS:g}）")
+    flip.add_argument(
+        "--hema-flip-close-verify-timeout",
+        dest="hema_flip_close_verify_timeout", type=float,
+        default=config.FLIP_CARD_CLOSE_VERIFY_TIMEOUT, metavar="SEC",
+        help=f"关闭浮层后等待其消失的秒数"
+             f"（默认 {config.FLIP_CARD_CLOSE_VERIFY_TIMEOUT:g}）")
+    flip.add_argument(
+        "--hema-flip-poll-interval", dest="hema_flip_poll_interval",
+        type=float, default=config.FLIP_CARD_AD_POLL_INTERVAL, metavar="SEC",
+        help=f"等待广告关闭/页面状态的轮询间隔"
+             f"（默认 {config.FLIP_CARD_AD_POLL_INTERVAL:g}）")
+    flip.add_argument(
+        "--hema-flip-max-close-steps", dest="hema_flip_max_close_steps",
+        type=int, default=config.FLIP_CARD_MAX_CLOSE_STEPS, metavar="N",
+        help=f"关闭广告最多尝试的步数"
+             f"（默认 {config.FLIP_CARD_MAX_CLOSE_STEPS}）")
+    flip.add_argument(
+        "--hema-flip-max-flips", dest="hema_flip_max_flips", type=int,
+        default=config.FLIP_CARD_MAX_FLIPS, metavar="N",
+        help=f"单次执行最多翻卡轮次"
+             f"（默认 {config.FLIP_CARD_MAX_FLIPS}）")
+    flip.add_argument(
+        "--hema-flip-max-incomplete-retries",
+        dest="hema_flip_max_incomplete_retries", type=int,
+        default=config.FLIP_CARD_MAX_INCOMPLETE_RETRIES, metavar="N",
+        help=f"「你未完成」浮层最多重试次数"
+             f"（默认 {config.FLIP_CARD_MAX_INCOMPLETE_RETRIES}）")
+    flip.add_argument(
+        "--hema-flip-claim-timeout", dest="hema_flip_claim_timeout",
+        type=float, default=config.FLIP_CARD_CLAIM_TIMEOUT, metavar="SEC",
+        help=f"点击「立即领取」后等待浮层关闭/变化的秒数"
+             f"（默认 {config.FLIP_CARD_CLAIM_TIMEOUT:g}）")
+    flip.add_argument(
+        "--hema-flip-attempts", dest="hema_flip_attempts", type=int,
+        default=config.FLIP_CARD_MAX_ATTEMPTS, metavar="N",
+        help=f"整个翻卡流程最多尝试几次"
+             f"（默认 {config.FLIP_CARD_MAX_ATTEMPTS}）")
+    flip.add_argument(
+        "--hema-flip-max-scrolls", dest="hema_flip_max_scrolls",
+        type=int, default=config.FLIP_CARD_MAX_SCROLLS, metavar="N",
+        help=f"查找翻卡入口时最多回顶/扫描滑动几次"
+             f"（默认 {config.FLIP_CARD_MAX_SCROLLS}）")
+    flip.add_argument(
+        "--hema-flip-scroll-interval", dest="hema_flip_scroll_interval",
+        type=float, default=config.FLIP_CARD_SCROLL_INTERVAL, metavar="SEC",
+        help=f"扫描任务列表时每次滑动后的等待秒数"
+             f"（默认 {config.FLIP_CARD_SCROLL_INTERVAL:g}）")
 
     group = parser.add_argument_group("河马剧场看剧任务")
     group.add_argument(

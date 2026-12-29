@@ -1,0 +1,866 @@
+# -*- coding: utf-8 -*-
+"""河马剧场「翻卡领积分」：福利中心 → 领金币 → 继续看视频翻X位 → 关闭广告 → 翻完领取。
+
+入口
+    福利中心（``WelfareActivity``，本应用起点页）「日常任务」列表里的
+    「翻卡领积分 最高9999」行 + 右侧「领金币」按钮；行下方是 4 张卡
+    「翻千位 / 翻百位 / 翻十位 / 个位」，未翻显示「开」，已翻显示数字。
+    入口身份由 ``spec.TASK_TITLE_RULES["flip-card"]`` 声明（只认标题，
+    兼容旧版「翻卡领金币」），统一走 ``WelfareTaskLocator``。
+
+流程
+    1. 找到入口行后先把行滚到屏幕中部（避开右下角宝箱浮窗的热区），
+       再点「领金币」；
+    2. 等待原生浮层 ``dlContinueDialog``，点右侧「继续看视频翻X位」；
+    3. 广告出现后不读进度，默认等待 32 秒，再走通用关闭流程：
+       「跳过」→ 挽留弹窗「残忍离开」，回到福利中心；
+    4. 回到浮层后：
+       - 结果浮层（含「放弃翻卡」/「运气爆棚…」）→ 本次翻卡成功，继续点
+         「继续看视频翻X位」翻下一位；
+       - 「你未完成」浮层 → 不结束，继续点「继续看视频翻X位」重试；
+       - 浮层没有「继续看视频翻X位」→ 已翻完/无机会，点「立即领取」领取；
+         若最后一位的结果浮层没有领取按钮，先「放弃翻卡」关闭，再重新点
+         入口「领金币」打开带「立即领取」的浮层领取；
+    5. 收尾关闭残留翻卡浮层（放弃翻卡 / 右上角 X），返回起点页继续其他任务。
+
+广告关闭约束（2026-12-29 0.201 真机）
+    - 只点白名单控件：顶部「跳过」、挽留弹窗「残忍离开 / 放弃奖励离开 /
+      确认离开 / 放弃奖励」、「是否放弃领奖」的「是」、关闭文案；
+    - 绝不点「继续试玩 / 继续浏览 / 继续观看 / 领取 / 立即前往 / 免费下载 /
+      立即下载 / 重玩 / 反馈」或广告正文；
+    - 节点树找不到「跳过」时用 OCR 兜底；再不行按返回键；
+    - 广告跳出河马应用（应用商店 / 外部 App）时先按返回，再经 Navigator
+      拉回福利中心；拉不回则返回 BLOCKED 交框架恢复。
+
+结束条件与结果语义
+    - 翻完并领取成功 → ``TaskResult.done("翻卡领取成功")``（``done.completed``）；
+    - 行按钮已是完成类文案 → ``TaskResult.done("今日已翻卡", code="done.already_done")``；
+    - 扫描到底但未见到该任务行 → 抛 ``TaskUnavailableError``
+      （``unavailable.entry_missing``）；
+    - 多次「未完成」仍未翻出、或达到翻卡轮次上限 → ``TaskResult.limited``
+      （``limit.incomplete`` / ``limit.cap``）；
+    - 入口按钮未定义 → ``TaskResult.failed(..., code="failed.unsupported")``；
+    - 无法进入/离开福利中心、浮层/广告未出现、广告无法关闭、领取未确认
+      → ``TaskResult.blocked(...)`` + 证据。
+"""
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import nullcontext
+
+from .. import spec as config
+from ..modules import ad, welfare
+from ..modules.ids import ModuleId
+from .base import (can_start_from_home, evidence as _evidence,
+                   set_task_entry, welfare_view)
+from .... import timing
+from ....screen import Screen, parse_nodes
+from ....tasks.base import (BaseTask, TaskResult, TaskUnavailableError,
+                            task_progress)
+
+log = logging.getLogger(__name__)
+
+_UNSET = object()
+
+
+def _adb_dump_mode(device):
+    """福利中心长 H5 列表定位期间临时切到 adb dump（不支持时为空操作）。"""
+    fn = getattr(device, "adb_dump_mode", None)
+    return fn() if callable(fn) else nullcontext()
+
+
+def _lookup_evidence(lookup, state: str, **extra) -> dict:
+    data = _evidence(state=state)
+    if lookup is not None:
+        ev = lookup.evidence()
+        for key in ("title", "description", "button", "source",
+                    "row_bounds", "pages", "readable_pages",
+                    "unreadable_pages", "reached_bottom", "stuck",
+                    "dom_present"):
+            if key in ev:
+                data[key] = ev[key]
+    data["task_key"] = welfare.FLIP_CARD_TASK_KEY
+    data.update(extra)
+    return data
+
+
+class FlipCardTask(BaseTask):
+    """福利中心「翻卡领积分」：翻完剩余卡片并领取。"""
+
+    name = "翻卡领积分"
+
+    def __init__(self,
+                 enter_timeout: float = config.FLIP_CARD_ENTER_TIMEOUT,
+                 dialog_timeout: float = config.FLIP_CARD_DIALOG_TIMEOUT,
+                 ad_enter_timeout: float = config.FLIP_CARD_AD_ENTER_TIMEOUT,
+                 ad_wait_seconds: float = config.FLIP_CARD_AD_WAIT_SECONDS,
+                 close_verify_timeout: float = (
+                     config.FLIP_CARD_CLOSE_VERIFY_TIMEOUT),
+                 poll_interval: float = config.FLIP_CARD_AD_POLL_INTERVAL,
+                 max_close_steps: int = config.FLIP_CARD_MAX_CLOSE_STEPS,
+                 max_flips: int = config.FLIP_CARD_MAX_FLIPS,
+                 max_incomplete_retries: int = (
+                     config.FLIP_CARD_MAX_INCOMPLETE_RETRIES),
+                 claim_timeout: float = config.FLIP_CARD_CLAIM_TIMEOUT,
+                 max_attempts: int = config.FLIP_CARD_MAX_ATTEMPTS,
+                 max_scrolls: int = config.FLIP_CARD_MAX_SCROLLS,
+                 scroll_interval: float = config.FLIP_CARD_SCROLL_INTERVAL):
+        if enter_timeout < 0 or dialog_timeout < 0 or ad_enter_timeout < 0:
+            raise ValueError("翻卡超时参数不能为负数")
+        if ad_wait_seconds < 0 or close_verify_timeout < 0:
+            raise ValueError("ad_wait_seconds / close_verify_timeout 不能为负数")
+        if poll_interval <= 0 or scroll_interval < 0:
+            raise ValueError("poll_interval 必须大于 0，scroll_interval 不能为负")
+        if max_close_steps < 1 or max_flips < 1:
+            raise ValueError("max_close_steps / max_flips 必须 >= 1")
+        if max_incomplete_retries < 0:
+            raise ValueError("max_incomplete_retries 不能为负数")
+        if claim_timeout < 0:
+            raise ValueError("claim_timeout 不能为负数")
+        if max_attempts < 1:
+            raise ValueError("max_attempts 必须 >= 1")
+        if max_scrolls < 0:
+            raise ValueError("max_scrolls 不能为负数")
+
+        self.enter_timeout = enter_timeout
+        self.dialog_timeout = dialog_timeout
+        self.ad_enter_timeout = ad_enter_timeout
+        self.ad_wait_seconds = ad_wait_seconds
+        self.close_verify_timeout = close_verify_timeout
+        self.poll_interval = poll_interval
+        self.max_close_steps = max_close_steps
+        self.max_flips = max_flips
+        self.max_incomplete_retries = max_incomplete_retries
+        self.claim_timeout = claim_timeout
+        self.max_attempts = max_attempts
+        self.max_scrolls = max_scrolls
+        self.scroll_interval = scroll_interval
+        self.close_step_wait = config.FLIP_CARD_CLOSE_STEP_WAIT
+        self._ocr_engine = _UNSET
+
+    # ---------- 生命周期 ----------
+    def can_start(self, ctx) -> bool:
+        """在河马剧场里就可尝试；翻卡状态由 run 进入福利中心后判断。"""
+        return can_start_from_home(ctx)
+
+    def is_done(self, ctx) -> bool | None:
+        """只读探测：当前屏能看到该行时给结论，否则 None 交给 run 扫描。"""
+        screen = ctx.nav.snapshot()
+        if not welfare.in_welfare_center_screen(screen):
+            return None
+        locator = welfare.WelfareTaskLocator(
+            ctx.device, snapshot=lambda: screen, use_ocr=False)
+        state, _ = welfare.flip_card_state_with_locator(locator, screen)
+        if state == "pending":
+            return False
+        if state == "done":
+            return True
+        if welfare.flip_card_cooldown_present(screen):
+            return True
+        return None
+
+    def start(self, ctx) -> bool:
+        """进入福利中心；失败返回 False（瞬态 BLOCKED，可由框架恢复）。"""
+        if welfare_view(ctx, self.enter_timeout) is None:
+            log.warning("无法进入福利中心，无法执行翻卡领积分")
+            return False
+        log.info("已进入福利中心")
+        return True
+
+    def run(self, ctx) -> TaskResult:
+        view = self._view(ctx)
+        if view is None:
+            return TaskResult.blocked(
+                "福利中心页面门面缺失", **_evidence(state="no_view"))
+        if not view.is_visible() and not self.start(ctx):
+            return TaskResult.blocked(
+                "无法进入福利中心", **_evidence(state="enter_failed"))
+
+        last_evidence = _evidence(state="init")
+        for attempt in range(1, self.max_attempts + 1):
+            task_progress(ctx, "翻卡领积分")
+            if not view.is_visible():
+                log.warning("翻卡过程中离开福利中心，尝试重新进入")
+                if not self.start(ctx):
+                    return TaskResult.blocked(
+                        "翻卡过程中离开福利中心且无法重新进入",
+                        **_evidence(state="left", attempt=attempt))
+
+            result, failure = self._run_attempt(ctx, view, attempt)
+            if result is not None:
+                return result
+            last_evidence = failure or _evidence(state="retry",
+                                                 attempt=attempt)
+            self._close_dialog_if_open(ctx, view)
+            time.sleep(1.0)
+
+        log.warning("翻卡领积分尝试 %d 次仍未完成", self.max_attempts)
+        return TaskResult.blocked(
+            f"翻卡领积分尝试 {self.max_attempts} 次仍未完成",
+            **last_evidence)
+
+    def finish(self, ctx) -> None:
+        """收尾前关闭残留翻卡浮层（放弃翻卡 / 右上角 X），再回起点页。"""
+        try:
+            view = self._view(ctx)
+            if view is not None:
+                self._close_dialog_if_open(ctx, view)
+        except Exception:
+            log.debug("收尾关闭翻卡浮层失败（忽略）", exc_info=True)
+        super().finish(ctx)
+
+    # ---------- 主流程 ----------
+    def _run_attempt(self, ctx, view, attempt: int):
+        """定位入口 → 滚到屏幕中部 → 点领金币 → 进入翻卡循环。
+
+        返回 ``(TaskResult | None, evidence)``；None 表示本轮未完成、可重试。
+        """
+        with _adb_dump_mode(ctx.device):
+            locator = welfare.WelfareTaskLocator(ctx.device, view=view)
+            # 4 位全部翻完后入口行变成「距下次翻卡」冷却卡片：adb dump 能读到
+            # 整份 H5 DOM，直接判定今日已翻完，不必再回顶逐屏扫描。
+            if welfare.flip_card_cooldown_present(view.snapshot()):
+                log.info("翻卡领积分今日已翻完（冷却中）")
+                return TaskResult.done(
+                    "今日已翻完", code="done.already_done",
+                    **_evidence(state="cooldown", attempt=attempt)), None
+            lookup = welfare.locate_task_entry(
+                view, welfare.FLIP_CARD_TASK_KEY, locator=locator,
+                max_scrolls=self.max_scrolls,
+                settle=(self.scroll_interval if self.scroll_interval > 0
+                        else config.WELFARE_SCAN_SETTLE),
+                allow_ocr=True, ensure_top=True,
+                display_name=config.FLIP_CARD_ROW_TEXT)
+            if lookup.state == "left":
+                return TaskResult.blocked(
+                    "定位翻卡领积分入口时离开福利中心",
+                    **lookup.evidence()), None
+            if lookup.state == "not_found":
+                if self._cooldown_present(ctx, view):
+                    log.info("翻卡领积分今日已翻完（冷却中）")
+                    return TaskResult.done(
+                        "今日已翻完", code="done.already_done",
+                        **_lookup_evidence(lookup, "cooldown",
+                                           attempt=attempt)), None
+                evidence = {
+                    "task": config.FLIP_CARD_ROW_TEXT,
+                    "task_key": welfare.FLIP_CARD_TASK_KEY,
+                    "reason": "未找到任务入口",
+                    **lookup.evidence(),
+                }
+                log.warning("福利中心未发现翻卡领积分任务入口: %s", evidence)
+                raise TaskUnavailableError(
+                    "未找到任务入口", evidence,
+                    code="unavailable.entry_missing")
+            if not lookup.found:
+                return TaskResult.blocked(
+                    "无法确认翻卡领积分入口状态",
+                    **lookup.evidence()), None
+
+            row = lookup.row
+            set_task_entry(ctx, lookup.entry)
+            state = welfare.flip_card_row_state(row)
+            if state == "done":
+                log.info("福利中心「%s」行按钮为「%s」，今日已翻卡",
+                         row.title, row.button_text)
+                return TaskResult.done(
+                    "今日已翻卡", code="done.already_done",
+                    **_lookup_evidence(lookup, "done")), None
+            if state != "pending":
+                return TaskResult.failed(
+                    "翻卡领积分入口按钮未定义", code="failed.unsupported",
+                    **_lookup_evidence(lookup, "unsupported",
+                                       button=row.button_text)), None
+
+            # 把待做任务滑到屏幕中部，避开右下角宝箱浮窗热区。
+            row, screen = locator.scroll_to_middle(
+                welfare.FLIP_CARD_QUERY, row, screen=view.snapshot(),
+                y_min_ratio=config.FLIP_CARD_SAFE_Y_MIN_RATIO,
+                y_max_ratio=config.FLIP_CARD_SAFE_Y_MAX_RATIO)
+            if (row is None
+                    or locator.safe_click_bounds(row, screen=screen) is None):
+                return TaskResult.blocked(
+                    "翻卡入口不在安全点击区或被遮挡",
+                    **_lookup_evidence(lookup, "unsafe_click")), None
+            if row.button_clickable:
+                if not locator.click(row, query=welfare.FLIP_CARD_QUERY,
+                                     screen=screen):
+                    return TaskResult.blocked(
+                        "翻卡入口点击失败",
+                        **_lookup_evidence(lookup, "click_failed")), None
+                log.info("点击翻卡领积分「%s」@ %s",
+                         row.button_text, row.button_bounds)
+            else:
+                # 当天还没翻过任何一位时「领金币」置灰不可点，先点卡片
+                # 「翻个位」（开）进入「解锁看视频翻个位」浮层。
+                card_bounds = welfare.flip_card_start_card_bounds(
+                    screen, locator.window_size())
+                if card_bounds is None:
+                    return TaskResult.blocked(
+                        "翻卡领积分「领金币」不可点且未找到「翻个位」卡片",
+                        **_lookup_evidence(lookup, "card_missing")), None
+                log.info("「%s」按钮不可点，点击「翻个位」卡片 @ %s",
+                         row.button_text, card_bounds)
+                ctx.device.click_bounds(card_bounds)
+
+        # 弹窗交互：退出 adb dump 模式后用 uiautomator2（弹窗内嵌广告动画，
+        # adb dump 会因 idle 超时丢节点）。
+        dialog = self._wait_dialog(ctx, view, self.dialog_timeout)
+        if dialog is None:
+            log.warning("点击「%s」后未出现翻卡浮层", row.button_text)
+            return None, _lookup_evidence(lookup, "dialog_timeout",
+                                          attempt=attempt)
+        return self._flip_loop(ctx, view, lookup, dialog, attempt)
+
+    def _flip_loop(self, ctx, view, lookup, dialog, attempt: int):
+        flips = 0
+        incomplete = 0
+        ad_events = []
+        no_ad_retries = 0
+        while True:
+            task_progress(ctx, "翻卡领积分")
+            if dialog.continue_bounds is not None:
+                if flips >= self.max_flips:
+                    return TaskResult.limited(
+                        "翻卡次数达到上限", code="limit.cap",
+                        **_lookup_evidence(
+                            lookup, "max_flips", attempt=attempt,
+                            flips=flips, ad_events=ad_events,
+                            dialog=dialog.evidence())), None
+                log.info("点击「%s」@ %s（已翻 %d 次）",
+                         dialog.continue_text, dialog.continue_bounds, flips)
+                ctx.device.click_bounds(dialog.continue_bounds)
+                ad_screen = self._wait_ad(ctx, self.ad_enter_timeout)
+                if ad_screen is None:
+                    # 广告加载可能慢于超时：先探测当前页面，确认已进入广告
+                    # 就直接走等待/关闭流程，避免把广告误判成「没反应」。
+                    state, _screen, activity = self._probe(ctx)
+                    if state in ("ad", "confirm"):
+                        ad_screen = (config.APP_PACKAGE, activity)
+                    elif state == "left":
+                        ad_screen = (activity or "unknown", activity)
+                if ad_screen is None:
+                    if self._cooldown_present(ctx, view):
+                        return self._finish_done(
+                            lookup, flips, ad_events, dialog, attempt,
+                            "cooldown"), None
+                    no_ad_retries += 1
+                    if no_ad_retries >= 2:
+                        return None, _lookup_evidence(
+                            lookup, "ad_not_appeared", attempt=attempt,
+                            flips=flips, dialog=dialog.evidence())
+                    log.warning("点击「%s」后未进入广告，重试一次",
+                                dialog.continue_text)
+                    dialog = self._wait_dialog(ctx, view,
+                                               self.dialog_timeout)
+                    if dialog is None:
+                        if self._cooldown_present(ctx, view):
+                            return self._finish_done(
+                                lookup, flips, ad_events, dialog, attempt,
+                                "cooldown"), None
+                        dialog = self._reopen_dialog(ctx, view)
+                    if dialog is None or dialog.continue_bounds is None:
+                        if self._cooldown_present(ctx, view):
+                            return self._finish_done(
+                                lookup, flips, ad_events, dialog, attempt,
+                                "cooldown"), None
+                        return None, _lookup_evidence(
+                            lookup, "dialog_lost", attempt=attempt)
+                    continue
+                no_ad_retries = 0
+
+                closed, info = self._wait_and_close_ad(ctx, ad_screen)
+                ad_events.append(info)
+                if not closed:
+                    log.warning("翻卡广告无法关闭: %s", info)
+                    return TaskResult.blocked(
+                        "翻卡广告无法关闭",
+                        **_lookup_evidence(
+                            lookup, "ad_close_failed", attempt=attempt,
+                            flips=flips, ad=info,
+                            dialog=dialog.evidence())), None
+
+                dialog = self._wait_dialog(ctx, view, self.dialog_timeout)
+                if dialog is None:
+                    if self._cooldown_present(ctx, view):
+                        return self._finish_done(
+                            lookup, flips, ad_events, None, attempt,
+                            "cooldown"), None
+                    dialog = self._reopen_dialog(ctx, view)
+                if dialog is None:
+                    if self._cooldown_present(ctx, view):
+                        return self._finish_done(
+                            lookup, flips, ad_events, None, attempt,
+                            "cooldown"), None
+                    log.warning("关闭广告后翻卡浮层未出现")
+                    return None, _lookup_evidence(
+                        lookup, "dialog_missing_after_ad", attempt=attempt,
+                        flips=flips, ad_events=ad_events)
+
+                if dialog.variant == "incomplete":
+                    incomplete += 1
+                    log.warning("翻卡未完成（连续第 %d 次），继续看视频重试",
+                                incomplete)
+                    if incomplete > self.max_incomplete_retries:
+                        return TaskResult.limited(
+                            "翻卡未完成", code="limit.incomplete",
+                            **_lookup_evidence(
+                                lookup, "incomplete", attempt=attempt,
+                                flips=flips,
+                                incomplete_retries=incomplete,
+                                ad_events=ad_events,
+                                dialog=dialog.evidence())), None
+                    continue
+                if dialog.variant == "result":
+                    flips += 1
+                    incomplete = 0
+                    log.info("翻卡成功（已翻 %d 次）", flips)
+                    continue
+                # initial/unknown：广告关闭后回到初始浮层，视为本次未翻出，
+                # 继续点「继续看视频翻X位」重试。
+                incomplete += 1
+                if incomplete > self.max_incomplete_retries:
+                    return TaskResult.limited(
+                        "翻卡未完成", code="limit.incomplete",
+                        **_lookup_evidence(
+                            lookup, "incomplete", attempt=attempt,
+                            flips=flips, incomplete_retries=incomplete,
+                            ad_events=ad_events,
+                            dialog=dialog.evidence())), None
+                continue
+
+            # 没有「继续看视频翻X位」：已翻完 / 无机会 / 结果浮层无下一位。
+            if dialog.variant == "incomplete":
+                return TaskResult.limited(
+                    "翻卡未完成", code="limit.incomplete",
+                    **_lookup_evidence(
+                        lookup, "incomplete", attempt=attempt,
+                        flips=flips, ad_events=ad_events,
+                        dialog=dialog.evidence())), None
+            return self._claim(ctx, view, lookup, dialog, flips,
+                               ad_events, attempt)
+
+    def _claim(self, ctx, view, lookup, dialog, flips, ad_events,
+               attempt: int):
+        """翻完后点击「立即领取」；最后一位结果浮层无领取按钮时先重开浮层。"""
+        if dialog.claim_bounds is not None:
+            return self._click_claim(ctx, view, lookup, dialog, flips,
+                                     ad_events, attempt)
+
+        if dialog.abandon_bounds is not None:
+            log.info("最后一位翻卡结果浮层无领取按钮，放弃翻卡后重新打开领取")
+            ctx.device.click_bounds(dialog.abandon_bounds)
+            timing.wait_until(
+                lambda: welfare.flip_card_dialog(view.snapshot()) is None,
+                self.close_verify_timeout, interval=0.3,
+                desc="关闭翻卡结果浮层")
+            if self._cooldown_present(ctx, view):
+                return self._finish_done(
+                    lookup, flips, ad_events, dialog, attempt, "cooldown"), None
+            reopened = self._reopen_dialog(ctx, view)
+            if reopened is not None and reopened.claim_bounds is not None:
+                return self._click_claim(ctx, view, lookup, reopened, flips,
+                                         ad_events, attempt)
+            if reopened is None and self._cooldown_present(ctx, view):
+                return self._finish_done(
+                    lookup, flips, ad_events, dialog, attempt, "cooldown"), None
+            if reopened is not None:
+                dialog = reopened
+
+        target = dialog.close_bounds or dialog.abandon_bounds
+        if target is None:
+            # 浮层按钮还没渲染完整：不当作完成，交给外层重试。
+            log.warning("翻卡浮层缺少可操作按钮（%s）", dialog.evidence())
+            return None, _lookup_evidence(
+                lookup, "dialog_incomplete", attempt=attempt, flips=flips,
+                ad_events=ad_events, dialog=dialog.evidence())
+        ctx.device.click_bounds(target)
+        time.sleep(0.3)
+        return TaskResult.done(
+            "翻卡流程完成",
+            **_lookup_evidence(
+                lookup, "completed", attempt=attempt, flips=flips,
+                ad_events=ad_events, dialog=dialog.evidence())), None
+
+    def _click_claim(self, ctx, view, lookup, dialog, flips, ad_events,
+                     attempt: int):
+        log.info("翻卡完成，点击「%s」@ %s",
+                 config.FLIP_CARD_CLAIM_TEXT, dialog.claim_bounds)
+        ctx.device.click_bounds(dialog.claim_bounds)
+        claimed = timing.wait_until(
+            lambda: welfare.flip_card_dialog(view.snapshot()) is None,
+            self.claim_timeout, interval=0.4, desc="等待翻卡领取完成")
+        after = welfare.flip_card_dialog(view.snapshot())
+        if claimed or after is None or after.claim_bounds is None:
+            log.info("翻卡领取成功（共翻 %d 次）", flips)
+            return TaskResult.done(
+                "翻卡领取成功",
+                **_lookup_evidence(
+                    lookup, "claimed", attempt=attempt, flips=flips,
+                    ad_events=ad_events, dialog=dialog.evidence(),
+                    after=after.evidence() if after is not None else None)), None
+        log.warning("点击「%s」后翻卡浮层仍未关闭",
+                    config.FLIP_CARD_CLAIM_TEXT)
+        return TaskResult.blocked(
+            "点击「立即领取」后浮层未关闭",
+            **_lookup_evidence(
+                lookup, "claim_unconfirmed", attempt=attempt, flips=flips,
+                ad_events=ad_events, dialog=after.evidence())), None
+
+    def _finish_done(self, lookup, flips, ad_events, dialog, attempt,
+                     state: str):
+        """入口变成冷却卡片时的结束结果：本次翻过 → 完成，否则今日已完成。"""
+        if flips > 0:
+            return TaskResult.done(
+                "翻卡完成",
+                **_lookup_evidence(
+                    lookup, state, attempt=attempt, flips=flips,
+                    ad_events=ad_events,
+                    dialog=dialog.evidence() if dialog is not None else None))
+        return TaskResult.done(
+            "今日已翻完", code="done.already_done",
+            **_lookup_evidence(
+                lookup, state, attempt=attempt, flips=flips,
+                ad_events=ad_events,
+                dialog=dialog.evidence() if dialog is not None else None))
+
+    def _cooldown_present(self, ctx, view) -> bool:
+        """入口行是否已是「距下次翻卡」冷却卡片。
+
+        u2 在长 H5 列表滚动后可能丢节点，先看当前快照，再临时切 adb dump
+        确认一次（只看当前屏，不滚动）。
+        """
+        try:
+            if welfare.flip_card_cooldown_present(view.snapshot()):
+                return True
+        except Exception:
+            pass
+        try:
+            with _adb_dump_mode(ctx.device):
+                return welfare.flip_card_cooldown_present(view.snapshot())
+        except Exception:
+            return False
+
+    # ---------- 浮层 / 广告 ----------
+    def _wait_dialog(self, ctx, view, timeout: float):
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            task_progress(ctx, "等待翻卡弹窗")
+            try:
+                dialog = welfare.flip_card_dialog(view.snapshot())
+            except Exception:
+                dialog = None
+            if dialog is not None:
+                return dialog
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(config.FLIP_CARD_DIALOG_POLL)
+
+    def _reopen_dialog(self, ctx, view):
+        """浮层不在时重新点入口「领金币」打开（位置已在中部时直接点）。"""
+        log.info("重新点击翻卡领积分「%s」打开浮层", config.FLIP_CARD_ROW_TEXT)
+        with _adb_dump_mode(ctx.device):
+            locator = welfare.WelfareTaskLocator(ctx.device, view=view)
+            screen = view.snapshot()
+            if not welfare.in_welfare_center_screen(screen):
+                return None
+            if welfare.flip_card_cooldown_present(screen):
+                return None
+            row = locator.find(welfare.FLIP_CARD_QUERY, screen=screen,
+                               allow_ocr=True)
+            if row is None:
+                lookup = welfare.locate_task_entry(
+                    view, welfare.FLIP_CARD_TASK_KEY, locator=locator,
+                    max_scrolls=self.max_scrolls,
+                    settle=(self.scroll_interval if self.scroll_interval > 0
+                            else config.WELFARE_SCAN_SETTLE),
+                    allow_ocr=True, ensure_top=True,
+                    display_name=config.FLIP_CARD_ROW_TEXT)
+                row = lookup.row if lookup.found else None
+            if row is None:
+                return None
+            row, screen = locator.scroll_to_middle(
+                welfare.FLIP_CARD_QUERY, row, screen=screen,
+                y_min_ratio=config.FLIP_CARD_SAFE_Y_MIN_RATIO,
+                y_max_ratio=config.FLIP_CARD_SAFE_Y_MAX_RATIO)
+            if (row is None
+                    or locator.safe_click_bounds(row, screen=screen) is None):
+                return None
+            if not locator.click(row, query=welfare.FLIP_CARD_QUERY,
+                                 screen=screen):
+                return None
+        return self._wait_dialog(ctx, view, self.dialog_timeout)
+
+    def _close_dialog_if_open(self, ctx, view) -> bool:
+        try:
+            dialog = welfare.flip_card_dialog(view.snapshot())
+        except Exception:
+            return False
+        if dialog is None:
+            return False
+        target = dialog.abandon_bounds or dialog.close_bounds
+        if target is None:
+            return False
+        try:
+            log.info("关闭翻卡浮层 @ %s", target)
+            ctx.device.click_bounds(target)
+            time.sleep(0.3)
+            return True
+        except Exception:
+            return False
+
+    def _wait_ad(self, ctx, timeout: float):
+        """等待点击「继续看视频翻X位」后进入广告；返回 ``(pkg, activity)``。"""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            task_progress(ctx, "等待翻卡广告")
+            try:
+                pkg, activity = ctx.device.app_current()
+            except Exception:
+                pkg, activity = "", ""
+            if pkg and pkg != config.APP_PACKAGE:
+                return pkg, activity
+            if ad.is_ad_activity(activity):
+                return pkg, activity
+            if time.monotonic() >= deadline:
+                try:
+                    screen = Screen.capture(ctx.device)
+                except Exception:
+                    screen = None
+                if (screen is not None
+                        and screen.pkg == config.APP_PACKAGE
+                        and ad.looks_like_ad_screen(screen)):
+                    return screen.pkg, screen.activity
+                return None
+            time.sleep(0.4)
+
+    def _probe(self, ctx):
+        """探测当前页面：返回 ``(state, screen, activity)``。
+
+        state：``closed``（回福利中心）/ ``left``（跳出河马）/ ``confirm``
+        （广告挽留确认弹窗）/ ``ad``（广告页）/ ``unknown``。
+        """
+        try:
+            pkg, activity = ctx.device.app_current()
+        except Exception:
+            pkg, activity = "", ""
+        if pkg and pkg != config.APP_PACKAGE:
+            return "left", None, activity
+        act = activity or ""
+        if config.WELFARE_ACTIVITY in act:
+            return "closed", None, act
+        screen = None
+        try:
+            xml = ctx.device.dump()
+            if xml:
+                screen = Screen(pkg, act, xml, parse_nodes(xml))
+        except Exception:
+            screen = None
+        if screen is not None:
+            if ad.find_abandon_confirm_action(screen) is not None:
+                return "confirm", screen, act
+        if ad.is_ad_activity(act):
+            return "ad", screen, act
+        if screen is not None:
+            if (config.HOME_ACTIVITY in act
+                    and welfare.is_main_activity_welfare(screen)):
+                return "closed", screen, act
+            if ad.looks_like_ad_screen(screen):
+                return "ad", screen, act
+            try:
+                if ad.find_skip_action(screen,
+                                       ctx.device.window_size()) is not None:
+                    return "ad", screen, act
+            except Exception:
+                pass
+        return "unknown", screen, act
+
+    def _wait_and_close_ad(self, ctx, ad_screen):
+        """等待广告（默认 32 秒）后按白名单关闭，返回 ``(closed, info)``。"""
+        pkg, activity = ad_screen
+        info = {
+            "package": pkg,
+            "activity": activity,
+            "waited_seconds": 0.0,
+            "steps": [],
+            "recovered_left": 0,
+            "ocr_used": False,
+        }
+        started = time.monotonic()
+        deadline = started + max(0.0, self.ad_wait_seconds)
+        while time.monotonic() < deadline:
+            task_progress(ctx, "等待翻卡广告")
+            try:
+                pkg, activity = ctx.device.app_current()
+            except Exception:
+                pkg, activity = "", ""
+            if pkg and pkg != config.APP_PACKAGE:
+                log.warning("翻卡广告等待期间跳出河马应用（%s）", pkg)
+                if self._recover_left_app(ctx):
+                    info["recovered_left"] += 1
+                    continue
+                # 拉不回福利中心但河马已在前台（可能停在广告 Activity）：
+                # 继续走关闭循环，由广告关闭动作处理。
+                try:
+                    pkg2, _ = ctx.device.app_current()
+                except Exception:
+                    pkg2 = ""
+                if pkg2 == config.APP_PACKAGE:
+                    info["recovered_left"] += 1
+                    continue
+                info["waited_seconds"] = round(time.monotonic() - started, 1)
+                info["error"] = "left_app"
+                return False, info
+            if config.WELFARE_ACTIVITY in (activity or ""):
+                info["waited_seconds"] = round(time.monotonic() - started, 1)
+                info["closed_early"] = True
+                return True, info
+            time.sleep(self.poll_interval)
+        info["waited_seconds"] = round(time.monotonic() - started, 1)
+
+        tried_close_x = set()
+        for step in range(1, self.max_close_steps + 1):
+            task_progress(ctx, "关闭翻卡广告")
+            state, screen, activity = self._probe(ctx)
+            if state == "closed":
+                info["close_method"] = info.get("close_method") or "closed"
+                return True, info
+            if state == "left":
+                if self._recover_left_app(ctx):
+                    info["recovered_left"] += 1
+                    info["steps"].append({"step": step,
+                                          "action": "recover_left"})
+                    continue
+                info["error"] = "left_app_unrecovered"
+                return False, info
+
+            action = None
+            if state == "confirm" and screen is not None:
+                action = ad.find_abandon_confirm_action(screen)
+                if action is None:
+                    action = self._ocr_confirm_action(ctx)
+            elif state == "ad" and screen is not None:
+                action = ad.find_skip_action(screen,
+                                             ctx.device.window_size())
+                if action is None:
+                    action = ad.find_labeled_close_action(screen)
+                if action is None:
+                    for candidate in ad.find_ad_close_candidates(
+                            screen, ctx.device.window_size()):
+                        if tuple(candidate[1]) not in tried_close_x:
+                            action = candidate
+                            break
+                if action is None:
+                    action = self._ocr_skip_action(ctx)
+                    if action is not None:
+                        info["ocr_used"] = True
+
+            if action is not None:
+                label, bounds = action
+                log.info("翻卡广告点击「%s」@ %s（第 %d 步，%s）",
+                         label, bounds, step, activity)
+                ctx.device.click_bounds(bounds)
+                info["steps"].append({"step": step, "action": label,
+                                      "bounds": list(bounds),
+                                      "activity": activity})
+                info["close_method"] = label
+                if label == "关闭X":
+                    tried_close_x.add(tuple(bounds))
+                time.sleep(self.close_step_wait)
+            else:
+                log.info("翻卡广告未找到跳过/确认控件，按返回键"
+                         "（第 %d 步，%s）", step, activity)
+                ctx.device.press_back()
+                info["steps"].append({"step": step, "action": "back",
+                                      "activity": activity})
+                info["close_method"] = "back"
+                time.sleep(self.close_step_wait)
+
+        info["error"] = "max_steps"
+        return False, info
+
+    def _recover_left_app(self, ctx) -> bool:
+        """广告跳出河马后先按返回，再经 Navigator 拉回福利中心。"""
+        log.warning("翻卡广告跳出河马应用，尝试拉回")
+        for _ in range(3):
+            try:
+                ctx.device.press_back()
+            except Exception:
+                pass
+            time.sleep(0.8)
+            try:
+                pkg, _ = ctx.device.app_current()
+            except Exception:
+                pkg = ""
+            if pkg == config.APP_PACKAGE:
+                return True
+        try:
+            if ctx.nav.ensure(ModuleId.WELFARE, timeout=8.0, restarts=0):
+                return True
+        except Exception:
+            log.debug("拉回河马剧场失败", exc_info=True)
+        # 导航没到福利中心但河马已经回到前台（例如停在广告 Activity）：
+        # 返回 True 交给广告关闭循环处理。
+        try:
+            pkg, _ = ctx.device.app_current()
+        except Exception:
+            pkg = ""
+        return pkg == config.APP_PACKAGE
+
+    # ---------- OCR 兜底 ----------
+    def _get_ocr_engine(self):
+        if self._ocr_engine is _UNSET:
+            self._ocr_engine = welfare.default_ocr_engine()
+        return self._ocr_engine
+
+    def _ocr_lines(self, ctx):
+        engine = self._get_ocr_engine()
+        if engine is None:
+            return []
+        try:
+            image = ctx.device.screenshot()
+        except Exception:
+            return []
+        if image is None:
+            return []
+        try:
+            return list(engine.recognize(image) or [])
+        except Exception as e:
+            log.warning("翻卡广告 OCR 识别失败（忽略）: %s", e)
+            return []
+
+    def _ocr_skip_action(self, ctx):
+        try:
+            _, height = ctx.device.window_size()
+        except Exception:
+            height = 0
+        for line in self._ocr_lines(ctx):
+            text = getattr(line, "text", "") or ""
+            bounds = getattr(line, "bounds", None)
+            if "跳过" not in text or not bounds:
+                continue
+            if height and bounds[1] > height * config.AD_SKIP_MAX_Y_RATIO:
+                continue
+            return "跳过", welfare.text_slice_bounds(bounds, text, "跳过")
+        return None
+
+    def _ocr_confirm_action(self, ctx):
+        for line in self._ocr_lines(ctx):
+            text = getattr(line, "text", "") or ""
+            bounds = getattr(line, "bounds", None)
+            if not bounds:
+                continue
+            for label in config.AD_ABANDON_CONFIRM_LABELS:
+                if label in text:
+                    return label, welfare.text_slice_bounds(
+                        bounds, text, label)
+        return None
+
+    @staticmethod
+    def _view(ctx):
+        try:
+            return ctx.nav.view(ModuleId.WELFARE)
+        except Exception:
+            log.debug("获取福利中心页面门面失败", exc_info=True)
+            return None

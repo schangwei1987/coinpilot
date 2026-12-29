@@ -385,7 +385,28 @@ max_attempts = 2              # 整个打卡流程最多尝试次数
 max_scrolls = 30              # 查找任务入口最多回顶/扫描次数
 scroll_interval = 0.8         # 扫描任务列表时每次滑动后的等待（秒）
 
-# 20. 河马剧场看剧：每集随机观看后上滑下一集，采样金币环判断进展。
+# 20. 河马剧场翻卡领积分：福利中心「领金币」→「继续看视频翻X位」→
+#     广告等 32 秒后「跳过 → 残忍离开」，翻完所有位后「立即领取」。
+[[tasks]]
+id = "hema-flip-card"
+app = "hema"
+task = "flip-card"
+[tasks.params]
+enter_timeout = 8.0           # 等待进入福利中心（秒）
+dialog_timeout = 5.0          # 点击「领金币」后等待翻卡浮层（秒）
+ad_enter_timeout = 20.0       # 点击「继续看视频翻X位」后等待广告（秒）
+ad_wait_seconds = 32.0        # 广告固定等待时间（秒，不读进度）
+close_verify_timeout = 2.0    # 关闭浮层后等待消失（秒）
+poll_interval = 0.5           # 广告/页面状态轮询间隔（秒）
+max_close_steps = 10          # 关闭广告最多步数
+max_flips = 6                 # 单次最多翻卡轮次
+max_incomplete_retries = 5    # 「你未完成」最多重试次数
+claim_timeout = 6.0           # 点击「立即领取」后等待浮层关闭（秒）
+max_attempts = 2              # 整个翻卡流程最多尝试次数
+max_scrolls = 30              # 查找入口最多回顶/扫描次数
+scroll_interval = 0.8         # 扫描任务列表时每次滑动后等待（秒）
+
+# 21. 河马剧场看剧：每集随机观看后上滑下一集，采样金币环判断进展。
 [[tasks]]
 id = "hema-drama"
 app = "hema"
@@ -417,7 +438,7 @@ ad_settle = 1.5               # 跳过/关闭广告后等待稳定（秒）
 ad_back_interval = 1.5        # 从广告返回看剧页的等待间隔（秒）
 max_ad_backs = 8              # 单次广告尝试返回看剧页的最大次数
 
-# 21. 读取金币余额（内部只读任务）：停在福利中心读取金币余额快照。
+# 22. 读取金币余额（内部只读任务）：停在福利中心读取金币余额快照。
 [[tasks]]
 id = "hema-coin-balance"
 app = "hema"

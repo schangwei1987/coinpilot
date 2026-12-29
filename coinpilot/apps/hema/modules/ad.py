@@ -12,7 +12,7 @@ import time
 
 from .. import spec as config
 from ..rids import has_rid
-from ....screen import Screen
+from ....screen import Bounds, Screen
 from ....modules.base import BaseModule, ModuleMatch
 from .ids import ModuleId
 
@@ -22,6 +22,182 @@ log = logging.getLogger(__name__)
 def _has_ring(screen: Screen) -> bool:
     return (has_rid(screen, config.WELFARE_RING_RID)
             or has_rid(screen, config.WELFARE_BKG_RID))
+
+
+def _visible_nodes(screen: Screen):
+    for node in (getattr(screen, "nodes", ()) or ()):
+        if node.bounds and node.area > 0:
+            yield node
+
+
+def _node_label(node) -> str:
+    return ((node.text or "") or (node.desc or "")).strip()
+
+
+def is_ad_activity(activity: str) -> bool:
+    """Activity 名是否命中已知广告 SDK 特征。"""
+    activity = (activity or "").lower()
+    return any(hint in activity for hint in config.AD_ACTIVITY_HINTS)
+
+
+def find_skip_action(screen: Screen,
+                     window_size: tuple[int, int] | None = None):
+    """广告页顶部的「跳过」控件：返回 ``(label, bounds)`` 或 ``None``。
+
+    真机实测「跳过」节点 ``clickable=false``（WebView/自定义视图里），
+    所以不按 clickable 过滤；只取顶部区域、短文案的节点，点其 bounds 中心。
+    """
+    if screen is None:
+        return None
+    if window_size is not None:
+        _, height = window_size
+    else:
+        height = max((n.bounds[3] for n in _visible_nodes(screen)), default=0)
+    if height <= 0:
+        return None
+    candidates = []
+    for node in _visible_nodes(screen):
+        label = _node_label(node)
+        if not label or "跳过" not in label or len(label) > 24:
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if y1 > height * config.AD_SKIP_MAX_Y_RATIO:
+            continue
+        if label == "跳过":
+            rank = 0
+        elif label.endswith("跳过"):
+            rank = 1
+        else:
+            rank = 2
+        candidates.append((rank, y1, -x2, label, node.bounds))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[:3])
+    _, _, _, label, bounds = candidates[0]
+    return label, bounds
+
+
+def find_abandon_confirm_action(screen: Screen):
+    """广告挽留/放弃领奖弹窗的确认按钮：返回 ``(label, bounds)`` 或 ``None``。
+
+    只认明确提示过的挽留弹窗，避免把广告正文里的「是」误当成确认按钮。
+    绝不返回「继续试玩 / 继续浏览 / 继续观看 / 领取」等按钮。
+    """
+    if screen is None:
+        return None
+    nodes = list(_visible_nodes(screen))
+    labels = [_node_label(node) for node in nodes]
+    prompt = any(
+        any(hint in label for hint in config.AD_ABANDON_PROMPT_HINTS)
+        for label in labels)
+    if not prompt:
+        return None
+
+    def find_exact(text, clickable_only=True):
+        for node in nodes:
+            if clickable_only and not node.clickable:
+                continue
+            if _node_label(node) == text:
+                return node.bounds
+        return None
+
+    for text in config.AD_ABANDON_CONFIRM_LABELS:
+        bounds = find_exact(text, clickable_only=True)
+        if bounds is not None:
+            return text, bounds
+    if any(config.AD_ABANDON_YES_PROMPT in label for label in labels):
+        for text in config.AD_ABANDON_YES_LABELS:
+            bounds = find_exact(text, clickable_only=True)
+            if bounds is not None:
+                return text, bounds
+    for text in config.AD_ABANDON_CONFIRM_LABELS:
+        bounds = find_exact(text, clickable_only=False)
+        if bounds is not None:
+            return text, bounds
+    return None
+
+
+def find_labeled_close_action(screen: Screen):
+    """广告页的「关闭广告 / 关闭」文案控件（兜底，优先级低于「跳过」）。"""
+    if screen is None:
+        return None
+    for text in config.AD_CLOSE_LABELS:
+        for node in _visible_nodes(screen):
+            label = _node_label(node)
+            if node.clickable and label == text:
+                return label, node.bounds
+    return None
+
+
+def find_ad_close_candidates(screen: Screen,
+                             window_size: tuple[int, int] | None = None):
+    """广告页顶部角落的关闭 X 候选（``[(label, bounds), ...]``）。
+
+    兼容：
+    - AdBid 激励视频：右上角匿名关闭图标（点后弹「温馨提示」→「坚持退出」）；
+    - 穿山甲全屏直播广告：左上角匿名 X（``clickable=false``，点 bounds 有效），
+      右上角是静音图标（先点静音不关闭，下一次尝试会换左上角 X）。
+    """
+    if screen is None:
+        return []
+    nodes = list(_visible_nodes(screen))
+    if not nodes:
+        return []
+    if window_size is not None:
+        width, height = window_size
+    else:
+        width = max(n.bounds[2] for n in nodes)
+        height = max(n.bounds[3] for n in nodes)
+    if width <= 0 or height <= 0:
+        return []
+    candidates = []
+    for node in nodes:
+        label = _node_label(node)
+        rid = (node.rid or "").lower()
+        cls = node.cls or ""
+        x1, y1, x2, y2 = node.bounds
+        if y2 > height * 0.15:
+            continue
+        if label:
+            if not any(key in label.lower()
+                       for key in ("关闭", "close", "×", "x")):
+                continue
+            rank = 0 if node.clickable else 1
+        else:
+            if "Image" not in cls and "close" not in rid:
+                continue
+            if not (24 <= x2 - x1 <= 160 and 24 <= y2 - y1 <= 160):
+                continue
+            if "close" in rid:
+                rank = 0
+            elif node.clickable:
+                rank = 1
+            else:
+                rank = 2
+        if x1 >= width * 0.72:
+            side = 0          # 右上角优先
+        elif x2 <= width * 0.28:
+            side = 1          # 左上角兜底
+        else:
+            continue
+        candidates.append((rank, side, y1, -x2, node.bounds))
+    candidates.sort(key=lambda item: item[:4])
+    result = []
+    seen = set()
+    for item in candidates:
+        bounds = item[4]
+        if bounds in seen:
+            continue
+        seen.add(bounds)
+        result.append(("关闭X", bounds))
+    return result
+
+
+def find_ad_close_x(screen: Screen,
+                    window_size: tuple[int, int] | None = None):
+    """广告页顶部角落的首选关闭 X（见 ``find_ad_close_candidates``）。"""
+    candidates = find_ad_close_candidates(screen, window_size)
+    return candidates[0] if candidates else None
 
 
 def ad_rid_signal(screen: Screen) -> str | None:

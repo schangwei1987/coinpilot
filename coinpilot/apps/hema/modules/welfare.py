@@ -30,9 +30,9 @@ from dataclasses import dataclass
 
 from .. import spec as config
 from ..rids import find_rid
-from ..task_matching import task_title_rule
+from ..task_matching import normalize_match_text, task_title_rule
 from .... import timing
-from ....screen import Node, Screen, parse_nodes
+from ....screen import Bounds, Node, Screen, parse_nodes
 from ....modules.base import BaseModule, ModuleMatch
 from ....tasks.entry import TaskEntry
 from .ids import ModuleId
@@ -270,11 +270,13 @@ SIGNIN_TASK_KEY = "daily-signin"
 DRAMA_REWARD_KEY = "watch-drama-reward"
 SPLIT_COIN_TASK_KEY = "split-coin"
 SURPRISE_SIGNIN_TASK_KEY = "surprise-signin"
+FLIP_CARD_TASK_KEY = config.FLIP_CARD_TASK_KEY
 TASK_DISPLAY_NAMES = {
     SIGNIN_TASK_KEY: config.SIGNIN_ROW_TEXT,
     DRAMA_REWARD_KEY: config.WELFARE_DRAMA_ROW_TEXT,
     SPLIT_COIN_TASK_KEY: config.SPLIT_COIN_ROW_TEXT,
     SURPRISE_SIGNIN_TASK_KEY: config.SURPRISE_SIGNIN_ROW_TEXT,
+    FLIP_CARD_TASK_KEY: config.FLIP_CARD_ROW_TEXT,
 }
 
 
@@ -296,6 +298,10 @@ SPLIT_COIN_ROW_QUERY = TaskQuery.from_rule(
 SURPRISE_SIGNIN_QUERY = task_query(SURPRISE_SIGNIN_TASK_KEY)
 SURPRISE_SIGNIN_ROW_QUERY = TaskQuery.from_rule(
     task_title_rule(SURPRISE_SIGNIN_TASK_KEY), key="surprise-signin-row",
+    require_button=False)
+FLIP_CARD_QUERY = task_query(FLIP_CARD_TASK_KEY)
+FLIP_CARD_ROW_QUERY = TaskQuery.from_rule(
+    task_title_rule(FLIP_CARD_TASK_KEY), key="flip-card-row",
     require_button=False)
 
 
@@ -658,6 +664,195 @@ def surprise_signin_modal_from_ocr(lines, window_size=None):
             opened = True
             break
     return opened, cancel_bounds
+
+
+# ---------- 翻卡领积分 ----------
+def flip_card_row_state(row: WelfareTaskRow) -> str:
+    """行级翻卡状态：按钮命中领金币/领积分 → pending，完成类 → done。"""
+    button = normalize_match_text(row.button_text)
+    entries = tuple(normalize_match_text(t)
+                    for t in config.FLIP_CARD_ENTRY_TEXTS)
+    if button in entries:
+        return "pending"
+    done = tuple(normalize_match_text(t) for t in config.FLIP_CARD_DONE_TEXTS)
+    if button in done:
+        return "done"
+    return "unsupported"
+
+
+def flip_card_state_with_locator(locator: WelfareTaskLocator,
+                                 screen: Screen):
+    """当前屏「翻卡领积分」行状态；返回 ``(state, row)``。
+
+    state：``pending`` / ``done`` / ``unsupported`` / ``ambiguous`` /
+    ``unknown``（当前屏没看到该行）。
+    """
+    rows = [row for row in locator.visible_rows(screen, allow_ocr=True)
+            if FLIP_CARD_ROW_QUERY.matches(row)]
+    if len(rows) > 1:
+        log.warning("「%s」当前屏命中 %d 行，拒绝判定状态: %s",
+                    config.FLIP_CARD_ROW_TEXT, len(rows),
+                    [row.title for row in rows])
+        return "ambiguous", None
+    if not rows:
+        return "unknown", None
+    row = rows[0]
+    return flip_card_row_state(row), row
+
+
+@dataclass(frozen=True)
+class FlipCardDialog:
+    """翻卡浮层（``dlContinueDialog``）解析结果。"""
+
+    variant: str          # initial | result | incomplete | unknown
+    continue_bounds: Bounds | None = None
+    continue_text: str = ""
+    claim_bounds: Bounds | None = None
+    abandon_bounds: Bounds | None = None
+    close_bounds: Bounds | None = None
+    texts: tuple[str, ...] = ()
+
+    def evidence(self) -> dict:
+        data = {
+            "variant": self.variant,
+            "continue_text": self.continue_text,
+            "texts": list(self.texts),
+        }
+        for name, bounds in (("continue_bounds", self.continue_bounds),
+                             ("claim_bounds", self.claim_bounds),
+                             ("abandon_bounds", self.abandon_bounds),
+                             ("close_bounds", self.close_bounds)):
+            if bounds is not None:
+                data[name] = list(bounds)
+        return data
+
+
+def flip_card_dialog(screen: Screen) -> FlipCardDialog | None:
+    """解析翻卡浮层；不在翻卡浮层时返回 ``None``。
+
+    三种变体共用 ``dlContinueDialog`` 与左右按钮：右侧按钮文案以
+    「继续看视频翻」开头；左侧按钮是「立即领取」或「放弃翻卡」；
+    右上角 X 的 resource-id 为 ``imgContinueClose``。
+    """
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return None
+    nodes = list(_visible_nodes(screen))
+    if not nodes:
+        return None
+    labels = [_node_label(node) for node in nodes]
+    has_rid = any(node.rid == config.FLIP_CARD_DIALOG_RID for node in nodes)
+    has_marker = any(
+        (config.FLIP_CARD_CONTINUE_PREFIX in label
+         or config.FLIP_CARD_ABANDON_TEXT in label
+         or config.FLIP_CARD_INCOMPLETE_HINT in label
+         or any(hint in label for hint in config.FLIP_CARD_RESULT_HINTS)
+         or any(hint in label for hint in config.FLIP_CARD_INITIAL_HINTS))
+        for label in labels)
+    if not (has_rid or has_marker):
+        return None
+
+    def _compact(text: str) -> str:
+        return normalize_match_text(text)
+
+    def _clickable(predicate):
+        for node in nodes:
+            if not node.clickable or not node.bounds:
+                continue
+            label = _node_label(node)
+            if predicate(_compact(label)):
+                return node, label
+        return None, ""
+
+    continue_prefixes = tuple(
+        _compact(prefix) for prefix in config.FLIP_CARD_CONTINUE_PREFIXES)
+    continue_node, continue_text = _clickable(
+        lambda label: any(label.startswith(prefix)
+                          for prefix in continue_prefixes))
+    claim_node, _ = _clickable(
+        lambda label: label == _compact(config.FLIP_CARD_CLAIM_TEXT))
+    abandon_node, _ = _clickable(
+        lambda label: label == _compact(config.FLIP_CARD_ABANDON_TEXT))
+    close_node = next(
+        (node for node in nodes
+         if node.rid == config.FLIP_CARD_CLOSE_RID and node.bounds),
+        None)
+
+    visible_texts = tuple(label for label in labels if label)[:16]
+    if any(config.FLIP_CARD_INCOMPLETE_HINT in label for label in labels):
+        variant = "incomplete"
+    elif any(any(hint in label for hint in config.FLIP_CARD_UNLOCK_HINTS)
+             for label in labels):
+        variant = "unlock"
+    elif abandon_node is not None or any(
+            any(hint in label for hint in config.FLIP_CARD_RESULT_HINTS)
+            for label in labels):
+        variant = "result"
+    elif any(any(hint in label for hint in config.FLIP_CARD_INITIAL_HINTS)
+             for label in labels):
+        variant = "initial"
+    else:
+        variant = "unknown"
+    return FlipCardDialog(
+        variant=variant,
+        continue_bounds=continue_node.bounds if continue_node else None,
+        continue_text=continue_text,
+        claim_bounds=claim_node.bounds if claim_node else None,
+        abandon_bounds=abandon_node.bounds if abandon_node else None,
+        close_bounds=close_node.bounds if close_node else None,
+        texts=visible_texts,
+    )
+
+
+def flip_card_dialog_open(screen: Screen) -> bool:
+    return flip_card_dialog(screen) is not None
+
+
+def flip_card_start_card_bounds(screen: Screen,
+                                window_size: tuple[int, int] | None = None):
+    """「领金币」按钮置灰时，返回可点击的「翻个位」卡片 bounds。
+
+    0.202 实测当天未翻过任何一位时，领金币按钮 clickable=false，需要先点
+    卡片「翻个位」（开）；卡片文字节点本身不可点，真正响应点击的是包住它
+    的 clickable View。
+    """
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return None
+    nodes = list(_visible_nodes(screen))
+    if not nodes:
+        return None
+    candidates = []
+    for node in nodes:
+        label = _node_label(node)
+        if not label or config.FLIP_CARD_START_CARD_HINT not in label:
+            continue
+        x1, y1, x2, y2 = node.bounds
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        rank = 0 if label.startswith("翻个位") else 1
+        for other in nodes:
+            if not other.clickable or not other.bounds:
+                continue
+            ox1, oy1, ox2, oy2 = other.bounds
+            if ox1 <= cx <= ox2 and oy1 <= cy <= oy2:
+                candidates.append((rank, other.bounds))
+                break
+        else:
+            candidates.append((rank + 2, node.bounds))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def flip_card_cooldown_present(screen: Screen) -> bool:
+    """入口行是否已变成「距下次翻卡」冷却卡片（今日 4 位已翻完）。"""
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return False
+    for node in _visible_nodes(screen):
+        label = _node_label(node)
+        if any(hint in label for hint in config.FLIP_CARD_COOLDOWN_HINTS):
+            return True
+    xml = getattr(screen, "xml", "") or ""
+    return any(hint in xml for hint in config.FLIP_CARD_COOLDOWN_HINTS)
 
 
 def signin_target_entry(target, screen: Screen | None = None) -> TaskEntry:

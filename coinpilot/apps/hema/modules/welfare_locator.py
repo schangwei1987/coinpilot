@@ -111,6 +111,7 @@ class WelfareTaskRow:
     description: str = ""
     button_text: str = ""
     button_bounds: Bounds | None = None
+    button_clickable: bool = True
     row_bounds: Bounds | None = None
     key: str = ""
     source: str = "a11y"
@@ -284,7 +285,11 @@ def rows_from_nodes(nodes: Iterable[Node],
         # Hema 无障碍树里任务按钮所在 TextView 为 clickable=true；
         # 顶部/右下角标签、红包数字、宝箱浮窗等不是按钮。
         # OCR 伪节点没有 clickable 属性，允许参与配对。
-        return node.cls == "ocr" or node.clickable
+        # 0.202 实测翻卡行的「领金币」节点 clickable=false（WebView 仍能
+        # 响应点击），白名单文案允许按不可点击节点配对。
+        if node.cls == "ocr" or node.clickable:
+            return True
+        return _label(node) in config.WELFARE_TEXT_BUTTON_TEXTS
 
     right_nodes = sorted(
         (n for n in text_nodes
@@ -337,6 +342,7 @@ def rows_from_nodes(nodes: Iterable[Node],
                          if desc is not None else ""),
             button_text=button_text,
             button_bounds=button.bounds,
+            button_clickable=(source == "ocr" or button.clickable),
             row_bounds=row_bounds,
             source=source,
         ))
@@ -904,8 +910,9 @@ class WelfareTaskLocator:
             if not node.bounds:
                 continue
             text = (node.text or "").strip()
+            rid = node.rid or ""
             if (text.startswith(config.WELFARE_BOX_TEXT_PREFIX)
-                    or "boxTaskTv" in (node.rid or "")):
+                    or "boxTaskTv" in rid or "boxTask_ll" in rid):
                 regions.append(node.bounds)
         return regions
 
@@ -961,6 +968,60 @@ class WelfareTaskLocator:
             screen = self.snapshot()
             row = self.find(query, screen=screen) or row
         if self.safe_click_bounds(row, screen=screen) is None:
+            return None, screen
+        return row, screen
+
+    def scroll_to_middle(self, query: TaskQuery,
+                         row: WelfareTaskRow | None,
+                         screen: Screen | None = None,
+                         *,
+                         y_min_ratio: float = 0.30,
+                         y_max_ratio: float = 0.65,
+                         max_steps: int = 6,
+                         settle: float | None = None):
+        """把目标行（按钮）滚到屏幕中部安全区，返回 ``(row, screen)``。
+
+        用于按钮在屏幕底部时容易误点右下宝箱浮窗、或在顶部被标题栏遮挡的
+        任务行（如「翻卡领积分」）。滚动使用无惯性拖拽，每步约 0.10 屏并
+        重新抓快照确认，避免冲过头。
+        """
+        settle = (config.WELFARE_SCROLL_SETTLE
+                  if settle is None else settle)
+        screen = screen or self.snapshot()
+        if row is None or row.bounds is None:
+            return None, screen
+        w, h = self.window_size()
+
+        def _ok(candidate, scr):
+            if candidate is None or candidate.bounds is None:
+                return False
+            cy = (candidate.bounds[1] + candidate.bounds[3]) / 2.0
+            if not (h * y_min_ratio <= cy <= h * y_max_ratio):
+                return False
+            return not any(self._overlaps(candidate.bounds, region)
+                           for region in self._blocked_regions(scr))
+
+        for _ in range(max(0, max_steps) + 1):
+            if _ok(row, screen):
+                return row, screen
+            if row.bounds is None:
+                return None, screen
+            cy = (row.bounds[1] + row.bounds[3]) / 2.0
+            blocked = any(self._overlaps(row.bounds, region)
+                          for region in self._blocked_regions(screen))
+            if blocked or cy > h * y_max_ratio:
+                # 内容上移：手指从 62% 拖到 52%
+                self._drag(w // 2, int(h * 0.62), w // 2, int(h * 0.52))
+            else:
+                # 内容下移：手指从 42% 拖到 52%
+                self._drag(w // 2, int(h * 0.42), w // 2, int(h * 0.52))
+            if settle > 0:
+                time.sleep(settle)
+            screen = self.snapshot()
+            found = self.find(query, screen=screen, allow_ocr=True)
+            if found is not None:
+                row = found
+        if not _ok(row, screen):
             return None, screen
         return row, screen
 

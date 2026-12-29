@@ -93,7 +93,8 @@ FULL_CHAPTER_POLL_INTERVAL = 0.5
 # ---- 广告 / 看视频页 ----
 # 信息流会插入穿山甲/BeiZi 等广告。广告页没有金币控件，而且整屏都会把
 # 上滑当成「打开详情」跳到抖音/闲鱼/落地页，所以只能用返回键关闭。
-AD_ACTIVITY_HINTS = ("openadsdk", "bytedance", "adsdk", "adactivity", "beizi")
+AD_ACTIVITY_HINTS = ("openadsdk", "bytedance", "adsdk", "adactivity", "beizi",
+                     "adbid", "rewardedvideoactivity", "sigmob", "qq.e")
 # 播放页里的原生/激励广告仍停留在 NewPlayDetailActivity，只靠 Activity 和
 # 旧文案识别不到。实测（2026-12-16，202）覆盖在播放页上的广告会暴露
 # cl_ad_container / tv_slide_up 等容器，以及「广告 / 点击查看 /
@@ -233,6 +234,11 @@ TASK_TITLE_RULES = {
         "patterns": (r"^惊喜签到额外领.*$",),
         "button_patterns": (r"^去领取$",),
     },
+    # 「翻卡领积分 最高9999」/旧版「翻卡领金币 最高9999」：标题后跟动态最高值。
+    # 按钮（领金币/领积分）只用于状态判定，不参与入口身份。
+    "flip-card": {
+        "patterns": (r"^翻卡领积分.*$", r"^翻卡领金币.*$"),
+    },
 }
 
 # ---- 福利中心「平分金币」----
@@ -306,6 +312,90 @@ SURPRISE_SIGNIN_SCROLL_INTERVAL = 0.6
 SURPRISE_SIGNIN_MAX_AD_STEPS = 8
 SURPRISE_SIGNIN_AD_WAIT = 0.6
 
+
+# ---- 福利中心「翻卡领积分」----
+# 2026-12-29 0.201 实测：日常任务行「翻卡领积分 最高9999」+ 描述
+# 「翻卡看视频，翻多少张，赢多少位数的积分!」+ 右侧「领金币」按钮；
+# 行下方 4 张卡「翻千位 / 翻百位 / 翻十位 / 个位」，未翻显示「开」，
+# 已翻显示数字。点「领金币」弹出原生浮层 dlContinueDialog，三种变体：
+#   - 初始：「今天已翻出N金币」/「还有M次翻卡机会」+「立即领取」/
+#     「继续看视频翻X位」；
+#   - 翻卡结果：「运气爆棚，恭喜你翻出 N 金币」（或「太幸运了…」）+
+#     「放弃翻卡」/「继续看视频翻X位」；
+#   - 未完成：「你未完成，可继续翻卡获得金币」+「立即领取」/
+#     「继续看视频翻X位」。
+# 右上角 X 为 imgContinueClose；点「放弃翻卡」或 X 关闭浮层不会清空已翻数字。
+# 弹窗底部嵌有原生小广告（动画中），adb uiautomator dump 会因 idle 超时
+# 丢掉弹窗节点，弹窗交互必须走 uiautomator2 dump（或 OCR 兜底）。
+FLIP_CARD_TASK_KEY = "flip-card"
+FLIP_CARD_ROW_TEXT = "翻卡领积分"
+FLIP_CARD_ROW_TEXT_OLD = "翻卡领金币"
+FLIP_CARD_ENTRY_TEXTS = ("领金币", "领积分")
+# 2026-12-29 0.202 实测：翻卡行的「领金币」TextView 在无障碍树里
+# clickable=false（整行容器也不可点，WebView 命中测试仍能响应点击），
+# 定位器需要允许这些右侧文案即使不可点击也作为任务按钮配对。
+WELFARE_TEXT_BUTTON_TEXTS = ("领金币", "领积分")
+FLIP_CARD_DONE_TEXTS = ("已完成", "已领取", "明日再来", "明日可领", "已翻完")
+FLIP_CARD_DIALOG_RID = "com.dz.hmjc:id/dlContinueDialog"
+FLIP_CARD_RIGHT_BUTTON_RID = "com.dz.hmjc:id/btnStyle2Right"
+FLIP_CARD_LEFT_BUTTON_RID = "com.dz.hmjc:id/btnStyle2Left"
+FLIP_CARD_CLOSE_RID = "com.dz.hmjc:id/imgContinueClose"
+FLIP_CARD_CONTINUE_PREFIX = "继续看视频翻"
+# 2026-12-29 0.202 实测：当天还没翻过任何一位时，「领金币」按钮置灰不可点，
+# 需要先点卡片「翻个位」（开）进入「恭喜你，开始解锁视频翻金币~」浮层，
+# 右侧按钮文案为「解锁看视频翻个位」；后续翻卡按钮仍为「继续看视频翻X位」。
+FLIP_CARD_CONTINUE_PREFIXES = ("继续看视频翻", "解锁看视频翻")
+FLIP_CARD_UNLOCK_HINTS = ("开始解锁", "翻得越多")
+FLIP_CARD_START_CARD_HINT = "个位"
+FLIP_CARD_ABANDON_TEXT = "放弃翻卡"
+FLIP_CARD_CLAIM_TEXT = "立即领取"
+FLIP_CARD_INCOMPLETE_HINT = "你未完成"
+FLIP_CARD_RESULT_HINTS = ("运气爆棚", "太幸运了", "恭喜你翻出", "直接翻出")
+FLIP_CARD_INITIAL_HINTS = ("今天已翻出", "次翻卡机会")
+# 4 位全部翻完后入口行变成冷却卡片：「距下次翻卡 HH:MM:SS」+
+# 「翻卡看视频，最高可领9999积分」，不再有「翻卡领积分」标题与「领金币」按钮。
+FLIP_CARD_COOLDOWN_HINTS = ("距下次翻卡", "翻卡看视频，最高可领")
+FLIP_CARD_ENTER_TIMEOUT = 8.0
+FLIP_CARD_DIALOG_TIMEOUT = 5.0
+FLIP_CARD_DIALOG_POLL = 0.3
+FLIP_CARD_AD_ENTER_TIMEOUT = 20.0     # 实测广告加载可能超过 8 秒
+FLIP_CARD_AD_WAIT_SECONDS = 32.0      # 不读广告进度，默认等 32 秒再关闭
+FLIP_CARD_AD_POLL_INTERVAL = 0.5
+FLIP_CARD_CLOSE_VERIFY_TIMEOUT = 2.0
+FLIP_CARD_CLOSE_STEP_WAIT = 0.8
+FLIP_CARD_MAX_CLOSE_STEPS = 10
+FLIP_CARD_MAX_FLIPS = 6               # 单次最多翻卡轮次（正常 4 位，安全上限）
+FLIP_CARD_MAX_INCOMPLETE_RETRIES = 5  # 同一位「未完成」最多重试次数
+FLIP_CARD_CLAIM_TIMEOUT = 6.0         # 点击「立即领取」后等待浮层关闭/变化
+FLIP_CARD_MAX_ATTEMPTS = 2
+FLIP_CARD_MAX_SCROLLS = 30
+FLIP_CARD_SCROLL_INTERVAL = 0.8
+FLIP_CARD_SAFE_Y_MIN_RATIO = 0.30     # 待做任务滚到屏幕中部：上边界
+FLIP_CARD_SAFE_Y_MAX_RATIO = 0.65     # 待做任务滚到屏幕中部：下边界
+
+# ---- 广告页通用关闭（跳过 → 挽留弹窗确认）----
+# 2026-12-29 0.201 实测（翻卡广告）：
+#   - 穿山甲互动试玩 TTRewardVideoActivity：顶部「跳过」TextView（位置随
+#     广告变化），点击后弹原生挽留弹窗「再玩一会 / 奖励马上到手」+
+#     「继续试玩」/「残忍离开」；只点「残忍离开」。
+#   - 穿山甲全屏激励视频 TTFullScreenVideoActivity：右上角「NNs | 跳过」，
+#     点「跳过」直接回福利中心。
+#   - 其它 SDK：Sigmob「跳过」→「是否放弃领奖？」→「是」；
+#     腾讯「X」→「完整观看即可获得奖励 确认要离开吗？」→「放弃奖励离开」。
+AD_SKIP_MAX_Y_RATIO = 0.30            # 「跳过」只在屏幕顶部区域查找
+AD_ABANDON_PROMPT_HINTS = ("再玩一会", "奖励马上到手", "是否放弃领奖",
+                           "确认要离开", "完整观看即可获得奖励",
+                           "可获得奖励", "温馨提示")
+# 0.202 实测 AdBid（com.adbid.adx.activity.RewardedVideoActivity）：
+# 右上角匿名 X → 「温馨提示 / 继续观看 Ns 可获得奖励」→「坚持退出」。
+AD_ABANDON_CONFIRM_LABELS = ("残忍离开", "坚持退出", "放弃奖励离开",
+                             "确认离开", "放弃奖励")
+AD_ABANDON_YES_PROMPT = "是否放弃领奖"
+AD_ABANDON_YES_LABELS = ("是",)
+AD_CLOSE_LABELS = ("关闭广告", "关闭")
+AD_NEVER_CLICK_LABELS = ("继续试玩", "继续浏览", "继续观看", "领取",
+                         "立即领取", "立即前往", "免费下载", "立即下载",
+                         "重玩", "反馈")
 
 # ---- 金币余额（截图数字识别）----
 # 新版福利中心顶部把金币余额渲染成自定义滚动数字控件：无障碍树里的

@@ -6,6 +6,7 @@ from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
 from .coin_balance import CoinBalanceTask
 from .daily_signin import DailySignInTask
+from .flip_card import FlipCardTask
 from .split_coin import SplitCoinTask
 from .surprise_signin import SurpriseSignInTask
 from .watch_drama import WatchDramaTask
@@ -43,6 +44,16 @@ TASK_SPECS: dict[str, TaskSpec] = {
                      "京喜签到额外领", "京喜签到"),
             resume_policy="checkpoint",
             # 点击「去领取」后奖励立即到账；只关浮层不点追加视频。
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "flip-card",
+            "翻卡领积分",
+            FlipCardTask,
+            aliases=("flip_card", "flipcard", "fanka", "flip",
+                     "翻卡", "翻卡领积分", "翻卡领金币", "河马翻卡"),
+            resume_policy="checkpoint",
+            # 翻完并领取后结果随作业输出持久化；仅 blocked/failed 时采证。
             capture_policy="on_blocked",
         ),
         TaskSpec(

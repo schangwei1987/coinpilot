@@ -91,6 +91,13 @@
     不点追加视频；卡片消失或按钮变化即视为今日已领取，详见
     [docs/HEMA_SURPRISE_SIGNIN.md](docs/HEMA_SURPRISE_SIGNIN.md)。
 
+19. **河马剧场翻卡领积分**（应用 `hema`，任务键 `flip-card`）：福利中心
+    「翻卡领积分」行先滑到屏幕中部（避开右下角宝箱浮窗）→「领金币」→
+    浮层「继续看视频翻X位」→ 广告不读进度、固定等待 32 秒后按
+    「跳过 → 残忍离开」关闭；「你未完成」继续看视频重试；逐位翻完
+    （入口变成「距下次翻卡」冷却卡片）即结束，详见
+    [docs/HEMA_FLIP_CARD.md](docs/HEMA_FLIP_CARD.md)。
+
 > 河马剧场起点页重构方案（福利中心作为任务起点，已实施）：
 > [docs/HEMA_WELFARE_HOME_PLAN.md](docs/HEMA_WELFARE_HOME_PLAN.md)。
 
@@ -785,6 +792,28 @@ python main.py -s 192.168.0.27:5555 --config configs/daily.toml --only-apps hema
 # 调试：短窗口 + 只看 2 集
 python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
   --hema-watch-min 10 --hema-watch-max 12 --hema-max-episodes 2
+```
+
+## 河马剧场翻卡领积分任务（flip-card）
+
+> 页面标定、广告关闭与实测见 [docs/HEMA_FLIP_CARD.md](docs/HEMA_FLIP_CARD.md)。
+
+福利中心「日常任务」的「翻卡领积分 最高9999」行：
+
+- 先把任务行滚到屏幕中部（避开右下角宝箱浮窗热区），点右侧「领金币」；
+- 浮层 `dlContinueDialog` 点「继续看视频翻X位」进入广告；不读进度，固定
+  等待 32 秒后按「跳过 → 残忍离开」关闭（广告跳出河马时先返回再拉回）；
+- 结果浮层（「放弃翻卡」/「运气爆棚…」）→ 本次翻卡成功，继续翻下一位；
+  「你未完成」浮层 → 继续看视频重试，直到翻出；
+- 4 位全部翻完后入口行变成「距下次翻卡」冷却卡片，奖励到账；任务按
+  `done` 结束并返回福利中心继续其他任务；
+- 入口已是冷却卡片 / 行按钮完成态 → `done.already_done`；
+- 扫描到底无入口且无冷却卡片 → `unavailable`（未找到任务入口）；
+- 广告无法关闭、浮层/广告未出现、领取未确认 → `blocked` 并采证。
+
+```bash
+python main.py -s 192.168.0.201:5555 --app hema --tasks flip-card
+python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hema
 ```
 
 ## 看广告得金币任务
