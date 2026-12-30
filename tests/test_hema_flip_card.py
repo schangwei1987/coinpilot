@@ -406,6 +406,32 @@ class FlipCardRowTest(unittest.TestCase):
         self.assertFalse(rows[0].button_clickable)
         self.assertEqual(flip_card_row_state(rows[0]), "pending")
 
+    def test_non_clickable_go_complete_button_paired(self):
+        """2026-12-30 实测：翻卡行右侧按钮变为置灰「去完成」，仍要配对成行。"""
+        xml = (node("福利中心", bounds="[50,156][273,212]")
+               + node("日常任务", bounds="[27,522][1053,636]")
+               + node("翻卡领积分 最高9999",
+                      bounds="[63,708][789,774]")
+               + node("翻卡看视频，翻多少张，赢多少位数的积分!",
+                      bounds="[63,780][729,825]")
+               + node("去完成", bounds="[807,723][1017,813]",
+                      clickable=False)
+               + node("翻个位", bounds="[861,987][1017,1029]"))
+        screen = make_screen(xml)
+        locator = welfare.WelfareTaskLocator(
+            mock.Mock(window_size=lambda: WINDOW), snapshot=lambda: screen,
+            use_ocr=False)
+        rows = [row for row in locator.visible_rows(screen)
+                if welfare.FLIP_CARD_ROW_QUERY.matches(row)]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].button_text, "去完成")
+        self.assertFalse(rows[0].button_clickable)
+        self.assertEqual(rows[0].button_bounds, (807, 723, 1017, 813))
+        self.assertEqual(flip_card_row_state(rows[0]), "pending")
+        self.assertIsNotNone(
+            locator.find(welfare.FLIP_CARD_QUERY, screen=screen,
+                         allow_ocr=False))
+
     def test_start_card_bounds_for_disabled_button(self):
         xml = (node("福利中心", bounds="[50,156][273,212]")
                + node("日常任务", bounds="[27,522][1053,636]")
@@ -1126,6 +1152,54 @@ class FlipCardTaskTest(unittest.TestCase):
         self.assertEqual(result.evidence.get("flips"), 1)
         self.assertIn(card_bounds, ctx.device.clicks)
         self.assertNotIn(ROW_BUTTON, ctx.device.clicks)
+
+    def test_grey_go_complete_row_starts_from_card_label(self):
+        """2026-12-30 实测：置灰「去完成」+ 无「开」/无可点容器的卡片标签，仍能进浮层。"""
+        card_label_bounds = (861, 1539, 1017, 1581)
+        xml = (node("福利中心", bounds="[50,156][273,212]")
+               + node("日常任务", bounds="[27,522][1053,636]")
+               + node("翻卡领积分 最高9999",
+                      bounds="[63,1260][789,1326]")
+               + node("翻卡看视频，翻多少张，赢多少位数的积分!",
+                      bounds="[63,1332][729,1377]")
+               + node("去完成", bounds="[807,1275][1017,1365]",
+                      clickable=False)
+               + node("翻千位", bounds="[63,1539][219,1581]")
+               + node("翻百位", bounds="[327,1539][486,1581]")
+               + node("翻十位", bounds="[594,1539][753,1581]")
+               + node("翻个位", bounds="[861,1539][1017,1581]"))
+        welfare_screen = make_screen(xml)
+        unlock = make_screen(
+            dialog_xml("unlock", continue_text="解锁看视频翻个位"))
+        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
+        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="解锁看视频翻十位"))
+        cooldown = make_screen(cooldown_xml())
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"confirm_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == card_label_bounds:
+                ctx.view.screen = unlock
+            elif bounds == DIALOG_CONTINUE:
+                if state["confirm_clicks"] >= 1:
+                    ctx.view.screen = cooldown
+                else:
+                    ctx.view.screen = ad_screen
+            elif bounds == SKIP_BOUNDS:
+                ctx.view.screen = confirm
+            elif bounds == CONFIRM_EXIT:
+                state["confirm_clicks"] += 1
+                ctx.view.screen = result_next
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence, ctx.device.clicks))
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.evidence.get("flips"), 1)
+        self.assertIn(card_label_bounds, ctx.device.clicks)
+        self.assertNotIn((807, 1275, 1017, 1365), ctx.device.clicks)
 
     def test_ocr_first_time_clicks_start_card_not_disabled_button(self):
         """0.202 现场：OCR 行 button_clickable 恒为 True，但卡片是「开」时

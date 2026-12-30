@@ -286,7 +286,8 @@ def rows_from_nodes(nodes: Iterable[Node],
         # 顶部/右下角标签、红包数字、宝箱浮窗等不是按钮。
         # OCR 伪节点没有 clickable 属性，允许参与配对。
         # 0.202 实测翻卡行的「领金币」节点 clickable=false（WebView 仍能
-        # 响应点击），白名单文案允许按不可点击节点配对。
+        # 响应点击），白名单文案允许按不可点击节点配对；2026-12-30 新版
+        # 该行按钮变成置灰「去完成」，同样要在白名单里才能配对任务行。
         if node.cls == "ocr" or node.clickable:
             return True
         return _label(node) in config.WELFARE_TEXT_BUTTON_TEXTS

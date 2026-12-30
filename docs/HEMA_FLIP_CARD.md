@@ -12,7 +12,8 @@
 `flip-card` 做：
 
 - 在福利中心「日常任务」找到「翻卡领积分 最高9999」行（兼容旧标题「翻卡领金币」）；
-- 先把任务行滚到屏幕中部（避开右下角宝箱浮窗热区），点右侧「领金币」；
+- 先把任务行滚到屏幕中部（避开右下角宝箱浮窗热区），点右侧「领金币」/
+  「领积分」；按钮置灰不可点（新文案「去完成」）时改点「翻个位」卡片；
 - 浮层 `dlContinueDialog` 点右侧「继续看视频翻X位」，进入广告后**不读进度**，
   固定等待 32 秒再关闭：顶部「跳过」→ 挽留弹窗「残忍离开」；
 - 翻卡结果浮层（含「放弃翻卡」）→ 本次翻卡成功，继续点「继续看视频翻X位」
@@ -66,6 +67,19 @@
   定位器 `visible_nodes` 会合并 OCR 文字节点，任务按「翻个位」卡片上的
   「开」字样判断首次状态，优先点卡片而不是置灰的「领金币」；点按钮后
   未弹浮层时也会兜底改点卡片（2026-12-30 修复）。
+
+**2026-12-30 服务器设备实测（3.17.0，两台设备 / 两个账号）：**
+
+- 行右侧按钮文案变成置灰不可点的 `去完成`（`clickable=false`），不再是
+  「领金币/领积分」；四张卡仍是 `开`，DOM 里只有「翻千位/翻百位/翻十位/
+  翻个位」文字节点，没有包住文字的 clickable 容器，也没有「开」节点。
+- 修复前定位器 `_is_button` 只放行可点击节点与「领金币/领积分」白名单，
+  「去完成」无法配对任务行 → 整页扫描 7 屏后误报
+  `unavailable.entry_missing`（实际入口在首屏「日常任务」第一行）。
+- 现在 `WELFARE_TEXT_BUTTON_TEXTS` 与 `FLIP_CARD_ENTRY_TEXTS` 都包含
+  「去完成」：行可配对且状态为 `pending`；`button_clickable=false` 触发
+  点击卡片，卡片 bounds 退回「翻个位」文字节点中心，实测可弹出解锁浮层
+  `解锁看视频翻个位`。
 
 ### 2.2 翻卡浮层 `dlContinueDialog`
 
@@ -158,7 +172,7 @@
 | 定位器 | `coinpilot/apps/hema/modules/welfare_locator.py`（`scroll_to_middle`、`boxTask_ll` 遮挡区） |
 | 注册 / 参数 / CLI | `tasks/registry.py`、`tasks/declarations.py`、`cli.py` |
 | 配置 | `configs/daily.toml`（`hema-flip-card`）、`configs/all_tasks.toml` |
-| 测试 | `tests/test_hema_flip_card.py`（45 项） |
+| 测试 | `tests/test_hema_flip_card.py`（47 项） |
 
 ---
 
