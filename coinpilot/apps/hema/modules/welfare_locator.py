@@ -591,6 +591,26 @@ class WelfareTaskLocator:
         ratio = (sum(stat.mean) / 3.0 / 255.0) if stat.mean else 0.0
         return ratio >= threshold
 
+    def visible_nodes(self, screen: Screen | None = None,
+                      allow_ocr: bool = True) -> list[Node]:
+        """当前屏可见节点；H5 节点缺失时追加 OCR 文字节点（``cls='ocr'``）。
+
+        现场（0.202）长 H5 列表滚动后无障碍树只剩原生壳，任务行与卡片都
+        只能从 OCR 文本里拿 bounds；``clickable`` 无从得知，调用方需结合
+        文案判断（例如翻卡首次状态看卡片上的「开」）。
+        """
+        screen = screen or self.snapshot()
+        nodes = list(_visible_nodes(screen))
+        if (allow_ocr and self.ocr_engine is not None
+                and not is_h5_ready(screen)):
+            lines = self._ocr_lines(screen)
+            if lines:
+                nodes.extend(
+                    Node(text=line.text, cls="ocr", bounds=line.bounds)
+                    for line in lines
+                    if (line.text or "").strip() and line.bounds)
+        return nodes
+
     def visible_rows(self, screen: Screen | None = None,
                      allow_ocr: bool = True) -> list[WelfareTaskRow]:
         screen = screen or self.snapshot()

@@ -808,16 +808,21 @@ def flip_card_dialog_open(screen: Screen) -> bool:
 
 
 def flip_card_start_card_bounds(screen: Screen,
-                                window_size: tuple[int, int] | None = None):
+                                window_size: tuple[int, int] | None = None,
+                                nodes=None):
     """「领金币」按钮置灰时，返回可点击的「翻个位」卡片 bounds。
 
     0.202 实测当天未翻过任何一位时，领金币按钮 clickable=false，需要先点
     卡片「翻个位」（开）；卡片文字节点本身不可点，真正响应点击的是包住它
-    的 clickable View。
+    的 clickable View。``nodes`` 可传入含 OCR 节点的可见节点列表。
     """
     if screen is None or screen.pkg != config.APP_PACKAGE:
         return None
-    nodes = list(_visible_nodes(screen))
+    if nodes is None:
+        nodes = list(_visible_nodes(screen))
+    else:
+        nodes = [node for node in nodes
+                 if node.bounds and node.area > 0]
     if not nodes:
         return None
     candidates = []
@@ -841,6 +846,45 @@ def flip_card_start_card_bounds(screen: Screen,
         return None
     candidates.sort(key=lambda item: item[0])
     return candidates[0][1]
+
+
+def flip_card_start_card_open(screen: Screen,
+                              window_size: tuple[int, int] | None = None,
+                              nodes=None) -> bool:
+    """「翻个位」卡片是否仍显示「开」（当天还没翻过任何一位）。
+
+    0.202 实测首次进入时「领金币」置灰不可点，必须点「翻个位」卡片；而
+    OCR 兜底识别出的行拿不到 clickable 属性（恒为可点），只能看卡片上的
+    「开」字样判断首次状态。DOM 的 clickable 容器覆盖整张卡；OCR 节点只有
+    「翻个位」文字本身，「开」在它正上方，所以向上放宽搜索区域，水平方向
+    只认同一列，避免误配相邻卡片。``nodes`` 可传入含 OCR 节点的列表。
+    """
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return False
+    if nodes is None:
+        nodes = list(_visible_nodes(screen))
+    else:
+        nodes = [node for node in nodes
+                 if node.bounds and node.area > 0]
+    bounds = flip_card_start_card_bounds(screen, window_size, nodes=nodes)
+    if bounds is None:
+        return False
+    x1, y1, x2, y2 = bounds
+    w = max(1, x2 - x1)
+    h = max(1, y2 - y1)
+    pad_x = int(w * 0.25)
+    rx1, rx2 = x1 - pad_x, x2 + pad_x
+    pad_y = min(max(int(h * 3.0), 120), 260)
+    ry1, ry2 = y1 - pad_y, y2 + int(h * 0.5)
+    mark = normalize_match_text(config.FLIP_CARD_OPEN_MARK)
+    for node in nodes:
+        if normalize_match_text(_node_label(node)) != mark:
+            continue
+        nx = (node.bounds[0] + node.bounds[2]) / 2.0
+        ny = (node.bounds[1] + node.bounds[3]) / 2.0
+        if rx1 <= nx <= rx2 and ry1 <= ny <= ry2:
+            return True
+    return False
 
 
 def flip_card_cooldown_present(screen: Screen) -> bool:

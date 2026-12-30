@@ -347,6 +347,7 @@ FLIP_CARD_CONTINUE_PREFIX = "继续看视频翻"
 FLIP_CARD_CONTINUE_PREFIXES = ("继续看视频翻", "解锁看视频翻")
 FLIP_CARD_UNLOCK_HINTS = ("开始解锁", "翻得越多")
 FLIP_CARD_START_CARD_HINT = "个位"
+FLIP_CARD_OPEN_MARK = "开"             # 未翻卡片中央显示「开」
 FLIP_CARD_ABANDON_TEXT = "放弃翻卡"
 FLIP_CARD_CLAIM_TEXT = "立即领取"
 FLIP_CARD_INCOMPLETE_HINT = "你未完成"

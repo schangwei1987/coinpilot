@@ -283,7 +283,34 @@ class FlipCardTask(BaseTask):
                 return TaskResult.blocked(
                     "翻卡入口不在安全点击区或被遮挡",
                     **_lookup_evidence(lookup, "unsafe_click")), None
-            if row.button_clickable:
+            window = locator.window_size()
+            # H5 节点缺失时用 locator.visible_nodes 合并 OCR 文字节点，
+            # 否则卡片（翻个位/开）在无障碍树里根本看不到。
+            nodes = locator.visible_nodes(screen)
+            card_bounds = welfare.flip_card_start_card_bounds(
+                screen, window, nodes=nodes)
+            card_open = (card_bounds is not None
+                         and welfare.flip_card_start_card_open(
+                             screen, window, nodes=nodes))
+            # 当天还没翻过任何一位时「领金币」置灰不可点，必须先点卡片
+            # 「翻个位」（开）进入解锁浮层。OCR 兜底识别出的行拿不到
+            # clickable 属性（恒为可点），所以还要看卡片上的「开」字样。
+            clicked_card = False
+            if card_open or not row.button_clickable:
+                if card_bounds is None:
+                    if not row.button_clickable:
+                        return TaskResult.blocked(
+                            "翻卡领积分「领金币」不可点且未找到「翻个位」卡片",
+                            **_lookup_evidence(lookup, "card_missing")), None
+                else:
+                    log.info("首次翻卡，点击「翻个位」卡片 @ %s", card_bounds)
+                    ctx.device.click_bounds(card_bounds)
+                    clicked_card = True
+            if not clicked_card:
+                if not row.button_clickable:
+                    return TaskResult.blocked(
+                        "翻卡领积分「领金币」不可点且未找到「翻个位」卡片",
+                        **_lookup_evidence(lookup, "card_missing")), None
                 if not locator.click(row, query=welfare.FLIP_CARD_QUERY,
                                      screen=screen):
                     return TaskResult.blocked(
@@ -291,22 +318,24 @@ class FlipCardTask(BaseTask):
                         **_lookup_evidence(lookup, "click_failed")), None
                 log.info("点击翻卡领积分「%s」@ %s",
                          row.button_text, row.button_bounds)
-            else:
-                # 当天还没翻过任何一位时「领金币」置灰不可点，先点卡片
-                # 「翻个位」（开）进入「解锁看视频翻个位」浮层。
-                card_bounds = welfare.flip_card_start_card_bounds(
-                    screen, locator.window_size())
-                if card_bounds is None:
-                    return TaskResult.blocked(
-                        "翻卡领积分「领金币」不可点且未找到「翻个位」卡片",
-                        **_lookup_evidence(lookup, "card_missing")), None
-                log.info("「%s」按钮不可点，点击「翻个位」卡片 @ %s",
-                         row.button_text, card_bounds)
-                ctx.device.click_bounds(card_bounds)
 
         # 弹窗交互：退出 adb dump 模式后用 uiautomator2（弹窗内嵌广告动画，
         # adb dump 会因 idle 超时丢节点）。
         dialog = self._wait_dialog(ctx, view, self.dialog_timeout)
+        if dialog is None and clicked_card and row.button_clickable \
+                and row.button_bounds is not None:
+            # 卡片点了没反应（如 bounds 偏差），改点可点的「领金币」兜底。
+            log.info("点击「翻个位」卡片后未出现浮层，改点「%s」重试",
+                     row.button_text)
+            ctx.device.click_bounds(row.button_bounds)
+            dialog = self._wait_dialog(ctx, view, self.dialog_timeout)
+        if dialog is None and not clicked_card and card_bounds is not None:
+            # 「领金币」点了没反应（OCR 行误判为可点/置灰，或 OCR 没认出
+            # 卡片上的「开」），改点「翻个位」卡片兜底。
+            log.info("点击「%s」后未出现浮层，改点「翻个位」卡片重试",
+                     row.button_text)
+            ctx.device.click_bounds(card_bounds)
+            dialog = self._wait_dialog(ctx, view, self.dialog_timeout)
         if dialog is None:
             log.warning("点击「%s」后未出现翻卡浮层", row.button_text)
             return None, _lookup_evidence(lookup, "dialog_timeout",
@@ -587,8 +616,21 @@ class FlipCardTask(BaseTask):
             if (row is None
                     or locator.safe_click_bounds(row, screen=screen) is None):
                 return None
-            if not locator.click(row, query=welfare.FLIP_CARD_QUERY,
-                                 screen=screen):
+            window = locator.window_size()
+            # H5 节点缺失时用 locator.visible_nodes 合并 OCR 文字节点，
+            # 否则卡片（翻个位/开）在无障碍树里根本看不到。
+            nodes = locator.visible_nodes(screen)
+            card_bounds = welfare.flip_card_start_card_bounds(
+                screen, window, nodes=nodes)
+            card_open = (card_bounds is not None
+                         and welfare.flip_card_start_card_open(
+                             screen, window, nodes=nodes))
+            if card_open or not row.button_clickable:
+                if card_bounds is None:
+                    return None
+                ctx.device.click_bounds(card_bounds)
+            elif not locator.click(row, query=welfare.FLIP_CARD_QUERY,
+                                   screen=screen):
                 return None
         return self._wait_dialog(ctx, view, self.dialog_timeout)
 

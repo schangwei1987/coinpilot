@@ -408,6 +408,31 @@ class FlipCardRowTest(unittest.TestCase):
         self.assertIsNone(
             welfare.flip_card_start_card_bounds(plain, WINDOW))
 
+    def test_start_card_open_detection(self):
+        """未翻卡片显示「开」：DOM 与 OCR 两种来源都要能判断首次状态。"""
+        dom_xml = (node("福利中心", bounds="[50,156][273,212]")
+                   + node("领金币", bounds="[807,1275][1017,1365]",
+                          clickable=True)
+                   + node("开", bounds="[880,1440][1000,1520]")
+                   + node("", bounds="[861,1413][1017,1602]", clickable=True,
+                          cls="android.view.View")
+                   + node("翻个位", bounds="[861,1539][1017,1581]"))
+        self.assertTrue(welfare.flip_card_start_card_open(
+            make_screen(dom_xml), WINDOW))
+        # OCR：节点只有文字，「开」在「翻个位」上方。
+        ocr_xml = (node("福利中心", bounds="[50,156][273,212]")
+                   + node("开", bounds="[900,1440][1000,1510]", cls="ocr")
+                   + node("翻个位", bounds="[861,1539][1017,1581]", cls="ocr"))
+        self.assertTrue(welfare.flip_card_start_card_open(
+            make_screen(ocr_xml), WINDOW))
+        # 已翻过（显示数字，没有「开」）→ False。
+        flipped_xml = (node("福利中心", bounds="[50,156][273,212]")
+                       + node("7", bounds="[900,1440][1000,1510]", cls="ocr")
+                       + node("翻个位", bounds="[861,1539][1017,1581]",
+                              cls="ocr"))
+        self.assertFalse(welfare.flip_card_start_card_open(
+            make_screen(flipped_xml), WINDOW))
+
     def test_row_parser_pairs_title_desc_button(self):
         screen = make_screen(flip_welfare_xml())
         locator = welfare.WelfareTaskLocator(
@@ -867,6 +892,105 @@ class FlipCardTaskTest(unittest.TestCase):
         self.assertEqual(result.evidence.get("flips"), 1)
         self.assertIn(card_bounds, ctx.device.clicks)
         self.assertNotIn(ROW_BUTTON, ctx.device.clicks)
+
+    def test_ocr_first_time_clicks_start_card_not_disabled_button(self):
+        """0.202 现场：OCR 行 button_clickable 恒为 True，但卡片是「开」时
+        必须先点「翻个位」卡片，不能点置灰的「领金币」。"""
+        card_bounds = (861, 1539, 1017, 1581)
+        native = (node("福利中心", bounds="[50,156][273,212]")
+                  + node("", bounds="[0,0][1080,2340]",
+                         cls="android.webkit.WebView"))
+        welfare_screen = make_screen(native)
+        ocr_lines = [
+            OcrLine("日常任务", (27, 522, 200, 560)),
+            OcrLine("翻卡领积分 最高9999", (63, 1260, 789, 1326)),
+            OcrLine("翻卡看视频，翻多少张，赢多少位数的积分!",
+                    (63, 1332, 729, 1377)),
+            OcrLine("领金币", (807, 1275, 1017, 1365)),
+            OcrLine("开", (900, 1440, 1000, 1510)),
+            OcrLine("翻个位", (861, 1539, 1017, 1581)),
+        ]
+        unlock = make_screen(
+            dialog_xml("unlock", continue_text="解锁看视频翻个位"))
+        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
+        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="解锁看视频翻十位"))
+        cooldown = make_screen(cooldown_xml())
+        ctx = make_ctx(screen=welfare_screen)
+        ctx.device.screenshot_value = object()
+        state = {"confirm_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == card_bounds:
+                ctx.view.screen = unlock
+            elif bounds == DIALOG_CONTINUE:
+                if state["confirm_clicks"] >= 1:
+                    ctx.view.screen = cooldown
+                else:
+                    ctx.view.screen = ad_screen
+            elif bounds == SKIP_BOUNDS:
+                ctx.view.screen = confirm
+            elif bounds == CONFIRM_EXIT:
+                state["confirm_clicks"] += 1
+                ctx.view.screen = result_next
+
+        ctx.device.on_click = on_click
+        fake_ocr = SimpleNamespace(recognize=lambda image: ocr_lines)
+        with mock.patch("coinpilot.apps.hema.modules.welfare_locator."
+                        "default_ocr_engine", return_value=fake_ocr):
+            result = run_with_clock(make_task(max_attempts=1), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence, ctx.device.clicks))
+        self.assertEqual(result.code, "done.completed")
+        self.assertIn(card_bounds, ctx.device.clicks)
+        self.assertNotIn((807, 1275, 1017, 1365), ctx.device.clicks)
+
+    def test_dialog_timeout_falls_back_to_start_card(self):
+        """OCR 没认出「开」时先点领金币没反应，应兜底改点「翻个位」卡片。"""
+        card_bounds = (861, 1413, 1017, 1602)
+        xml = (node("福利中心", bounds="[50,156][273,212]")
+               + node("日常任务", bounds="[27,522][1053,636]")
+               + node("翻卡领积分 最高9999",
+                      bounds="[63,1260][789,1326]")
+               + node("翻卡看视频，翻多少张，赢多少位数的积分!",
+                      bounds="[63,1332][729,1377]")
+               + node("领金币", bounds="[807,1275][1017,1365]",
+                      clickable=True)
+               + node("", bounds="[861,1413][1017,1602]", clickable=True,
+                      cls="android.view.View")
+               + node("翻个位", bounds="[861,1539][1017,1581]"))
+        welfare_screen = make_screen(xml)
+        unlock = make_screen(
+            dialog_xml("unlock", continue_text="解锁看视频翻个位"))
+        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
+        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="解锁看视频翻十位"))
+        cooldown = make_screen(cooldown_xml())
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"confirm_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == card_bounds:
+                ctx.view.screen = unlock
+            elif bounds == DIALOG_CONTINUE:
+                if state["confirm_clicks"] >= 1:
+                    ctx.view.screen = cooldown
+                else:
+                    ctx.view.screen = ad_screen
+            elif bounds == SKIP_BOUNDS:
+                ctx.view.screen = confirm
+            elif bounds == CONFIRM_EXIT:
+                state["confirm_clicks"] += 1
+                ctx.view.screen = result_next
+
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.completed")
+        self.assertIn(card_bounds, ctx.device.clicks)
+        self.assertIn((807, 1275, 1017, 1365), ctx.device.clicks)
 
     def test_adbid_close_x_then_exit(self):
         """0.202 实测 AdBid 广告：右上角 X → 温馨提示 → 坚持退出。"""
