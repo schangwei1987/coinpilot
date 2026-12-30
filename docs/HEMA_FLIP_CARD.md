@@ -92,10 +92,16 @@
 | 穿山甲全屏直播广告（0.202） | `TTFullScreenVideoActivity`（`直播中`、`任务已完成，恭喜你获得奖励`） | 左上角匿名 X（`clickable=false`），右上角是静音图标 | 点左上角 X → 直接回福利中心；通用关闭会先试右上角静音、无变化再试左上角 X |
 | AdBid 激励视频（0.202） | `com.dz.hmjc/com.adbid.adx.activity.RewardedVideoActivity` | 顶部「关闭」/匿名 X；「10秒更快拿奖 / 我要更快拿奖」是陷阱 | `关闭`/X → `温馨提示 / 继续观看 Ns 可获得奖励` → `坚持退出` |
 | 其它 SDK（文档中惊喜签到遇到过） | Sigmob / 腾讯 `PortraitADActivity` | `跳过` → `是否放弃领奖？`；腾讯 X → `完整观看即可获得奖励 确认要离开吗？` | `是` / `放弃奖励离开` |
+| Maplehaze 互动福利（0.202，2026-12-30） | `com.dz.hmjc/com.maplehaze.adsdk.video.MHRewardVideoNewActivity` | 「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层，左上「N秒后可领取奖励」；无「跳过」，右上角 X 是自绘图标不在无障碍树里，**返回键完全无效**；只有底部 `mh_reward_give_up` 文案「放弃福利」 | 点「放弃福利」（只关福利浮层，倒计时奖励继续发放）→ 回翻卡结果浮层；`find_direct_abandon_action` 识别，OCR 兜底认「放弃福利」 |
 
 实测注意：
 
 - 「跳过」节点 `clickable=false`，点其 bounds 中心有效，不能按 clickable 过滤。
+- 2026-12-30 现场：Maplehaze 互动福利浮层里返回键完全无效，原逻辑会空按
+  10 次返回（约 50 秒）后判「广告无法关闭」。现在同一画面（忽略倒计时数字）
+  连续 2 次返回无效即升级：OCR 认顶部角落 X / 直接放弃按钮，再兜底点右上、
+  左上角落各一次（`AD_CORNER_CLOSE_POINTS`），仍无效提前结束交框架重启恢复
+  （`back_ineffective`）。
 - 广告加载可能超过 8 秒（实测 0.201 约 9~10 秒才切到 `TTRewardVideoActivity`），
   `ad_enter_timeout` 默认 20 秒。
 - 30 秒等待不足：有一条广告写「观看29秒或点击视频，领积分」；默认
@@ -147,12 +153,12 @@
 | 层 | 文件 |
 |---|---|
 | 任务 | `coinpilot/apps/hema/tasks/flip_card.py`（`FlipCardTask`） |
-| 通用广告关闭 | `coinpilot/apps/hema/modules/ad.py`（`find_skip_action` / `find_abandon_confirm_action` / `is_ad_activity`） |
+| 通用广告关闭 | `coinpilot/apps/hema/modules/ad.py`（`find_skip_action` / `find_abandon_confirm_action` / `find_direct_abandon_action` / `find_ad_close_candidates` / `is_ad_activity`） |
 | 浮层解析 | `coinpilot/apps/hema/modules/welfare.py`（`flip_card_dialog` / `flip_card_cooldown_present` / `flip_card_row_state`） |
 | 定位器 | `coinpilot/apps/hema/modules/welfare_locator.py`（`scroll_to_middle`、`boxTask_ll` 遮挡区） |
 | 注册 / 参数 / CLI | `tasks/registry.py`、`tasks/declarations.py`、`cli.py` |
 | 配置 | `configs/daily.toml`（`hema-flip-card`）、`configs/all_tasks.toml` |
-| 测试 | `tests/test_hema_flip_card.py`（34 项） |
+| 测试 | `tests/test_hema_flip_card.py`（45 项） |
 
 ---
 

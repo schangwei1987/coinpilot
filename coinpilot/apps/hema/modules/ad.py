@@ -117,6 +117,28 @@ def find_abandon_confirm_action(screen: Screen):
     return None
 
 
+def find_direct_abandon_action(screen: Screen):
+    """广告浮层上的直接放弃按钮（无挽留弹窗）：返回 ``(label, bounds)``。
+
+    2026-12-30 实测 Maplehaze 互动激励视频（``MHRewardVideoNewActivity``）
+    「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层：没有「跳过」，右上角 X
+    是自绘图标不在无障碍树里，返回键也无效；只有底部可点 TextView
+    ``com.dz.hmjc:id/mh_reward_give_up`` 文案「放弃福利」。点它只关闭福利
+    浮层，激励视频倒计时继续、奖励照常发放。
+    """
+    if screen is None:
+        return None
+    nodes = list(_visible_nodes(screen))
+    for text in config.AD_DIRECT_ABANDON_LABELS:
+        for clickable_only in (True, False):
+            for node in nodes:
+                if clickable_only and not node.clickable:
+                    continue
+                if _node_label(node) == text:
+                    return text, node.bounds
+    return None
+
+
 def find_labeled_close_action(screen: Screen):
     """广告页的「关闭广告 / 关闭」文案控件（兜底，优先级低于「跳过」）。"""
     if screen is None:
