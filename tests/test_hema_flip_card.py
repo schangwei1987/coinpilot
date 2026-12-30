@@ -41,6 +41,9 @@ ADBID_EXIT = (220, 1360, 820, 1450)
 MAPLEHAZE_ACTIVITY = ("com.dz.hmjc/com.maplehaze.adsdk.video."
                       "MHRewardVideoNewActivity")
 MAPLEHAZE_ABANDON = (408, 1743, 672, 1910)
+BEIZI_ACTIVITY = ("com.dz.hmjc/com.beizi.ad.v2.activity."
+                  "BeiZiNewRewardVideoActivity")
+BEIZI_CLOSE = (598, 203, 1037, 289)
 CORNER_RIGHT = (972, 164, 1036, 256)
 CORNER_LEFT = (43, 164, 107, 256)
 
@@ -212,6 +215,16 @@ def maplehaze_xml(with_abandon: bool = True) -> str:
                           clickable=True,
                           rid="com.dz.hmjc:id/mh_reward_give_up"))
     return "".join(parts)
+
+
+def beizi_end_card_xml() -> str:
+    """2026-12-30 0.202 实测 BeiZi 激励视频结束卡：顶部「已经获得奖励 ｜ 关闭」。"""
+    return (node("已经获得奖励 ｜ 关闭", bounds="[598,203][1037,289]",
+                 clickable=True,
+                 rid="com.dz.hmjc:id/beizi_reward_video_ad_end_car_close_tv")
+            + node("快手，拥抱每一种生活", bounds="[300,960][780,1010]")
+            + node("点击或摇动跳转网页或APP", bounds="[230,1220][850,1290]")
+            + node("广告", bounds="[960,2200][1030,2240]"))
 
 
 def confirm_xml() -> str:
@@ -727,6 +740,18 @@ class AdCloseHelperTest(unittest.TestCase):
         self.assertIsNone(ad.find_direct_abandon_action(
             make_screen(ad_xml(), AD_ACTIVITY)))
 
+    def test_beizi_end_card_close_button(self):
+        """0.202 实测 BeiZi 结束卡：带前缀的「已经获得奖励 ｜ 关闭」也要识别。"""
+        screen = make_screen(beizi_end_card_xml(), BEIZI_ACTIVITY)
+        self.assertTrue(ad.is_ad_activity(BEIZI_ACTIVITY))
+        self.assertIsNone(find_skip_action(screen, WINDOW))
+        self.assertEqual(ad.find_labeled_close_action(screen),
+                         ("已经获得奖励 ｜ 关闭", BEIZI_CLOSE))
+        task = FlipCardTask()
+        self.assertEqual(task._ocr_close_action(
+            [OcrLine("已经获得奖励 | 关闭", (598, 203, 1037, 289))],
+            1080, 2340), ("关闭X", (598, 203, 1037, 289)))
+
     def test_ad_activity_hints(self):
         self.assertTrue(ad.is_ad_activity(AD_ACTIVITY))
         self.assertTrue(ad.is_ad_activity(AD_FULLSCREEN_ACTIVITY))
@@ -947,6 +972,38 @@ class FlipCardTaskTest(unittest.TestCase):
         info = result.evidence["ad_events"][0]
         self.assertEqual(info["close_method"], "放弃福利")
         self.assertEqual(info["steps"][0]["action"], "放弃福利")
+
+    def test_beizi_end_card_closes_ad(self):
+        """0.202 现场：BeiZi 广告返回键无效，点「已经获得奖励 ｜ 关闭」关闭。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(beizi_end_card_xml(), BEIZI_ACTIVITY)
+        result_last = make_screen(dialog_xml("result", has_continue=False))
+        reopen_dialog = make_screen(
+            dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"row_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                state["row_clicks"] += 1
+                ctx.view.screen = (initial if state["row_clicks"] == 1
+                                   else reopen_dialog)
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = ad_screen
+            elif bounds == BEIZI_CLOSE:
+                ctx.view.screen = result_last
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.completed")
+        self.assertIn(BEIZI_CLOSE, ctx.device.clicks)
+        self.assertEqual(ctx.device.backs, 0)
+        info = result.evidence["ad_events"][0]
+        self.assertEqual(info["close_method"], "已经获得奖励 ｜ 关闭")
 
     def test_ocr_close_x_fallback(self):
         """节点树没有关闭 X 时，OCR 识别顶部角落 X 点击关闭。"""

@@ -397,6 +397,12 @@ AD_ABANDON_CONFIRM_LABELS = ("残忍离开", "坚持退出", "放弃奖励离开
 AD_ABANDON_YES_PROMPT = "是否放弃领奖"
 AD_ABANDON_YES_LABELS = ("是",)
 AD_CLOSE_LABELS = ("关闭广告", "关闭")
+# 2026-12-30 0.202 实测 BeiZi 激励视频（com.beizi.ad.v2.activity.
+# BeiZiNewRewardVideoActivity）结束卡：顶部可点 TextView
+# 「已经获得奖励 ｜ 关闭」（rid beizi_reward_video_ad_end_car_close_tv），
+# 文案带前缀不是精确「关闭」，返回键完全无效。
+AD_CLOSE_RID_HINTS = ("beizi_reward_video_ad_end_car_close_tv",
+                      "ad_end_car_close")
 AD_NEVER_CLICK_LABELS = ("继续试玩", "继续浏览", "继续观看", "领取",
                          "立即领取", "立即前往", "免费下载", "立即下载",
                          "重玩", "反馈")

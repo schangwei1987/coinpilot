@@ -109,6 +109,7 @@
 | AdBid 激励视频（0.202） | `com.dz.hmjc/com.adbid.adx.activity.RewardedVideoActivity` | 顶部「关闭」/匿名 X；「10秒更快拿奖 / 我要更快拿奖」是陷阱 | `关闭`/X → `温馨提示 / 继续观看 Ns 可获得奖励` → `坚持退出` |
 | 其它 SDK（文档中惊喜签到遇到过） | Sigmob / 腾讯 `PortraitADActivity` | `跳过` → `是否放弃领奖？`；腾讯 X → `完整观看即可获得奖励 确认要离开吗？` | `是` / `放弃奖励离开` |
 | Maplehaze 互动福利（0.202，2026-12-30） | `com.dz.hmjc/com.maplehaze.adsdk.video.MHRewardVideoNewActivity` | 「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层，左上「N秒后可领取奖励」；无「跳过」，右上角 X 是自绘图标不在无障碍树里，**返回键完全无效**；只有底部 `mh_reward_give_up` 文案「放弃福利」 | 点「放弃福利」（只关福利浮层，倒计时奖励继续发放）→ 回翻卡结果浮层；`find_direct_abandon_action` 识别，OCR 兜底认「放弃福利」 |
+| BeiZi 激励视频（0.202，2026-12-30） | `com.dz.hmjc/com.beizi.ad.v2.activity.BeiZiNewRewardVideoActivity` | 结束卡顶部可点 TextView「已经获得奖励 ｜ 关闭」（`beizi_reward_video_ad_end_car_close_tv`），无「跳过」，**返回键完全无效**；文案带前缀不是精确「关闭」 | 点「已经获得奖励 ｜ 关闭」；`find_labeled_close_action` 支持带前缀的关闭文案/rid，OCR 兜底也识别「…奖励…关闭」 |
 
 实测注意：
 
@@ -120,6 +121,12 @@
   （`back_ineffective`）。
 - 广告加载可能超过 8 秒（实测 0.201 约 9~10 秒才切到 `TTRewardVideoActivity`），
   `ad_enter_timeout` 默认 20 秒。
+- 2026-12-30 22:07 服务器 0.202 实测 BeiZi 激励视频：结束卡「已经获得奖励 ｜
+  关闭」是顶部宽按钮（`[598,203][1037,289]`），不在角落且文案带前缀，
+  原 `find_labeled_close_action` 只认精确「关闭/关闭广告」、OCR 又限制
+  ≤6 字，导致 10 步全按返回键（返回无效）后判无法关闭。现在 a11y 识别
+  rid `beizi_reward_video_ad_end_car_close_tv` 或「…奖励…关闭」文案，
+  OCR 兜底同步支持；真机点该按钮可回到福利中心/翻卡结果浮层。
 - 2026-12-30 17:35 服务器真机失败复盘（Maplehaze）：
   - 穿山甲挽留弹窗「再看45秒可得奖励 / 继续观看 / 坚持退出」未命中
     `AD_ABANDON_PROMPT_HINTS`，无法识别为 confirm 弹窗；已补充提示词
@@ -182,7 +189,7 @@
 | 定位器 | `coinpilot/apps/hema/modules/welfare_locator.py`（`scroll_to_middle`、`boxTask_ll` 遮挡区） |
 | 注册 / 参数 / CLI | `tasks/registry.py`、`tasks/declarations.py`、`cli.py` |
 | 配置 | `configs/daily.toml`（`hema-flip-card`）、`configs/all_tasks.toml` |
-| 测试 | `tests/test_hema_flip_card.py`（50 项） |
+| 测试 | `tests/test_hema_flip_card.py`（52 项） |
 
 ---
 

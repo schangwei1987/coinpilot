@@ -140,14 +140,32 @@ def find_direct_abandon_action(screen: Screen):
 
 
 def find_labeled_close_action(screen: Screen):
-    """广告页的「关闭广告 / 关闭」文案控件（兜底，优先级低于「跳过」）。"""
+    """广告页的「关闭广告 / 关闭」文案控件（兜底，优先级低于「跳过」）。
+
+    兼容带前缀的关闭按钮：2026-12-30 0.202 实测 BeiZi 激励视频
+    （``BeiZiNewRewardVideoActivity``）结束卡顶部可点 TextView
+    「已经获得奖励 ｜ 关闭」（``beizi_reward_video_ad_end_car_close_tv``），
+    文案不是精确「关闭」；该页返回键完全无效，不识别就只能空按返回。
+    """
     if screen is None:
         return None
+    nodes = list(_visible_nodes(screen))
     for text in config.AD_CLOSE_LABELS:
-        for node in _visible_nodes(screen):
+        for node in nodes:
             label = _node_label(node)
             if node.clickable and label == text:
                 return label, node.bounds
+    for node in nodes:
+        if not node.clickable:
+            continue
+        label = _node_label(node)
+        rid = (node.rid or "").lower()
+        if not label or len(label) > 20 or "关闭" not in label:
+            continue
+        if (any(hint in rid for hint in config.AD_CLOSE_RID_HINTS)
+                or (label.endswith(("关闭", "关闭广告"))
+                    and any(word in label for word in ("奖励", "获得")))):
+            return label, node.bounds
     return None
 
 

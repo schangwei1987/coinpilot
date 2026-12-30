@@ -1016,10 +1016,17 @@ class FlipCardTask(BaseTask):
         for line in lines:
             text = (getattr(line, "text", "") or "").strip()
             bounds = getattr(line, "bounds", None)
-            if not text or not bounds or len(text) > 6:
+            if not text or not bounds:
                 continue
             x1, y1, x2, y2 = bounds
             if y2 > height * 0.15:
+                continue
+            if len(text) > 6:
+                if ("关闭" in text and len(text) <= 20
+                        and text.endswith(("关闭", "关闭广告"))
+                        and any(word in text for word in ("奖励", "获得"))):
+                    # BeiZi 结束卡「已经获得奖励 ｜ 关闭」：宽按钮，不是角落 X
+                    return "关闭X", tuple(bounds)
                 continue
             low = text.lower()
             if low in ("x", "×", "✕", "✖", "╳"):
