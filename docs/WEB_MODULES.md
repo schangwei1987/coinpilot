@@ -310,7 +310,7 @@ Android 版本 · 所属代理及版本 · 当前作业（可点进详情）或�
 | `--agent-tls-cert` / `--agent-tls-key` | 无 | 代理连接 TLS |
 | `--log-root` | `data/logs` | 日志与附件卷 |
 | `--session-ttl` | 43200 | 会话秒数 |
-| `--lease-seconds` / `--startup-grace` | 30 / 2 | 租约与启动核对窗口 |
+| `--lease-seconds` / `--startup-grace` | 120 / 2 | 租约与启动核对窗口 |
 | `--scheduler-interval` | 0.5 | 定时检查间隔 |
 | `--retention-days` / `--events-retention-days` | 14 / 90 | 保留天数 |
 | `--retention-interval` | 3600 | 清理间隔 |

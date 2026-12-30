@@ -33,6 +33,7 @@
 同一 `attempt_id` 正在运行或已在本代理进程中完成时，重复的 `job_start`
 返回原启动信息并带 `duplicate: true`，不会启动第二个进程。带
 `lease_token` 的作业会按 `lease_renew_interval` 发送 `attempt_renew`；
+续租在独立线程中执行，不与日志、步骤进度上传共用等待，避免上传卡顿拖垮租约。
 控制面返回租约失效时，代理停止重试并请求进程收尾。续租、去重和人工处理
 的完整规则见 [DISPATCH_RECOVERY.md](DISPATCH_RECOVERY.md)。
 

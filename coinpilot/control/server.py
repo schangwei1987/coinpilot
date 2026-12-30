@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="登录会话有效秒数")
     parser.add_argument("--secure-cookies", action="store_true",
                         help="HTTPS 部署时给会话 Cookie 加 Secure")
-    parser.add_argument("--lease-seconds", type=float, default=30.0,
+    parser.add_argument("--lease-seconds", type=float, default=120.0,
                         help="代理租约时长（秒）")
     parser.add_argument("--startup-grace", type=float, default=2.0,
                         help="启动后等待代理续租的核对窗口（秒）")

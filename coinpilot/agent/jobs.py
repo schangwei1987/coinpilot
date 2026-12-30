@@ -284,6 +284,8 @@ class JobExecution:
         self._lock = threading.Lock()
         self._reader_thread: threading.Thread | None = None
         self._monitor_thread: threading.Thread | None = None
+        self._renew_thread: threading.Thread | None = None
+        self._lease_lost = threading.Event()
         self.cancel_requested = False
         self.cancel_reason = ""
         self._cancel_deadline: float | None = None
@@ -317,6 +319,13 @@ class JobExecution:
             target=self._monitor, name="job-monitor", daemon=True)
         self._reader_thread.start()
         self._monitor_thread.start()
+        if self.spec.lease_token is not None:
+            # 续租独立成线程：日志上传/步骤上报等待控制面响应（最长
+            # request_timeout）时不能拖延续租，否则一次 I/O 抖动就会让
+            # 租约过期、作业被判结果未知。
+            self._renew_thread = threading.Thread(
+                target=self._renew_loop, name="job-renew", daemon=True)
+            self._renew_thread.start()
 
     def _read_output(self) -> None:
         process = self.process
@@ -629,26 +638,41 @@ class JobExecution:
             self._abort.wait(self.manager.config.log_flush_interval)
         return False
 
-    # ------------------------------------------------------------ 监控线程
-    def _renew_if_needed(self, last_renew: float) -> float:
-        now = time.monotonic()
-        if (self.spec.lease_token is None
-                or self.process is None or self.process.poll() is not None
-                or now - last_renew < self.manager.config.lease_renew_interval):
-            return last_renew
+    # ------------------------------------------------------------ 续租线程
+    def _renew_loop(self) -> None:
+        """独立续租：与日志/进度上传解耦，避免上传等待拖垮租约。"""
+        interval = max(0.05, float(self.manager.config.lease_renew_interval))
+        retry_delay = min(interval, 2.0)
+        next_due = time.monotonic() + interval
+        while not self.done.is_set() and not self._lease_lost.is_set():
+            process = self.process
+            if process is None or process.poll() is not None:
+                break
+            now = time.monotonic()
+            if now >= next_due:
+                if self._renew_once():
+                    next_due = now + interval
+                else:
+                    next_due = now + retry_delay
+            self.done.wait(min(0.2, interval))
+
+    def _renew_once(self) -> bool:
         try:
             self.manager.client.renew_attempt(
                 self.spec.attempt_id, self.spec.lease_token)
-            return now
+            return True
         except Exception as e:
             if getattr(e, "code", None) in _LEASE_LOST_CODES:
                 log.warning("作业租约失效，停止进程: %s", e)
+                self._lease_lost.set()
                 self.request_cancel("租约失效")
-            return now
+            else:
+                log.debug("续租暂时失败，稍后重试: %s", e)
+            return False
 
+    # ------------------------------------------------------------ 监控线程
     def _monitor(self) -> None:
         try:
-            last_renew = time.monotonic()
             while True:
                 process = self.process
                 if (process is not None and process.poll() is None
@@ -656,7 +680,6 @@ class JobExecution:
                         and self._cancel_deadline is not None
                         and time.monotonic() >= self._cancel_deadline):
                     self._kill_tree()
-                last_renew = self._renew_if_needed(last_renew)
                 self._drain_logs()
                 self._drain_progress()
                 exited = process is not None and process.poll() is not None

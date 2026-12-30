@@ -3,6 +3,7 @@
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -263,6 +264,45 @@ class AgentJobsTest(unittest.TestCase):
                          ["line 1", "line 2", "line 3"])
         self.assertTrue((run_dir / "agent-output.jsonl").exists())
         self.assertTrue(wait_until(lambda: client.jobs.active_count() == 0))
+
+    def test_renew_runs_independently_of_blocked_log_upload(self):
+        client = self.make_client(lease_renew_interval=0.05)
+        renew_calls = []
+
+        def renew(attempt_id, lease_token, **kwargs):
+            renew_calls.append((attempt_id, lease_token))
+            return {"attempt_id": attempt_id,
+                    "lease_expires_at": "2026-01-01T00:00:00+00:00"}
+
+        client.renew_attempt = renew
+        upload_entered = threading.Event()
+        release_upload = threading.Event()
+        orig_chunk = client.send_log_chunk
+
+        def blocked_chunk(payload, **kwargs):
+            upload_entered.set()
+            release_upload.wait(5.0)
+            return orig_chunk(payload, **kwargs)
+
+        client.send_log_chunk = blocked_chunk
+        try:
+            started = self.server.start_job("a1", self.payload(
+                "att-renew", mode="stream", lines=2, delay=0.3,
+                job_id="job-renew", lease_token=11))
+            self.assertTrue(started["accepted"])
+            self.assertTrue(upload_entered.wait(3.0),
+                            "日志上传没有被调用")
+            # 日志上传卡住期间，独立续租线程仍按间隔续租
+            self.assertTrue(wait_until(lambda: len(renew_calls) >= 2,
+                                       timeout=3.0),
+                            f"续租次数不足: {renew_calls}")
+            self.assertTrue(all(lease == 11
+                                for _, lease in renew_calls))
+        finally:
+            client.send_log_chunk = orig_chunk
+            release_upload.set()
+        result = self.wait_result("att-renew")
+        self.assertEqual(result["outcome"], "succeeded")
 
     def test_step_progress_events_uploaded_during_run(self):
         self.make_client()

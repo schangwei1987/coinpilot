@@ -174,7 +174,7 @@
 ### 用人话解释
 
 - 控制面把作业派给设备时，会创建一条**执行尝试（attempt）**，同时发一张**限时执行许可**，就是「租约（lease）」。
-- 设备上的 agent 在任务运行期间每 **10 秒**自动续租一次（`lease_renew_interval`，[coinpilot/agent/config.py:40](../coinpilot/agent/config.py#L40)），控制面每次把到期时间顺延 **30 秒**（`lease_seconds`，[coinpilot/control/dispatcher.py:34](../coinpilot/control/dispatcher.py#L34)）。
+- 设备上的 agent 在任务运行期间每 **10 秒**自动续租一次（`lease_renew_interval`，[coinpilot/agent/config.py:40](../coinpilot/agent/config.py#L40)），控制面每次把到期时间顺延 **120 秒**（`lease_seconds`，[coinpilot/control/dispatcher.py:34](../coinpilot/control/dispatcher.py#L34)）。
 - 控制面后台每 50ms 检查一次是否有尝试过期（`reap_expired`）。一旦超过 `lease_expires_at` 还没续上：
   - **设备还没接收**的尝试：安全释放（`expired`），作业重新排队，不产生副作用；
   - **已投递/已接收**的尝试：标记「结果未知」（`unknown`），作业也进入「结果未知」，并锁住该设备等待人工核对（[coinpilot/control/store.py:2090](../coinpilot/control/store.py#L2090)），避免重复执行领金币这类有副作用的操作。
@@ -185,7 +185,7 @@
 | 字段 | 含义 | 用途 | UI 建议 |
 | --- | --- | --- | --- |
 | `lease_token` | 租约编号（全局单调递增的整数，每次新尝试 +1，数据库唯一） | 防串号：续租、上报结果都必须带对编号；旧尝试的迟到消息会被拒绝 | 显示为「租约 #12」；原始值放详情/悬浮提示，避免当成 ID |
-| `lease_expires_at` | 本次租约的截止时间（最近一次续租时间 + 30 秒） | 超时控制面的回收依据 | 运行中显示「到期 13:53:42（每 10 秒自动续约）」；已结束后显示「租约已结束」，不再强调具体时间 |
+| `lease_expires_at` | 本次租约的截止时间（最近一次续租时间 + 120 秒） | 超时控制面的回收依据 | 运行中显示「到期 13:53:42（每 10 秒自动续约）」；已结束后显示「租约已结束」，不再强调具体时间 |
 | `accepted_at` / `started_at` / `finished_at` | 设备接收 / 开始执行 / 结束时间 | 定位耗时与排队 | 现有显示保留 |
 | `status` | 尝试状态：offered / accepted / running / succeeded / failed / cancelled / unknown / expired | 判断结果是否需要人工处理 | 现有徽标保留 |
 | `error` / `resolution` + `resolved_at` | 错误原因与人工处理记录 | 结果未知时谁、怎么处理的 | 现有显示保留 |

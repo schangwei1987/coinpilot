@@ -312,6 +312,13 @@ class DispatcherTest(unittest.TestCase):
         self.assertNotIn(("a1", "serial:D1"), dispatcher._device_failures)
         self.assertNotIn(("a1", "serial:D1"), dispatcher._device_retry_after)
 
+    def test_default_lease_seconds_is_120(self):
+        from coinpilot.control.server import build_parser
+        args = build_parser().parse_args([])
+        self.assertEqual(args.lease_seconds, 120.0)
+        dispatcher = ControlDispatcher(self.store, self.server)
+        self.assertEqual(dispatcher.lease_seconds, 120.0)
+
     def test_template_import_preserves_plan_snapshot(self):
         path = self.root / "plan.toml"
         path.write_text(

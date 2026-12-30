@@ -31,7 +31,7 @@ _DEVICE_OFFLINE_AFTER_FAILURES = 3
 
 class ControlDispatcher:
     def __init__(self, store: ControlStore, server, *,
-                 lease_seconds: float = 30.0,
+                 lease_seconds: float = 120.0,
                  tick_interval: float = 0.05,
                  startup_grace: float = 2.0,
                  start_timeout: float = 5.0,
