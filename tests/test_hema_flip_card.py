@@ -390,6 +390,10 @@ class FlipCardRowTest(unittest.TestCase):
             "pending")
         self.assertEqual(
             flip_card_row_state(WelfareTaskRow(
+                title="翻卡领积分 最高9999", button_text="去领取")),
+            "pending")
+        self.assertEqual(
+            flip_card_row_state(WelfareTaskRow(
                 title="翻卡领积分 最高9999", button_text="已完成")),
             "done")
         self.assertEqual(

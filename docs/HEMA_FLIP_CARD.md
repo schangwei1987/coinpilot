@@ -82,6 +82,10 @@
   白名单里；`FLIP_CARD_ENTRY_TEXTS` 加入「去完成」用于判定 `pending`。
   `button_clickable=false` 触发点击卡片，卡片 bounds 退回「翻个位」文字
   节点中心，实测可弹出解锁浮层 `解锁看视频翻个位`。
+- 同一天 0.202 翻过至少一位后，按钮变为可点的 `去领取`（不再是
+  「领金币」）；点击后弹出初始浮层「今天已翻出N金币 / 还有M次翻卡机会」
+  + `立即领取` / `继续看视频翻X位`。`FLIP_CARD_ENTRY_TEXTS` 已包含
+  `去领取`，按 `pending` 处理并直接点按钮。
 
 ### 2.2 翻卡浮层 `dlContinueDialog`
 

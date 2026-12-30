@@ -330,13 +330,15 @@ SURPRISE_SIGNIN_AD_WAIT = 0.6
 FLIP_CARD_TASK_KEY = "flip-card"
 FLIP_CARD_ROW_TEXT = "翻卡领积分"
 FLIP_CARD_ROW_TEXT_OLD = "翻卡领金币"
-FLIP_CARD_ENTRY_TEXTS = ("领金币", "领积分", "去完成")
+FLIP_CARD_ENTRY_TEXTS = ("领金币", "领积分", "去完成", "去领取")
 # 2026-12-29 0.202 实测：翻卡行的「领金币」TextView 在无障碍树里
 # clickable=false（整行容器也不可点，WebView 命中测试仍能响应点击），
 # 定位器需要允许这些右侧文案即使不可点击也作为任务按钮配对。
 # 2026-12-30 服务器设备实测（3.17.0，两台设备）：行右侧按钮变成置灰不可点的
 # 「去完成」。入口定位已改为按标题规则锚定任务行、不再依赖按钮文案配对，
 # 因此「去完成」只需加入翻卡待做状态文案，不需要进通用按钮白名单。
+# 同一天 0.202 翻过至少一位后按钮变为可点的「去领取」，点击打开初始浮层
+# （今天已翻出N金币 / 还有M次翻卡机会 + 立即领取 / 继续看视频翻X位）。
 WELFARE_TEXT_BUTTON_TEXTS = ("领金币", "领积分")
 FLIP_CARD_DONE_TEXTS = ("已完成", "已领取", "明日再来", "明日可领", "已翻完")
 FLIP_CARD_DIALOG_RID = "com.dz.hmjc:id/dlContinueDialog"
