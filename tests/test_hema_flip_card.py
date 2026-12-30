@@ -407,7 +407,7 @@ class FlipCardRowTest(unittest.TestCase):
         self.assertEqual(flip_card_row_state(rows[0]), "pending")
 
     def test_non_clickable_go_complete_button_paired(self):
-        """2026-12-30 实测：翻卡行右侧按钮变为置灰「去完成」，仍要配对成行。"""
+        """2026-12-30 实测：翻卡行右侧按钮变为置灰「去完成」，按标题仍能定位。"""
         xml = (node("福利中心", bounds="[50,156][273,212]")
                + node("日常任务", bounds="[27,522][1053,636]")
                + node("翻卡领积分 最高9999",
@@ -421,8 +421,7 @@ class FlipCardRowTest(unittest.TestCase):
         locator = welfare.WelfareTaskLocator(
             mock.Mock(window_size=lambda: WINDOW), snapshot=lambda: screen,
             use_ocr=False)
-        rows = [row for row in locator.visible_rows(screen)
-                if welfare.FLIP_CARD_ROW_QUERY.matches(row)]
+        rows = locator.visible_rows(screen, query=welfare.FLIP_CARD_ROW_QUERY)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].button_text, "去完成")
         self.assertFalse(rows[0].button_clickable)
@@ -431,6 +430,36 @@ class FlipCardRowTest(unittest.TestCase):
         self.assertIsNotNone(
             locator.find(welfare.FLIP_CARD_QUERY, screen=screen,
                          allow_ocr=False))
+
+    def test_title_anchored_lookup_ignores_unknown_button_text(self):
+        """任务身份只看标题：右侧按钮文案换了/不在白名单也仍能找到该行。"""
+        for button in ("去完成", "全新按钮文案", "立即翻牌"):
+            xml = (node("福利中心", bounds="[50,156][273,212]")
+                   + node("日常任务", bounds="[27,522][1053,636]")
+                   + node("翻卡领积分 最高9999",
+                          bounds="[63,708][789,774]")
+                   + node("翻卡看视频，翻多少张，赢多少位数的积分!",
+                          bounds="[63,780][729,825]")
+                   + node(button, bounds="[807,723][1017,813]",
+                          clickable=False))
+            screen = make_screen(xml)
+            locator = welfare.WelfareTaskLocator(
+                mock.Mock(window_size=lambda: WINDOW),
+                snapshot=lambda: screen, use_ocr=False)
+            row = locator.find(welfare.FLIP_CARD_ROW_QUERY, screen=screen,
+                               allow_ocr=False)
+            self.assertIsNotNone(row, button)
+            self.assertEqual(row.title, "翻卡领积分 最高9999")
+            self.assertEqual(row.button_text, button)
+        # 没有右侧动作节点视为行未渲染完整，不产出任务行。
+        title_only = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + node("翻卡领积分 最高9999", bounds="[63,708][789,774]"))
+        locator = welfare.WelfareTaskLocator(
+            mock.Mock(window_size=lambda: WINDOW),
+            snapshot=lambda: title_only, use_ocr=False)
+        self.assertIsNone(locator.find(
+            welfare.FLIP_CARD_ROW_QUERY, screen=title_only, allow_ocr=False))
 
     def test_start_card_bounds_for_disabled_button(self):
         xml = (node("福利中心", bounds="[50,156][273,212]")
@@ -641,6 +670,18 @@ class AdCloseHelperTest(unittest.TestCase):
             AD_ACTIVITY)
         self.assertEqual(find_abandon_confirm_action(tencent),
                          ("放弃奖励离开", (550, 1200, 930, 1300)))
+
+    def test_abandon_confirm_more_seconds_prompt(self):
+        """2026-12-30 实测：穿山甲挽留弹窗「再看45秒可得奖励」+ 坚持退出。"""
+        screen = make_screen(
+            node("再看45秒可得奖励", bounds="[200,900][880,1000]")
+            + node("继续观看", bounds="[137,1244][942,1386]",
+                   clickable=True)
+            + node("坚持退出", bounds="[413,1432][666,1570]",
+                   clickable=True),
+            AD_ACTIVITY)
+        self.assertEqual(find_abandon_confirm_action(screen),
+                         ("坚持退出", (413, 1432, 666, 1570)))
 
     def test_live_ad_close_x_candidates(self):
         screen = make_screen(live_ad_xml(), AD_FULLSCREEN_ACTIVITY)
@@ -942,6 +983,42 @@ class FlipCardTaskTest(unittest.TestCase):
         self.assertTrue(info["ocr_used"])
         self.assertEqual(info["close_method"], "关闭X")
 
+    def test_last_step_close_is_confirmed(self):
+        """最后一步才关掉广告也要再探测一次，不能直接按步数用尽判失败。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(ad_xml(with_skip=False), AD_ACTIVITY)
+        result_last = make_screen(dialog_xml("result", has_continue=False))
+        reopen_dialog = make_screen(
+            dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+        ctx.device.screenshot_value = object()
+        state = {"row_clicks": 0}
+        x_bounds = (987, 213, 1053, 279)
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                state["row_clicks"] += 1
+                ctx.view.screen = (initial if state["row_clicks"] == 1
+                                   else reopen_dialog)
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = ad_screen
+            elif bounds == x_bounds:
+                ctx.view.screen = result_last
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        task = make_task(max_attempts=1, max_close_steps=1)
+        task._ocr_engine = SimpleNamespace(
+            recognize=lambda image: [OcrLine("X", x_bounds)])
+        result = run_with_clock(task, ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.completed")
+        info = result.evidence["ad_events"][0]
+        self.assertTrue(info.get("closed_on_last_step"))
+        self.assertNotIn("error", info)
+
     def test_ocr_abandon_fallback(self):
         """无障碍树丢节点时，OCR 识别「放弃福利」点击关闭。"""
         welfare_screen = make_screen(flip_welfare_xml())
@@ -1065,6 +1142,9 @@ class FlipCardTaskTest(unittest.TestCase):
             [OcrLine("X", (500, 1200, 560, 1260))], 1080, 2340))
         self.assertIsNone(task._ocr_close_action(
             [OcrLine("X", (980, 1500, 1040, 1560))], 1080, 2340))
+        # 右侧不够靠边（约 79% 屏宽）的 X 不算关闭按钮，避免误点广告内容
+        self.assertIsNone(task._ocr_close_action(
+            [OcrLine("X", (850, 184, 922, 256))], 1080, 2340))
         self.assertEqual(task._ocr_abandon_action(
             [OcrLine("放弃福利", MAPLEHAZE_ABANDON)]),
             ("放弃福利", MAPLEHAZE_ABANDON))

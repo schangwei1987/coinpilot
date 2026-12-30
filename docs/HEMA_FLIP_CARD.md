@@ -76,10 +76,12 @@
 - 修复前定位器 `_is_button` 只放行可点击节点与「领金币/领积分」白名单，
   「去完成」无法配对任务行 → 整页扫描 7 屏后误报
   `unavailable.entry_missing`（实际入口在首屏「日常任务」第一行）。
-- 现在 `WELFARE_TEXT_BUTTON_TEXTS` 与 `FLIP_CARD_ENTRY_TEXTS` 都包含
-  「去完成」：行可配对且状态为 `pending`；`button_clickable=false` 触发
-  点击卡片，卡片 bounds 退回「翻个位」文字节点中心，实测可弹出解锁浮层
-  `解锁看视频翻个位`。
+- 现在入口定位改为**按标题规则锚定任务行**（`WelfareTaskLocator` 传
+  `query` 时走 `_rows_from_title_query`）：标题命中「翻卡领积分」后，在
+  同一行右侧任取动作节点，不再要求按钮文案在 `WELFARE_TEXT_BUTTON_TEXTS`
+  白名单里；`FLIP_CARD_ENTRY_TEXTS` 加入「去完成」用于判定 `pending`。
+  `button_clickable=false` 触发点击卡片，卡片 bounds 退回「翻个位」文字
+  节点中心，实测可弹出解锁浮层 `解锁看视频翻个位`。
 
 ### 2.2 翻卡浮层 `dlContinueDialog`
 
@@ -118,6 +120,14 @@
   （`back_ineffective`）。
 - 广告加载可能超过 8 秒（实测 0.201 约 9~10 秒才切到 `TTRewardVideoActivity`），
   `ad_enter_timeout` 默认 20 秒。
+- 2026-12-30 17:35 服务器真机失败复盘（Maplehaze）：
+  - 穿山甲挽留弹窗「再看45秒可得奖励 / 继续观看 / 坚持退出」未命中
+    `AD_ABANDON_PROMPT_HINTS`，无法识别为 confirm 弹窗；已补充提示词
+    「可得奖励」，命中后点击 `坚持退出`；
+  - 关闭循环跑满 `max_close_steps` 最后一步才关掉广告时会直接判失败；
+    现在循环结束前再探测一次页面，已关闭则按成功返回；
+  - OCR 兜底在约 79% 屏宽处把广告内容误认成关闭 X，点击后打开广告落地页；
+    右侧 OCR 关闭 X 收紧到 `x1 >= 85%` 屏宽。
 - 30 秒等待不足：有一条广告写「观看29秒或点击视频，领积分」；默认
   `ad_wait_seconds = 32`。
 - 宝箱浮窗 `boxTask_ll`（`[824,2058][1051,2260]`，热区覆盖右下角）会挡住
@@ -172,7 +182,7 @@
 | 定位器 | `coinpilot/apps/hema/modules/welfare_locator.py`（`scroll_to_middle`、`boxTask_ll` 遮挡区） |
 | 注册 / 参数 / CLI | `tasks/registry.py`、`tasks/declarations.py`、`cli.py` |
 | 配置 | `configs/daily.toml`（`hema-flip-card`）、`configs/all_tasks.toml` |
-| 测试 | `tests/test_hema_flip_card.py`（47 项） |
+| 测试 | `tests/test_hema_flip_card.py`（50 项） |
 
 ---
 

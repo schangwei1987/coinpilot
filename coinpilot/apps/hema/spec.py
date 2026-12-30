@@ -334,11 +334,10 @@ FLIP_CARD_ENTRY_TEXTS = ("领金币", "领积分", "去完成")
 # 2026-12-29 0.202 实测：翻卡行的「领金币」TextView 在无障碍树里
 # clickable=false（整行容器也不可点，WebView 命中测试仍能响应点击），
 # 定位器需要允许这些右侧文案即使不可点击也作为任务按钮配对。
-# 2026-12-30 服务器设备实测（3.17.0，账号 A/B）：行右侧按钮变成置灰不可点的
-# 「去完成」，卡片为「开」且 DOM 里没有包住文字的可点容器；「去完成」不在
-# 白名单时任务行无法配对，整页扫描 7 屏后误报「未找到任务入口」。任务行
-# 状态同样把「去完成」视为待做（点卡片「翻个位」进入解锁浮层）。
-WELFARE_TEXT_BUTTON_TEXTS = ("领金币", "领积分", "去完成")
+# 2026-12-30 服务器设备实测（3.17.0，两台设备）：行右侧按钮变成置灰不可点的
+# 「去完成」。入口定位已改为按标题规则锚定任务行、不再依赖按钮文案配对，
+# 因此「去完成」只需加入翻卡待做状态文案，不需要进通用按钮白名单。
+WELFARE_TEXT_BUTTON_TEXTS = ("领金币", "领积分")
 FLIP_CARD_DONE_TEXTS = ("已完成", "已领取", "明日再来", "明日可领", "已翻完")
 FLIP_CARD_DIALOG_RID = "com.dz.hmjc:id/dlContinueDialog"
 FLIP_CARD_RIGHT_BUTTON_RID = "com.dz.hmjc:id/btnStyle2Right"
@@ -390,7 +389,7 @@ FLIP_CARD_SAFE_Y_MAX_RATIO = 0.65     # 待做任务滚到屏幕中部：下边�
 AD_SKIP_MAX_Y_RATIO = 0.30            # 「跳过」只在屏幕顶部区域查找
 AD_ABANDON_PROMPT_HINTS = ("再玩一会", "奖励马上到手", "是否放弃领奖",
                            "确认要离开", "完整观看即可获得奖励",
-                           "可获得奖励", "温馨提示")
+                           "可获得奖励", "可得奖励", "温馨提示")
 # 0.202 实测 AdBid（com.adbid.adx.activity.RewardedVideoActivity）：
 # 右上角匿名 X → 「温馨提示 / 继续观看 Ns 可获得奖励」→「坚持退出」。
 AD_ABANDON_CONFIRM_LABELS = ("残忍离开", "坚持退出", "放弃奖励离开",

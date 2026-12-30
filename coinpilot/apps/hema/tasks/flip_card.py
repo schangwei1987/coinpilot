@@ -864,6 +864,14 @@ class FlipCardTask(BaseTask):
             back_sig = sig
             time.sleep(self.close_step_wait)
 
+        # 最后一步点击后可能刚好关掉广告，步数上限用尽前再确认一次状态，
+        # 避免把已关闭的广告误判成「无法关闭」（2026-12-30 真机：Maplehaze
+        # 第 10 步兜底点角落关闭成功，但循环直接结束判失败）。
+        state, _screen, _activity = self._probe(ctx)
+        if state == "closed":
+            info["close_method"] = info.get("close_method") or "closed"
+            info["closed_on_last_step"] = True
+            return True, info
         info["error"] = "max_steps"
         return False, info
 
@@ -996,7 +1004,12 @@ class FlipCardTask(BaseTask):
         return None
 
     def _ocr_close_action(self, lines, width: int, height: int):
-        """OCR 识别顶部角落的关闭 X / 关闭文案（自绘图标不在节点树里）。"""
+        """OCR 识别顶部角落的关闭 X / 关闭文案（自绘图标不在节点树里）。
+
+        右侧只认贴近屏幕最右（x1 >= 85% 屏宽）的 X：2026-12-30 实测
+        Maplehaze 广告在 79% 屏宽处有被 OCR 误认成 X 的内容，点击会打开
+        广告落地页，反而更难关闭。
+        """
         if width <= 0 or height <= 0:
             return None
         best = None
@@ -1015,7 +1028,7 @@ class FlipCardTask(BaseTask):
                 rank = 1
             else:
                 continue
-            if x1 >= width * 0.72:
+            if x1 >= width * 0.85:
                 side = 0          # 右上角优先
             elif x2 <= width * 0.28:
                 side = 1          # 左上角兜底

@@ -252,15 +252,116 @@ def _description_for(title: Node, nodes: Sequence[Node],
     return best
 
 
+def _action_node_for_title(title: Node, text_nodes: Sequence[Node],
+                           w: int) -> Node | None:
+    """标题行右侧的动作节点（不限制文案/是否可点）。
+
+    按标题找入口时，右侧按钮文案可能随活动版本变化（如「领金币」→
+    「去完成」），不能再用按钮文案白名单决定这一行是否存在。这里只要求
+    节点位于右半屏、与标题垂直重叠达到 25%；同一行有多个候选时优先
+    可点击节点，其次白名单文案，再其次最贴近标题中心的节点。
+    """
+    tx1, ty1, tx2, ty2 = title.bounds
+    bad_buttons = (config.CLOSE_LABEL_HINTS
+                   if hasattr(config, "CLOSE_LABEL_HINTS") else ())
+    candidates = []
+    for node in text_nodes:
+        if node is title or not node.bounds:
+            continue
+        nx1, ny1, nx2, ny2 = node.bounds
+        if nx1 < w * 0.55:
+            continue
+        overlap = min(ty2, ny2) - max(ty1, ny1)
+        if overlap <= 0:
+            continue
+        if overlap < max(1, int(min(ty2 - ty1, ny2 - ny1) * 0.25)):
+            continue
+        label = _label(node)
+        if not label or label.startswith(config.WELFARE_BOX_TEXT_PREFIX):
+            continue
+        if bad_buttons and label in bad_buttons:
+            continue
+        if node.clickable:
+            pref = 0
+        elif label in config.WELFARE_TEXT_BUTTON_TEXTS:
+            pref = 1
+        else:
+            pref = 2
+        cy_title = (ty1 + ty2) / 2.0
+        cy_node = (ny1 + ny2) / 2.0
+        candidates.append((pref, -overlap, abs(cy_node - cy_title),
+                           nx1, node))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[:4])
+    return candidates[0][4]
+
+
+def _rows_from_title_query(text_nodes: Sequence[Node], query: TaskQuery,
+                           w: int, h: int, source: str
+                           ) -> list[WelfareTaskRow]:
+    """按声明式标题规则锚定任务行，再在同排右侧配动作节点。
+
+    任务身份只由标题规则决定：标题命中后，在同一行右侧任取动作节点
+    （不限制文案、不要求 clickable）；找不到右侧动作节点时视为行尚未
+    渲染完整，不产出任务行（例如惊喜签到过渡态继续按未确认处理）。
+    """
+    rows: list[WelfareTaskRow] = []
+    seen = set()
+    for title in text_nodes:
+        label = _label(title)
+        if not label or not re.search(r"[一-鿿A-Za-z]", label):
+            continue
+        key = (title.bounds, label)
+        if key in seen:
+            continue
+        button = _action_node_for_title(title, text_nodes, w)
+        if button is None:
+            continue
+        has_button = bool(_label(button))
+        if query.rule is not None:
+            if not query.rule.matches_title(label, has_button=has_button):
+                continue
+        elif not query.matches_title(label):
+            continue
+        desc = _description_for(title, text_nodes, button)
+        button_text = _label(button)
+        row = WelfareTaskRow(
+            title=label,
+            title_bounds=title.bounds,
+            description=((desc.text or desc.desc or "").strip()
+                         if desc is not None else ""),
+            button_text=button_text,
+            button_bounds=button.bounds,
+            button_clickable=(source == "ocr" or button.clickable),
+            row_bounds=_union([
+                title.bounds, button.bounds,
+                desc.bounds if desc is not None else None,
+            ]),
+            source=source,
+        )
+        if not query.matches(row):
+            continue
+        seen.add(key)
+        rows.append(row)
+    rows.sort(key=lambda r: (
+        (r.title_bounds or r.button_bounds or (0, 0, 0, 0))[1],
+        (r.title_bounds or r.button_bounds or (0, 0, 0, 0))[0]))
+    return rows
+
+
 def rows_from_nodes(nodes: Iterable[Node],
                     window_size: tuple[int, int] | None = None,
-                    source: str = "a11y") -> list[WelfareTaskRow]:
+                    source: str = "a11y",
+                    query: TaskQuery | None = None) -> list[WelfareTaskRow]:
     """从节点流解析可见任务行（标题 + 同行按钮 + 描述）。
 
     兼容 Hema H5 的扁平节点结构，也用于 OCR 行转换后的伪节点：
-    - 按钮：位于屏幕右侧（x1 >= 屏宽 55%）的文本节点；
-    - 标题：与按钮 y 轴重叠、位于按钮左侧的最左文本节点；
-    - 描述：标题正下方、水平重叠的文本节点。
+    - 传入 ``query`` 时按标题规则锚定任务行（推荐，见
+      :func:`_rows_from_title_query`），右侧动作节点不限制文案；
+    - 未传 ``query`` 时保留旧的按钮锚定解析：按钮是屏幕右侧（x1 >= 屏宽
+      55%）的可点击文本节点或白名单文案；标题是与按钮 y 轴重叠、位于按钮
+      左侧的最左文本节点；描述是标题正下方、水平重叠的文本节点。
     """
     nodes = tuple(nodes or ())
     visible = [
@@ -280,14 +381,16 @@ def rows_from_nodes(nodes: Iterable[Node],
         n for n in visible
         if _label(n) and _area(n.bounds) < full_area
     ]
+    if query is not None:
+        return _rows_from_title_query(text_nodes, query, w, h, source)
 
     def _is_button(node: Node) -> bool:
         # Hema 无障碍树里任务按钮所在 TextView 为 clickable=true；
         # 顶部/右下角标签、红包数字、宝箱浮窗等不是按钮。
         # OCR 伪节点没有 clickable 属性，允许参与配对。
         # 0.202 实测翻卡行的「领金币」节点 clickable=false（WebView 仍能
-        # 响应点击），白名单文案允许按不可点击节点配对；2026-12-30 新版
-        # 该行按钮变成置灰「去完成」，同样要在白名单里才能配对任务行。
+        # 响应点击），白名单文案允许按不可点击节点配对。
+        # 按任务查找（传 query）已改为标题锚定，不再依赖这里的按钮判定。
         if node.cls == "ocr" or node.clickable:
             return True
         return _label(node) in config.WELFARE_TEXT_BUTTON_TEXTS
@@ -354,14 +457,16 @@ def rows_from_nodes(nodes: Iterable[Node],
 
 
 def rows_from_ocr_lines(lines: Iterable[OcrLine],
-                        window_size: tuple[int, int] | None = None
+                        window_size: tuple[int, int] | None = None,
+                        query: TaskQuery | None = None
                         ) -> list[WelfareTaskRow]:
     nodes = [
         Node(text=line.text, cls="ocr", bounds=line.bounds)
         for line in lines or ()
         if (line.text or "").strip() and line.bounds
     ]
-    return rows_from_nodes(nodes, window_size=window_size, source="ocr")
+    return rows_from_nodes(nodes, window_size=window_size, source="ocr",
+                           query=query)
 
 
 class RapidOcrEngine:
@@ -613,14 +718,22 @@ class WelfareTaskLocator:
         return nodes
 
     def visible_rows(self, screen: Screen | None = None,
-                     allow_ocr: bool = True) -> list[WelfareTaskRow]:
+                     allow_ocr: bool = True,
+                     query: TaskQuery | None = None) -> list[WelfareTaskRow]:
         screen = screen or self.snapshot()
         nodes = getattr(screen, "nodes", ()) or ()
-        rows = rows_from_nodes(nodes, self.window_size())
-        if rows or not allow_ocr or self.ocr_engine is None:
+        window = self.window_size()
+        rows = rows_from_nodes(nodes, window, query=query)
+        if rows:
             return rows
+        if query is not None and rows_from_nodes(nodes, window):
+            # 无障碍树里有其他任务行但当前屏没有目标标题：页面可读，无需 OCR。
+            return []
+        if not allow_ocr or self.ocr_engine is None:
+            return []
         lines = self._ocr_lines(screen)
-        return rows_from_ocr_lines(lines, self.window_size()) if lines else []
+        return (rows_from_ocr_lines(lines, window, query=query)
+                if lines else [])
 
     def visible_texts(self, screen: Screen | None = None) -> tuple[str, ...]:
         screen = screen or self.snapshot()
@@ -769,7 +882,8 @@ class WelfareTaskLocator:
                  allow_ocr: bool = True) -> list[WelfareTaskRow]:
         screen = screen or self.snapshot()
         return [row.with_key(query.key)
-                for row in self.visible_rows(screen, allow_ocr=allow_ocr)
+                for row in self.visible_rows(screen, allow_ocr=allow_ocr,
+                                             query=query)
                 if query.matches(row)]
 
     def find(self, query: TaskQuery,
@@ -853,8 +967,13 @@ class WelfareTaskLocator:
         prev_image = self._screen_image(screen) if not prev_sig else None
         for index in range(max(0, max_swipes) + 1):
             pages += 1
-            rows = self.visible_rows(screen, allow_ocr=allow_ocr)
-            if rows or has_visible_h5_marker(screen):
+            rows = self.visible_rows(screen, allow_ocr=allow_ocr,
+                                     query=query)
+            # 可读性看整屏是否有任意任务行，不能用「命中目标标题的行」判断，
+            # 否则目标不在当前屏时会把可读页误算成不可读页。
+            readable_rows = rows or self.visible_rows(
+                screen, allow_ocr=allow_ocr)
+            if readable_rows or has_visible_h5_marker(screen):
                 readable += 1
             else:
                 unreadable += 1
