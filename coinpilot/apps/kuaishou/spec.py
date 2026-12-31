@@ -645,6 +645,22 @@ NOVEL_CHANNEL_RIDS = (
     "com.kuaishou.nebula.growth_novel_plugin:id/book_name",
     "com.kuaishou.nebula.growth_novel_plugin:id/book_module_title",
 )
+# 新版频道页（2026-12-31 202 实测）：冷启动没有阅读历史时顶部只有福利
+# 卡片 + 排行榜，没有「最近阅读/推荐小说」区块，书名 RID 也变成
+# ug_novel_rank_list_*；改为按小说插件首页自身结构识别，不再依赖下方
+# 区块是否加载/是否有阅读历史。
+NOVEL_HOME_ACTIVITY_HINTS = ("NovelHomeActivity",)
+NOVEL_HOME_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/home_root",
+    "com.kuaishou.nebula.growth_novel_plugin:id/task_recycle",
+    NOVEL_CARD_ROOT_RID,
+)
+NOVEL_RANK_RIDS = (
+    "com.kuaishou.nebula.growth_novel_plugin:id/ug_novel_rank_list_module_title",
+    "com.kuaishou.nebula.growth_novel_plugin:id/ug_novel_rank_list_book_name",
+)
+NOVEL_SEARCH_HINT = "搜书名/作者"
+NOVEL_HOME_TEXT_HINTS = ("今日已赚", "做任务赚金币")
 NOVEL_RECENT_SECTIONS = ("最近阅读",)
 NOVEL_RECOMMEND_SECTIONS = ("推荐小说", "猜你喜欢")
 NOVEL_SECTION_SKIP_TEXTS = ("更多", "换一换", "查看全部", "全部", "分类",

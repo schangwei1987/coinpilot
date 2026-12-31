@@ -232,7 +232,7 @@ class Navigator:
 | 55 | `VIDEO_FEED` | `HomeActivity` | `content-desc=tk_uge_red_packet`；或 `暂停视频/未点赞/评论/分享/音乐转盘/作者头像` |
 | 70 | `SHORT_DRAMA` | `HomeActivity` / `PhotoDetailActivity` | 左上角 `text="看短剧"`；信息流入口 `看全集` / `观看完整短剧，继续领金币`（62） |
 | 70 | `NOVEL`（阅读页） | `ReaderActivityV2` / 小说 Activity | `pageTitleTv`、`pageContentTextView`，或 `上一章/下一章/目录/加入书架` |
-| 68 | `NOVEL`（频道页） | `NovelHomeActivity` | `最近阅读`、`推荐小说`，或 `growth_novel_plugin:id/book_name` |
+| 68 | `NOVEL`（频道页） | `NovelHomeActivity` | `home_root` / `task_recycle` / `task_item_root` 或 `NovelHomeActivity`；兼容旧版 `最近阅读`、`推荐小说`、`book_name` |
 | 66 | `NOVEL`（书籍介绍页） | `ReaderActivityV2` | `tv_intro_text`，无 `pageTitleTv`/`pageContentTextView`；左滑进正文 |
 | 66 | `SEARCH`（结果页） | `SearchActivity` | `rid=…/search_result_text` 或 `rid=…/pendant_task_status`（放大镜「倒计时 mm:ss」） |
 | 62 | `SEARCH`（入口页） | `SearchActivity` | `历史搜索` / `搜索发现` + 顶部 `right_tv`「搜索」 |
@@ -1148,7 +1148,7 @@ grep -rn "for m in re.finditer(r\"<node" coinpilot           # 期望 1
 |---|---|
 | 任务中心入口 | 行标题 `看小说领金币` + 右侧按钮 `领福利`（旧版本可能是「去领取」） |
 | 频道页 Activity | `com.kuaishou.novel.home.NovelHomeActivity` |
-| 频道页锚点 | `最近阅读`（`com.kuaishou.nebula:id/title`）、`推荐小说`（`growth_novel_plugin:id/book_module_title`） |
+| 频道页锚点 | `growth_novel_plugin` 的 `home_root` / `task_recycle` / `task_item_root`，或 Activity `NovelHomeActivity`；兼容旧版 `最近阅读`、`推荐小说`、`book_name`、`book_module_title`；冷启动无阅读历史时只有福利卡片 + 排行榜（`ug_novel_rank_list_*`），仍可识别 |
 | 书名 | `growth_novel_plugin:id/book_name`；同区块有可点击的 `book_group` / `ViewGroup`，点书名文字也能进入 |
 | 选书 | **默认只选最近阅读**；部分版本有「排行榜/热门榜」等可点击标签，选书优先 `book_name` 并跳过榜单标签 |
 | 阅读页 Activity | `com.kuaishou.novel.home.read.ReaderActivityV2` |

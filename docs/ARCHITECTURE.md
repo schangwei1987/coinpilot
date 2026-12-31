@@ -1232,7 +1232,7 @@ finish:
 |---|---|
 | 任务中心入口 | 行标题 `看小说领金币` + 右侧按钮 `领福利`（旧版本可能是「去领取」） |
 | 频道页 Activity | `com.kuaishou.novel.home.NovelHomeActivity` |
-| 频道页锚点 | `最近阅读`（`com.kuaishou.nebula:id/title`）、`推荐小说`（`growth_novel_plugin:id/book_module_title`） |
+| 频道页锚点 | `home_root` / `task_recycle` / `task_item_root`（`growth_novel_plugin`）或 Activity `NovelHomeActivity`；兼容旧版 `最近阅读`、`推荐小说`、`book_name`、`book_module_title`；冷启动无阅读历史时页面只有福利卡片 + 排行榜（`ug_novel_rank_list_*`），仍可识别 |
 | 书名 / 点击 | `growth_novel_plugin:id/book_name`；同区块有可点击的 `book_group` / `ViewGroup`，点书名文字即可进入阅读页 |
 | 选书策略 | **默认只选最近阅读**；部分设备频道页还有「排行榜/热门榜」等可点击标签，选书优先 `book_name` 并跳过榜单标签 |
 | 阅读页 Activity | `com.kuaishou.novel.home.read.ReaderActivityV2` |
@@ -1305,7 +1305,8 @@ finish:
 | `NOVEL_TASK_TITLE` | apps/kuaishou/spec.py | 看小说领金币 | 任务中心行标题 |
 | `NOVEL_TASK_TITLE_RULE` | apps/kuaishou/spec.py | `{"titles": (NOVEL_TASK_TITLE,)}` | 入口标题匹配规则 |
 | `NOVEL_ENTRY_SCROLLS` | apps/kuaishou/spec.py | 30 | 任务中心最多下滑查找屏数 |
-| `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou/spec.py | 最近阅读、推荐小说… | 频道页锚点 |
+| `NOVEL_CHANNEL_HINTS/RIDS` | apps/kuaishou/spec.py | 最近阅读、推荐小说… | 旧版频道页锚点 |
+| `NOVEL_HOME_ACTIVITY_HINTS` / `NOVEL_HOME_RIDS` / `NOVEL_RANK_RIDS` | apps/kuaishou/spec.py | NovelHomeActivity、home_root、task_recycle、ug_novel_rank_list_* | 新版频道页结构锚点与兜底 |
 | `NOVEL_READER_HINTS/RIDS` | apps/kuaishou/spec.py | 上一章、目录、pageTitleTv… | 阅读页锚点 |
 | `NOVEL_READER_COIN_RID` | apps/kuaishou/spec.py | `...:id/coin_text` | 金币控件（仅识别信号） |
 | `NOVEL_CARD_ROOT/TITLE/SUB_TITLE/BUTTON/STAGE_RID` | apps/kuaishou/spec.py | `task_item_root` 等 | 频道顶部三张福利卡片控件 |

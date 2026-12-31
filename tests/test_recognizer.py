@@ -155,6 +155,19 @@ class RecognizerTest(unittest.TestCase):
         self.assertIs(match.module, ModuleId.NOVEL)
         self.assertIn("novel_page", match.overlays)
 
+    def test_new_novel_channel_without_recent_section(self):
+        # 冷启动没读过书：没有「最近阅读/推荐小说」，靠插件首页结构识别
+        match = self.identify(
+            node(rid="com.kuaishou.nebula.growth_novel_plugin:id/home_root"),
+            node(text="今日签到领88金币",
+                 rid="com.kuaishou.nebula.growth_novel_plugin:id/task_item_title"),
+            node(text="排行榜",
+                 rid="com.kuaishou.nebula.growth_novel_plugin:id/"
+                     "ug_novel_rank_list_module_title"),
+            activity="com.kuaishou.novel.home.NovelHomeActivity")
+        self.assertIs(match.module, ModuleId.NOVEL)
+        self.assertIn("novel_page", match.overlays)
+
     def test_novel_reader(self):
         match = self.identify(
             node(text="第12章 深夜来电", bounds="[120,150][960,220]"),

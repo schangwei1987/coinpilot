@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2026-12-31
+- 快手「看小说领金币」频道页识别兼容新版页面：冷启动没有阅读历史时页面只有顶部福利卡片 + 排行榜，旧规则依赖的「最近阅读/推荐小说」文案和 `book_name`/`book_module_title` RID 都不存在，导致 `start returned False`；改为按 `growth_novel_plugin:id/home_root` / `task_recycle` / `task_item_root`、Activity `NovelHomeActivity` 及搜索框 + 频道特征兜底识别，旧版锚点保留，叠加控件识别复用同一判定
+- 任务开始阶段失败且恢复次数耗尽后先回起点页再返回失败：此前会把设备留在子页面（如小说频道），导致同一作业里后续任务的 `can_start` 全部误判为不可用（`unavailable.cannot_enter`）而未执行
+
 ## 2026-12-30
 - 河马「翻卡领积分」兼容翻过至少一位后的入口按钮「去领取」：点击打开初始浮层继续翻卡/领取，不再判为 `failed.unsupported`
 - 河马「翻卡领积分」修复 BeiZi 激励视频无法关闭：结束卡顶部宽按钮「已经获得奖励 ｜ 关闭」（`beizi_reward_video_ad_end_car_close_tv`）文案带前缀，原规则只认精确「关闭/关闭广告」且返回键无效，导致空按 10 次返回后失败；现在 `find_labeled_close_action` 支持带前缀的奖励关闭文案与 rid，OCR 兜底同步识别
