@@ -219,6 +219,10 @@ class Device:
                     time.sleep(0.8)
         raise last
 
+    def shell(self, cmd, timeout: float = None) -> str:
+        """执行一条 adb shell 命令（带断线重连重试），供只读查询复用。"""
+        return self._adb_shell(cmd, timeout=timeout)
+
     # ---------- 基础操作 ----------
     def _u2_screenshot(self):
         """u2 截图，显式带短 HTTP 超时（默认 300s 会挂死任务）。"""

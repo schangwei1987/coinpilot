@@ -601,6 +601,7 @@ python main.py -s 192.168.43.1:5555
 | `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `gold-challenge` / `watch-live`（观看直播赚海量金币） / `coin-split`（投币瓜分百亿金币） / `watch-novel` / `search-coin` / `claim-chest` / `meal-subsidy` / `walk-coin` / `continuous-signin` / `open-xifan` / `all`，也接受中文名；与 `--config` 二选一 |
 | `--app APP` | `kuaishou` | 应用键或别名（`ks` / `快手`）；只能与 `--tasks` 一起使用 |
 | `--list-apps` | 关闭 | 列出可用应用后退出 |
+| `--device-apps` | 关闭 | 连接设备并打印已支持应用的安装状态与版本后退出（可配合 `-s`） |
 | `--list-tasks` | 关闭 | 列出可用任务、每个参数对应的命令行选项（括号内为配置文件参数名），以及仅能在 `--config` 中设置的参数后退出 |
 | `--open-only` | 关闭 | 只打开并停在应用起点页（快手「去赚钱」/ 河马「福利中心」），不执行任务 |
 | `--max-videos` | `0` | 调试用：最多看 N 个视频后结束；0 表示按结束条件 |

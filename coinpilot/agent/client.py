@@ -101,6 +101,7 @@ class AgentClient:
                 "screen": True,
                 "device_management": True,
                 "device_control": True,
+                "device_apps": True,
                 "device_disable": True,
                 "attachments": True,
                 "catalog_version": catalog_version,

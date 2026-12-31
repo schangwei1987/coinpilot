@@ -13,6 +13,7 @@ import logging
 import queue
 import re
 import threading
+import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -93,6 +94,8 @@ class WebApp:
         self.retention_config = dict(retention_config or {})
         self._screenshot_cache: dict[str, dict] = {}
         self._screenshot_lock = threading.Lock()
+        self._apps_cache: dict[str, dict] = {}
+        self._apps_lock = threading.Lock()
         self.web_root = (Path(web_root) if web_root is not None
                          else Path(__file__).resolve().parents[2] / "web")
         self.session_ttl = float(session_ttl)
@@ -115,6 +118,9 @@ def create_http_server(app: WebApp, host: str = "127.0.0.1",
 
 
 _JOB_TITLE_MAX = 40
+
+# 应用版本查询走 adb，面板重绘频繁；控制面做短 TTL 缓存，避免重复 dumpsys。
+_APPS_CACHE_TTL = 60.0
 
 
 def _job_title_from_snapshot(plan_snapshot, *, fallback: str = "") -> str:
@@ -1093,6 +1099,13 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             self._session(required=True)
             self._api_device_status(device_id)
             return
+        if path.startswith("/api/devices/") and path.endswith("/apps"):
+            device_id = path[len("/api/devices/"):-len("/apps")]
+            if not device_id or "/" in device_id:
+                raise ApiError(404, "not_found", "接口不存在")
+            self._session(required=True)
+            self._api_device_apps(device_id, query)
+            return
         if (path.startswith("/api/devices/")
                 and path.endswith("/screen/stream")):
             device_id = path[len("/api/devices/"):-len("/screen/stream")]
@@ -1434,6 +1447,48 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             "state": result.get("state") or {},
         })
 
+    def _agent_capabilities(self, device: dict) -> dict:
+        agent_id = device.get("agent_id") or ""
+        if not agent_id:
+            return {}
+        try:
+            agent = self.app.store.get_agent(agent_id)
+        except NotFoundError:
+            return {}
+        capabilities = agent.get("capabilities") if agent else None
+        return capabilities if isinstance(capabilities, dict) else {}
+
+    def _api_device_apps(self, device_id: str, query=None):
+        """读取已支持应用在设备上的安装状态与版本（60 秒缓存）。"""
+        self._session(required=True)
+        device = self.app.store.get_device(device_id)
+        refresh = self._query_one(query or {}, "refresh") in (
+            "1", "true", "yes")
+        now = time.monotonic()
+        if not refresh:
+            with self.app._apps_lock:
+                cached = self.app._apps_cache.get(device_id)
+            if cached and now - cached["at"] < _APPS_CACHE_TTL:
+                self._send_json(200, dict(cached["payload"], cached=True))
+                return
+        if not self._agent_capabilities(device).get("device_apps"):
+            raise ApiError(409, "agent_upgrade_required",
+                           "当前代理版本不支持读取应用版本，请升级代理后再试")
+        result = self._device_control_call(device_id, "apps")
+        if not result.get("ok"):
+            raise ApiError(502, "agent_error",
+                           str(result.get("message") or "读取应用版本失败"))
+        payload = {
+            "ok": True,
+            "device_id": device_id,
+            "captured_at": datetime.now(timezone.utc).isoformat(
+                timespec="milliseconds"),
+            "apps": result.get("apps") or [],
+        }
+        with self.app._apps_lock:
+            self.app._apps_cache[device_id] = {"at": now, "payload": payload}
+        self._send_json(200, dict(payload, cached=False))
+
     def _api_device_control(self, device_id: str):
         session, _ = self._require_writer()
         body = self._json_body()
@@ -1443,6 +1498,8 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_request", "不支持的设备控制动作")
         if action == "status":
             raise ApiError(400, "bad_request", "状态读取请使用 GET 接口")
+        if action == "apps":
+            raise ApiError(400, "bad_request", "应用版本读取请使用 GET 接口")
         params = body.get("params")
         if params is not None and not isinstance(params, dict):
             raise ApiError(400, "bad_request", "params 必须是对象")
@@ -1666,6 +1723,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             dto["control_supported"] = bool(
                 isinstance(capabilities, dict)
                 and capabilities.get("device_control"))
+            dto["apps_supported"] = bool(
+                isinstance(capabilities, dict)
+                and capabilities.get("device_apps"))
             dto["agent_upgrade_required"] = bool(
                 agent and not agent_compatibility_detail(agent)["compatible"])
             devices.append(dto)

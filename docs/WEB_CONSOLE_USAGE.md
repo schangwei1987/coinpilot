@@ -121,6 +121,7 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `GET /api/system` | 版本与构建号、代理兼容、迁移记录、备份和保留设置 |
 | `POST /api/system/backup` | 立即生成数据库在线备份 |
 | `GET /api/devices/{id}/screenshot` | 按需获取设备截图，失败返回上次缓存 |
+| `GET /api/devices/{id}/apps` | 读取已支持应用（快手极速版 / 河马剧场）的安装状态与版本，60 秒缓存，`?refresh=1` 强制刷新；旧代理返回 409 `agent_upgrade_required` |
 | `GET /api/devices/{id}/screen/stream` | 实时屏幕 NDJSON 视频流（H.264 base64） |
 | `GET /api/jobs` | 作业列表，按创建时间倒序；支持 status（逗号分隔）、device_id、limit 与 `before_created_at`+`before_id` 游标；返回 `next_cursor`，每项带 `title`、`device_name`、`task_count` |
 | `POST /api/jobs` | 提交作业，必须带 `Idempotency-Key` |

@@ -85,6 +85,12 @@ class FakeBackend:
                 return f"volume is {self.volume} in range [0..15]"
         if "stay_on_while_plugged_in" in key:
             return "0"
+        if "dumpsys package com.kuaishou.nebula" in key:
+            return ("    versionCode=12202 minSdk=21 targetSdk=30\n"
+                    "    versionName=14.11.40.12202\n"
+                    "    lastUpdateTime=2026-12-25 08:19:42\n")
+        if "dumpsys package" in key:
+            return ""
         return ""
 
 
@@ -414,6 +420,62 @@ class DeviceManagementTest(unittest.TestCase):
             "POST", f"/api/devices/{device_id}/control",
             {"action": "rm -rf /"})
         self.assertEqual(status, 400)
+        status, data = self.web.request(
+            "POST", f"/api/devices/{device_id}/control",
+            {"action": "apps"})
+        self.assertEqual(status, 400)
+
+    def test_device_apps_endpoint_and_cache(self):
+        address = "192.0.2.70:5555"
+        self.backend.states[address] = "device"
+        self.backend.identities[address] = "serial:APPS1"
+        self.web.request("POST", "/api/devices/register",
+                         {"agent_id": "a1", "address": address})
+        self.client.sync_inventory()
+        device_id = "serial:APPS1"
+
+        status, data = self.web.request("GET", f"/api/devices/{device_id}/apps")
+        self.assertEqual(status, 200, data)
+        self.assertFalse(data["cached"])
+        apps = {app["key"]: app for app in data["apps"]}
+        self.assertTrue(apps["kuaishou"]["installed"])
+        self.assertEqual(apps["kuaishou"]["version_name"], "14.11.40.12202")
+        self.assertEqual(apps["kuaishou"]["version_code"], 12202)
+        self.assertFalse(apps["hema"]["installed"])
+
+        # 60 秒内命中缓存，不再触发 adb。
+        package_calls = [cmd for _s, cmd in self.backend.shell_calls
+                         if "dumpsys package" in cmd]
+        status, data = self.web.request("GET", f"/api/devices/{device_id}/apps")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["cached"])
+        self.assertEqual(
+            len([cmd for _s, cmd in self.backend.shell_calls
+                 if "dumpsys package" in cmd]), len(package_calls))
+
+        status, data = self.web.request(
+            "GET", f"/api/devices/{device_id}/apps?refresh=1")
+        self.assertEqual(status, 200, data)
+        self.assertFalse(data["cached"])
+        self.assertGreater(
+            len([cmd for _s, cmd in self.backend.shell_calls
+                 if "dumpsys package" in cmd]), len(package_calls))
+
+    def test_device_apps_requires_agent_capability(self):
+        address = "192.0.2.71:5555"
+        self.backend.states[address] = "device"
+        self.backend.identities[address] = "serial:APPS2"
+        self.web.request("POST", "/api/devices/register",
+                         {"agent_id": "a1", "address": address})
+        self.client.sync_inventory()
+        # 模拟旧代理：能力表里没有 device_apps。
+        capabilities = dict(self.client.capabilities())
+        capabilities.pop("device_apps", None)
+        self.store.update_agent_heartbeat("a1", capabilities=capabilities)
+        status, data = self.web.request(
+            "GET", "/api/devices/serial:APPS2/apps")
+        self.assertEqual(status, 409, data)
+        self.assertEqual(data["error"]["code"], "agent_upgrade_required")
 
     def test_control_requires_csrf_and_known_device(self):
         status, _ = self.web.request(
@@ -436,6 +498,7 @@ class DeviceManagementTest(unittest.TestCase):
         device = next(item for item in data["devices"]
                       if item["id"] == "serial:CAP1")
         self.assertTrue(device["control_supported"])
+        self.assertTrue(device["apps_supported"])
         self.assertIsInstance(device["reconnect"], dict)
 
     def test_pending_and_offline_agent_errors(self):

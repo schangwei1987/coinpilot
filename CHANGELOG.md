@@ -1,6 +1,7 @@
 # 更新日志
 
 ## 2026-12-31
+- Web 设备管理新增「应用」版本显示：设备面板展示当前支持应用（快手极速版 / 河马剧场）是否安装及版本号，`GET /api/devices/{id}/apps` 走代理只读动作 `apps`（`dumpsys package` 过滤版本字段，60 秒缓存，`?refresh=1` 强制刷新；旧代理 409 `agent_upgrade_required`）；CLI 新增 `--device-apps` 本机直查；应用清单只取注册表 `list_apps()`
 - 快手「看小说领金币」频道页识别兼容新版页面：冷启动没有阅读历史时页面只有顶部福利卡片 + 排行榜，旧规则依赖的「最近阅读/推荐小说」文案和 `book_name`/`book_module_title` RID 都不存在，导致 `start returned False`；改为按 `growth_novel_plugin:id/home_root` / `task_recycle` / `task_item_root`、Activity `NovelHomeActivity` 及搜索框 + 频道特征兜底识别，旧版锚点保留，叠加控件识别复用同一判定
 - 任务开始阶段失败且恢复次数耗尽后先回起点页再返回失败：此前会把设备留在子页面（如小说频道），导致同一作业里后续任务的 `can_start` 全部误判为不可用（`unavailable.cannot_enter`）而未执行
 

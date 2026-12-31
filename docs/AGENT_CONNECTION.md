@@ -84,10 +84,13 @@ python -m coinpilot.control.agent_admin --db control.db \
    `{device_id, address, action, params}`；代理核对 `address` 在 adb 列表中
    为 `device`、`read_identity(address) == device_id` 后执行白名单动作，
    回复 `device_control_result`（`ok`、`action`、`message`、`state`）。
-   动作包括 `status`、`wake`、`unlock`、`screen_off`、`dim`、
+   动作包括 `status`、`apps`、`wake`、`unlock`、`screen_off`、`dim`、
    `restore_brightness`、`mute`、`unmute`、`stay_awake_on`、
    `stay_awake_off`，不接受任意 shell 命令。`dim` / `mute` 会保存原始
-   亮度与音量，供 `restore_brightness` / `unmute` 恢复。
+   亮度与音量，供 `restore_brightness` / `unmute` 恢复。`apps` 是只读查询：
+   按注册表只查当前支持的应用包，回复里额外带 `apps`（每项含 `key`、
+   `label`、`package`、`installed`、`version_name`、`version_code`、
+   `updated_at`），不附带 `state`。
 
 协议常量在 `coinpilot/contracts/agent.py`，未知消息类型返回 `bad_message`
 并保持连接，JSON 损坏或消息过大时关闭连接。
