@@ -3,7 +3,7 @@
 > 当前处于**本机开发模式**：日常用 `python scripts/dev.py all` 在宿主机
 > 直接运行，不需要 Docker。`deploy/` 下的镜像和 Compose 文件保留给正式
 > 部署，届时按下面的步骤执行即可。开发模式说明见
-> `docs/web/WEB_CONSOLE_USAGE.md` §1 和 `docs/architecture/DEPLOYMENT_UPGRADE.md` §6。
+> `docs/WEB_CONSOLE_USAGE.md` §1 和 `docs/DEPLOYMENT_UPGRADE.md` §6。
 
 ## 1. 首次初始化
 
@@ -113,7 +113,7 @@ docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d
 ## 5. 升级与备份
 
 升级前先备份数据库，然后替换镜像并启动新版本；详见
-`docs/architecture/DEPLOYMENT_UPGRADE.md`。运行数据在 `COINPILOT_DATA_DIR`（默认
+`docs/DEPLOYMENT_UPGRADE.md`。运行数据在 `COINPILOT_DATA_DIR`（默认
 `deploy/data/`）的 `server` / `agent` 子目录；旧版命名卷
 （`deploy_coinpilot-data` / `deploy_agent-data`）中的数据需复制到对应本地目录，
 部署包会由 `install.sh` 自动处理。在线备份命令（Git Bash 同样先设置 `MSYS_NO_PATHCONV=1`）：

@@ -13,7 +13,7 @@ from coinpilot.apps.kuaishou.modules.novel import (
     find_ad_skip_node, find_end_hint, find_large_ad_overlay,
     find_book_cards, find_book_title, find_novel_cards, find_section_book,
     find_section_books, is_book_end_page, is_intro_page,
-    is_novel_channel, is_novel_page, is_novel_reader, next_stage_minutes,
+    is_novel_channel, is_novel_reader, next_stage_minutes,
     parse_reading_minutes)
 from coinpilot.apps.kuaishou.overlays import OverlayRegistry
 from coinpilot.screen import Screen, parse_nodes
@@ -182,77 +182,6 @@ class NovelParsingTest(unittest.TestCase):
         self.assertEqual(match.score, 68)
         self.assertIn("text:最近阅读", match.signals)
         self.assertIn("text:推荐小说", match.signals)
-
-    def test_detect_new_channel_without_recent_section(self):
-        # 2026-12-31 202 实测：冷启动没读过书时频道页只有福利卡片 + 排行榜，
-        # 没有「最近阅读/推荐小说」，书名 RID 是 ug_novel_rank_list_*。
-        screen = make_screen(
-            node("", rid=PREFIX + "home_root", cls="android.view.ViewGroup",
-                 bounds="[0,0][1080,2310]"),
-            node("", rid=PREFIX + "task_recycle",
-                 cls="androidx.recyclerview.widget.RecyclerView",
-                 bounds="[0,567][1080,897]"),
-            node("", rid=PREFIX + "task_item_root",
-                 cls="android.widget.RelativeLayout",
-                 bounds="[57,567][927,897]"),
-            node("今日签到领88金币", rid=PREFIX + "task_item_title",
-                 bounds="[105,624][612,690]"),
-            node("立即领取", rid=PREFIX + "task_item_button",
-                 bounds="[651,675][879,789]"),
-            node("排行榜", rid=PREFIX + "ug_novel_rank_list_module_title",
-                 bounds="[57,1029][219,1102]"),
-            node("斗破苍穹", rid=PREFIX + "ug_novel_rank_list_book_name",
-                 bounds="[288,1303][630,1368]"),
-            node("搜书名/作者", rid=PREFIX + "search_bar_edit",
-                 bounds="[249,123][909,243]"),
-            node("今日已赚", rid=PREFIX + "task_title",
-                 bounds="[57,453][273,519]"),
-            node("做任务赚金币", rid=PREFIX + "task_sub_title",
-                 bounds="[830,462][1046,510]"),
-            node("内容公示", rid=PKG + ":id/title",
-                 bounds="[120,702][960,811]"),
-            node("我知道了", rid=PKG + ":id/positive", clickable=True,
-                 bounds="[120,1536][960,1680]"),
-            activity="com.kuaishou.novel.home.NovelHomeActivity")
-        self.assertTrue(is_novel_channel(screen))
-        self.assertTrue(is_novel_page(screen))
-        match = NovelModule().detect(screen)
-        self.assertIs(match.module, ModuleId.NOVEL)
-        self.assertEqual(match.score, 68)
-        self.assertIn(f"rid:{PREFIX}home_root", match.signals)
-        self.assertIn("activity:com.kuaishou.novel.home.NovelHomeActivity",
-                      match.signals)
-
-    def test_detect_channel_by_home_activity(self):
-        screen = make_screen(
-            node("搜书名/作者", rid=PREFIX + "search_bar_edit"),
-            activity="com.kuaishou.novel.home.NovelHomeActivity")
-        self.assertTrue(is_novel_channel(screen))
-        match = NovelModule().detect(screen)
-        self.assertIs(match.module, ModuleId.NOVEL)
-        self.assertEqual(match.score, 68)
-
-    def test_search_bar_with_rank_list_fallback(self):
-        screen = make_screen(
-            node("搜书名/作者", rid=PREFIX + "search_bar_edit"),
-            node("斗破苍穹", rid=PREFIX + "ug_novel_rank_list_book_name"),
-            activity="com.kuaishou.nebula.HomeActivity")
-        self.assertTrue(is_novel_channel(screen))
-
-    def test_rank_subpage_is_not_channel(self):
-        screen = make_screen(
-            node("排行榜", rid=PREFIX + "ug_novel_rank_list_module_title"),
-            node("斗破苍穹", rid=PREFIX + "ug_novel_rank_list_book_name"),
-            activity="com.kuaishou.novel.rank.NovelRankListActivity")
-        self.assertFalse(is_novel_channel(screen))
-
-    def test_reader_inside_novel_home_activity_is_not_channel(self):
-        screen = make_screen(
-            node("第12章 深夜来电"),
-            node("上一章", clickable=True, bounds="[800,2100][1000,2180]"),
-            activity="com.kuaishou.novel.home.NovelHomeActivity")
-        self.assertFalse(is_novel_channel(screen))
-        self.assertTrue(is_novel_reader(screen))
 
     def test_detect_reader(self):
         match = NovelModule().detect(reader_screen())

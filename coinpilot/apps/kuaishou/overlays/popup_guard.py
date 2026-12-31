@@ -30,9 +30,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
+from xml.etree import ElementTree as ET
 
 from .... import timing
-from ....screen import Bounds, Node, Screen
+from ....screen import Bounds, Node, Screen, parse_bounds
 
 log = logging.getLogger(__name__)
 
@@ -274,6 +275,124 @@ def find_confirm_node(screen: Screen, rule: PopupRule,
                          clickable_only=rule.confirm_clickable)
 
 
+def _sibling_click_bounds(elem) -> Bounds | None:
+    """取兄弟节点自身的 bounds；不可点击时优先用子树里最小的可点击节点。"""
+    own = parse_bounds(elem.attrib.get("bounds", ""))
+    if elem.attrib.get("clickable") == "true" and own:
+        return own
+    best = None
+    for node in elem.iter():
+        if node is elem or node.attrib.get("clickable") != "true":
+            continue
+        bounds = parse_bounds(node.attrib.get("bounds", ""))
+        if bounds is None:
+            continue
+        area = max(0, bounds[2] - bounds[0]) * max(0, bounds[3] - bounds[1])
+        if best is None or area < best[0]:
+            best = (area, bounds)
+    if best is not None:
+        return best[1]
+    if own:
+        return own
+    for node in elem.iter():
+        bounds = parse_bounds(node.attrib.get("bounds", ""))
+        if bounds:
+            return bounds
+    return None
+
+
+def find_parent_sibling_close(screen: Screen,
+                              anchor_text: str,
+                              prefer_largest: bool = False) -> Bounds | None:
+    """按「锚点文本的父节点的兄弟节点是关闭按钮」定位关闭控件 bounds。
+
+    适用结构：标题节点 ``<parent><text>锚点</text></parent>`` 与关闭按钮
+    同属一个父布局（即标题父节点的兄弟节点就是关闭按钮）。按 XML 层级
+    精确定位，不依赖坐标或文案猜测。
+
+    - 默认（``prefer_largest=False``）：多个兄弟时优先可点击/图片类/无文案
+      且位于锚点右上方的节点；
+    - ``prefer_largest=True``：父布局下通常有多个 ViewGroup 兄弟（标题父
+      容器最小、关闭按钮容器最大），直接取 bounds 面积最大的兄弟节点。
+    """
+    if screen is None or not anchor_text:
+        return None
+    xml = getattr(screen, "xml", "") or ""
+    if not xml:
+        return None
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as e:
+        log.debug("弹窗 XML 解析失败（忽略）: %s", e)
+        return None
+
+    parent_map = {child: parent for parent in root.iter() for child in parent}
+    anchor = None
+    for elem in root.iter():
+        text = (elem.attrib.get("text") or "").strip()
+        desc = (elem.attrib.get("content-desc") or "").strip()
+        if anchor_text in (text, desc) or anchor_text in text:
+            anchor = elem
+            break
+    if anchor is None:
+        return None
+    parent = parent_map.get(anchor)
+    if parent is None:
+        return None
+    grandparent = parent_map.get(parent)
+    if grandparent is None:
+        return None
+
+    anchor_bounds = parse_bounds(anchor.attrib.get("bounds", ""))
+    anchor_cx = anchor_cy = None
+    if anchor_bounds:
+        anchor_cx = (anchor_bounds[0] + anchor_bounds[2]) / 2.0
+        anchor_cy = (anchor_bounds[1] + anchor_bounds[3]) / 2.0
+
+    best = None
+    for sibling in list(grandparent):
+        if sibling is parent:
+            continue
+        bounds = _sibling_click_bounds(sibling)
+        if bounds is None:
+            continue
+        x1, y1, x2, y2 = bounds
+        if x2 <= x1 or y2 <= y1:
+            continue
+        cls = sibling.attrib.get("class", "")
+        clickable = sibling.attrib.get("clickable") == "true"
+        label = ((sibling.attrib.get("text") or "")
+                 + (sibling.attrib.get("content-desc") or "")).strip()
+        score = 0
+        if clickable:
+            score += 4
+        if cls in ("android.widget.ImageView", "android.widget.Image",
+                   "android.widget.ImageButton"):
+            score += 3
+        if not label:
+            score += 2
+        if anchor_cx is not None:
+            cx = (x1 + x2) / 2.0
+            cy = (y1 + y2) / 2.0
+            if cx > anchor_cx:
+                score += 1
+            if cy < anchor_cy:
+                score += 1
+        area = max(0, x2 - x1) * max(0, y2 - y1)
+        if prefer_largest:
+            # 比较兄弟容器自身面积（不是点击目标的子树面积）
+            own = parse_bounds(sibling.attrib.get("bounds", ""))
+            size = own or bounds
+            size_area = (max(0, size[2] - size[0])
+                         * max(0, size[3] - size[1]))
+            key = (size_area, score)
+        else:
+            key = (score, -area)
+        if best is None or key > best[0]:
+            best = (key, bounds)
+    return best[1] if best else None
+
+
 def _enclosing_clickable_bounds(screen: Screen,
                                 node: Node) -> Bounds | None:
     """节点本身或包住它的最小可点击容器 bounds（按钮文案在不可点击 TextView 里时用）。"""
@@ -403,6 +522,8 @@ class PopupGuard:
         return {
             "confirm": self._strategy_confirm,
             "confirm_rid": self._strategy_confirm_rid,
+            "parent_sibling": self._strategy_parent_sibling,
+            "parent_sibling_largest": self._strategy_parent_sibling_largest,
             "positive_rid": self._strategy_confirm_rid,
             "label": self._strategy_label,
             "close_view": self._strategy_close_view,
@@ -652,6 +773,31 @@ class PopupGuard:
                  label, node.rid.split("/")[-1], node.bounds)
         self.device.click_bounds(node.bounds)
         return True
+
+    def _strategy_parent_sibling(self, match: PopupMatch,
+                                 screen: Screen | None) -> bool:
+        """锚点文本父节点的兄弟节点即关闭按钮（如「浏览内容领金币」弹窗 X）。"""
+        return self._click_parent_sibling(match, screen, prefer_largest=False)
+
+    def _strategy_parent_sibling_largest(self, match: PopupMatch,
+                                         screen: Screen | None) -> bool:
+        """父布局下多个 ViewGroup 兄弟时，取面积最大的兄弟作为关闭按钮。"""
+        return self._click_parent_sibling(match, screen, prefer_largest=True)
+
+    def _click_parent_sibling(self, match: PopupMatch,
+                              screen: Screen | None,
+                              prefer_largest: bool) -> bool:
+        if screen is None:
+            return False
+        for anchor in match.rule.anchors:
+            bounds = find_parent_sibling_close(
+                screen, anchor, prefer_largest=prefer_largest)
+            if bounds is None:
+                continue
+            log.info("  点击锚点「%s」父级兄弟关闭控件 @ %s", anchor, bounds)
+            self.device.click_bounds(bounds)
+            return True
+        return False
 
     def _strategy_label(self, match: PopupMatch,
                         screen: Screen | None) -> bool:

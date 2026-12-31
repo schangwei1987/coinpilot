@@ -101,9 +101,6 @@
     screenPreviewOpen: false,
     deviceStatus: {},
     deviceStatusAt: 0,
-    deviceApps: {},
-    deviceAppsAt: 0,
-    deviceAppsBusy: "",
     controlBusy: "",
     buildId: "",
     updateAvailable: null,
@@ -155,7 +152,6 @@
         device.dispatch_paused, device.paused_reason, device.archived_at,
         device.disabled_at, device.disabled_reason,
         device.agent_upgrade_required, device.control_supported,
-        device.apps_supported,
         device.active_job ? device.active_job.id + ":" + device.active_job.status : "",
         device.queued_jobs || 0,
         info.active ? 1 : 0, info.attempt || 0, info.last_error || "",
@@ -916,7 +912,6 @@
       if (state.screenDeviceId && !state.screenLive) {
         await fetchScreenshot(state.screenDeviceId);
         await refreshDeviceStatus(state.screenDeviceId, true).catch(() => {});
-        await refreshDeviceApps(state.screenDeviceId, true).catch(() => {});
       }
     } else if (view === "runs" && state.selectedJobId) {
       await refreshJobDetail();
@@ -1234,11 +1229,6 @@
 
   function controlSupported(device) {
     return Boolean(device.control_supported) && !device.archived_at &&
-      !device.disabled_at;
-  }
-
-  function appsSupported(device) {
-    return Boolean(device.apps_supported) && !device.archived_at &&
       !device.disabled_at;
   }
 
@@ -1597,7 +1587,6 @@
     if (state.view === "devices") renderDevices();
     fetchScreenshot(deviceId);
     refreshDeviceStatus(deviceId, false).catch(() => {});
-    refreshDeviceApps(deviceId, false).catch(() => {});
   }
 
   function scrollPanelIntoView() {
@@ -1628,38 +1617,6 @@
     if (state.view === "devices" && state.screenDeviceId === deviceId &&
         canAutoRenderDevices()) {
       renderDevices();
-    }
-  }
-
-  function deviceAppsOf(deviceId) {
-    return state.deviceApps[deviceId] || null;
-  }
-
-  async function refreshDeviceApps(deviceId, force) {
-    if (!deviceId || state.deviceAppsBusy === deviceId) return;
-    const now = Date.now();
-    if (!force && now - state.deviceAppsAt < 60000 &&
-        state.deviceApps[deviceId]) {
-      return;
-    }
-    state.deviceAppsBusy = deviceId;
-    if (state.view === "devices" && canAutoRenderDevices()) renderDevices();
-    try {
-      const query = force ? "?refresh=1" : "";
-      const data = await api("/api/devices/" +
-        encodeURIComponent(deviceId) + "/apps" + query);
-      state.deviceApps[deviceId] = data || { apps: [] };
-      state.deviceAppsAt = Date.now();
-    } catch (e) {
-      // 失败不缓存，下次打开面板会重新读取。
-      state.deviceApps[deviceId] = { error: e.message || String(e) };
-      if (force) toast(e.message);
-    } finally {
-      state.deviceAppsBusy = "";
-      if (state.view === "devices" && state.screenDeviceId === deviceId &&
-          canAutoRenderDevices()) {
-        renderDevices();
-      }
     }
   }
 
@@ -2001,64 +1958,9 @@
             ${screen.status ? `<span class="phone-note">${esc(screen.status)}</span>` : ""}
             ${screen.note ? `<span class="phone-note">${esc(screen.note.replace(/<[^>]+>/g, ""))}</span>` : ""}
           </div>
-          <div class="controls">${controls}${renderDeviceApps(device)}</div>
+          <div class="controls">${controls}</div>
         </div>
       </section>`;
-  }
-
-  function renderDeviceApps(device) {
-    if (device.disabled_at || device.archived_at) return "";
-    if (device.connection_status !== "online") return "";
-    if (!appsSupported(device)) {
-      return `<div class="ctrl-group">
-          <div class="ctrl-label">应用</div>
-          <div class="ctrl-tip">当前代理版本不支持读取应用版本，请升级代理后再使用。</div>
-        </div>`;
-    }
-    const data = deviceAppsOf(device.id);
-    const busy = state.deviceAppsBusy === device.id;
-    let body;
-    if (data && data.error) {
-      body = `<div class="ctrl-tip bad">读取失败：${esc(data.error)}</div>`;
-    } else if (data && Array.isArray(data.apps)) {
-      const rows = data.apps.map((app) => {
-        const pkg = app.package
-          ? `<span class="app-pkg">${esc(app.package)}</span>` : "";
-        if (!app.installed) {
-          return `<div class="app-row">
-              <div class="app-main"><span class="app-name">${esc(app.label)}</span>${pkg}</div>
-              <span class="app-missing">未安装</span>
-            </div>`;
-        }
-        const version = app.version_name || "-";
-        const updated = app.updated_at
-          ? `<span class="app-updated">更新 ${esc(app.updated_at)}</span>` : "";
-        return `<div class="app-row">
-            <div class="app-main"><span class="app-name">${esc(app.label)}</span>${pkg}</div>
-            <div class="app-side"><span class="app-ver">${esc(version)}</span>${updated}</div>
-          </div>`;
-      }).join("");
-      body = `<div class="app-list">${rows}</div>`;
-    } else if (busy) {
-      body = `<div class="ctrl-tip">正在读取应用版本…</div>`;
-    } else {
-      body = `<div class="ctrl-tip">尚未读取应用版本。</div>`;
-    }
-    const noteText = data && data.captured_at
-      ? `<span class="app-note">读取于 ${fmtTime(data.captured_at)}${data.cached ? "（缓存）" : ""}</span>`
-      : "";
-    return `<div class="ctrl-group">
-        <div class="app-head">
-          <span class="ctrl-label">应用</span>
-          <span class="app-head-side">
-            ${noteText}
-            <button type="button" class="icon-button${busy ? " busy" : ""}" data-action="device-apps" data-device-id="${esc(device.id)}" aria-label="刷新应用版本" title="刷新应用版本" ${busy ? "disabled" : ""}>
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 3.4v2.9h-2.9"/></svg>
-            </button>
-          </span>
-        </div>
-        ${body}
-      </div>`;
   }
 
   function renderStateChips(status) {
@@ -5408,10 +5310,6 @@
     }
     if (action === "device-status") {
       await refreshDeviceStatus(target.dataset.deviceId, true);
-      return;
-    }
-    if (action === "device-apps") {
-      await refreshDeviceApps(target.dataset.deviceId, true);
       return;
     }
     if (action === "device-control") {

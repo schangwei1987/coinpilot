@@ -172,43 +172,6 @@ class DeviceControlTest(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("adb 失败", result["message"])
 
-    def test_apps_reads_supported_packages_only(self):
-        backend, controller = self.make()
-        backend.outputs = [
-            ("dumpsys package com.kuaishou.nebula",
-             "    versionCode=12202 minSdk=21 targetSdk=30\n"
-             "    versionName=14.11.40.12202\n"
-             "    lastUpdateTime=2026-12-25 08:19:42\n"),
-            ("dumpsys package com.dz.hmjc",
-             "    versionCode=11031800 minSdk=21 targetSdk=33\n"
-             "    versionName=3.18.0\n"
-             "    lastUpdateTime=2026-12-31 11:58:24\n"),
-        ]
-        result = controller.control("dev", "apps")
-        self.assertTrue(result["ok"], result)
-        # 只读动作不附带设备状态，避免额外 dumpsys。
-        self.assertNotIn("state", result)
-        apps = {app["key"]: app for app in result["apps"]}
-        self.assertEqual(apps["kuaishou"]["version_name"], "14.11.40.12202")
-        self.assertEqual(apps["kuaishou"]["version_code"], 12202)
-        self.assertEqual(apps["hema"]["version_name"], "3.18.0")
-        self.assertTrue(all(app["installed"] for app in result["apps"]))
-        package_cmds = [cmd for _s, cmd in backend.commands
-                        if "dumpsys package" in cmd]
-        self.assertEqual(len(package_cmds), 2)
-        self.assertFalse(any("dumpsys power" in cmd
-                             for _s, cmd in backend.commands))
-
-    def test_apps_reports_missing_package(self):
-        backend, controller = self.make()
-        backend.outputs = [
-            ("dumpsys package com.kuaishou.nebula", ""),
-            ("dumpsys package com.dz.hmjc", ""),
-        ]
-        result = controller.control("dev", "apps")
-        self.assertTrue(result["ok"], result)
-        self.assertTrue(all(not app["installed"] for app in result["apps"]))
-
 
 class DeviceLinkSupervisorTest(unittest.TestCase):
     def make(self):

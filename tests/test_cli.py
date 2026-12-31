@@ -190,32 +190,6 @@ class AppCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("kuaishou", out.getvalue())
 
-    def test_device_apps_cli_prints_versions(self):
-        fake_device = mock.Mock()
-        fake_device.serial = "192.0.2.9:5555"
-        fake_device.shell.side_effect = lambda command, timeout=None: (
-            "    versionCode=12202\n    versionName=14.11.40.12202\n"
-            "    lastUpdateTime=2026-12-25 08:19:42\n"
-            if "com.kuaishou.nebula" in command else "")
-        out = io.StringIO()
-        with mock.patch("coinpilot.device.Device", return_value=fake_device):
-            with contextlib.redirect_stdout(out):
-                code = main(["--device-apps", "-s", "192.0.2.9:5555"])
-        self.assertEqual(code, 0)
-        text = out.getvalue()
-        self.assertIn("14.11.40.12202 (12202)", text)
-        self.assertIn("未安装", text)
-
-    def test_device_apps_cli_reports_connect_failure(self):
-        from coinpilot.device import DeviceError
-        err = io.StringIO()
-        with mock.patch("coinpilot.device.Device",
-                        side_effect=DeviceError("不在 adb 列表")):
-            with contextlib.redirect_stderr(err):
-                code = main(["--device-apps", "-s", "192.0.2.9:5555"])
-        self.assertEqual(code, 2)
-        self.assertIn("设备连接失败", err.getvalue())
-
     def test_list_tasks_cli_for_app(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

@@ -266,7 +266,7 @@ class RunAnnotationContractTest(unittest.TestCase):
                     ann = ast.unparse(node.returns) if node.returns else ""
                     self.assertEqual(ann, "TaskResult",
                                      f"{path.name} run() 缺少 -> TaskResult")
-        self.assertEqual(checked, 19)
+        self.assertEqual(checked, 20)
 
 
 if __name__ == "__main__":

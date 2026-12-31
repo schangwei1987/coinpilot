@@ -28,10 +28,7 @@
       确认离开 / 放弃奖励」、「是否放弃领奖」的「是」、关闭文案；
     - 绝不点「继续试玩 / 继续浏览 / 继续观看 / 领取 / 立即前往 / 免费下载 /
       立即下载 / 重玩 / 反馈」或广告正文；
-    - 节点树找不到「跳过」时用 OCR 兜底（跳过 / 顶部角落关闭 X /
-      「放弃福利」直接放弃按钮）；再不行按返回键；
-    - 同一画面连续 2 次返回键无效时升级：兜底点顶部角落关闭 X（右上、
-      左上各一次），仍无效则提前结束关闭循环，交框架重启恢复；
+    - 节点树找不到「跳过」时用 OCR 兜底；再不行按返回键；
     - 广告跳出河马应用（应用商店 / 外部 App）时先按返回，再经 Navigator
       拉回福利中心；拉不回则返回 BLOCKED 交框架恢复。
 
@@ -48,9 +45,7 @@
 """
 from __future__ import annotations
 
-import hashlib
 import logging
-import re
 import time
 from contextlib import nullcontext
 
@@ -67,7 +62,6 @@ from ....tasks.base import (BaseTask, TaskResult, TaskUnavailableError,
 log = logging.getLogger(__name__)
 
 _UNSET = object()
-_DIGITS_RE = re.compile(r"\d+")
 
 
 def _adb_dump_mode(device):
@@ -768,9 +762,6 @@ class FlipCardTask(BaseTask):
         info["waited_seconds"] = round(time.monotonic() - started, 1)
 
         tried_close_x = set()
-        tried_corners = set()
-        back_sig = None
-        ineffective_backs = 0
         for step in range(1, self.max_close_steps + 1):
             task_progress(ctx, "关闭翻卡广告")
             state, screen, activity = self._probe(ctx)
@@ -782,8 +773,6 @@ class FlipCardTask(BaseTask):
                     info["recovered_left"] += 1
                     info["steps"].append({"step": step,
                                           "action": "recover_left"})
-                    back_sig = None
-                    ineffective_backs = 0
                     continue
                 info["error"] = "left_app_unrecovered"
                 return False, info
@@ -792,9 +781,7 @@ class FlipCardTask(BaseTask):
             if state == "confirm" and screen is not None:
                 action = ad.find_abandon_confirm_action(screen)
                 if action is None:
-                    action = self._ocr_ad_action(ctx, "confirm")
-                    if action is not None:
-                        info["ocr_used"] = True
+                    action = self._ocr_confirm_action(ctx)
             elif state == "ad" and screen is not None:
                 action = ad.find_skip_action(screen,
                                              ctx.device.window_size())
@@ -807,9 +794,7 @@ class FlipCardTask(BaseTask):
                             action = candidate
                             break
                 if action is None:
-                    action = ad.find_direct_abandon_action(screen)
-                if action is None:
-                    action = self._ocr_ad_action(ctx, "ad")
+                    action = self._ocr_skip_action(ctx)
                     if action is not None:
                         info["ocr_used"] = True
 
@@ -824,93 +809,18 @@ class FlipCardTask(BaseTask):
                 info["close_method"] = label
                 if label == "关闭X":
                     tried_close_x.add(tuple(bounds))
-                back_sig = None
-                ineffective_backs = 0
                 time.sleep(self.close_step_wait)
-                continue
-
-            sig = self._ad_screen_signature(state, activity, screen)
-            if back_sig is not None and sig == back_sig:
-                ineffective_backs += 1
             else:
-                ineffective_backs = 0
-            if ineffective_backs >= config.AD_BACK_ESCALATE_AFTER:
-                corner = self._next_corner_close(ctx, tried_corners)
-                if corner is not None:
-                    label, bounds = corner
-                    log.info("翻卡广告返回键连续 %d 次无效，兜底点击「%s」"
-                             "@ %s（第 %d 步，%s）", ineffective_backs,
-                             label, bounds, step, activity)
-                    ctx.device.click_bounds(bounds)
-                    info["steps"].append({"step": step, "action": label,
-                                          "bounds": list(bounds),
-                                          "activity": activity})
-                    info["close_method"] = label
-                    back_sig = sig
-                    time.sleep(self.close_step_wait)
-                    continue
-                log.warning("翻卡广告返回键连续无效且角落兜底已用尽，"
-                            "提前结束关闭交框架恢复（第 %d 步，%s）",
-                            step, activity)
-                info["error"] = "back_ineffective"
-                return False, info
+                log.info("翻卡广告未找到跳过/确认控件，按返回键"
+                         "（第 %d 步，%s）", step, activity)
+                ctx.device.press_back()
+                info["steps"].append({"step": step, "action": "back",
+                                      "activity": activity})
+                info["close_method"] = "back"
+                time.sleep(self.close_step_wait)
 
-            log.info("翻卡广告未找到跳过/确认控件，按返回键"
-                     "（第 %d 步，%s）", step, activity)
-            ctx.device.press_back()
-            info["steps"].append({"step": step, "action": "back",
-                                  "activity": activity})
-            info["close_method"] = "back"
-            back_sig = sig
-            time.sleep(self.close_step_wait)
-
-        # 最后一步点击后可能刚好关掉广告，步数上限用尽前再确认一次状态，
-        # 避免把已关闭的广告误判成「无法关闭」（2026-12-30 真机：Maplehaze
-        # 第 10 步兜底点角落关闭成功，但循环直接结束判失败）。
-        state, _screen, _activity = self._probe(ctx)
-        if state == "closed":
-            info["close_method"] = info.get("close_method") or "closed"
-            info["closed_on_last_step"] = True
-            return True, info
         info["error"] = "max_steps"
         return False, info
-
-    @staticmethod
-    def _ad_screen_signature(state, activity, screen) -> str:
-        """广告页画面指纹（忽略数字变化，避免倒计时导致误判画面已变）。"""
-        parts = [state or "", activity or ""]
-        for node in (getattr(screen, "nodes", None) or ()):
-            label = _DIGITS_RE.sub(
-                "#", ((node.text or "") + " " + (node.desc or "")).strip())
-            parts.append(
-                f"{node.rid}|{label}|{node.clickable}|{node.bounds}")
-        return hashlib.md5("\n".join(parts).encode("utf-8")).hexdigest()
-
-    def _corner_close_bounds(self, ctx, index: int):
-        """顶部角落兜底点击区域（以配置比例点为中心的矩形）。"""
-        try:
-            width, height = ctx.device.window_size()
-        except Exception:
-            return None
-        if not width or not height:
-            return None
-        rx, ry = config.AD_CORNER_CLOSE_POINTS[index]
-        cx, cy = int(width * rx), int(height * ry)
-        hw = max(8, int(width * 0.03))
-        hh = max(8, int(height * 0.02))
-        return (max(0, cx - hw), max(0, cy - hh),
-                min(width, cx + hw), min(height, cy + hh))
-
-    def _next_corner_close(self, ctx, tried_corners: set):
-        for index in range(len(config.AD_CORNER_CLOSE_POINTS)):
-            if index in tried_corners:
-                continue
-            bounds = self._corner_close_bounds(ctx, index)
-            if bounds is None:
-                continue
-            tried_corners.add(index)
-            return "关闭X(角落)", bounds
-        return None
 
     def _recover_left_app(self, ctx) -> bool:
         """广告跳出河马后先按返回，再经 Navigator 拉回福利中心。"""
@@ -962,26 +872,12 @@ class FlipCardTask(BaseTask):
             log.warning("翻卡广告 OCR 识别失败（忽略）: %s", e)
             return []
 
-    def _ocr_ad_action(self, ctx, state: str):
-        """广告关闭 OCR 兜底：挽留确认 / 跳过 / 角落关闭 X / 直接放弃按钮。
-
-        每步只截图识别一次，按优先级返回首个命中控件。
-        """
+    def _ocr_skip_action(self, ctx):
         try:
-            width, height = ctx.device.window_size()
+            _, height = ctx.device.window_size()
         except Exception:
-            width, height = 0, 0
-        lines = self._ocr_lines(ctx)
-        if not lines:
-            return None
-        if state == "confirm":
-            return self._ocr_confirm_action(lines)
-        return (self._ocr_skip_action(lines, height)
-                or self._ocr_close_action(lines, width, height)
-                or self._ocr_abandon_action(lines))
-
-    def _ocr_skip_action(self, lines, height: int):
-        for line in lines:
+            height = 0
+        for line in self._ocr_lines(ctx):
             text = getattr(line, "text", "") or ""
             bounds = getattr(line, "bounds", None)
             if "跳过" not in text or not bounds:
@@ -991,71 +887,13 @@ class FlipCardTask(BaseTask):
             return "跳过", welfare.text_slice_bounds(bounds, text, "跳过")
         return None
 
-    def _ocr_confirm_action(self, lines):
-        for line in lines:
+    def _ocr_confirm_action(self, ctx):
+        for line in self._ocr_lines(ctx):
             text = getattr(line, "text", "") or ""
             bounds = getattr(line, "bounds", None)
             if not bounds:
                 continue
             for label in config.AD_ABANDON_CONFIRM_LABELS:
-                if label in text:
-                    return label, welfare.text_slice_bounds(
-                        bounds, text, label)
-        return None
-
-    def _ocr_close_action(self, lines, width: int, height: int):
-        """OCR 识别顶部角落的关闭 X / 关闭文案（自绘图标不在节点树里）。
-
-        右侧只认贴近屏幕最右（x1 >= 85% 屏宽）的 X：2026-12-30 实测
-        Maplehaze 广告在 79% 屏宽处有被 OCR 误认成 X 的内容，点击会打开
-        广告落地页，反而更难关闭。
-        """
-        if width <= 0 or height <= 0:
-            return None
-        best = None
-        for line in lines:
-            text = (getattr(line, "text", "") or "").strip()
-            bounds = getattr(line, "bounds", None)
-            if not text or not bounds:
-                continue
-            x1, y1, x2, y2 = bounds
-            if y2 > height * 0.15:
-                continue
-            if len(text) > 6:
-                if ("关闭" in text and len(text) <= 20
-                        and text.endswith(("关闭", "关闭广告"))
-                        and any(word in text for word in ("奖励", "获得"))):
-                    # BeiZi 结束卡「已经获得奖励 ｜ 关闭」：宽按钮，不是角落 X
-                    return "关闭X", tuple(bounds)
-                continue
-            low = text.lower()
-            if low in ("x", "×", "✕", "✖", "╳"):
-                rank = 0
-            elif low in ("关闭", "close", "关闭x", "x关闭", "关闭广告"):
-                rank = 1
-            else:
-                continue
-            if x1 >= width * 0.85:
-                side = 0          # 右上角优先
-            elif x2 <= width * 0.28:
-                side = 1          # 左上角兜底
-            else:
-                continue
-            key = (rank, side, y1, -x2)
-            if best is None or key < best[0]:
-                best = (key, tuple(bounds))
-        if best is None:
-            return None
-        return "关闭X", best[1]
-
-    def _ocr_abandon_action(self, lines):
-        """OCR 识别「放弃福利」等直接放弃按钮（无需挽留确认）。"""
-        for line in lines:
-            text = getattr(line, "text", "") or ""
-            bounds = getattr(line, "bounds", None)
-            if not text or not bounds:
-                continue
-            for label in config.AD_DIRECT_ABANDON_LABELS:
                 if label in text:
                     return label, welfare.text_slice_bounds(
                         bounds, text, label)

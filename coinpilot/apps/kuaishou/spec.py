@@ -66,6 +66,17 @@ TASK_CENTER_POPUP_INVITE_REWARD_HINTS = (
     # 红色红包弹窗，底部居中圆形 X，关闭前会挡住任务中心滚动。
     "成功邀请1位好友", "30天内不再提醒我该消息",
 )
+TASK_CENTER_POPUP_BROWSE_HINTS = (
+    # 2026-12-31：「浏览内容领金币」弹窗；标题文本节点的父节点的兄弟节点
+    # 是右上角 X 关闭按钮，由 parent_sibling 策略按 XML 层级定位点击。
+    "浏览内容领金币",
+)
+TASK_CENTER_POPUP_KUAIYING_HINTS = (
+    # 2026-12-31：「打开快影必得金币」弹窗；标题父节点所在的父布局下有 3 个
+    # ViewGroup，标题父容器最小、关闭按钮容器最大，由 parent_sibling_largest
+    # 策略取面积最大的兄弟节点点击。
+    "打开快影必得金币",
+)
 TASK_CENTER_POPUP_TEMPLATE_DIR = "assets/popups"
 TASK_CENTER_POPUP_TEMPLATE_THRESHOLD = 20.0  # 缩略灰度图平均绝对差（0~255）
 TASK_CENTER_POPUP_DIM_MIN_RATIO = 0.25  # 无标准 X 时模板兜底的压暗像素占比门槛
@@ -645,22 +656,6 @@ NOVEL_CHANNEL_RIDS = (
     "com.kuaishou.nebula.growth_novel_plugin:id/book_name",
     "com.kuaishou.nebula.growth_novel_plugin:id/book_module_title",
 )
-# 新版频道页（2026-12-31 202 实测）：冷启动没有阅读历史时顶部只有福利
-# 卡片 + 排行榜，没有「最近阅读/推荐小说」区块，书名 RID 也变成
-# ug_novel_rank_list_*；改为按小说插件首页自身结构识别，不再依赖下方
-# 区块是否加载/是否有阅读历史。
-NOVEL_HOME_ACTIVITY_HINTS = ("NovelHomeActivity",)
-NOVEL_HOME_RIDS = (
-    "com.kuaishou.nebula.growth_novel_plugin:id/home_root",
-    "com.kuaishou.nebula.growth_novel_plugin:id/task_recycle",
-    NOVEL_CARD_ROOT_RID,
-)
-NOVEL_RANK_RIDS = (
-    "com.kuaishou.nebula.growth_novel_plugin:id/ug_novel_rank_list_module_title",
-    "com.kuaishou.nebula.growth_novel_plugin:id/ug_novel_rank_list_book_name",
-)
-NOVEL_SEARCH_HINT = "搜书名/作者"
-NOVEL_HOME_TEXT_HINTS = ("今日已赚", "做任务赚金币")
 NOVEL_RECENT_SECTIONS = ("最近阅读",)
 NOVEL_RECOMMEND_SECTIONS = ("推荐小说", "猜你喜欢")
 NOVEL_SECTION_SKIP_TEXTS = ("更多", "换一换", "查看全部", "全部", "分类",
@@ -976,6 +971,26 @@ LIVE_RECOVERY_ATTEMPTS = 5          # 单次异常恢复循环内最大重进次
 LIVE_MAX_REENTRIES = 0              # 整场任务重进直播间总次数上限；0 = 不限制
 LIVE_MAX_MINUTES = 0.0              # 调试最长执行分钟数；0 = 不限制，直到挂件完成
 
+# ---- 看直播90秒（watch-live-90s）----
+# 任务中心任务行标题「看直播90秒」，右侧按钮「看精彩直播领金币」；点击按钮
+# 进入直播间，挂件 pendant_task_status 倒计时（MM:SS）剩余 ≤5 秒后再等 3 秒
+# 判定本轮完成；按返回键后关闭「退出直播间」确认框退出，默认最多执行 3 轮。
+LIVE_90S_TASK_TITLE = "看直播90秒"
+LIVE_90S_TASK_TITLE_RULE = {"titles": (LIVE_90S_TASK_TITLE,)}
+LIVE_90S_ENTRY_BUTTON = "看精彩直播领金币"
+LIVE_90S_MAX_ROUNDS = 3             # 最多执行轮数；0 = 直到任务行完成/入口消失
+LIVE_90S_SAMPLE_INTERVAL = 5.0      # 倒计时读取间隔（秒）
+LIVE_90S_END_THRESHOLD = 5          # 剩余秒数 ≤ 该值判定接近结束
+LIVE_90S_END_EXTRA_WAIT = 3.0       # 到达阈值后的额外等待（秒）
+LIVE_90S_MISSING_CONFIRM_WAIT = 2.0  # 读到过倒计时后控件消失的确认等待（秒）
+LIVE_90S_TIMEOUT_BUFFER = 30.0      # 兜底超时 = 预计时长 + 该缓冲（秒）
+LIVE_90S_DEFAULT_SECONDS = 90       # 无法从标题提取秒数时的默认直播时长
+LIVE_90S_ENTRY_SCROLLS = 15         # 查找入口最多下滑屏数
+LIVE_90S_ENTER_TIMEOUT = 12.0       # 点击入口后等待进入直播间的秒数
+LIVE_90S_EXIT_TIMEOUT = 3.0         # 退出直播间时等待离开页面的秒数
+LIVE_90S_EXIT_BACK_SETTLE = 0.8     # 按返回键后等待「退出直播间」确认框出现的秒数
+LIVE_90S_ROUND_SETTLE = 1.5         # 退出直播间后到下一轮开始前的等待（秒）
+
 # ---- 天天抽大奖（lucky-draw）----
 # 活动页在 KwaiYodaWebViewActivity 的 H5 里，标题「天天抽大奖」。
 # 中心文案两态：
@@ -1065,6 +1080,7 @@ TASK_TITLE_RULES = {
     "walk-coin": WALK_TASK_TITLE_RULE,
     "continuous-signin": CONTINUOUS_SIGNIN_TASK_TITLE_RULE,
     "watch-live": LIVE_TASK_TITLE_RULE,
+    "watch-live-90s": LIVE_90S_TASK_TITLE_RULE,
 }
 
 # ---- 兜底 ----

@@ -6,7 +6,7 @@
     coinpilot/navigator.py 识别 / 退出 / 重启 + 页面门面
     coinpilot/tasks/      任务实现
     coinpilot/runner.py   调度
-    👉 完整设计见 docs/architecture/ARCHITECTURE.md
+    👉 完整设计见 docs/ARCHITECTURE.md
 
 常用命令：
     python main.py                     # 打开 → 去赚钱 → 依次执行全部任务

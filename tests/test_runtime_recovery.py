@@ -191,18 +191,6 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(result.recoveries, 1)
         self.assertEqual(result.reason, "start returned False")
         self.assertEqual(result.error, "")
-        # 开始失败耗尽恢复后必须回起点页，避免后续任务 can_start 误判
-        self.assertEqual(ctx.nav.ensures, 1)
-
-    def test_start_failure_exhausted_returns_home_even_if_ensure_fails(self):
-        ctx = FakeCtx()
-        ctx.nav.fail = True
-        task = FakeTask(start_failures=5)
-        result = TaskExecutor(ctx, self.settings(max_recoveries=0),
-                              FakeIncident()).execute(task, item_id="i")
-        self.assertIs(result.outcome, TaskOutcome.FAILED)
-        self.assertEqual(result.code, "failed.recovery_exhausted")
-        self.assertEqual(ctx.nav.ensures, 1)
 
     def test_start_failure_recovers_by_default(self):
         ctx = FakeCtx()

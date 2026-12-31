@@ -27,7 +27,6 @@ PAIR_ADB_UNAVAILABLE = "adb_unavailable"
 # 设备控制动作白名单（控制面与代理共用）
 DEVICE_CONTROL_ACTIONS = (
     "status",
-    "apps",
     "wake",
     "unlock",
     "screen_off",

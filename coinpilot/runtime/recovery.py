@@ -185,16 +185,6 @@ class TaskExecutor:
                     if recoveries >= max_recoveries:
                         log.error("「%s」开始失败且恢复 %d 次仍失败，放弃",
                                   task.name, recoveries)
-                        # 开始阶段失败可能把设备留在子页面（例如小说频道），
-                        # 不回到起点页会让后续任务的 can_start 全部误判为
-                        # 不可用；这里收尾回起点页后再返回失败。
-                        try:
-                            home_ok = self._ensure_home()
-                        except (RecoveryRequested, Exception) as e:
-                            log.warning("开始失败后回起点页异常: %s", e)
-                            home_ok = False
-                        log.info("开始失败后回起点页：%s",
-                                 "成功" if home_ok else "失败")
                         return self._result(
                             TaskOutcome.FAILED, reason, recoveries,
                             evidence=evidence, entered=False,

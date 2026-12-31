@@ -38,17 +38,6 @@ AD_FULLSCREEN_ACTIVITY = ("com.dz.hmjc/com.bytedance.sdk.openadsdk.core."
 ADBID_ACTIVITY = "com.dz.hmjc/com.adbid.adx.activity.RewardedVideoActivity"
 ADBID_X = (995, 105, 1055, 165)
 ADBID_EXIT = (220, 1360, 820, 1450)
-MAPLEHAZE_ACTIVITY = ("com.dz.hmjc/com.maplehaze.adsdk.video."
-                      "MHRewardVideoNewActivity")
-MAPLEHAZE_ABANDON = (408, 1743, 672, 1910)
-BEIZI_ACTIVITY = ("com.dz.hmjc/com.beizi.ad.v2.activity."
-                  "BeiZiNewRewardVideoActivity")
-BEIZI_CLOSE = (598, 203, 1037, 289)
-BAIDU_ACTIVITY = ("com.dz.hmjc/com.baidu.mobads.sdk.api."
-                  "MobRewardVideoActivity")
-UBIX_ACTIVITY = "com.dz.hmjc/com.ubix.ssp.open.comm.UBiXVideoActivity"
-CORNER_RIGHT = (972, 164, 1036, 256)
-CORNER_LEFT = (43, 164, 107, 256)
 
 
 def node(text: str = "", bounds: str = "[0,0][10,10]", clickable: bool = False,
@@ -201,33 +190,6 @@ def adbid_xml(with_dialog: bool = False) -> str:
                  cls="android.widget.Button"),
         ])
     return "".join(parts)
-
-
-def maplehaze_xml(with_abandon: bool = True) -> str:
-    """2026-12-30 现场：Maplehaze 互动激励视频「点击宝箱 解锁福利」浮层。"""
-    parts = [
-        node("恭喜获得限时福利", bounds="[101,569][979,813]"),
-        node("点击宝箱 解锁福利", bounds="[120,980][960,1100]"),
-        node("23S后可领取奖励", bounds="[90,150][420,200]"),
-        node("", bounds="[0,138][1080,2340]", clickable=True,
-             rid="com.dz.hmjc:id/mh_reward_box_layout",
-             cls="android.view.ViewGroup"),
-    ]
-    if with_abandon:
-        parts.append(node("放弃福利", bounds="[408,1743][672,1910]",
-                          clickable=True,
-                          rid="com.dz.hmjc:id/mh_reward_give_up"))
-    return "".join(parts)
-
-
-def beizi_end_card_xml() -> str:
-    """2026-12-30 0.202 实测 BeiZi 激励视频结束卡：顶部「已经获得奖励 ｜ 关闭」。"""
-    return (node("已经获得奖励 ｜ 关闭", bounds="[598,203][1037,289]",
-                 clickable=True,
-                 rid="com.dz.hmjc:id/beizi_reward_video_ad_end_car_close_tv")
-            + node("快手，拥抱每一种生活", bounds="[300,960][780,1010]")
-            + node("点击或摇动跳转网页或APP", bounds="[230,1220][850,1290]")
-            + node("广告", bounds="[960,2200][1030,2240]"))
 
 
 def confirm_xml() -> str:
@@ -393,10 +355,6 @@ class FlipCardRowTest(unittest.TestCase):
             "pending")
         self.assertEqual(
             flip_card_row_state(WelfareTaskRow(
-                title="翻卡领积分 最高9999", button_text="去领取")),
-            "pending")
-        self.assertEqual(
-            flip_card_row_state(WelfareTaskRow(
                 title="翻卡领积分 最高9999", button_text="已完成")),
             "done")
         self.assertEqual(
@@ -425,61 +383,6 @@ class FlipCardRowTest(unittest.TestCase):
         self.assertEqual(rows[0].button_bounds, (807, 945, 1017, 1035))
         self.assertFalse(rows[0].button_clickable)
         self.assertEqual(flip_card_row_state(rows[0]), "pending")
-
-    def test_non_clickable_go_complete_button_paired(self):
-        """2026-12-30 实测：翻卡行右侧按钮变为置灰「去完成」，按标题仍能定位。"""
-        xml = (node("福利中心", bounds="[50,156][273,212]")
-               + node("日常任务", bounds="[27,522][1053,636]")
-               + node("翻卡领积分 最高9999",
-                      bounds="[63,708][789,774]")
-               + node("翻卡看视频，翻多少张，赢多少位数的积分!",
-                      bounds="[63,780][729,825]")
-               + node("去完成", bounds="[807,723][1017,813]",
-                      clickable=False)
-               + node("翻个位", bounds="[861,987][1017,1029]"))
-        screen = make_screen(xml)
-        locator = welfare.WelfareTaskLocator(
-            mock.Mock(window_size=lambda: WINDOW), snapshot=lambda: screen,
-            use_ocr=False)
-        rows = locator.visible_rows(screen, query=welfare.FLIP_CARD_ROW_QUERY)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].button_text, "去完成")
-        self.assertFalse(rows[0].button_clickable)
-        self.assertEqual(rows[0].button_bounds, (807, 723, 1017, 813))
-        self.assertEqual(flip_card_row_state(rows[0]), "pending")
-        self.assertIsNotNone(
-            locator.find(welfare.FLIP_CARD_QUERY, screen=screen,
-                         allow_ocr=False))
-
-    def test_title_anchored_lookup_ignores_unknown_button_text(self):
-        """任务身份只看标题：右侧按钮文案换了/不在白名单也仍能找到该行。"""
-        for button in ("去完成", "全新按钮文案", "立即翻牌"):
-            xml = (node("福利中心", bounds="[50,156][273,212]")
-                   + node("日常任务", bounds="[27,522][1053,636]")
-                   + node("翻卡领积分 最高9999",
-                          bounds="[63,708][789,774]")
-                   + node("翻卡看视频，翻多少张，赢多少位数的积分!",
-                          bounds="[63,780][729,825]")
-                   + node(button, bounds="[807,723][1017,813]",
-                          clickable=False))
-            screen = make_screen(xml)
-            locator = welfare.WelfareTaskLocator(
-                mock.Mock(window_size=lambda: WINDOW),
-                snapshot=lambda: screen, use_ocr=False)
-            row = locator.find(welfare.FLIP_CARD_ROW_QUERY, screen=screen,
-                               allow_ocr=False)
-            self.assertIsNotNone(row, button)
-            self.assertEqual(row.title, "翻卡领积分 最高9999")
-            self.assertEqual(row.button_text, button)
-        # 没有右侧动作节点视为行未渲染完整，不产出任务行。
-        title_only = make_screen(
-            node("日常任务", bounds="[27,522][1053,636]")
-            + node("翻卡领积分 最高9999", bounds="[63,708][789,774]"))
-        locator = welfare.WelfareTaskLocator(
-            mock.Mock(window_size=lambda: WINDOW),
-            snapshot=lambda: title_only, use_ocr=False)
-        self.assertIsNone(locator.find(
-            welfare.FLIP_CARD_ROW_QUERY, screen=title_only, allow_ocr=False))
 
     def test_start_card_bounds_for_disabled_button(self):
         xml = (node("福利中心", bounds="[50,156][273,212]")
@@ -691,18 +594,6 @@ class AdCloseHelperTest(unittest.TestCase):
         self.assertEqual(find_abandon_confirm_action(tencent),
                          ("放弃奖励离开", (550, 1200, 930, 1300)))
 
-    def test_abandon_confirm_more_seconds_prompt(self):
-        """2026-12-30 实测：穿山甲挽留弹窗「再看45秒可得奖励」+ 坚持退出。"""
-        screen = make_screen(
-            node("再看45秒可得奖励", bounds="[200,900][880,1000]")
-            + node("继续观看", bounds="[137,1244][942,1386]",
-                   clickable=True)
-            + node("坚持退出", bounds="[413,1432][666,1570]",
-                   clickable=True),
-            AD_ACTIVITY)
-        self.assertEqual(find_abandon_confirm_action(screen),
-                         ("坚持退出", (413, 1432, 666, 1570)))
-
     def test_live_ad_close_x_candidates(self):
         screen = make_screen(live_ad_xml(), AD_FULLSCREEN_ACTIVITY)
         candidates = ad.find_ad_close_candidates(screen, WINDOW)
@@ -728,78 +619,6 @@ class AdCloseHelperTest(unittest.TestCase):
         xml = node("是", bounds="[550,1200][850,1300]", clickable=True)
         self.assertIsNone(find_abandon_confirm_action(
             make_screen(xml, AD_ACTIVITY)))
-
-    def test_direct_abandon_maplehaze_overlay(self):
-        """Maplehaze 互动福利浮层：无「跳过」、无节点 X，只有「放弃福利」。"""
-        screen = make_screen(maplehaze_xml(), MAPLEHAZE_ACTIVITY)
-        self.assertTrue(ad.is_ad_activity(MAPLEHAZE_ACTIVITY))
-        self.assertIsNone(find_skip_action(screen, WINDOW))
-        self.assertIsNone(ad.find_labeled_close_action(screen))
-        self.assertEqual(ad.find_ad_close_candidates(screen, WINDOW), [])
-        self.assertEqual(ad.find_direct_abandon_action(screen),
-                         ("放弃福利", MAPLEHAZE_ABANDON))
-        # 节点不可点时（部分 SDK 自绘）也按文案兜底
-        loose = make_screen(
-            node("放弃福利", bounds="[408,1743][672,1910]"),
-            MAPLEHAZE_ACTIVITY)
-        self.assertEqual(ad.find_direct_abandon_action(loose),
-                         ("放弃福利", MAPLEHAZE_ABANDON))
-        self.assertIsNone(ad.find_direct_abandon_action(
-            make_screen(ad_xml(), AD_ACTIVITY)))
-
-    def test_beizi_end_card_close_button(self):
-        """0.202 实测 BeiZi 结束卡：带前缀的「已经获得奖励 ｜ 关闭」也要识别。"""
-        screen = make_screen(beizi_end_card_xml(), BEIZI_ACTIVITY)
-        self.assertTrue(ad.is_ad_activity(BEIZI_ACTIVITY))
-        self.assertIsNone(find_skip_action(screen, WINDOW))
-        self.assertEqual(ad.find_labeled_close_action(screen),
-                         ("已经获得奖励 ｜ 关闭", BEIZI_CLOSE))
-        task = FlipCardTask()
-        self.assertEqual(task._ocr_close_action(
-            [OcrLine("已经获得奖励 | 关闭", (598, 203, 1037, 289))],
-            1080, 2340), ("关闭X", (598, 203, 1037, 289)))
-
-    def test_abandon_confirm_baidu_accelerate_prompt(self):
-        """2026-12-31 0.201 实测：百度挽留弹窗「确认要放弃本次加速机会吗？」。
-
-        弹窗后仍残留顶部「跳过」节点，必须识别成 confirm 并点「残忍离开」。
-        """
-        screen = make_screen(
-            node("确认要放弃本次加速机会吗？", bounds="[108,798][972,855]")
-            + node("继续观看", bounds="[242,1398][838,1527]", clickable=True)
-            + node("残忍离开", bounds="[448,1590][632,1644]", clickable=True)
-            + node("跳过", bounds="[876,198][1020,282]", clickable=True),
-            BAIDU_ACTIVITY)
-        self.assertEqual(find_abandon_confirm_action(screen),
-                         ("残忍离开", (448, 1590, 632, 1644)))
-        self.assertNotEqual(
-            (find_abandon_confirm_action(screen) or ("",))[0], "继续观看")
-
-    def test_ubix_end_card_non_clickable_close_ad(self):
-        """2026-12-31 0.201 实测：UBiX 结束卡「关闭广告」节点 clickable=false。"""
-        screen = make_screen(
-            node("", bounds="[990,165][1050,225]", clickable=True,
-                 cls="android.widget.ImageView")
-            + node("", bounds="[30,153][114,237]", clickable=True,
-                   cls="android.widget.ImageView")
-            + node("恭喜获得奖励", bounds="[203,694][876,834]")
-            + node("查看详情", bounds="[266,2078][748,2184]", clickable=True)
-            + node("关闭广告", bounds="[203,1569][876,1674]"),
-            UBIX_ACTIVITY)
-        self.assertIsNone(find_skip_action(screen, WINDOW))
-        self.assertEqual(ad.find_labeled_close_action(screen),
-                         ("关闭广告", (203, 1569, 876, 1674)))
-        # 可点节点仍优先于不可点节点
-        prefer = make_screen(
-            node("关闭广告", bounds="[203,1569][876,1674]")
-            + node("关闭", bounds="[900,200][1040,300]", clickable=True),
-            UBIX_ACTIVITY)
-        self.assertEqual(ad.find_labeled_close_action(prefer),
-                         ("关闭", (900, 200, 1040, 300)))
-        # 只是包含「关闭」的广告正文不误判
-        self.assertIsNone(ad.find_labeled_close_action(make_screen(
-            node("点击关闭按钮继续观看", bounds="[100,900][900,1000]"),
-            UBIX_ACTIVITY)))
 
     def test_ad_activity_hints(self):
         self.assertTrue(ad.is_ad_activity(AD_ACTIVITY))
@@ -990,271 +809,6 @@ class FlipCardTaskTest(unittest.TestCase):
         self.assertTrue(result.evidence["ad_events"][0]["ocr_used"])
         self.assertIn(skip_bounds, ctx.device.clicks)
 
-    def test_maplehaze_direct_abandon_closes_ad(self):
-        """2026-12-30 现场：Maplehaze 广告无跳过/X、返回无效，点「放弃福利」。"""
-        welfare_screen = make_screen(flip_welfare_xml())
-        initial = make_screen(dialog_xml("initial"))
-        ad_screen = make_screen(maplehaze_xml(), MAPLEHAZE_ACTIVITY)
-        result_last = make_screen(dialog_xml("result", has_continue=False))
-        reopen_dialog = make_screen(
-            dialog_xml("initial", has_continue=False))
-        ctx = make_ctx(screen=welfare_screen)
-        state = {"row_clicks": 0}
-
-        def on_click(bounds):
-            if bounds == ROW_BUTTON:
-                state["row_clicks"] += 1
-                ctx.view.screen = (initial if state["row_clicks"] == 1
-                                   else reopen_dialog)
-            elif bounds == DIALOG_CONTINUE:
-                ctx.view.screen = ad_screen
-            elif bounds == MAPLEHAZE_ABANDON:
-                ctx.view.screen = result_last
-            elif bounds == DIALOG_LEFT:
-                ctx.view.screen = welfare_screen
-        ctx.device.on_click = on_click
-        result = run_with_clock(make_task(max_attempts=1), ctx)
-        self.assertEqual(result.status, TaskStatus.DONE)
-        self.assertEqual(result.code, "done.completed")
-        self.assertIn(MAPLEHAZE_ABANDON, ctx.device.clicks)
-        self.assertEqual(ctx.device.backs, 0)
-        info = result.evidence["ad_events"][0]
-        self.assertEqual(info["close_method"], "放弃福利")
-        self.assertEqual(info["steps"][0]["action"], "放弃福利")
-
-    def test_beizi_end_card_closes_ad(self):
-        """0.202 现场：BeiZi 广告返回键无效，点「已经获得奖励 ｜ 关闭」关闭。"""
-        welfare_screen = make_screen(flip_welfare_xml())
-        initial = make_screen(dialog_xml("initial"))
-        ad_screen = make_screen(beizi_end_card_xml(), BEIZI_ACTIVITY)
-        result_last = make_screen(dialog_xml("result", has_continue=False))
-        reopen_dialog = make_screen(
-            dialog_xml("initial", has_continue=False))
-        ctx = make_ctx(screen=welfare_screen)
-        state = {"row_clicks": 0}
-
-        def on_click(bounds):
-            if bounds == ROW_BUTTON:
-                state["row_clicks"] += 1
-                ctx.view.screen = (initial if state["row_clicks"] == 1
-                                   else reopen_dialog)
-            elif bounds == DIALOG_CONTINUE:
-                ctx.view.screen = ad_screen
-            elif bounds == BEIZI_CLOSE:
-                ctx.view.screen = result_last
-            elif bounds == DIALOG_LEFT:
-                ctx.view.screen = welfare_screen
-        ctx.device.on_click = on_click
-        result = run_with_clock(make_task(max_attempts=1), ctx)
-        self.assertEqual(result.status, TaskStatus.DONE,
-                         (result.reason, result.evidence))
-        self.assertEqual(result.code, "done.completed")
-        self.assertIn(BEIZI_CLOSE, ctx.device.clicks)
-        self.assertEqual(ctx.device.backs, 0)
-        info = result.evidence["ad_events"][0]
-        self.assertEqual(info["close_method"], "已经获得奖励 ｜ 关闭")
-
-    def test_ocr_close_x_fallback(self):
-        """节点树没有关闭 X 时，OCR 识别顶部角落 X 点击关闭。"""
-        welfare_screen = make_screen(flip_welfare_xml())
-        initial = make_screen(dialog_xml("initial"))
-        ad_screen = make_screen(ad_xml(with_skip=False), AD_ACTIVITY)
-        result_last = make_screen(dialog_xml("result", has_continue=False))
-        reopen_dialog = make_screen(
-            dialog_xml("initial", has_continue=False))
-        ctx = make_ctx(screen=welfare_screen)
-        ctx.device.screenshot_value = object()
-        state = {"row_clicks": 0}
-        x_bounds = (987, 213, 1053, 279)
-
-        def on_click(bounds):
-            if bounds == ROW_BUTTON:
-                state["row_clicks"] += 1
-                ctx.view.screen = (initial if state["row_clicks"] == 1
-                                   else reopen_dialog)
-            elif bounds == DIALOG_CONTINUE:
-                ctx.view.screen = ad_screen
-            elif bounds == x_bounds:
-                ctx.view.screen = result_last
-            elif bounds == DIALOG_LEFT:
-                ctx.view.screen = welfare_screen
-        ctx.device.on_click = on_click
-        task = make_task(max_attempts=1)
-        task._ocr_engine = SimpleNamespace(
-            recognize=lambda image: [OcrLine("X", x_bounds)])
-        result = run_with_clock(task, ctx)
-        self.assertEqual(result.status, TaskStatus.DONE)
-        self.assertIn(x_bounds, ctx.device.clicks)
-        info = result.evidence["ad_events"][0]
-        self.assertTrue(info["ocr_used"])
-        self.assertEqual(info["close_method"], "关闭X")
-
-    def test_last_step_close_is_confirmed(self):
-        """最后一步才关掉广告也要再探测一次，不能直接按步数用尽判失败。"""
-        welfare_screen = make_screen(flip_welfare_xml())
-        initial = make_screen(dialog_xml("initial"))
-        ad_screen = make_screen(ad_xml(with_skip=False), AD_ACTIVITY)
-        result_last = make_screen(dialog_xml("result", has_continue=False))
-        reopen_dialog = make_screen(
-            dialog_xml("initial", has_continue=False))
-        ctx = make_ctx(screen=welfare_screen)
-        ctx.device.screenshot_value = object()
-        state = {"row_clicks": 0}
-        x_bounds = (987, 213, 1053, 279)
-
-        def on_click(bounds):
-            if bounds == ROW_BUTTON:
-                state["row_clicks"] += 1
-                ctx.view.screen = (initial if state["row_clicks"] == 1
-                                   else reopen_dialog)
-            elif bounds == DIALOG_CONTINUE:
-                ctx.view.screen = ad_screen
-            elif bounds == x_bounds:
-                ctx.view.screen = result_last
-            elif bounds == DIALOG_LEFT:
-                ctx.view.screen = welfare_screen
-        ctx.device.on_click = on_click
-        task = make_task(max_attempts=1, max_close_steps=1)
-        task._ocr_engine = SimpleNamespace(
-            recognize=lambda image: [OcrLine("X", x_bounds)])
-        result = run_with_clock(task, ctx)
-        self.assertEqual(result.status, TaskStatus.DONE,
-                         (result.reason, result.evidence))
-        self.assertEqual(result.code, "done.completed")
-        info = result.evidence["ad_events"][0]
-        self.assertTrue(info.get("closed_on_last_step"))
-        self.assertNotIn("error", info)
-
-    def test_ocr_abandon_fallback(self):
-        """无障碍树丢节点时，OCR 识别「放弃福利」点击关闭。"""
-        welfare_screen = make_screen(flip_welfare_xml())
-        initial = make_screen(dialog_xml("initial"))
-        ad_screen = make_screen(maplehaze_xml(with_abandon=False),
-                                MAPLEHAZE_ACTIVITY)
-        result_last = make_screen(dialog_xml("result", has_continue=False))
-        reopen_dialog = make_screen(
-            dialog_xml("initial", has_continue=False))
-        ctx = make_ctx(screen=welfare_screen)
-        ctx.device.screenshot_value = object()
-        state = {"row_clicks": 0}
-
-        def on_click(bounds):
-            if bounds == ROW_BUTTON:
-                state["row_clicks"] += 1
-                ctx.view.screen = (initial if state["row_clicks"] == 1
-                                   else reopen_dialog)
-            elif bounds == DIALOG_CONTINUE:
-                ctx.view.screen = ad_screen
-            elif bounds == MAPLEHAZE_ABANDON:
-                ctx.view.screen = result_last
-            elif bounds == DIALOG_LEFT:
-                ctx.view.screen = welfare_screen
-        ctx.device.on_click = on_click
-        task = make_task(max_attempts=1)
-        task._ocr_engine = SimpleNamespace(recognize=lambda image: [
-            OcrLine("放弃福利", MAPLEHAZE_ABANDON)])
-        result = run_with_clock(task, ctx)
-        self.assertEqual(result.status, TaskStatus.DONE)
-        self.assertIn(MAPLEHAZE_ABANDON, ctx.device.clicks)
-        info = result.evidence["ad_events"][0]
-        self.assertTrue(info["ocr_used"])
-        self.assertEqual(info["close_method"], "放弃福利")
-
-    def test_back_ineffective_escalates_to_corner_x(self):
-        """返回键连续无效（画面不变）后兜底点右上角关闭 X。"""
-        welfare_screen = make_screen(flip_welfare_xml())
-        initial = make_screen(dialog_xml("initial"))
-        # 只有广告正文，无任何可识别关闭控件；返回键无效。
-        ad_screen = make_screen(node("广告", bounds="[45,2200][120,2240]"),
-                                AD_ACTIVITY)
-        result_last = make_screen(dialog_xml("result", has_continue=False))
-        reopen_dialog = make_screen(
-            dialog_xml("initial", has_continue=False))
-        ctx = make_ctx(screen=welfare_screen)
-        state = {"row_clicks": 0}
-
-        def on_click(bounds):
-            if bounds == ROW_BUTTON:
-                state["row_clicks"] += 1
-                ctx.view.screen = (initial if state["row_clicks"] == 1
-                                   else reopen_dialog)
-            elif bounds == DIALOG_CONTINUE:
-                ctx.view.screen = ad_screen
-            elif bounds == CORNER_RIGHT:
-                ctx.view.screen = result_last
-            elif bounds == DIALOG_LEFT:
-                ctx.view.screen = welfare_screen
-        ctx.device.on_click = on_click
-        result = run_with_clock(
-            make_task(max_attempts=1, max_close_steps=6), ctx)
-        self.assertEqual(result.status, TaskStatus.DONE)
-        self.assertEqual(ctx.device.backs, 2)
-        self.assertIn(CORNER_RIGHT, ctx.device.clicks)
-        steps = result.evidence["ad_events"][0]["steps"]
-        self.assertEqual([s["action"] for s in steps],
-                         ["back", "back", "关闭X(角落)"])
-
-    def test_back_ineffective_gives_up_early(self):
-        """返回键和角落兜底都无效时提前结束，交框架恢复而不是耗满步数。"""
-        welfare_screen = make_screen(flip_welfare_xml())
-        initial = make_screen(dialog_xml("initial"))
-        stuck_ad = make_screen(node("广告", bounds="[45,2200][120,2240]"),
-                               AD_ACTIVITY)
-        ctx = make_ctx(screen=welfare_screen)
-
-        def on_click(bounds):
-            if bounds == ROW_BUTTON:
-                ctx.view.screen = initial
-            elif bounds == DIALOG_CONTINUE:
-                ctx.view.screen = stuck_ad
-        ctx.device.on_click = on_click
-        result = run_with_clock(make_task(max_close_steps=10), ctx)
-        self.assertEqual(result.status, TaskStatus.BLOCKED)
-        self.assertEqual(result.reason, "翻卡广告无法关闭")
-        info = result.evidence["ad"]
-        self.assertEqual(info["error"], "back_ineffective")
-        self.assertEqual(ctx.device.backs, 2)
-        self.assertIn(CORNER_RIGHT, ctx.device.clicks)
-        self.assertIn(CORNER_LEFT, ctx.device.clicks)
-        steps = [s["action"] for s in info["steps"]]
-        self.assertEqual(steps, ["back", "back", "关闭X(角落)",
-                                 "关闭X(角落)"])
-        self.assertEqual(len(steps), 4)
-
-    def test_ad_signature_ignores_countdown_digits(self):
-        a = make_screen(node("23S后可领取奖励", bounds="[90,150][420,200]"),
-                        AD_ACTIVITY)
-        b = make_screen(node("5S后可领取奖励", bounds="[90,150][420,200]"),
-                        AD_ACTIVITY)
-        c = make_screen(node("放弃福利", bounds="[408,1743][672,1910]"),
-                        AD_ACTIVITY)
-        sig = FlipCardTask._ad_screen_signature
-        self.assertEqual(sig("ad", AD_ACTIVITY, a),
-                         sig("ad", AD_ACTIVITY, b))
-        self.assertNotEqual(sig("ad", AD_ACTIVITY, a),
-                            sig("ad", AD_ACTIVITY, c))
-
-    def test_ocr_matchers_corner_x_and_abandon(self):
-        task = FlipCardTask()
-        # 角落 X 命中；正文/底部的 X 与倒计时文字不算
-        self.assertEqual(task._ocr_close_action(
-            [OcrLine("X", (987, 213, 1053, 279)),
-             OcrLine("X", (500, 1200, 560, 1260))], 1080, 2340),
-            ("关闭X", (987, 213, 1053, 279)))
-        self.assertEqual(task._ocr_close_action(
-            [OcrLine("关闭", (960, 140, 1030, 210))], 1080, 2340),
-            ("关闭X", (960, 140, 1030, 210)))
-        self.assertIsNone(task._ocr_close_action(
-            [OcrLine("X", (500, 1200, 560, 1260))], 1080, 2340))
-        self.assertIsNone(task._ocr_close_action(
-            [OcrLine("X", (980, 1500, 1040, 1560))], 1080, 2340))
-        # 右侧不够靠边（约 79% 屏宽）的 X 不算关闭按钮，避免误点广告内容
-        self.assertIsNone(task._ocr_close_action(
-            [OcrLine("X", (850, 184, 922, 256))], 1080, 2340))
-        self.assertEqual(task._ocr_abandon_action(
-            [OcrLine("放弃福利", MAPLEHAZE_ABANDON)]),
-            ("放弃福利", MAPLEHAZE_ABANDON))
-
     def test_ad_wait_seconds_before_closing(self):
         welfare_screen = make_screen(flip_welfare_xml())
         initial = make_screen(dialog_xml("initial"))
@@ -1338,54 +892,6 @@ class FlipCardTaskTest(unittest.TestCase):
         self.assertEqual(result.evidence.get("flips"), 1)
         self.assertIn(card_bounds, ctx.device.clicks)
         self.assertNotIn(ROW_BUTTON, ctx.device.clicks)
-
-    def test_grey_go_complete_row_starts_from_card_label(self):
-        """2026-12-30 实测：置灰「去完成」+ 无「开」/无可点容器的卡片标签，仍能进浮层。"""
-        card_label_bounds = (861, 1539, 1017, 1581)
-        xml = (node("福利中心", bounds="[50,156][273,212]")
-               + node("日常任务", bounds="[27,522][1053,636]")
-               + node("翻卡领积分 最高9999",
-                      bounds="[63,1260][789,1326]")
-               + node("翻卡看视频，翻多少张，赢多少位数的积分!",
-                      bounds="[63,1332][729,1377]")
-               + node("去完成", bounds="[807,1275][1017,1365]",
-                      clickable=False)
-               + node("翻千位", bounds="[63,1539][219,1581]")
-               + node("翻百位", bounds="[327,1539][486,1581]")
-               + node("翻十位", bounds="[594,1539][753,1581]")
-               + node("翻个位", bounds="[861,1539][1017,1581]"))
-        welfare_screen = make_screen(xml)
-        unlock = make_screen(
-            dialog_xml("unlock", continue_text="解锁看视频翻个位"))
-        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
-        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
-        result_next = make_screen(
-            dialog_xml("result", continue_text="解锁看视频翻十位"))
-        cooldown = make_screen(cooldown_xml())
-        ctx = make_ctx(screen=welfare_screen)
-        state = {"confirm_clicks": 0}
-
-        def on_click(bounds):
-            if bounds == card_label_bounds:
-                ctx.view.screen = unlock
-            elif bounds == DIALOG_CONTINUE:
-                if state["confirm_clicks"] >= 1:
-                    ctx.view.screen = cooldown
-                else:
-                    ctx.view.screen = ad_screen
-            elif bounds == SKIP_BOUNDS:
-                ctx.view.screen = confirm
-            elif bounds == CONFIRM_EXIT:
-                state["confirm_clicks"] += 1
-                ctx.view.screen = result_next
-        ctx.device.on_click = on_click
-        result = run_with_clock(make_task(max_attempts=1), ctx)
-        self.assertEqual(result.status, TaskStatus.DONE,
-                         (result.reason, result.evidence, ctx.device.clicks))
-        self.assertEqual(result.code, "done.completed")
-        self.assertEqual(result.evidence.get("flips"), 1)
-        self.assertIn(card_label_bounds, ctx.device.clicks)
-        self.assertNotIn((807, 1275, 1017, 1365), ctx.device.clicks)
 
     def test_ocr_first_time_clicks_start_card_not_disabled_button(self):
         """0.202 现场：OCR 行 button_clickable 恒为 True，但卡片是「开」时

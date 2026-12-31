@@ -151,6 +151,21 @@ DEFAULT_POPUP_RULES = (
         close=("center_x",) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
         relative_tap=(539.5 / 1080.0, 1733.5 / 2310.0),
     ),
+    # 「浏览内容领金币」弹窗：标题文本节点的父节点的兄弟节点是 X 关闭按钮，
+    # 用 parent_sibling 策略按 XML 层级精确点击，不依赖坐标/文案猜测。
+    PopupRule(
+        key="browse_content",
+        xml_anchors=config.TASK_CENTER_POPUP_BROWSE_HINTS,
+        close=("parent_sibling",) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
+    ),
+    # 「打开快影必得金币」弹窗：标题父节点的兄弟共 3 个 ViewGroup，标题父容器
+    # 最小、关闭按钮容器最大，用 parent_sibling_largest 取最大兄弟点击。
+    PopupRule(
+        key="open_kuaiying",
+        xml_anchors=config.TASK_CENTER_POPUP_KUAIYING_HINTS,
+        close=("parent_sibling_largest",
+               ) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
+    ),
     # 任务中心「请选择宝箱奖励」选择框：X 是文案为「关闭弹窗」的按钮，
     # 由默认关闭策略里的 label 命中（content-desc/text 含「关闭」）。
     PopupRule(

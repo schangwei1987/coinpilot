@@ -105,48 +105,22 @@ def _contains_any(screen: Screen, hints) -> list[str]:
     return found
 
 
-def _is_novel_home_activity(screen: Screen) -> bool:
-    activity = screen.activity or ""
-    return any(hint in activity
-               for hint in config.NOVEL_HOME_ACTIVITY_HINTS)
-
-
 def is_novel_channel(screen: Screen) -> bool:
-    """是否是小说频道页（小说插件首页）。
-
-    先排除阅读页/介绍页/任务中心，再按频道页自身结构识别：插件首页
-    根容器 / 顶部福利卡片条、NovelHomeActivity、旧版区块文案与 RID；
-    新版页面冷启动没有「最近阅读/推荐小说」区块时也能命中。
-    """
+    """是否是小说频道页（最近阅读/推荐小说等区块）。"""
     if screen.pkg != config.APP_PACKAGE:
         return False
-    if is_novel_reader(screen) or is_intro_page(screen):
+    # 任务中心里也有「看小说领金币」入口行，不能把入口当成频道
+    if screen.contains_text(config.TASK_CENTER_HINT,
+                            config.TASK_CENTER_TITLE):
         return False
+    if _contains_any(screen, config.NOVEL_CHANNEL_HINTS):
+        return True
     # 阅读页转场/残影里也会出现 book_name（推荐列表），activity 还是阅读页
     # 时不能只凭 rid 判成频道，否则会把转场帧当成「频道但没有进度卡片」。
     if any(hint in (screen.activity or "")
            for hint in config.NOVEL_READER_ACTIVITY_HINTS):
         return False
-    # 任务中心里也有「看小说领金币」入口行，不能把入口当成频道
-    if (screen.contains_text(config.TASK_CENTER_HINT,
-                             config.TASK_CENTER_TITLE)
-            and not any(rid in screen.xml
-                        for rid in config.NOVEL_HOME_RIDS)):
-        return False
-    if any(rid in screen.xml for rid in config.NOVEL_HOME_RIDS):
-        return True
-    if _is_novel_home_activity(screen):
-        return True
-    if _contains_any(screen, config.NOVEL_CHANNEL_HINTS):
-        return True
-    if any(rid in screen.xml for rid in config.NOVEL_CHANNEL_RIDS):
-        return True
-    # RID 再改版时的语义兜底：小说搜索框 + 频道特征（不放行泛词）
-    if config.NOVEL_SEARCH_HINT in screen.xml and (
-            _contains_any(screen, config.NOVEL_HOME_TEXT_HINTS)
-            or any(rid in screen.xml for rid in config.NOVEL_RANK_RIDS)):
-        return True
-    return False
+    return any(rid in screen.xml for rid in config.NOVEL_CHANNEL_RIDS)
 
 
 def is_intro_page(screen: Screen) -> bool:
@@ -745,21 +719,10 @@ class NovelModule(BaseModule):
             return ModuleMatch(self.id, 70, signals or ["novel_reader"])
 
         if is_novel_channel(screen):
-            signals = [f"text:{hint}"
-                       for hint in _contains_any(screen,
-                                                 config.NOVEL_CHANNEL_HINTS)]
-            signals += [f"rid:{rid}"
-                        for rid in config.NOVEL_HOME_RIDS
-                        + config.NOVEL_CHANNEL_RIDS
-                        if rid in screen.xml]
-            if _is_novel_home_activity(screen):
-                signals.append(f"activity:{screen.activity}")
-            if not signals:
-                signals = [f"rid:{rid}" for rid in config.NOVEL_RANK_RIDS
-                           if rid in screen.xml]
-                if config.NOVEL_SEARCH_HINT in screen.xml:
-                    signals.insert(0, f"text:{config.NOVEL_SEARCH_HINT}")
-            match = ModuleMatch(self.id, 68, signals or ["novel_channel"])
+            match = ModuleMatch(
+                self.id, 68,
+                [f"text:{hint}"
+                 for hint in _contains_any(screen, config.NOVEL_CHANNEL_HINTS)])
             if find_coin_nodes(screen):
                 match.add_signal("novel_coin")
             return match

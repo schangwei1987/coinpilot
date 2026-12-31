@@ -71,26 +71,55 @@ def save_env(updates: dict[str, str]) -> None:
     ENV_FILE.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
 
 
-def _port_free(port: int) -> bool:
+def _port_free(port: int, host: str = "127.0.0.1") -> bool:
     # Windows 上 SO_REUSEADDR 允许抢占已监听端口，探测时不能设置它，
     # 否则重复启动会误判端口空闲。
+    bind_host = "0.0.0.0" if host in ("", "0.0.0.0") else host
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
-            probe.bind(("127.0.0.1", port))
+            probe.bind((bind_host, port))
         except OSError:
             return False
     return True
 
 
-def _wait_port(port: int, timeout: float = 20.0) -> bool:
+def _probe_host(host: str) -> str:
+    """监听所有网卡时，本机探测走回环地址。"""
+    return "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+
+
+def _wait_port(port: int, host: str = "127.0.0.1",
+               timeout: float = 20.0) -> bool:
+    target = _probe_host(host)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.settimeout(0.5)
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
+            if probe.connect_ex((target, port)) == 0:
                 return True
         time.sleep(0.2)
     return False
+
+
+def _web_host(env: dict[str, str]) -> str:
+    return (env.get("COINPILOT_WEB_HOST") or "127.0.0.1").strip()
+
+
+def _console_hosts(host: str) -> list[str]:
+    """返回浏览器可用的访问地址主机名；监听 0.0.0.0 时补上局域网 IP。"""
+    if host not in ("", "0.0.0.0", "::"):
+        return [host]
+    hosts = ["127.0.0.1"]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            # UDP connect 只查路由，不会真的发包。
+            probe.connect(("192.0.2.1", 80))
+            lan_ip = probe.getsockname()[0]
+        if lan_ip and lan_ip not in hosts and not lan_ip.startswith("127."):
+            hosts.append(lan_ip)
+    except OSError:
+        pass
+    return hosts
 
 
 # ------------------------------------------------------------------ setup
@@ -240,8 +269,12 @@ def cmd_setup(args) -> int:
     else:
         print("[setup] 未找到 scrcpy-server，实时屏幕会退回截图模式")
 
-    updates.setdefault("COINPILOT_WEB_PORT", "8080")
-    updates.setdefault("COINPILOT_AGENT_PORT", "8765")
+    for key, default in (("COINPILOT_WEB_HOST", "127.0.0.1"),
+                         ("COINPILOT_WEB_PORT", "8080"),
+                         ("COINPILOT_AGENT_PORT", "8765")):
+        # 只补缺失项；已存在的值（如自定义 COINPILOT_WEB_HOST）不要覆盖。
+        if key not in env:
+            updates.setdefault(key, default)
     save_env(updates)
     print(f"[setup] 环境变量：{ENV_FILE.relative_to(ROOT)}"
           "（登录本机控制台用这个文件，不要用 deploy/.env）")
@@ -266,7 +299,7 @@ def _server_command(env: dict[str, str]) -> list[str]:
         sys.executable, "-m", "coinpilot.control.server",
         "--db", str(DB_PATH),
         "--log-root", str(DATA_DIR / "logs"),
-        "--host", "127.0.0.1",
+        "--host", _web_host(env),
         "--port", str(_env_int(env, "COINPILOT_WEB_PORT", 8080)),
         "--agent-host", "127.0.0.1",
         "--agent-port", str(_env_int(env, "COINPILOT_AGENT_PORT", 8765)),
@@ -474,11 +507,13 @@ def _run(roles: list[str], env: dict[str, str]) -> int:
     base_env.setdefault("PYTHONUTF8", "1")
     base_env.setdefault("PYTHONUNBUFFERED", "1")
 
+    web_host = _web_host(env)
     web_port = _env_int(env, "COINPILOT_WEB_PORT", 8080)
     agent_port = _env_int(env, "COINPILOT_AGENT_PORT", 8765)
     if "server" in roles:
-        for name, port in (("Web", web_port), ("代理连接", agent_port)):
-            if not _port_free(port):
+        for name, port, host in (("Web", web_port, web_host),
+                                 ("代理连接", agent_port, "127.0.0.1")):
+            if not _port_free(port, host):
                 print(f"端口 {port}（{name}）已被占用；"
                       "先停掉旧的进程或 Docker 容器", file=sys.stderr)
                 return 2
@@ -507,10 +542,12 @@ def _run(roles: list[str], env: dict[str, str]) -> int:
             threads.append(threading.Thread(
                 target=_pump, args=(server.stdout, "[server]"), daemon=True))
             threads[-1].start()
-            if not _wait_port(web_port):
+            if not _wait_port(web_port, web_host):
                 print("控制面未能启动，见上方日志", file=sys.stderr)
                 return 2
-            print(f"控制台：http://127.0.0.1:{web_port}"
+            urls = "  ".join(f"http://{host}:{web_port}"
+                             for host in _console_hosts(web_host))
+            print(f"控制台：{urls}"
                   f"  （用户 {env.get('COINPILOT_ADMIN_USER', 'admin')}，"
                   f"密码见 {ENV_FILE.relative_to(ROOT)}）")
         if "agent" in roles:

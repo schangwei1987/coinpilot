@@ -361,22 +361,17 @@ def find_task_rows_matching(screen: Screen, query: TaskQuery,
                             locator: WelfareTaskLocator = None,
                             allow_ocr: bool = True) -> list[WelfareTaskRow]:
     return [row for row in find_task_rows(
-        screen, locator=locator, allow_ocr=allow_ocr, query=query)
-        if query.matches(row)]
+        screen, locator=locator, allow_ocr=allow_ocr) if query.matches(row)]
 
 
 def find_task_rows(screen: Screen, locator: WelfareTaskLocator = None,
-                   allow_ocr: bool = True,
-                   query: TaskQuery = None) -> list[WelfareTaskRow]:
+                   allow_ocr: bool = True) -> list[WelfareTaskRow]:
     """按统一定位器解析当前屏可见任务行（无障碍优先，缺失时 OCR 兜底）。"""
     if locator is not None:
-        return locator.visible_rows(screen, allow_ocr=allow_ocr,
-                                    query=query)
-    rows = rows_from_nodes(screen.nodes, query=query)
+        return locator.visible_rows(screen, allow_ocr=allow_ocr)
+    rows = rows_from_nodes(screen.nodes)
     if rows or not allow_ocr:
         return rows
-    if query is not None and rows_from_nodes(screen.nodes):
-        return []
     engine = default_ocr_engine()
     if engine is None:
         return []
@@ -388,7 +383,7 @@ def find_task_rows(screen: Screen, locator: WelfareTaskLocator = None,
     except Exception as e:
         log.warning("OCR 识别福利中心任务失败（忽略）: %s", e)
         return []
-    return rows_from_ocr_lines(lines, query=query)
+    return rows_from_ocr_lines(lines)
 
 
 def find_task_row(screen: Screen, query: TaskQuery,
@@ -511,9 +506,8 @@ def surprise_signin_state_with_locator(locator: WelfareTaskLocator,
     - ``ambiguous``：同屏命中多行，拒绝任选；
     - ``unknown``：当前屏没有该行（可能滚出视口或在下方）。
     """
-    rows = [row for row in locator.visible_rows(
-        screen, allow_ocr=True, query=SURPRISE_SIGNIN_ROW_QUERY)
-        if SURPRISE_SIGNIN_ROW_QUERY.matches(row)]
+    rows = [row for row in locator.visible_rows(screen, allow_ocr=True)
+            if SURPRISE_SIGNIN_ROW_QUERY.matches(row)]
     if len(rows) > 1:
         log.warning("「%s」当前屏命中 %d 行，拒绝判定状态: %s",
                     config.SURPRISE_SIGNIN_ROW_TEXT, len(rows),
@@ -693,9 +687,8 @@ def flip_card_state_with_locator(locator: WelfareTaskLocator,
     state：``pending`` / ``done`` / ``unsupported`` / ``ambiguous`` /
     ``unknown``（当前屏没看到该行）。
     """
-    rows = [row for row in locator.visible_rows(
-        screen, allow_ocr=True, query=FLIP_CARD_ROW_QUERY)
-        if FLIP_CARD_ROW_QUERY.matches(row)]
+    rows = [row for row in locator.visible_rows(screen, allow_ocr=True)
+            if FLIP_CARD_ROW_QUERY.matches(row)]
     if len(rows) > 1:
         log.warning("「%s」当前屏命中 %d 行，拒绝判定状态: %s",
                     config.FLIP_CARD_ROW_TEXT, len(rows),
@@ -941,9 +934,8 @@ def signin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
     if _find_row_anchor(screen) is not None:
         return "done", None
     query = task_query(SIGNIN_TASK_KEY, require_button=False)
-    rows = [row for row in locator.visible_rows(
-        screen, allow_ocr=True, query=query)
-        if query.matches(row)]
+    rows = [row for row in locator.visible_rows(screen, allow_ocr=True)
+            if query.matches(row)]
     if len(rows) > 1:
         log.warning("「今日签到」当前屏命中 %d 行，拒绝判定状态: %s",
                     len(rows), [row.title for row in rows])

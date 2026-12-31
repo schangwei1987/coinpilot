@@ -1,0 +1,210 @@
+# 河马剧场「翻卡领积分」任务（flip-card）
+
+> 实测日期：2026-12-29
+> 设备：`192.168.0.201:5555`（1080×2340，`serial:TNL0220806015693`）
+> 应用：河马剧场 `com.dz.hmjc`（新版顶部余额为「积分余额」）
+> 入口：福利中心 →「翻卡领积分 最高9999」行 →「领金币」→ 浮层「继续看视频翻X位」
+
+---
+
+## 1. 范围
+
+`flip-card` 做：
+
+- 在福利中心「日常任务」找到「翻卡领积分 最高9999」行（兼容旧标题「翻卡领金币」）；
+- 先把任务行滚到屏幕中部（避开右下角宝箱浮窗热区），点右侧「领金币」；
+- 浮层 `dlContinueDialog` 点右侧「继续看视频翻X位」，进入广告后**不读进度**，
+  固定等待 32 秒再关闭：顶部「跳过」→ 挽留弹窗「残忍离开」；
+- 翻卡结果浮层（含「放弃翻卡」）→ 本次翻卡成功，继续点「继续看视频翻X位」
+  翻下一位；「你未完成」浮层 → 继续看视频重试，直到翻出；
+- 4 位全部翻完、入口变成「距下次翻卡 HH:MM:SS」冷却卡片后结束
+  （此时奖励已到账，余额实测 +9678）；若浮层提供「立即领取」也会点击领取；
+- 收尾关闭残留翻卡浮层（放弃翻卡 / 右上角 X），返回福利中心继续其他任务。
+
+明确不做：
+
+- 不点广告里的「继续试玩 / 继续浏览 / 继续观看 / 立即前往 / 免费下载 /
+  立即下载 / 领取 / 重玩 / 反馈」或广告正文；
+- 不读取广告倒计时、「观看 N 秒」进度、卡片数字或「还有 N 次翻卡机会」；
+- 不进入外部应用；广告自动跳出河马时先返回再经 Navigator 拉回福利中心。
+
+---
+
+## 2. 页面结构（0.201 实测）
+
+### 2.1 入口行
+
+| 元素 | 文案 | 节点 |
+|---|---|---|
+| 标题 | `翻卡领积分 最高9999` | TextView，非 clickable |
+| 描述 | `翻卡看视频，翻多少张，赢多少位数的积分!` | TextView |
+| 按钮 | `领金币`（仍叫金币） | clickable TextView，右侧 |
+| 四张卡 | `翻千位 / 翻百位 / 翻十位 / 个位`；未翻显示 `开`，已翻显示数字 | 行下方 |
+
+4 位全部翻完后，整行变成冷却卡片：
+
+```
+距下次翻卡 00:57:08
+翻卡看视频，最高可领9999积分                    [开/翻倍]
+```
+
+此时没有「翻卡领积分」标题与「领金币」按钮；任务据此判定今日已翻完
+（`done.already_done`）。
+
+**0.202 实测（1080×2310）补充：**
+
+- 当天还没翻过任何一位时，「领金币」按钮置灰不可点，无障碍树里
+  `clickable=false`；真正可点的是四张卡片（包住「翻个位」文字的
+  clickable View）。任务此时先点卡片「翻个位」进入解锁浮层：
+  `恭喜你，开始解锁视频翻金币~ 翻得越多，翻出金币越多！` +
+  `放弃翻卡` / `解锁看视频翻个位`（右侧按钮前缀是「解锁看视频翻」）。
+- 翻过至少一位后，「领金币」变回 `clickable=true`，点击后是常规浮层
+  （「继续看视频翻X位」）。
+- 定位器允许白名单文案（`领金币 / 领积分`）在不可点击时也作为任务按钮
+  配对（`WelfareTaskRow.button_clickable` 记录是否可点）。
+- OCR 兜底时拿不到 `clickable`（OCR 行恒为可点），卡片也只有 OCR 文字节点：
+  定位器 `visible_nodes` 会合并 OCR 文字节点，任务按「翻个位」卡片上的
+  「开」字样判断首次状态，优先点卡片而不是置灰的「领金币」；点按钮后
+  未弹浮层时也会兜底改点卡片（2026-12-30 修复）。
+
+### 2.2 翻卡浮层 `dlContinueDialog`
+
+| 变体 | 文案 | 左按钮 `btnStyle2Left` | 右按钮 `btnStyle2Right` |
+|---|---|---|---|
+| 初始 | `今天已翻出78金币` / `还有2次翻卡机会`（`tvCoinTip1/2`） | `立即领取` | `继续看视频翻百位` |
+| 翻卡结果 | `运气爆棚，恭喜你翻出` + 数字 + `金币`（`tvTitle`；也出现过「幸运暴击」「太幸运了」） | `放弃翻卡` | `继续看视频翻X位` |
+| 未完成 | `你未完成，可继续翻卡获得金币`（`tvCenterCoinTip`） | `立即领取` | `继续看视频翻X位` |
+
+- 右上角 X：`com.dz.hmjc:id/imgContinueClose`，点它或「放弃翻卡」关闭浮层
+  不会清空已翻数字。
+- 浮层底部嵌有原生小广告（动画中），**adb `uiautomator dump` 会报
+  `could not get idle state` 并丢掉整个浮层节点**；浮层交互必须走
+  uiautomator2 dump（或 OCR 兜底）。
+- 长 H5 列表滚动后 u2 会丢节点：定位入口仍用 `device.adb_dump_mode()`，
+  点击入口退出该模式后再读浮层。
+
+### 2.3 广告类型与关闭路径
+
+| 类型 | Activity | 特征 | 关闭路径 |
+|---|---|---|---|
+| 穿山甲互动试玩 | `com.dz.hmjc/...bytedance...TTRewardVideoActivity` | 顶部 `跳过` TextView，x 位置随广告变化（450/498/927 均见过）；有 `立即前往`、`继续试玩`、`重玩` | `跳过` → 挽留弹窗 `再玩一会 / 奖励马上到手`（`continue_button=继续试玩`、`exit_button=残忍离开`）→ `残忍离开` → 回福利中心 |
+| 穿山甲全屏激励视频 | `com.dz.hmjc/...bytedance...TTFullScreenVideoActivity` | 右上角 `43s` + `| 跳过` | 点 `| 跳过` → 直接回福利中心（无挽留弹窗） |
+| 穿山甲全屏直播广告（0.202） | `TTFullScreenVideoActivity`（`直播中`、`任务已完成，恭喜你获得奖励`） | 左上角匿名 X（`clickable=false`），右上角是静音图标 | 点左上角 X → 直接回福利中心；通用关闭会先试右上角静音、无变化再试左上角 X |
+| AdBid 激励视频（0.202） | `com.dz.hmjc/com.adbid.adx.activity.RewardedVideoActivity` | 顶部「关闭」/匿名 X；「10秒更快拿奖 / 我要更快拿奖」是陷阱 | `关闭`/X → `温馨提示 / 继续观看 Ns 可获得奖励` → `坚持退出` |
+| 其它 SDK（文档中惊喜签到遇到过） | Sigmob / 腾讯 `PortraitADActivity` | `跳过` → `是否放弃领奖？`；腾讯 X → `完整观看即可获得奖励 确认要离开吗？` | `是` / `放弃奖励离开` |
+
+实测注意：
+
+- 「跳过」节点 `clickable=false`，点其 bounds 中心有效，不能按 clickable 过滤。
+- 广告加载可能超过 8 秒（实测 0.201 约 9~10 秒才切到 `TTRewardVideoActivity`），
+  `ad_enter_timeout` 默认 20 秒。
+- 30 秒等待不足：有一条广告写「观看29秒或点击视频，领积分」；默认
+  `ad_wait_seconds = 32`。
+- 宝箱浮窗 `boxTask_ll`（`[824,2058][1051,2260]`，热区覆盖右下角）会挡住
+  屏幕底部的「领金币」按钮：待做任务必须先滚到屏幕中部（按钮中心
+  y 在 30%~65% 屏高），且遮挡区包含 `boxTask_ll` 容器。
+
+---
+
+## 3. 任务流程与结果语义
+
+1. `start`：进入福利中心；
+2. `_run_attempt`：
+   - adb dump 读取整份 H5 DOM，若已是「距下次翻卡」冷却卡片 → `done.already_done`；
+   - `locate_task_entry("flip-card")` 回顶扫描入口；扫描到底无入口且无冷却卡片
+     → `TaskUnavailableError(unavailable.entry_missing)`；
+   - 行按钮 `领金币/领积分` → `pending`；完成类文案 → `done.already_done`；
+     其它按钮 → `failed.unsupported`；
+   - `scroll_to_middle` 把行滚到屏幕中部（无惯性拖拽，避开宝箱容器），点「领金币」；
+3. `_flip_loop`：
+   - 浮层有「继续看视频翻X位」→ 点击 → 等广告（最长 20 秒）→ 固定等 32 秒 →
+     通用广告关闭（`跳过` → `残忍离开`）→ 回到浮层；
+   - 结果浮层 → `flips + 1`，继续翻下一位；
+   - 「你未完成」浮层 → 不结束，继续点「继续看视频翻X位」重试（上限
+     `max_incomplete_retries=5`）；
+   - 浮层没有「继续看视频翻X位」→ 领取/收尾：有「立即领取」就点；
+     只有「放弃翻卡」的结果浮层则先关闭、重新点入口打开浮层再领取；
+   - 点「继续看视频翻X位」后没有进入广告且页面出现冷却卡片 → 本轮翻完
+     （`flips>0` 记 `done.completed`，否则 `done.already_done`）；
+4. `finish`：关闭残留翻卡浮层（放弃翻卡 / X），`super().finish` 回福利中心；
+   现有福利中心入口守卫的 `flip_card_result` 规则作为兜底。
+
+结果：
+
+| 场景 | 结果 |
+|---|---|
+| 翻完/领取成功 | `done.completed`（「翻卡完成」/「翻卡领取成功」） |
+| 今日已翻完（冷却卡片 / 行按钮完成态） | `done.already_done` |
+| 多次「未完成」/ 翻卡轮次上限 | `limit.incomplete` / `limit.cap` |
+| 入口缺失 | `unavailable.entry_missing` |
+| 入口按钮未定义 | `failed.unsupported` |
+| 浮层/广告未出现、广告无法关闭、领取未确认、外部应用拉不回 | `blocked`（瞬态，交框架恢复） |
+
+---
+
+## 4. 实现位置
+
+| 层 | 文件 |
+|---|---|
+| 任务 | `coinpilot/apps/hema/tasks/flip_card.py`（`FlipCardTask`） |
+| 通用广告关闭 | `coinpilot/apps/hema/modules/ad.py`（`find_skip_action` / `find_abandon_confirm_action` / `is_ad_activity`） |
+| 浮层解析 | `coinpilot/apps/hema/modules/welfare.py`（`flip_card_dialog` / `flip_card_cooldown_present` / `flip_card_row_state`） |
+| 定位器 | `coinpilot/apps/hema/modules/welfare_locator.py`（`scroll_to_middle`、`boxTask_ll` 遮挡区） |
+| 注册 / 参数 / CLI | `tasks/registry.py`、`tasks/declarations.py`、`cli.py` |
+| 配置 | `configs/daily.toml`（`hema-flip-card`）、`configs/all_tasks.toml` |
+| 测试 | `tests/test_hema_flip_card.py`（34 项） |
+
+---
+
+## 5. 运行
+
+```bash
+# 只跑翻卡领积分
+python main.py -s 192.168.0.201:5555 --app hema --tasks flip-card
+
+# 河马全部任务
+python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hema
+```
+
+可调参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `enter_timeout` | 8s | 进入福利中心 |
+| `dialog_timeout` | 5s | 点击「领金币」后等待浮层 |
+| `ad_enter_timeout` | 20s | 点击「继续看视频翻X位」后等待广告 |
+| `ad_wait_seconds` | 32s | 进入广告后固定等待时间（不读进度） |
+| `close_verify_timeout` | 2s | 关闭结果浮层后等待消失 |
+| `poll_interval` | 0.5s | 等待广告关闭/页面状态的轮询间隔 |
+| `max_close_steps` | 10 | 关闭广告最多步数 |
+| `max_flips` | 6 | 单次执行最多翻卡轮次（正常 4 位） |
+| `max_incomplete_retries` | 5 | 「你未完成」最多重试次数 |
+| `claim_timeout` | 6s | 点击「立即领取」后等待浮层关闭 |
+| `max_attempts` | 2 | 整个流程最多尝试次数 |
+| `max_scrolls` | 30 | 查找入口回顶/扫描上限 |
+| `scroll_interval` | 0.8s | 扫描滑动后的等待 |
+
+---
+
+## 6. 真机记录（0.201，2026-12-29）
+
+| 场景 | 结果 |
+|---|---|
+| 手动点「领金币」 | 弹出 `dlContinueDialog` 初始浮层（今天已翻出 78 金币 / 还有 2 次翻卡机会） |
+| 点「继续看视频翻十位」→ 广告等 30s → 跳过 → 残忍离开 | 结果浮层「运气爆棚，恭喜你翻出 78金币」；点「放弃翻卡」保留已翻数字 |
+| 广告等 32s（任务首跑） | 广告约 9~10 秒才加载，原 8 秒超时误判 → 已改为 20 秒 |
+| 跑任务翻最后一位（千位） | `跳过 → 残忍离开` 正常；结果浮层出现；再次点「继续看视频翻千位」后页面变为冷却卡片，余额 17777 → 27455（+9678） |
+| 冷却状态再跑任务 | adb dump 读到「距下次翻卡」→ `done.already_done`（今日已翻完） |
+| 跑 daily-signin 回归 | 正常（今日已签到） |
+
+### 0.202 实测（2026-12-29，1080×2310，同版本 3.17.0）
+
+| 场景 | 结果 |
+|---|---|
+| 未翻过任何一位 | 「领金币」置灰 `clickable=false`，卡片「翻个位」可点；点卡片 → 解锁浮层 `解锁看视频翻个位` |
+| 解锁后广告 | AdBid `RewardedVideoActivity`；等 32 秒后点「关闭」→「坚持退出」→ 结果浮层「太幸运了，恭喜你直接翻出 7金币」 |
+| 翻过一位后跑任务 | 「领金币」变为可点；任务自动翻完百位、千位：每次 `关闭` → `坚持退出`，再点「继续看视频翻千位」无广告且入口冷却 → `done("翻卡完成")`；积分 6096 → 11473（+5377） |
+| 穿山甲全屏直播广告 | `TTFullScreenVideoActivity` 左上角匿名 X（右上角静音），点 X 直接回福利中心；`find_ad_close_candidates` 会先试右上角再试左上角 |
+| 广告跳出河马 | 等待期间广告跳转到华为浏览器/系统页时先按返回拉回，再继续关闭循环 |
+
+> 真机测试前确认设备已解锁；锁屏时 `uiautomator dump` 只能看到系统锁屏。

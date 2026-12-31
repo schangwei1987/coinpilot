@@ -160,6 +160,25 @@ enter_timeout = 12.0             # 点击入口后等待进入直播间（秒）
 recovery_attempts = 5            # 单次异常连续尝试重进的最大次数
 missing_grace = 10.0             # 刚进直播间挂件未挂载时的宽限等待（秒）
 
+# 4.3 看直播90秒：点击任务行「看精彩直播领金币」进入直播间，倒计时剩余 ≤5 秒
+#     后再等 3 秒判定本轮完成，退出直播间后继续下一轮。
+[[tasks]]
+id = "ks-watch-live-90s"
+app = "kuaishou"
+task = "watch-live-90s"
+[tasks.params]
+max_rounds = 3                    # 最多执行轮数；0 = 直到任务行完成/入口消失
+sample_interval = 5.0             # 倒计时读取间隔（秒）
+end_threshold = 5                 # 倒计时剩余秒数 ≤ 该值判定接近结束
+end_extra_wait = 3.0              # 到达阈值后的额外等待（秒）
+missing_confirm_wait = 2.0        # 读到过倒计时后控件消失的确认等待（秒）
+timeout_buffer = 30.0             # 兜底超时 = 预计时长 + 该缓冲（秒）
+default_seconds = 90              # 无法从标题提取秒数时的默认直播时长
+entry_scrolls = 15                # 查找入口最多下滑屏数
+enter_timeout = 12.0              # 点击入口后等待进入直播间的秒数
+exit_timeout = 3.0                # 退出直播间时等待离开页面的秒数
+round_settle = 1.5                # 退出直播间后到下一轮开始前的等待（秒）
+
 # 5. 搜索赚金币：搜索预置词并浏览结果直到完成当日次数。
 [[tasks]]
 id = "ks-search"

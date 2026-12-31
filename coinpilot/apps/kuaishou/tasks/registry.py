@@ -20,6 +20,7 @@ from .watch_ad_video import WatchAdVideoTask
 from .watch_continuous_ad import WatchContinuousAdTask
 from .watch_hot_drama import WatchHotDramaTask
 from .watch_live import WatchLiveTask
+from .watch_live_90s import WatchLive90sTask
 from .watch_novel import WatchNovelTask
 from .watch_short_drama import WatchShortDramaTask
 from .watch_video import WatchVideoTask
@@ -50,6 +51,9 @@ TASK_SPECS: dict[str, TaskSpec] = {
                  aliases=("watch_live", "watch-live-coin", "live",
                           "观看直播", "直播", "看直播",
                           "观看直播赚海量金币")),
+        TaskSpec("watch-live-90s", "看直播90秒", WatchLive90sTask,
+                 aliases=("watch_live_90s", "live-90s", "live90s",
+                          "看直播90秒", "看精彩直播领金币", "直播90秒")),
         TaskSpec("checkin-phone", "连续打卡白拿好礼", CheckinPhoneTask,
                  aliases=("checkin_phone", "checkin", "打卡",
                           "连续打卡", "打卡白拿新款手机",

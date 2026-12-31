@@ -204,8 +204,6 @@ def build_parser(app=None) -> argparse.ArgumentParser:
                         "只能与 --tasks 一起使用")
     p.add_argument("--list-apps", action="store_true",
                    help="列出可用应用后退出")
-    p.add_argument("--device-apps", action="store_true",
-                   help="只连接设备并打印已支持应用的安装状态与版本后退出")
     for profile in apps:
         if profile.cli_arguments is not None:
             profile.cli_arguments(p)
@@ -289,36 +287,6 @@ def _print_status(plan, serial: str = None) -> int:
     return 0
 
 
-def _print_device_apps(serial: str | None) -> int:
-    """连接设备并打印已支持应用的安装状态与版本，不执行任务。"""
-    from .apps.inventory import collect
-    from .device import Device, DeviceError
-
-    try:
-        device = Device(serial)
-    except DeviceError as e:
-        print(f"设备连接失败: {e}", file=sys.stderr)
-        return 2
-    try:
-        apps = collect(lambda command: device.shell(command, timeout=30.0))
-    except Exception as e:
-        print(f"读取应用版本失败: {e}", file=sys.stderr)
-        return 1
-
-    print(f"设备 {device.serial} 应用版本：")
-    for app in apps:
-        if not app.get("installed"):
-            print(f"  {app['label']}  {app['package']}  未安装")
-            continue
-        version = app.get("version_name") or "-"
-        code = app.get("version_code")
-        detail = f"{version} ({code})" if code else version
-        updated = app.get("updated_at") or "-"
-        print(f"  {app['label']}  {app['package']}  {detail}  "
-              f"更新 {updated}")
-    return 0
-
-
 def _job_file_conflict(args) -> str:
     checks = (
         ("--config", args.config is not None),
@@ -346,7 +314,6 @@ def _job_file_conflict(args) -> str:
         ("-v/--verbose", args.verbose),
         ("--list-tasks", args.list_tasks),
         ("--list-apps", args.list_apps),
-        ("--device-apps", args.device_apps),
     )
     for name, present in checks:
         if present:
@@ -402,9 +369,6 @@ def main(argv=None) -> int:
                 return 2
         print(format_task_list(parser, list_app))
         return 0
-
-    if args.device_apps:
-        return _print_device_apps(args.serial)
 
     plan = None
     selected = None

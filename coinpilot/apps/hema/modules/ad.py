@@ -117,64 +117,15 @@ def find_abandon_confirm_action(screen: Screen):
     return None
 
 
-def find_direct_abandon_action(screen: Screen):
-    """广告浮层上的直接放弃按钮（无挽留弹窗）：返回 ``(label, bounds)``。
-
-    2026-12-30 实测 Maplehaze 互动激励视频（``MHRewardVideoNewActivity``）
-    「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层：没有「跳过」，右上角 X
-    是自绘图标不在无障碍树里，返回键也无效；只有底部可点 TextView
-    ``com.dz.hmjc:id/mh_reward_give_up`` 文案「放弃福利」。点它只关闭福利
-    浮层，激励视频倒计时继续、奖励照常发放。
-    """
-    if screen is None:
-        return None
-    nodes = list(_visible_nodes(screen))
-    for text in config.AD_DIRECT_ABANDON_LABELS:
-        for clickable_only in (True, False):
-            for node in nodes:
-                if clickable_only and not node.clickable:
-                    continue
-                if _node_label(node) == text:
-                    return text, node.bounds
-    return None
-
-
 def find_labeled_close_action(screen: Screen):
-    """广告页的「关闭广告 / 关闭」文案控件（兜底，优先级低于「跳过」）。
-
-    兼容带前缀的关闭按钮：2026-12-30 0.202 实测 BeiZi 激励视频
-    （``BeiZiNewRewardVideoActivity``）结束卡顶部可点 TextView
-    「已经获得奖励 ｜ 关闭」（``beizi_reward_video_ad_end_car_close_tv``），
-    文案不是精确「关闭」；该页返回键完全无效，不识别就只能空按返回。
-
-    精确文案（「关闭广告 / 关闭」）不要求节点 ``clickable``：2026-12-31
-    0.201 实测 UBiX 激励视频（``com.ubix.ssp.open.comm.UBiXVideoActivity``）
-    结束卡「恭喜获得奖励 … / 关闭广告」的 TextView 无障碍树里
-    ``clickable=false``，点 bounds 中心有效；只认 clickable 节点会漏掉，
-    落到角落 X（误点左上角静音图标）后空按返回。可点节点仍然优先。
-    """
+    """广告页的「关闭广告 / 关闭」文案控件（兜底，优先级低于「跳过」）。"""
     if screen is None:
         return None
-    nodes = list(_visible_nodes(screen))
-    for clickable_only in (True, False):
-        for text in config.AD_CLOSE_LABELS:
-            for node in nodes:
-                if clickable_only and not node.clickable:
-                    continue
-                label = _node_label(node)
-                if label == text:
-                    return label, node.bounds
-    for node in nodes:
-        if not node.clickable:
-            continue
-        label = _node_label(node)
-        rid = (node.rid or "").lower()
-        if not label or len(label) > 20 or "关闭" not in label:
-            continue
-        if (any(hint in rid for hint in config.AD_CLOSE_RID_HINTS)
-                or (label.endswith(("关闭", "关闭广告"))
-                    and any(word in label for word in ("奖励", "获得")))):
-            return label, node.bounds
+    for text in config.AD_CLOSE_LABELS:
+        for node in _visible_nodes(screen):
+            label = _node_label(node)
+            if node.clickable and label == text:
+                return label, node.bounds
     return None
 
 

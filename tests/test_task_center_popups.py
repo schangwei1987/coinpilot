@@ -166,6 +166,22 @@ class DetectTest(GuardTestBase, unittest.TestCase):
         self.assertEqual(match.key, "invite_reward")
         self.assertEqual(match.source, "xml")
 
+    def test_browse_content_popup_detected_by_xml(self):
+        device = FakeDevice(hierarchy(node(text="浏览内容领金币")))
+        guard = TaskCenterPopupGuard(device)
+        match = guard.detect(visual=False)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.key, "browse_content")
+        self.assertEqual(match.source, "xml")
+
+    def test_open_kuaiying_popup_detected_by_xml(self):
+        device = FakeDevice(hierarchy(node(text="打开快影必得金币")))
+        guard = TaskCenterPopupGuard(device)
+        match = guard.detect(visual=False)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.key, "open_kuaiying")
+        self.assertEqual(match.source, "xml")
+
     def test_background_task_row_does_not_false_match(self):
         # 背景任务行里有「连续签到14天得5.4元」，但它不是弹窗独有文案
         device = FakeDevice(hierarchy(
@@ -269,6 +285,72 @@ class DismissTest(GuardTestBase, unittest.TestCase):
         guard = TaskCenterPopupGuard(device)
         self.assertTrue(guard.clear(settle=0.0, visual=False))
         self.assertEqual(device.clicks, [(960, 290, 1030, 360)])
+
+    def test_browse_content_closes_via_parent_sibling_x(self):
+        # 标题「浏览内容领金币」父节点的兄弟节点是右上角 X 关闭按钮
+        popup_xml = (
+            '<hierarchy>'
+            '<node class="android.widget.FrameLayout" bounds="[100,500][980,1400]">'
+            '<node class="android.widget.LinearLayout" bounds="[200,600][880,900]">'
+            '<node text="浏览内容领金币" class="android.widget.TextView" '
+            'bounds="[300,620][780,680]"/>'
+            '</node>'
+            '<node class="android.widget.ImageView" clickable="true" '
+            'bounds="[900,540][980,620]"/>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(popup_xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(900, 540, 980, 620)])
+        self.assertEqual(guard.last_cleared_count, 1)
+
+    def test_browse_content_clicks_clickable_child_of_sibling(self):
+        # 兄弟节点本身不可点击时，点击其子树里的可点击图片
+        popup_xml = (
+            '<hierarchy>'
+            '<node class="android.widget.FrameLayout" bounds="[100,500][980,1400]">'
+            '<node class="android.widget.LinearLayout" bounds="[200,600][880,900]">'
+            '<node text="浏览内容领金币" class="android.widget.TextView" '
+            'bounds="[300,620][780,680]"/>'
+            '</node>'
+            '<node class="android.widget.FrameLayout" bounds="[880,520][1000,640]">'
+            '<node class="android.widget.ImageView" clickable="true" '
+            'bounds="[900,540][980,620]"/>'
+            '</node>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(popup_xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(900, 540, 980, 620)])
+
+    def test_open_kuaiying_closes_via_largest_sibling_viewgroup(self):
+        # 标题父节点与关闭按钮同属一个父布局，共 3 个 ViewGroup：
+        # 标题父容器最小、中间兄弟中等（可点击）、关闭按钮容器最大。
+        popup_xml = (
+            '<hierarchy>'
+            '<node class="android.widget.FrameLayout" bounds="[0,0][1080,2310]">'
+            '<node class="android.view.ViewGroup" bounds="[300,600][780,680]">'
+            '<node text="打开快影必得金币" class="android.widget.TextView" '
+            'bounds="[320,610][760,670]"/>'
+            '</node>'
+            '<node class="android.view.ViewGroup" clickable="true" '
+            'bounds="[200,700][880,900]"/>'
+            '<node class="android.view.ViewGroup" bounds="[100,500][980,1400]"/>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(popup_xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(100, 500, 980, 1400)])
+        self.assertEqual(guard.last_cleared_count, 1)
 
     def test_centered_bottom_x_closes_invite_reward_popup(self):
         popup_xml = hierarchy(

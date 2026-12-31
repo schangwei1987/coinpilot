@@ -58,9 +58,6 @@ class DeviceController:
                     "state": self._safe_status(address)}
         result.setdefault("ok", True)
         result["action"] = action
-        # 应用版本查询是只读动作，不附带设备状态（否则每次多跑 5 条 dumpsys）。
-        if action == "apps":
-            return result
         if not isinstance(result.get("state"), dict) or not result["state"]:
             result["state"] = self._safe_status(address)
         return result
@@ -198,17 +195,6 @@ class DeviceController:
     def _do_status(self, address: str, params: dict) -> dict:
         return {"ok": True, "message": "设备状态已刷新",
                 "state": self.status(address)}
-
-    # ------------------------------------------------------------ 应用
-    def _do_apps(self, address: str, params: dict) -> dict:
-        """查询已支持应用的安装状态与版本（只读）。"""
-        from ..apps.inventory import collect
-
-        apps = collect(lambda command: self._shell(address, command, timeout=8.0))
-        installed = sum(1 for app in apps if app.get("installed"))
-        return {"ok": True,
-                "message": f"已读取 {len(apps)} 个应用的版本（已安装 {installed} 个）",
-                "apps": apps}
 
     def _do_wake(self, address: str, params: dict) -> dict:
         if not self._screen_on(address):

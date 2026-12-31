@@ -330,15 +330,10 @@ SURPRISE_SIGNIN_AD_WAIT = 0.6
 FLIP_CARD_TASK_KEY = "flip-card"
 FLIP_CARD_ROW_TEXT = "翻卡领积分"
 FLIP_CARD_ROW_TEXT_OLD = "翻卡领金币"
-FLIP_CARD_ENTRY_TEXTS = ("领金币", "领积分", "去完成", "去领取")
+FLIP_CARD_ENTRY_TEXTS = ("领金币", "领积分")
 # 2026-12-29 0.202 实测：翻卡行的「领金币」TextView 在无障碍树里
 # clickable=false（整行容器也不可点，WebView 命中测试仍能响应点击），
 # 定位器需要允许这些右侧文案即使不可点击也作为任务按钮配对。
-# 2026-12-30 服务器设备实测（3.17.0，两台设备）：行右侧按钮变成置灰不可点的
-# 「去完成」。入口定位已改为按标题规则锚定任务行、不再依赖按钮文案配对，
-# 因此「去完成」只需加入翻卡待做状态文案，不需要进通用按钮白名单。
-# 同一天 0.202 翻过至少一位后按钮变为可点的「去领取」，点击打开初始浮层
-# （今天已翻出N金币 / 还有M次翻卡机会 + 立即领取 / 继续看视频翻X位）。
 WELFARE_TEXT_BUTTON_TEXTS = ("领金币", "领积分")
 FLIP_CARD_DONE_TEXTS = ("已完成", "已领取", "明日再来", "明日可领", "已翻完")
 FLIP_CARD_DIALOG_RID = "com.dz.hmjc:id/dlContinueDialog"
@@ -391,11 +386,7 @@ FLIP_CARD_SAFE_Y_MAX_RATIO = 0.65     # 待做任务滚到屏幕中部：下边�
 AD_SKIP_MAX_Y_RATIO = 0.30            # 「跳过」只在屏幕顶部区域查找
 AD_ABANDON_PROMPT_HINTS = ("再玩一会", "奖励马上到手", "是否放弃领奖",
                            "确认要离开", "完整观看即可获得奖励",
-                           "可获得奖励", "可得奖励", "温馨提示",
-                           "确认要放弃")
-# 2026-12-31 0.201 实测百度激励视频（com.baidu.mobads.sdk.api.
-# MobRewardVideoActivity）：点「跳过」弹挽留弹窗「确认要放弃本次加速机会吗？」
-# +「继续观看」/「残忍离开」，弹窗后仍残留「跳过」节点。
+                           "可获得奖励", "温馨提示")
 # 0.202 实测 AdBid（com.adbid.adx.activity.RewardedVideoActivity）：
 # 右上角匿名 X → 「温馨提示 / 继续观看 Ns 可获得奖励」→「坚持退出」。
 AD_ABANDON_CONFIRM_LABELS = ("残忍离开", "坚持退出", "放弃奖励离开",
@@ -403,27 +394,9 @@ AD_ABANDON_CONFIRM_LABELS = ("残忍离开", "坚持退出", "放弃奖励离开
 AD_ABANDON_YES_PROMPT = "是否放弃领奖"
 AD_ABANDON_YES_LABELS = ("是",)
 AD_CLOSE_LABELS = ("关闭广告", "关闭")
-# 2026-12-30 0.202 实测 BeiZi 激励视频（com.beizi.ad.v2.activity.
-# BeiZiNewRewardVideoActivity）结束卡：顶部可点 TextView
-# 「已经获得奖励 ｜ 关闭」（rid beizi_reward_video_ad_end_car_close_tv），
-# 文案带前缀不是精确「关闭」，返回键完全无效。
-AD_CLOSE_RID_HINTS = ("beizi_reward_video_ad_end_car_close_tv",
-                      "ad_end_car_close")
 AD_NEVER_CLICK_LABELS = ("继续试玩", "继续浏览", "继续观看", "领取",
                          "立即领取", "立即前往", "免费下载", "立即下载",
                          "重玩", "反馈")
-# 2026-12-30 0.201 实测 Maplehaze 互动激励视频
-# （com.maplehaze.adsdk.video.MHRewardVideoNewActivity）：
-# 「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层，左上「N秒后可领取奖励」，
-# 右上角 X 是自绘图标不在无障碍树里，返回键完全无效（连按 10 次无反应），
-# 只有底部可点 TextView com.dz.hmjc:id/mh_reward_give_up 文案「放弃福利」。
-AD_DIRECT_ABANDON_LABELS = ("放弃福利",)
-# 同一画面连续返回键无效达到该次数后升级：先兜底点顶部角落关闭 X，
-# 角落也用尽则提前结束关闭循环，交框架恢复（重启应用），不再空耗步数。
-AD_BACK_ESCALATE_AFTER = 2
-# 顶部角落关闭 X 的兜底点击中心（屏宽/屏高比例，右上优先、再左上）；
-# 点击区域为以该点为中心、宽 6% 屏宽 / 高 4% 屏高的矩形。
-AD_CORNER_CLOSE_POINTS = ((0.93, 0.09), (0.07, 0.09))
 
 # ---- 金币余额（截图数字识别）----
 # 新版福利中心顶部把金币余额渲染成自定义滚动数字控件：无障碍树里的

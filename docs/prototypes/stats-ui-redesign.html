@@ -1,0 +1,737 @@
+<title>收益统计页改版原型</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="收益统计页改版交互原型，展示设备状态同步、执行中任务标识和批次任务逐条更新三种设计。页面包含可点击的任务矩阵、设备状态图例和批次更新对比。">
+<style>
+  /* 设计计划：沿用控制台既有 token（浅色 / 深色），以设备管理页的状态点与统计页矩阵为基准，
+     原型只新增「执行中」蓝色脉冲标记与逐条更新示意。 */
+  :root {
+    color-scheme: light;
+    --bg: #f4f4f6;
+    --card: #ffffff;
+    --card-2: #f9f9fb;
+    --pill: #f1f1f4;
+    --line: #e3e3e8;
+    --line-2: #ececf0;
+    --fg: #1c1c21;
+    --fg-2: #4b4b53;
+    --muted: #68686f;
+    --faint: #6e6e76;
+    --accent: #4f46e5;
+    --accent-soft: #eeedfd;
+    --accent-fg: #ffffff;
+    --green: #189a58;
+    --green-soft: #e4f6ec;
+    --red: #d64545;
+    --red-soft: #fbe9e9;
+    --amber: #b45309;
+    --amber-soft: #fbf0df;
+    --blue: #1d4ed8;
+    --blue-soft: #e8effd;
+    --invalid-fill: #b8b8c2;
+    --radius: 12px;
+    --radius-sm: 7px;
+    --shadow: 0 1px 2px rgba(20, 22, 30, .06), 0 0 0 .5px rgba(20, 22, 30, .04);
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+      "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --code: ui-monospace, "SF Mono", Menlo, Consolas, "Microsoft YaHei", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #1a1a1e;
+      --card: #232327;
+      --card-2: #1f1f23;
+      --pill: #2d2d33;
+      --line: #333339;
+      --line-2: #2c2c32;
+      --fg: #ededf1;
+      --fg-2: #b9b9c1;
+      --muted: #9c9ca6;
+      --faint: #90909a;
+      --accent: #a5b4fc;
+      --accent-soft: #2b2c47;
+      --accent-fg: #14142a;
+      --green: #6fd99b;
+      --green-soft: #1e3a2b;
+      --red: #f28b82;
+      --red-soft: #45272a;
+      --amber: #f2b544;
+      --amber-soft: #3f3220;
+      --blue: #9cc0ff;
+      --blue-soft: #1d2a45;
+      --invalid-fill: #5c5c68;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 0 0 .5px rgba(255, 255, 255, .05);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #1a1a1e;
+    --card: #232327;
+    --card-2: #1f1f23;
+    --pill: #2d2d33;
+    --line: #333339;
+    --line-2: #2c2c32;
+    --fg: #ededf1;
+    --fg-2: #b9b9c1;
+    --muted: #9c9ca6;
+    --faint: #90909a;
+    --accent: #a5b4fc;
+    --accent-soft: #2b2c47;
+    --accent-fg: #14142a;
+    --green: #6fd99b;
+    --green-soft: #1e3a2b;
+    --red: #f28b82;
+    --red-soft: #45272a;
+    --amber: #f2b544;
+    --amber-soft: #3f3220;
+    --blue: #9cc0ff;
+    --blue-soft: #1d2a45;
+    --invalid-fill: #5c5c68;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 0 0 .5px rgba(255, 255, 255, .05);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px/1.5 var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .page {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding-block: 28px 48px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* 顶部说明 */
+  .hero { display: flex; flex-direction: column; gap: 8px; }
+  .hero-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .eyebrow {
+    font-size: 11px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 999px;
+  }
+  .hero-date { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  h1 { margin: 0; font-size: clamp(22px, 3vw, 30px); line-height: 1.2; letter-spacing: -.02em; text-wrap: balance; }
+  .lede { margin: 0; max-width: 72ch; color: var(--muted); font-size: 13.5px; }
+
+  .change-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .change-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 13px 14px; display: flex; flex-direction: column; gap: 7px; box-shadow: var(--shadow);
+  }
+  .change-card h2 { margin: 0; font-size: 13px; display: flex; align-items: center; gap: 7px; }
+  .change-num {
+    display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+    border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; flex: none;
+  }
+  .change-card p { margin: 0; color: var(--fg-2); font-size: 12px; line-height: 1.55; }
+  .change-card code, .note-card code, .detail-meta code, .timeline-note code {
+    font-family: var(--code); font-size: 10.5px; background: var(--pill); padding: 1px 4px; border-radius: 4px;
+  }
+
+  /* 控制台页面原型 */
+  .mock-shell {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 16px;
+    padding: 14px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .mock-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .mock-head h2 { margin: 0; font-size: 17px; letter-spacing: -.01em; }
+  .spacer { flex: 1 1 auto; }
+  .date-picker {
+    display: inline-flex; align-items: center; height: 28px; border: 1px solid var(--line);
+    border-radius: var(--radius-sm); background: var(--card); overflow: hidden;
+  }
+  .date-picker button { width: 26px; height: 100%; border: 0; background: transparent; color: var(--muted); padding: 0; }
+  .date-picker button:hover { background: var(--pill); color: var(--fg); }
+  .date-label { min-width: 96px; text-align: center; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; padding: 0 4px; }
+  .small-btn {
+    height: 28px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--line);
+    background: var(--card); font-size: 12px; color: var(--fg-2);
+  }
+  .small-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .small-btn:disabled { opacity: .55; cursor: not-allowed; }
+
+  .overview {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px 18px; flex-wrap: wrap;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 11px 15px;
+  }
+  .overview-main { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+  .overview-label { font-size: 11.5px; color: var(--muted); }
+  .overview-value { font-size: 24px; font-weight: 650; line-height: 1.1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .overview-date { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .overview-split { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .overview-app { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .overview-app b { color: var(--fg); font-weight: 650; font-variant-numeric: tabular-nums; }
+  .app-sw { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+  .app-sw.ks { background: var(--amber); }
+  .app-sw.hm { background: var(--blue); }
+
+  .stats-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; align-items: start; min-width: 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; min-width: 0; }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 9px 13px; border-bottom: 1px solid var(--line-2); min-height: 42px;
+  }
+  .card-head h3 { margin: 0; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; }
+  .card-head h3 svg { width: 14px; height: 14px; color: var(--muted); }
+  .legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+  .legend-box { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .legend-box.done { background: var(--green); }
+  .legend-box.failed { background: var(--red); }
+  .legend-box.invalid { background: var(--invalid-fill); }
+  .legend-box.notrun { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+  .legend-run { position: relative; width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .legend-run::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--blue-soft); box-shadow: inset 0 0 0 1.5px var(--blue); }
+  .legend-run::after { content: ""; position: absolute; inset: -1px; border-radius: 4px; border: 1.5px solid var(--blue); animation: ringPulse 1.6s ease-in-out infinite; }
+
+  .matrix-scroll { overflow: auto; max-height: 560px; }
+  table.matrix { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: 12px; }
+  .matrix th, .matrix td { border-bottom: 1px solid var(--line-2); border-right: 1px solid var(--line-2); padding: 0; }
+  .matrix tr > :last-child { border-right: 0; }
+  .matrix tbody tr:last-child > * { border-bottom: 0; }
+  .matrix thead th { position: sticky; top: 0; z-index: 3; height: 36px; background: var(--card-2); color: var(--fg-2); }
+  .matrix th.corner {
+    left: 0; z-index: 7; width: 132px; min-width: 132px; padding: 6px 10px; text-align: left;
+    font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line);
+    border-right: 1px solid var(--line); background: var(--card-2); white-space: nowrap;
+  }
+  .corner-inner { display: inline-flex; align-items: center; gap: 5px; }
+  .corner-inner svg { width: 14px; height: 14px; }
+  .device-th {
+    width: 86px; min-width: 86px; padding: 4px 4px; text-align: center; vertical-align: middle;
+    border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; line-height: 1.2;
+    color: var(--fg); white-space: nowrap; position: sticky;
+  }
+  .dev-head { display: inline-flex; align-items: center; justify-content: center; gap: 4px; max-width: 100%; }
+  .dev-name { overflow: hidden; text-overflow: ellipsis; }
+  .dev-progress {
+    display: inline-flex; align-items: center; height: 15px; padding: 0 4px; border-radius: 999px;
+    background: var(--blue-soft); color: var(--blue); font-size: 9.5px; font-weight: 700;
+    font-variant-numeric: tabular-nums; flex: none;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; display: inline-block; }
+  .dot.online { background: var(--green); }
+  .dot.busy { background: var(--blue); animation: dotPulse 1.5s ease-in-out infinite; }
+  .dot.offline { background: var(--faint); }
+  .dot.warn { background: var(--amber); animation: dotPulse 1.5s ease-in-out infinite; }
+  .dot.bad { background: var(--red); }
+  .dot.disabled { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+
+  .matrix tbody td { background: var(--card); }
+  .summary-row > * { background: var(--card-2) !important; height: 27px; }
+  .summary-label, .app-label, .task-head {
+    position: sticky; left: 0; z-index: 4; width: 132px; min-width: 132px; padding: 0 10px;
+    text-align: left; white-space: nowrap; border-right: 1px solid var(--line);
+  }
+  .summary-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .summary-cell { text-align: center; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--fg); }
+  .summary-cell.ok { color: var(--green); }
+  .summary-cell.bad { color: var(--red); }
+  .summary-cell.none { color: var(--faint); font-weight: 500; }
+  .app-row > * { height: 27px; background: var(--card-2) !important; border-bottom: 1px solid var(--line) !important; }
+  .app-label { font-size: 11px; font-weight: 650; color: var(--fg); }
+  .count-pill {
+    display: inline-block; margin-left: 5px; padding: 0 5px; border-radius: 999px;
+    background: var(--pill); color: var(--muted); font-size: 10px; font-weight: 600; line-height: 15px;
+  }
+  .income-cell { text-align: center; font-size: 11.5px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .income-cell.empty { color: var(--faint); font-weight: 500; }
+  .task-head { height: 31px; font-size: 11px; font-weight: 500; color: var(--fg-2); background: var(--card); }
+  .task-label { display: block; overflow: hidden; text-overflow: ellipsis; max-width: 112px; }
+  .cell-btn {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    width: 100%; height: 31px; padding: 0; border: 0; background: transparent;
+  }
+  .cell-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .cell-box { width: 14px; height: 14px; border-radius: 4px; transition: box-shadow .12s ease; position: relative; }
+  .cell-btn.state-done .cell-box { background: var(--green); }
+  .cell-btn.state-failed .cell-box { background: var(--red); }
+  .cell-btn.state-invalid .cell-box { background: var(--invalid-fill); }
+  .cell-btn.state-notrun .cell-box { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+  .cell-btn:hover .cell-box { box-shadow: 0 0 0 2px var(--accent-soft); }
+  .cell-btn.state-notrun:hover .cell-box { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 2px var(--accent-soft); }
+  .cell-btn.selected { background: var(--accent-soft); }
+  .cell-btn.selected .cell-box { box-shadow: 0 0 0 2px var(--accent); }
+  .cell-btn.selected.state-notrun .cell-box { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 2px var(--accent); }
+
+  /* 执行中：保留当天已有状态色，叠加蓝色脉冲环 + 右上角蓝点 */
+  .cell-btn.running .cell-box { z-index: 1; }
+  .cell-btn.running.state-notrun .cell-box { background: var(--blue-soft); box-shadow: inset 0 0 0 1.5px var(--blue); }
+  .cell-btn.running .cell-box::after {
+    content: ""; position: absolute; inset: -4px; border-radius: 7px;
+    border: 1.5px solid var(--blue); animation: ringPulse 1.6s ease-in-out infinite;
+  }
+  .cell-btn.running::after {
+    content: ""; position: absolute; top: 5px; left: calc(50% + 7px);
+    width: 6px; height: 6px; border-radius: 50%; background: var(--blue);
+    box-shadow: 0 0 0 2px var(--card); animation: dotPulse 1.5s ease-in-out infinite;
+  }
+  .cell-btn.running.selected .cell-box::after { border-color: var(--accent); }
+  .cell-btn.running.selected::after { background: var(--accent); }
+  .cell-btn.running:hover .cell-box::after { animation-play-state: paused; }
+
+  /* 右侧详情 */
+  .detail { position: sticky; top: 12px; display: flex; flex-direction: column; max-height: 640px; }
+  .detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 11px 13px 10px; border-bottom: 1px solid var(--line-2); }
+  .detail-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .detail-device { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+  .detail-device svg { width: 12px; height: 12px; }
+  .detail-task { font-size: 14px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+  .detail-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; font-size: 11px; color: var(--muted); }
+  .state-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--fg-2); }
+  .state-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .state-dot.done { background: var(--green); }
+  .state-dot.failed { background: var(--red); }
+  .state-dot.invalid { background: var(--invalid-fill); }
+  .state-dot.notrun { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); }
+  .state-dot.running { background: var(--blue); animation: dotPulse 1.5s ease-in-out infinite; }
+  .mini-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 9px 13px; border-bottom: 1px solid var(--line-2); background: var(--card-2); }
+  .mini-item { background: var(--card); border: 1px solid var(--line-2); border-radius: 8px; padding: 5px 8px; min-width: 0; }
+  .mini-item .k { font-size: 10px; color: var(--muted); line-height: 1.2; }
+  .mini-item .v { margin-top: 2px; font-size: 15px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .mini-item.good .v { color: var(--green); }
+  .mini-item.bad .v { color: var(--red); }
+  .records { overflow: auto; flex: 1; min-height: 150px; }
+  .record { padding: 10px 13px; border-bottom: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 5px; }
+  .record:last-child { border-bottom: 0; }
+  .record-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .outcome-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .outcome-dot.done { background: var(--green); }
+  .outcome-dot.failed { background: var(--red); }
+  .outcome-dot.invalid { background: var(--invalid-fill); }
+  .outcome-dot.running { background: var(--blue); animation: dotPulse 1.5s ease-in-out infinite; }
+  .record-outcome { font-size: 11.5px; font-weight: 600; }
+  .record-time { font-size: 11.5px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+  .record-dur { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .link-btn {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; white-space: nowrap;
+    border: 1px solid var(--line-2); border-radius: 999px; background: var(--card-2);
+    color: var(--muted); font-size: 10px; text-decoration: none;
+  }
+  .link-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  .record-reason { font-size: 12px; color: var(--fg); line-height: 1.4; overflow-wrap: anywhere; }
+  .record-error { font-size: 11px; color: var(--red); line-height: 1.4; overflow-wrap: anywhere; }
+  .record-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10.5px; color: var(--faint); }
+  .evidence { font-family: var(--code); font-size: 10.5px; color: var(--fg-2); background: var(--pill); padding: 0 5px; border-radius: 5px; white-space: nowrap; }
+  .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 36px 16px; color: var(--faint); font-size: 12px; text-align: center; }
+  .empty-state svg { width: 22px; height: 22px; }
+  .live-card { background: var(--blue-soft); border: 1px solid var(--blue); border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 4px; }
+  .live-card .record-outcome { color: var(--blue); }
+  .live-note { font-size: 10.5px; color: var(--muted); }
+  .spinner { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--blue); border-right-color: transparent; animation: spin .9s linear infinite; flex: none; }
+
+  /* 设备状态图例 */
+  .status-strip {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 13px;
+  }
+  .status-item { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-2); min-width: 0; }
+  .status-item .dot { width: 8px; height: 8px; }
+  .status-item b { font-weight: 600; color: var(--fg); }
+  .status-item span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 批次对比 */
+  .timeline-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .timeline-card .card-head { border-bottom: 1px solid var(--line-2); }
+  .timeline-body { padding: 12px 13px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .timeline-col { border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 11px; background: var(--card-2); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .timeline-col h4 { margin: 0; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .pill-old, .pill-new { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; }
+  .pill-old { background: var(--red-soft); color: var(--red); }
+  .pill-new { background: var(--green-soft); color: var(--green); }
+  .timeline-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+  .timeline-row b { color: var(--fg-2); font-weight: 600; font-variant-numeric: tabular-nums; min-width: 34px; }
+  .mini-cells { display: inline-flex; gap: 6px; align-items: center; }
+  .mini-cell { width: 13px; height: 13px; border-radius: 4px; flex: none; position: relative; }
+  .mini-cell.done { background: var(--green); }
+  .mini-cell.failed { background: var(--red); }
+  .mini-cell.invalid { background: var(--invalid-fill); }
+  .mini-cell.notrun { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+  .mini-cell.running { background: var(--blue-soft); box-shadow: inset 0 0 0 1.5px var(--blue), 0 0 0 2px var(--blue-soft); }
+  .mini-cell.running::after { content: ""; position: absolute; top: -3px; right: -3px; width: 5px; height: 5px; border-radius: 50%; background: var(--blue); }
+  .timeline-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
+  .task-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .task-chip { font-size: 10px; padding: 1px 6px; border-radius: 5px; background: var(--pill); color: var(--fg-2); white-space: nowrap; }
+
+  /* 实现要点 */
+  .notes-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .note-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 13px; display: flex; flex-direction: column; gap: 6px; }
+  .note-card h3 { margin: 0; font-size: 12.5px; }
+  .note-card p { margin: 0; font-size: 11.5px; color: var(--fg-2); line-height: 1.6; }
+  .note-card ul { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--fg-2); line-height: 1.65; }
+  .flow { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+  .flow-step { background: var(--pill); padding: 2px 6px; border-radius: 5px; font-family: var(--code); font-size: 10px; color: var(--fg-2); }
+  .flow-arrow { color: var(--faint); }
+
+  @keyframes ringPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(1.18); } }
+  @keyframes dotPulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .dot.busy, .dot.warn, .state-dot.running, .outcome-dot.running, .legend-run::after,
+    .cell-btn.running .cell-box::after, .cell-btn.running::after, .spinner { animation: none !important; }
+  }
+
+  @media (max-width: 1120px) {
+    .stats-layout { grid-template-columns: minmax(0, 1fr); }
+    .detail { position: static; max-height: none; }
+    .records { max-height: 320px; }
+  }
+  @media (max-width: 860px) {
+    .change-grid, .notes-grid, .timeline-body { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 520px) {
+    .page { padding-block: 18px 32px; }
+    .mock-shell { padding: 10px; border-radius: 12px; }
+    .overview { padding: 10px 12px; }
+    .overview-value { font-size: 20px; }
+    .card-head { padding: 8px 10px; }
+    .matrix-scroll { max-height: 420px; }
+    .detail-head, .mini-stats, .record { padding-left: 11px; padding-right: 11px; }
+  }
+</style>
+
+<div class="page">
+  <header class="hero">
+    <div class="hero-top">
+      <span class="eyebrow">Web 控制台 · 交互原型</span>
+      <span class="hero-date">2026-12-29 · 基于现有收益统计页</span>
+    </div>
+    <h1>收益统计页改版原型</h1>
+    <p class="lede">三处改动：设备表头状态点与设备管理页同步；正在执行的任务直接在矩阵单元格上标出；批次任务按步骤逐条落库，取消或失败时不再整批同色。下面矩阵可点击查看详情。</p>
+  </header>
+
+  <section class="change-grid" aria-label="三项改动摘要">
+    <article class="change-card">
+      <h2><span class="change-num">1</span>设备状态同步</h2>
+      <p>复用设备管理页的 <code>deviceDot()</code> 与同一套状态判定：在线空闲绿、执行中蓝、离线灰、重连中琥珀脉冲、身份冲突红、已下线空心。表头圆点不再只有在线/离线两种。</p>
+    </article>
+    <article class="change-card">
+      <h2><span class="change-num">2</span>执行中任务标识</h2>
+      <p>不加行。在当前任务的单元格色块上叠加蓝色脉冲环与右上角蓝点，原有完成/失败底色保留；设备表头同步显示蓝色执行点与批次进度。</p>
+    </article>
+    <article class="change-card">
+      <h2><span class="change-num">3</span>批次逐条更新</h2>
+      <p>复用代理已上报的 <code>step_finished</code> 事件，每完成一个任务立即写入统计记录，效果与运行记录一致。取消时已完成任务保留各自结果，未开始任务保持未执行。</p>
+    </article>
+  </section>
+
+  <section class="mock-shell" aria-label="收益统计页原型">
+    <div class="mock-head">
+      <h2>收益统计</h2>
+      <span class="spacer"></span>
+      <div class="date-picker" role="group" aria-label="选择日期">
+        <button type="button" aria-label="前一天" title="前一天">‹</button>
+        <span class="date-label">2026-12-29</span>
+        <button type="button" aria-label="后一天" title="后一天">›</button>
+      </div>
+      <button type="button" class="small-btn">今天</button>
+    </div>
+
+    <section class="overview" aria-label="整体收益">
+      <div class="overview-main">
+        <span class="overview-label">整体收益</span>
+        <strong class="overview-value">¥50.66</strong>
+        <span class="overview-date">最后统计 2026-12-29 12:31:08</span>
+      </div>
+      <div class="overview-split">
+        <span class="overview-app"><span class="app-sw ks"></span>快手极速版 <b>¥26.66</b></span>
+        <span class="overview-app"><span class="app-sw hm"></span>河马剧场 <b>¥24.00</b></span>
+        <button type="button" class="small-btn">采集余额</button>
+      </div>
+    </section>
+
+    <div class="stats-layout">
+      <section class="card" aria-label="任务矩阵">
+        <div class="card-head">
+          <h3>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25"><rect x="2" y="2.4" width="12" height="11.2" rx="2"/><path d="M2 6h12M6.2 6v7.6M10.2 6v7.6"/></g></svg>
+            任务矩阵
+          </h3>
+          <div class="legend" aria-label="状态图例">
+            <span class="legend-item"><span class="legend-box done"></span>完成</span>
+            <span class="legend-item"><span class="legend-box failed"></span>失败</span>
+            <span class="legend-item"><span class="legend-box invalid"></span>无效</span>
+            <span class="legend-item"><span class="legend-box notrun"></span>未执行</span>
+            <span class="legend-item"><span class="legend-run"></span>执行中</span>
+          </div>
+        </div>
+        <div class="matrix-scroll" tabindex="0" aria-label="任务状态矩阵，可横向与纵向滚动">
+          <table class="matrix" id="matrix"></table>
+        </div>
+      </section>
+
+      <aside class="card detail" id="detail" aria-label="任务详情"></aside>
+    </div>
+
+    <section class="status-strip" aria-label="设备表头状态点图例">
+      <div class="status-item"><span class="dot online"></span><b>在线 · 空闲</b><span>绿色实心</span></div>
+      <div class="status-item"><span class="dot busy"></span><b>在线 · 执行中</b><span>蓝色脉冲 + 进度</span></div>
+      <div class="status-item"><span class="dot offline"></span><b>离线</b><span>灰色实心</span></div>
+      <div class="status-item"><span class="dot warn"></span><b>离线 · 自动重连中</b><span>琥珀色脉冲</span></div>
+      <div class="status-item"><span class="dot bad"></span><b>身份冲突</b><span>红色实心</span></div>
+      <div class="status-item"><span class="dot disabled"></span><b>已下线</b><span>空心描边</span></div>
+    </section>
+  </section>
+
+  <section class="timeline-card" aria-label="批次逐条更新对比">
+    <div class="card-head">
+      <h3>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25"><path d="M2.5 8h3l1.5-3.5L9.5 12l1.5-4h2.5"/></g></svg>
+        批次执行：旧行为 vs 新行为
+      </h3>
+      <span class="hero-date">示例批次「日常」5 个任务，执行到第 3 个时用户取消</span>
+    </div>
+    <div class="timeline-body">
+      <div class="timeline-col">
+        <h4><span class="pill-old">旧</span>结束前不更新，结束后一起写入</h4>
+        <div class="timeline-row">
+          <b>12:31</b>
+          <span class="mini-cells" aria-label="旧行为：全部失败">
+            <span class="mini-cell failed"></span>
+            <span class="mini-cell failed"></span>
+            <span class="mini-cell failed"></span>
+            <span class="mini-cell failed"></span>
+            <span class="mini-cell failed"></span>
+          </span>
+        </div>
+        <p class="timeline-note">结果文件缺失时按计划快照把 5 个任务全部合成为同一种失败状态；已完成的任务也看不出各自结果。</p>
+      </div>
+      <div class="timeline-col">
+        <h4><span class="pill-new">新</span>每完成一步立即写入，状态各自保留</h4>
+        <div class="timeline-row">
+          <b>12:20</b>
+          <span class="mini-cells">
+            <span class="mini-cell done"></span>
+            <span class="mini-cell notrun"></span>
+            <span class="mini-cell notrun"></span>
+            <span class="mini-cell notrun"></span>
+            <span class="mini-cell notrun"></span>
+          </span>
+          <span>任务 1 完成 → 立即变绿</span>
+        </div>
+        <div class="timeline-row">
+          <b>12:26</b>
+          <span class="mini-cells">
+            <span class="mini-cell done"></span>
+            <span class="mini-cell failed"></span>
+            <span class="mini-cell running"></span>
+            <span class="mini-cell notrun"></span>
+            <span class="mini-cell notrun"></span>
+          </span>
+          <span>任务 2 失败 → 红；任务 3 出现执行中环</span>
+        </div>
+        <div class="timeline-row">
+          <b>12:31</b>
+          <span class="mini-cells">
+            <span class="mini-cell done"></span>
+            <span class="mini-cell failed"></span>
+            <span class="mini-cell failed"></span>
+            <span class="mini-cell notrun"></span>
+            <span class="mini-cell notrun"></span>
+          </span>
+          <span>取消：任务 3 记中断，任务 4/5 保持未执行</span>
+        </div>
+        <div class="task-chips">
+          <span class="task-chip">1 看视频任务</span>
+          <span class="task-chip">2 看广告得金币</span>
+          <span class="task-chip">3 看短剧领金币</span>
+          <span class="task-chip">4 看小说领金币</span>
+          <span class="task-chip">5 连续打卡白拿好礼</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="notes-grid" aria-label="实现要点">
+    <article class="note-card">
+      <h3>1 · 设备状态同步</h3>
+      <p><code>/api/task-status</code> 为每台设备补充与设备管理页一致的状态字段（<code>active_job</code>、<code>reconnect</code>、<code>dispatch_paused</code>、<code>disabled_at</code>、<code>blocked_by_job_id</code>、<code>agent_upgrade_required</code>）。前端把 <code>deviceDot()</code> 抽成共享函数，两页共用；表头圆点 <code>title</code> 显示完整状态与暂停/封锁/需升级提示。</p>
+    </article>
+    <article class="note-card">
+      <h3>2 · 执行中标识</h3>
+      <p>后端用 <code>active_jobs_by_device()</code> + <code>latest_step_progress()</code> 取当前 <code>step_started</code> 的 <code>app/task/item_id</code> 与 <code>index/total</code>。矩阵只在该任务单元格叠加运行标记；没有步骤上报时只亮表头蓝点。点击运行中单元格，详情顶部显示执行中卡片，完成后自动转为记录。</p>
+    </article>
+    <article class="note-card">
+      <h3>3 · 批次逐条落库</h3>
+      <p>在 <code>record_attempt_progress()</code> 收到 <code>step_finished</code> 时立即调用 <code>_insert_task_record()</code>，复用现有唯一索引与 <code>INSERT OR IGNORE</code> 保证幂等；<code>finish_attempt</code> 保留兜底。未开始的任务不再合成 <code>failed</code>。有运行中设备时统计页轮询间隔由 10s 降到 3s。</p>
+      <div class="flow" aria-label="数据流">
+        <span class="flow-step">run-events.jsonl</span><span class="flow-arrow">→</span>
+        <span class="flow-step">job_progress</span><span class="flow-arrow">→</span>
+        <span class="flow-step">task_records</span><span class="flow-arrow">→</span>
+        <span class="flow-step">/api/task-status</span>
+      </div>
+    </article>
+  </section>
+</div>
+
+<script>
+(function () {
+  const APPS = [
+    { key: "kuaishou", label: "快手极速版", cls: "ks" },
+    { key: "hema", label: "河马剧场", cls: "hm" }
+  ];
+  const TASKS = [
+    { app: "kuaishou", task: "watch-video", label: "看视频任务" },
+    { app: "kuaishou", task: "watch-ad", label: "看广告得金币" },
+    { app: "kuaishou", task: "watch-novel", label: "看短剧领金币" },
+    { app: "kuaishou", task: "watch-novel2", label: "看小说领金币" },
+    { app: "kuaishou", task: "continuous-signin", label: "连续打卡白拿好礼" },
+    { app: "hema", task: "daily-signin", label: "今日签到" },
+    { app: "hema", task: "watch-drama", label: "看剧任务" }
+  ];
+  const DEVICES = [
+    { id: "living", name: "客厅主机", dot: "online", title: "在线 · 空闲", stats: [6, 6, 7], income: { kuaishou: "¥12.85", hema: "¥12.00" } },
+    { id: "bedroom", name: "卧室手机", dot: "busy", title: "执行中 · 日常 #a1b2c3 · 第 3/5 步：看短剧领金币", progress: "3/5", stats: [2, 3, 3], income: { kuaishou: "¥9.63", hema: "¥8.00" } },
+    { id: "study", name: "书房备机", dot: "online", title: "在线 · 空闲", stats: [7, 7, 7], income: { kuaishou: "¥4.18", hema: "¥4.00" } },
+    { id: "balcony", name: "阳台旧机", dot: "warn", title: "离线 · 自动重连中（第 2 次）", stats: [0, 0, 0], income: {} },
+    { id: "front", name: "前台手机", dot: "bad", title: "身份冲突 · 当前地址上是另一台设备，已阻止执行", stats: [0, 1, 1], income: {} },
+    { id: "spare", name: "备用机", dot: "disabled", title: "已下线 · 不派发作业", stats: [0, 0, 0], income: {} }
+  ];
+
+  const CELLS = {};
+  function setCell(device, app, task, state, extra) {
+    CELLS[device + "|" + app + ":" + task] = Object.assign({ state }, extra || {});
+  }
+  // 客厅主机
+  ["watch-video", "watch-ad", "watch-novel", "continuous-signin"].forEach((t) => setCell("living", "kuaishou", t, "done"));
+  setCell("living", "kuaishou", "watch-novel2", "invalid", { reason: "今日已完成，无需执行", outcome: "skipped" });
+  setCell("living", "hema", "daily-signin", "done");
+  setCell("living", "hema", "watch-drama", "done");
+  // 卧室手机：正在执行的批次
+  setCell("bedroom", "kuaishou", "watch-video", "done");
+  setCell("bedroom", "kuaishou", "watch-ad", "failed", { reason: "广告加载失败，重试 3 次后放弃", error: "AdLoadTimeout" });
+  setCell("bedroom", "kuaishou", "watch-novel", "running", {
+    job: "a1b2c3", step: "3/5", started: "12:27:41", elapsed: "03:27"
+  });
+  setCell("bedroom", "hema", "daily-signin", "done");
+  // 书房备机
+  TASKS.forEach((t) => setCell("study", t.app, t.task, "done"));
+  // 阳台旧机 / 备用机全部未执行（无记录）
+  // 前台手机
+  setCell("front", "kuaishou", "watch-video", "failed", { reason: "设备锁屏，无法继续", error: "DeviceLocked" });
+
+  const STATE_LABEL = { done: "完成", failed: "失败", invalid: "无效", notrun: "未执行", running: "执行中" };
+  const STATE_TITLE = { done: "完成", failed: "失败", invalid: "无效", notrun: "未执行", running: "执行中" };
+  const deviceById = Object.fromEntries(DEVICES.map((d) => [d.id, d]));
+  const taskByKey = Object.fromEntries(TASKS.map((t) => [t.app + ":" + t.task, t]));
+  const appByKey = Object.fromEntries(APPS.map((a) => [a.key, a]));
+  let selected = { device: "bedroom", app: "kuaishou", task: "watch-novel" };
+
+  function cellOf(deviceId, app, task) {
+    return CELLS[deviceId + "|" + app + ":" + task] || { state: "notrun" };
+  }
+  function rateText(stats) {
+    const [success, valid] = stats;
+    if (!valid) return { text: "—", cls: "none" };
+    const rate = (success / valid) * 100;
+    return { text: rate.toFixed(1) + "%", cls: rate === 100 ? "ok" : "bad" };
+  }
+
+  function matrixHtml() {
+    let html = "<thead><tr>";
+    html += '<th class="corner" scope="col"><span class="corner-inner"><svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3" y="1.6" width="10" height="12.8" rx="2"/><path d="M6.6 12.2h2.8"/></g></svg>设备</span></th>';
+    DEVICES.forEach((d) => {
+      html += '<th class="device-th" scope="col" title="' + escapeAttr(d.title) + '"><span class="dev-head"><span class="dot ' + d.dot + '" aria-hidden="true"></span><span class="dev-name">' + escapeHtml(d.name) + '</span>' + (d.progress ? '<span class="dev-progress">' + d.progress + '</span>' : '') + '</span></th>';
+    });
+    html += "</tr></thead><tbody>";
+    html += '<tr class="summary-row"><th class="summary-label" scope="row">成功/有效/执行</th>';
+    DEVICES.forEach((d) => { html += '<td class="summary-cell">' + d.stats.join("/") + "</td>"; });
+    html += "</tr>";
+    html += '<tr class="summary-row"><th class="summary-label" scope="row">成功率</th>';
+    DEVICES.forEach((d) => {
+      const r = rateText(d.stats);
+      html += '<td class="summary-cell ' + r.cls + '">' + r.text + "</td>";
+    });
+    html += "</tr></tbody><tbody>";
+    APPS.forEach((app) => {
+      const tasks = TASKS.filter((t) => t.app === app.key);
+      html += '<tr class="app-row"><th class="app-label" scope="rowgroup">' + escapeHtml(app.label) + '<span class="count-pill">' + tasks.length + '</span></th>';
+      DEVICES.forEach((d) => {
+        const income = d.income[app.key];
+        html += income
+          ? '<td class="income-cell" title="' + escapeAttr(app.label + " · " + d.name + " · 2026-12-29 12:30:00") + '">' + income + "</td>"
+          : '<td class="income-cell empty" title="' + escapeAttr(app.label + " · " + d.name + "：无快照") + '">—</td>';
+      });
+      html += "</tr>";
+      tasks.forEach((t) => {
+        html += '<tr><th class="task-head" scope="row" title="' + escapeAttr(app.label + " · " + t.label) + '"><span class="task-label">' + escapeHtml(t.label) + "</span></th>";
+        DEVICES.forEach((d) => {
+          const c = cellOf(d.id, app.key, t.task);
+          const isSelected = selected.device === d.id && selected.app === app.key && selected.task === t.task;
+          const title = d.name + " · " + app.label + " / " + t.label + "：" + STATE_TITLE[c.state] + (c.state === "running" ? "（第 " + c.step + " 步）" : "");
+          const cls = "cell-btn state-" + c.state + (c.state === "running" ? " running" : "") + (isSelected ? " selected" : "");
+          html += '<td><button type="button" class="' + cls + '" data-device="' + d.id + '" data-app="' + app.key + '" data-task="' + t.task + '" title="' + escapeAttr(title) + '" aria-label="' + escapeAttr(title) + '" aria-pressed="' + (isSelected ? "true" : "false") + '"><span class="cell-box"></span></button></td>';
+        });
+        html += "</tr>";
+      });
+    });
+    html += "</tbody>";
+    return html;
+  }
+
+  function detailHtml() {
+    const device = deviceById[selected.device];
+    const task = taskByKey[selected.app + ":" + selected.task];
+    const app = appByKey[selected.app];
+    const c = cellOf(selected.device, selected.app, selected.task);
+    const canResubmit = device.dot === "online";
+    let counts = { records: 0, done: 0, failed: 0, invalid: 0 };
+    let recordsHtml = "";
+
+    if (c.state === "running") {
+      recordsHtml = '<div class="record"><div class="live-card"><div class="record-top"><span class="spinner" aria-hidden="true"></span><span class="record-outcome">执行中</span><span class="record-time">' + c.started + '</span><span class="record-dur">已运行 ' + c.elapsed + '</span><span class="link-btn">作业详情</span></div><div class="record-reason">批次「日常」第 ' + c.step + ' 步，完成后自动写入统计记录</div><div class="record-foot"><span>作业 ' + c.job + '</span><span>当前步骤已上报</span></div></div></div>';
+    } else if (c.state === "notrun") {
+      recordsHtml = '<div class="empty-state"><svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.2"><rect x="3" y="1.6" width="10" height="12.8" rx="2"/><path d="M6.6 12.2h2.8"/></g></svg><span>2026-12-29 无记录</span></div>';
+    } else {
+      const cat = c.state;
+      counts.records = 1;
+      counts[cat] = 1;
+      const label = STATE_LABEL[cat];
+      const reason = c.reason || (cat === "done" ? "任务执行完成" : "");
+      const error = c.error || "";
+      const time = cat === "done" ? "09:42:16" : cat === "failed" ? "10:18:05" : "08:15:30";
+      const dur = cat === "done" ? "06分12秒" : cat === "failed" ? "02分48秒" : "—";
+      recordsHtml = '<div class="record"><div class="record-top"><span class="outcome-dot ' + cat + '"></span><span class="record-outcome">' + label + '</span><span class="record-time">' + time + '</span><span class="record-dur">' + dur + '</span><span class="link-btn">作业详情</span></div>' +
+        (reason ? '<div class="record-reason">' + escapeHtml(reason) + '</div>' : "") +
+        (error ? '<div class="record-error">' + escapeHtml(error) + '</div>' : "") +
+        '<div class="record-foot"><span>定时</span><span>尝试 attempt-2</span><span class="evidence">rounds: 3</span></div></div>';
+    }
+
+    return '<div class="detail-head"><div class="detail-title"><span class="detail-device"><svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.25"><rect x="3" y="1.6" width="10" height="12.8" rx="2"/><path d="M6.6 12.2h2.8"/></g></svg>' + escapeHtml(device.name) + '</span><span class="detail-task">' + escapeHtml(task.label) + '</span><span class="detail-meta"><span class="state-badge"><span class="state-dot ' + c.state + '"></span>' + STATE_LABEL[c.state] + '</span><span>·</span><span>' + escapeHtml(app.label) + '</span><code>' + app.key + "/" + task.task + '</code></span></div>' +
+      '<button type="button" class="small-btn" title="' + (canResubmit ? "重新提交任务" : "设备当前不可提交任务") + '"' + (canResubmit ? "" : " disabled") + '>重新提交</button></div>' +
+      '<div class="mini-stats"><div class="mini-item"><div class="k">记录</div><div class="v">' + counts.records + '</div></div><div class="mini-item good"><div class="k">完成</div><div class="v">' + counts.done + '</div></div><div class="mini-item bad"><div class="k">失败</div><div class="v">' + counts.failed + '</div></div><div class="mini-item"><div class="k">无效</div><div class="v">' + counts.invalid + '</div></div></div>' +
+      '<div class="records">' + recordsHtml + '</div>';
+  }
+
+  function render() {
+    const matrix = document.getElementById("matrix");
+    matrix.innerHTML = matrixHtml();
+    document.getElementById("detail").innerHTML = detailHtml();
+  }
+
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  }
+  function escapeAttr(text) { return escapeHtml(text); }
+
+  document.getElementById("matrix").addEventListener("click", (event) => {
+    const button = event.target.closest(".cell-btn");
+    if (!button) return;
+    selected = { device: button.dataset.device, app: button.dataset.app, task: button.dataset.task };
+    render();
+    const next = document.querySelector('.cell-btn.selected');
+    if (next) next.focus();
+  });
+
+  render();
+})();
+</script>
