@@ -5,9 +5,10 @@
 
 主要能力：多应用档案、任务级断点续跑、多设备 worker、卡死恢复与事故现场、运行日志。
 
-- 架构升级说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §18
-- 真机回归记录：[docs/REGRESSION.md](docs/REGRESSION.md)
-- 应用与任务开发标准：[docs/TASK_STANDARD.md](docs/TASK_STANDARD.md)
+- 架构升级说明：[docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) §18
+- 真机回归记录：[docs/archive/REGRESSION.md](docs/archive/REGRESSION.md)
+- 应用与任务开发标准：[docs/standards/TASK_STANDARD.md](docs/standards/TASK_STANDARD.md)
+- 全部文档索引：[docs/README.md](docs/README.md)
 
 可用 `--tasks` 选择任务：
 
@@ -82,25 +83,25 @@
     窗口内多次采样金币环动画，连续 5 集角度不变或连续 5 次控件丢失时记录
     异常并结束；识别并关闭看剧页「青少年模式」弹窗（只点「我知道了」），
     测不到黄色像素时按遮挡/缺失处理而不计入“角度不变”；不点广告，详见
-    [docs/HEMA_WATCH_DRAMA.md](docs/HEMA_WATCH_DRAMA.md)。
+    [docs/apps/hema/HEMA_WATCH_DRAMA.md](docs/apps/hema/HEMA_WATCH_DRAMA.md)。
 17. **河马剧场今日签到**（应用 `hema`，任务键 `daily-signin`）：福利中心（起点页）→
     日常任务「去签到」→「立即签到」；今日已签到则直接跳过，详见
-    [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
+    [docs/apps/hema/HEMA_SIGNIN.md](docs/apps/hema/HEMA_SIGNIN.md)。
 18. **河马剧场惊喜签到额外领**（应用 `hema`，任务键 `surprise-signin`）：
     福利中心顶部「惊喜奖励」卡片 →「去领取」；基础奖励立即到账后快速关闭
     「看视频再领」「再看一个视频双倍金币」浮层（均带 3 秒自动进广告倒计时），
     不点追加视频；卡片消失或按钮变化即视为今日已领取，详见
-    [docs/HEMA_SURPRISE_SIGNIN.md](docs/HEMA_SURPRISE_SIGNIN.md)。
+    [docs/apps/hema/HEMA_SURPRISE_SIGNIN.md](docs/apps/hema/HEMA_SURPRISE_SIGNIN.md)。
 
 19. **河马剧场翻卡领积分**（应用 `hema`，任务键 `flip-card`）：福利中心
     「翻卡领积分」行先滑到屏幕中部（避开右下角宝箱浮窗）→「领金币」→
     浮层「继续看视频翻X位」→ 广告不读进度、固定等待 32 秒后按
     「跳过 → 残忍离开」关闭；「你未完成」继续看视频重试；逐位翻完
     （入口变成「距下次翻卡」冷却卡片）即结束，详见
-    [docs/HEMA_FLIP_CARD.md](docs/HEMA_FLIP_CARD.md)。
+    [docs/apps/hema/HEMA_FLIP_CARD.md](docs/apps/hema/HEMA_FLIP_CARD.md)。
 
 > 河马剧场起点页重构方案（福利中心作为任务起点，已实施）：
-> [docs/HEMA_WELFARE_HOME_PLAN.md](docs/HEMA_WELFARE_HOME_PLAN.md)。
+> [docs/archive/HEMA_WELFARE_HOME_PLAN.md](docs/archive/HEMA_WELFARE_HOME_PLAN.md)。
 
 > 第 3、4 项是两个**独立任务**，入口文案不同；哪个入口不存在就跳过哪个。
 
@@ -168,7 +169,7 @@
 - 返回键多次回不到「去赚钱」起点页时，自动重启应用兜底
 - 无线 adb 断开时自动重连
 
-> 架构与算法细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+> 架构与算法细节见 [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md)。
 >
 > 快手配置、视觉识别、页面模块、Overlay 和任务实现已隔离在
 > `coinpilot/apps/kuaishou/`；新增应用复用公共运行时并提供独立实现。
@@ -184,9 +185,9 @@ python scripts/dev.py all     # 控制面 + 设备代理，Ctrl+C 依次排空�
 
 浏览器打开 `http://127.0.0.1:8080`，用 `.env` 里的管理员账号登录。代码改完
 重启脚本即可；`web/` 静态文件改完刷新浏览器。详见
-[docs/WEB_CONSOLE_USAGE.md](docs/WEB_CONSOLE_USAGE.md)，
-模块与功能清单见 [docs/WEB_MODULES.md](docs/WEB_MODULES.md)，
-部署与升级见 [docs/DEPLOYMENT_UPGRADE.md](docs/DEPLOYMENT_UPGRADE.md)。
+[docs/web/WEB_CONSOLE_USAGE.md](docs/web/WEB_CONSOLE_USAGE.md)，
+模块与功能清单见 [docs/web/WEB_MODULES.md](docs/web/WEB_MODULES.md)，
+部署与升级见 [docs/architecture/DEPLOYMENT_UPGRADE.md](docs/architecture/DEPLOYMENT_UPGRADE.md)。
 
 ## 快速开始
 
@@ -534,7 +535,7 @@ python main.py --config configs/daily.toml --all-devices
 - fleet 单设备 worker 同步启动、日志/状态隔离、汇总正常。
 
 完整记录（含 smoke1 对比、断点、fleet、事故包字段）：
-[docs/REGRESSION.md](docs/REGRESSION.md)。
+[docs/archive/REGRESSION.md](docs/archive/REGRESSION.md)。
 
 ## 无线调试（每次使用前需要重新激活）
 
@@ -725,7 +726,7 @@ python main.py -s 192.168.43.1:5555
 
 ## 河马剧场今日签到任务（daily-signin）
 
-> 页面标定与实测见 [docs/HEMA_SIGNIN.md](docs/HEMA_SIGNIN.md)。
+> 页面标定与实测见 [docs/apps/hema/HEMA_SIGNIN.md](docs/apps/hema/HEMA_SIGNIN.md)。
 
 福利中心「日常任务」第一行的「今日签到」：
 
@@ -747,7 +748,7 @@ python main.py -s 192.168.43.250:5555 --config configs/daily.toml --only-apps he
 ## 河马剧场惊喜签到额外领任务（surprise-signin）
 
 > 页面标定、浮层倒计时处理与实测见
-> [docs/HEMA_SURPRISE_SIGNIN.md](docs/HEMA_SURPRISE_SIGNIN.md)。
+> [docs/apps/hema/HEMA_SURPRISE_SIGNIN.md](docs/apps/hema/HEMA_SURPRISE_SIGNIN.md)。
 
 福利中心顶部「惊喜奖励」卡片第一行的「惊喜签到额外领」：
 
@@ -767,7 +768,7 @@ python main.py -s 192.168.43.250:5555 --config configs/daily.toml --only-apps he
 
 ## 河马剧场看剧任务（watch-drama）
 
-> 详细标定、实测与限制见 [docs/HEMA_WATCH_DRAMA.md](docs/HEMA_WATCH_DRAMA.md)。
+> 详细标定、实测与限制见 [docs/apps/hema/HEMA_WATCH_DRAMA.md](docs/apps/hema/HEMA_WATCH_DRAMA.md)。
 
 起点页是福利中心；任务从福利中心按一次返回进入看剧页（信息流或播放页均可）：
 
@@ -798,7 +799,7 @@ python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
 
 ## 河马剧场翻卡领积分任务（flip-card）
 
-> 页面标定、广告关闭与实测见 [docs/HEMA_FLIP_CARD.md](docs/HEMA_FLIP_CARD.md)。
+> 页面标定、广告关闭与实测见 [docs/apps/hema/HEMA_FLIP_CARD.md](docs/apps/hema/HEMA_FLIP_CARD.md)。
 
 福利中心「日常任务」的「翻卡领积分 最高9999」行：
 
@@ -1413,9 +1414,13 @@ configs/
   devices.toml          多设备清单示例
 tests/                  纯函数 / 识别快照 / 入口条件 / 编排配置测试
 docs/
-  ARCHITECTURE.md       架构、算法、标定与扩展指南
-  MODULE_ARCHITECTURE.md  模块化重构方案与真机实测记录
-  REGRESSION.md         2026-12 架构升级真机回归记录
+  README.md             文档索引（分类与阅读顺序）
+  standards/            开发标准（任务/结果/声明）
+  architecture/         架构、模块契约、控制面与代理协议
+  web/                  Web 控制台使用与模块说明
+  apps/hema/            河马剧场任务标定与实测
+  apps/kuaishou/        快手极速版任务标定与实测
+  archive/              已实施的方案、历史报告与原型
 ```
 
 ## 环境依赖

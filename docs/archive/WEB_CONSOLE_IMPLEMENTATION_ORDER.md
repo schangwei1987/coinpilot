@@ -1,5 +1,7 @@
 # 代码实施顺序：Docker 化多设备任务控制台
 
+> **归档**：本文件为历史记录，内容已冻结，不再随代码更新；现行规则与最新文档见 [docs/README.md](../README.md)。
+
 > 对应方案：[WEB_CONSOLE_PLAN.md](WEB_CONSOLE_PLAN.md)
 >
 > 本文只规定实施先后和每一步的完成条件，不规定具体代码写法。

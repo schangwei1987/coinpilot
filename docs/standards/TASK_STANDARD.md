@@ -11,8 +11,8 @@
 - 评审、发布与文档同步见 §10；
 - 结果语义见 [TASK_RESULT_STANDARD.md](TASK_RESULT_STANDARD.md)，任务声明与目录见
   [TASK_CATALOG.md](TASK_CATALOG.md)，模块/控件/页面门面契约见
-  [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md)，分层见
-  [ARCHITECTURE.md](ARCHITECTURE.md) §18。
+  [MODULE_ARCHITECTURE.md](../architecture/MODULE_ARCHITECTURE.md)，分层见
+  [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) §18。
 
 后续所有任务按本文件检查、补齐；迁移状态见文末 §7 清单。
 
@@ -168,7 +168,7 @@
 | `split-coin` | ✅ | 已打卡 DONE `done.already_done`；入口不存在 `TaskUnavailableError(code="unavailable.entry_missing")`；活动页按钮无法识别 FAILED `failed.rule_mismatch`；证据含 title/description/button/state、activity 与扫描报告；`capture_policy="on_blocked"` |
 | `watch-drama` | ✅ | 调试上限 `TaskResult.limited(..., code="limit.cap")`；满环无可领 `TaskResult.done("看剧任务已完成")`；无完成信号退出按 LIMIT 兜底；`welfare_ring` 缺失抛 `TaskFailedError(..., code="failed.env")`；异常证据补齐 title/description/button/state；声明 `max_recoveries=0`（任务内恢复主导，避免框架叠加重启）。待真机验收（恢复预算、满环语义真机依据） |
 | `surprise-signin` | ✅ | 福利中心顶部「惊喜签到额外领」行来自声明式 `TASK_TITLE_RULES`；点击「去领取」后仅用快速控件树 dump（约 0.7s）识别浮层并在 3 秒自动进广告前关闭「取消」/匿名 X，不点追加视频；已领取（卡片消失/按钮变化）返回 `done("今日已领取", code="done.already_done")`，保留自动广告放弃返回兜底；证据含 title/description/button/state 与浮层轮次；`capture_policy="on_blocked"`。真机已验已领取态，待领取全流程待次日复验 |
-| `flip-card` | ✅ | 入口来自 `TASK_TITLE_RULES["flip-card"]`（兼容旧标题「翻卡领金币」）；已翻完/冷却 `done("今日已翻卡", code="done.already_done")`；入口确认不存在 `TaskUnavailableError(code="unavailable.entry_missing")`；入口按钮未定义 `failed.unsupported`；未翻出/达上限 `limit.incomplete`/`limit.cap`；广告只点关闭白名单、固定等 32 秒后「跳过→残忍离开」；真机 2026-12-29 实测，单测 `tests/test_hema_flip_card.py`，详见 [HEMA_FLIP_CARD.md](HEMA_FLIP_CARD.md) |
+| `flip-card` | ✅ | 入口来自 `TASK_TITLE_RULES["flip-card"]`（兼容旧标题「翻卡领金币」）；已翻完/冷却 `done("今日已翻卡", code="done.already_done")`；入口确认不存在 `TaskUnavailableError(code="unavailable.entry_missing")`；入口按钮未定义 `failed.unsupported`；未翻出/达上限 `limit.incomplete`/`limit.cap`；广告只点关闭白名单、固定等 32 秒后「跳过→残忍离开」；真机 2026-12-29 实测，单测 `tests/test_hema_flip_card.py`，详见 [HEMA_FLIP_CARD.md](../apps/hema/HEMA_FLIP_CARD.md) |
 | `coin-balance` | ✅ | 成功 DONE `done.completed`（证据保留 `coins`/`source` 硬契约）；证据补齐 title/description/button/state；无法进入/识别失败/未找到按 BLOCKED 由框架恢复 |
 
 **河马 H5 特殊约定**（后续河马任务按此实现，不要把河马的 H5 页面按快手
@@ -260,7 +260,7 @@ coinpilot/apps/<key>/
 
 ### 8.4 模块与页面门面
 
-契约正文见 [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md)（`detect` 只读、
+契约正文见 [MODULE_ARCHITECTURE.md](../architecture/MODULE_ARCHITECTURE.md)（`detect` 只读、
 `leave_step` 一步退出、页面门面 `*View`）。新应用只需确认下表——前两行是
 `AppSession` / `Navigator` 强制校验的，后三行是最容易漏的差异：
 
@@ -273,7 +273,7 @@ coinpilot/apps/<key>/
 
 ### 8.5 叠加控件
 
-控件契约见 [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md)。新应用提供
+控件契约见 [MODULE_ARCHITECTURE.md](../architecture/MODULE_ARCHITECTURE.md)。新应用提供
 `OverlayRegistry(device)`，Navigator 实际依赖的钩子如下：
 
 | 钩子 | 约定 |
@@ -393,5 +393,5 @@ coinpilot/apps/<key>/
 
 ### 10.4 文档与 CHANGELOG
 
-- 新增/变更真机行为时同步更新：任务 docstring、本文 §7 表、README 对应任务章节；声明结构有变化时更新 `docs/TASK_CATALOG.md`。
+- 新增/变更真机行为时同步更新：任务 docstring、本文 §7 表、README 对应任务章节；声明结构有变化时更新 `docs/standards/TASK_CATALOG.md`。
 - 用户可见的能力新增/改进用 `python scripts/changelog.py add "..."` 追加到 `CHANGELOG.md`（面向使用者，不写内部重构/测试细节）。

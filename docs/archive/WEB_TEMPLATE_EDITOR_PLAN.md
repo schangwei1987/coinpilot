@@ -1,5 +1,7 @@
 # 方案：模板编辑器、模板导入导出与重新提交参数
 
+> **归档**：本文件为历史记录，内容已冻结，不再随代码更新；现行规则与最新文档见 [docs/README.md](../README.md)。
+
 > 状态：方案稿（只做调查与方案，未改代码）。
 > 原型：`debug/_proto_shots/plan-editor.html` 与 `plan-*.png`（`debug/` 被 git 忽略，不入库）。
 > 基线：当前 `web/app.js`、`coinpilot/control/web_server.py`、`coinpilot/control/templates.py`、`coinpilot/plan.py`。
@@ -19,19 +21,19 @@
 
 | # | 现象 | 代码位置 |
 | --- | --- | --- |
-| 1 | 模板编辑器每个步骤把任务声明的**全部参数**平铺在表单里，不区分基础/高级（任务中心有 `advanced` 折叠，模板没有）。`hema/watch-drama` 有 26 个参数、`kuaishou/watch-video` 10 个（9 个高级），两三步就是几屏输入框 | [web/app.js:2874](../web/app.js#L2874) `renderTemplateField`、[web/app.js:2894](../web/app.js#L2894) `templateStepHtml`、[web/app.js:2920](../web/app.js#L2920) `renderTemplateEditor` |
-| 2 | 步骤只能追加和移除，**不能调整顺序**；没有步骤摘要，也看不到整个计划的执行顺序和预计耗时 | [web/app.js:3029](../web/app.js#L3029) `collectTemplateStepsFromDom`、[web/app.js:3052](../web/app.js#L3052) `submitTemplateForm` |
+| 1 | 模板编辑器每个步骤把任务声明的**全部参数**平铺在表单里，不区分基础/高级（任务中心有 `advanced` 折叠，模板没有）。`hema/watch-drama` 有 26 个参数、`kuaishou/watch-video` 10 个（9 个高级），两三步就是几屏输入框 | [web/app.js:2874](../../web/app.js#L2874) `renderTemplateField`、[web/app.js:2894](../../web/app.js#L2894) `templateStepHtml`、[web/app.js:2920](../../web/app.js#L2920) `renderTemplateEditor` |
+| 2 | 步骤只能追加和移除，**不能调整顺序**；没有步骤摘要，也看不到整个计划的执行顺序和预计耗时 | [web/app.js:3029](../../web/app.js#L3029) `collectTemplateStepsFromDom`、[web/app.js:3052](../../web/app.js#L3052) `submitTemplateForm` |
 | 3 | 没有「恢复默认」：改过的参数只能手工改回声明默认值 | 同上 |
-| 4 | 编辑器保存时把**所有参数**（包括等于默认值的）都写进模板；模板越大，「哪些是特意改的」越难看出 | [web/app.js:3029](../web/app.js#L3029) 收集全部 `[data-param]` |
-| 5 | 计划格式支持每步 `id` / `enabled`（`_ITEM_KEYS`），但模板快照构建只写 `app/task/params`，编辑保存会丢掉导入配置里的 `id` 和 `enabled` | [coinpilot/plan.py:50](../coinpilot/plan.py#L50)、[coinpilot/control/web_server.py:291](../coinpilot/control/web_server.py#L291) `_build_template_snapshot` |
-| 6 | 没有 `id` 时 `item_id = app:key:index+1`，**重排步骤会改变步骤身份**，同一天断点状态和任务记录按 `item_id` 关联，重排后已完成步骤会被当成新步骤重跑 | [coinpilot/plan.py:511](../coinpilot/plan.py#L511)、[coinpilot/runtime/checkpoint.py:129](../coinpilot/runtime/checkpoint.py#L129) |
-| 7 | `state_key` 未写时默认取方案名（即模板名），**模板改名会换断点状态目录**，当天进度清零 | [coinpilot/plan.py:569](../coinpilot/plan.py#L569) |
-| 8 | `task_interval` 在模板快照里只接受数字，而命令行配置支持表达式（`configs/daily.toml` 是 `"random(5, 15)"`）；导入 daily.toml 后在编辑器里 `Number(...)` 变 NaN，保存失败 | [coinpilot/control/web_server.py:302](../coinpilot/control/web_server.py#L302)、[web/app.js:3480](../web/app.js#L3480) `editorFromTemplate` |
-| 9 | 没有导入/导出接口。`templates.py` 已有 `plan_definition_from_file` / `import_plan_template`，但只有测试在用 | [coinpilot/control/templates.py:13](../coinpilot/control/templates.py#L13)、[coinpilot/control/templates.py:42](../coinpilot/control/templates.py#L42) |
+| 4 | 编辑器保存时把**所有参数**（包括等于默认值的）都写进模板；模板越大，「哪些是特意改的」越难看出 | [web/app.js:3029](../../web/app.js#L3029) 收集全部 `[data-param]` |
+| 5 | 计划格式支持每步 `id` / `enabled`（`_ITEM_KEYS`），但模板快照构建只写 `app/task/params`，编辑保存会丢掉导入配置里的 `id` 和 `enabled` | [coinpilot/plan.py:50](../../coinpilot/plan.py#L50)、[coinpilot/control/web_server.py:291](../../coinpilot/control/web_server.py#L291) `_build_template_snapshot` |
+| 6 | 没有 `id` 时 `item_id = app:key:index+1`，**重排步骤会改变步骤身份**，同一天断点状态和任务记录按 `item_id` 关联，重排后已完成步骤会被当成新步骤重跑 | [coinpilot/plan.py:511](../../coinpilot/plan.py#L511)、[coinpilot/runtime/checkpoint.py:129](../../coinpilot/runtime/checkpoint.py#L129) |
+| 7 | `state_key` 未写时默认取方案名（即模板名），**模板改名会换断点状态目录**，当天进度清零 | [coinpilot/plan.py:569](../../coinpilot/plan.py#L569) |
+| 8 | `task_interval` 在模板快照里只接受数字，而命令行配置支持表达式（`configs/daily.toml` 是 `"random(5, 15)"`）；导入 daily.toml 后在编辑器里 `Number(...)` 变 NaN，保存失败 | [coinpilot/control/web_server.py:302](../../coinpilot/control/web_server.py#L302)、[web/app.js:3480](../../web/app.js#L3480) `editorFromTemplate` |
+| 9 | 没有导入/导出接口。`templates.py` 已有 `plan_definition_from_file` / `import_plan_template`，但只有测试在用 | [coinpilot/control/templates.py:13](../../coinpilot/control/templates.py#L13)、[coinpilot/control/templates.py:42](../../coinpilot/control/templates.py#L42) |
 | 10 | 依赖里没有 TOML 写出器（标准库 `tomllib` 只读） | `requirements.txt` |
-| 11 | 收益统计「重新提交」只能确认，不能改参数；参数取自最近一次作业快照的**配置值**（可能是 `random(...)` 表达式），任务模式校验 `validate_task_params` 不接受表达式，失败后前端**静默改用 `{}`**，用户以为按原参数重跑，实际变成默认参数 | [web/app.js:4150](../web/app.js#L4150)、[web/app.js:4177](../web/app.js#L4177)、[coinpilot/control/web_server.py:2082](../coinpilot/control/web_server.py#L2082) |
-| 12 | 任务中心是「单任务 + 单设备」，没有多步骤计划；参数表单渲染和模板编辑器各写了一份，行为不一致（高级折叠、表达式、默认值提示） | [web/app.js:1751](../web/app.js#L1751) `renderParamField`、[web/app.js:1777](../web/app.js#L1777) `renderTaskForm` |
-| 13 | 任务列表模板行的步骤摘要显示 `app/task` 原始键，不显示中文任务名 | [web/app.js:2988](../web/app.js#L2988) |
+| 11 | 收益统计「重新提交」只能确认，不能改参数；参数取自最近一次作业快照的**配置值**（可能是 `random(...)` 表达式），任务模式校验 `validate_task_params` 不接受表达式，失败后前端**静默改用 `{}`**，用户以为按原参数重跑，实际变成默认参数 | [web/app.js:4150](../../web/app.js#L4150)、[web/app.js:4177](../../web/app.js#L4177)、[coinpilot/control/web_server.py:2082](../../coinpilot/control/web_server.py#L2082) |
+| 12 | 任务中心是「单任务 + 单设备」，没有多步骤计划；参数表单渲染和模板编辑器各写了一份，行为不一致（高级折叠、表达式、默认值提示） | [web/app.js:1751](../../web/app.js#L1751) `renderParamField`、[web/app.js:1777](../../web/app.js#L1777) `renderTaskForm` |
+| 13 | 任务列表模板行的步骤摘要显示 `app/task` 原始键，不显示中文任务名 | [web/app.js:2988](../../web/app.js#L2988) |
 
 ---
 
@@ -41,7 +43,7 @@
 2. **一套组件**：任务中心、模板编辑、重新提交、作业详情「再提交」共用同一个参数面板、同一个步骤列表、同一套默认值/修改判定。
 3. **声明是唯一事实源**：默认值、范围、选项、高级标记全部来自 `/api/catalog`，前端不硬编码任务知识。
 4. **与命令行配置双向兼容**：模板快照就是 CLI 配置的 JSON 形态；导出即配置文件，导入即模板。
-5. **不改任务声明**：catalog 摘要是代理兼容性依据（[coinpilot/control/compat.py:22](../coinpilot/control/compat.py#L22)），本次不新增/修改声明字段，代理无需升级。
+5. **不改任务声明**：catalog 摘要是代理兼容性依据（[coinpilot/control/compat.py:22](../../coinpilot/control/compat.py#L22)），本次不新增/修改声明字段，代理无需升级。
 6. **身份稳定**：步骤 `id`、模板 `state_key` 稳定，排序、改名、导入导出都不破坏当天断点和历史记录的对应关系。
 7. **移动端同功能**：窄屏单列、底部抽屉、触控目标 ≥ 44px，不依赖拖拽（改用 ↑↓）。
 
@@ -85,7 +87,7 @@
 ### 3.3 步骤身份（`id`）与断点
 
 - 新步骤生成稳定 `id`（如 `s-3f9a1c2e`），保存到 `tasks[].id`，排序/复制/导出都保留；`enabled` 同理。
-- 打开**旧模板**（快照里没有 `id`）时，编辑器为每步补上与当前隐式值一致的 `id`：`{app}:{task}:{index+1}`（[coinpilot/plan.py:511](../coinpilot/plan.py#L511)），这样首次保存写显式 `id` 后，当天断点和任务记录仍能对上；之后排序不再改变身份。
+- 打开**旧模板**（快照里没有 `id`）时，编辑器为每步补上与当前隐式值一致的 `id`：`{app}:{task}:{index+1}`（[coinpilot/plan.py:511](../../coinpilot/plan.py#L511)），这样首次保存写显式 `id` 后，当天断点和任务记录仍能对上；之后排序不再改变身份。
 - `_build_template_snapshot` 透传 `id`、`enabled`；校验 `id` 为非空字符串、≤ 64 字符、步骤内唯一（`plan_from_dict` 已有重复检查）。缺省仍按旧规则生成。
 - 模板创建时若方案没有 `state_key`，写入 `state_key = 模板名`（与当前默认解析结果一致）；以后改名不改 `state_key`，断点不重置。导入的配置保留文件里的 `state_key`。
 
@@ -178,14 +180,14 @@ sample_interval = "random(4, 8)"
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/templates/{id}/export?format=toml\|json` | 返回文件下载（`Content-Disposition: attachment`，UTF-8 文件名 `<模板名>.toml`），复用 `_send_bytes`（参考附件下载 [web_server.py:1578](../coinpilot/control/web_server.py#L1578)） |
+| GET | `/api/templates/{id}/export?format=toml\|json` | 返回文件下载（`Content-Disposition: attachment`，UTF-8 文件名 `<模板名>.toml`），复用 `_send_bytes`（参考附件下载 [web_server.py:1578](../../coinpilot/control/web_server.py#L1578)） |
 | POST | `/api/templates/import` | body `{content, format?: "toml"\|"json", name?, overwrite?: bool}`；前端用 `FileReader` 读文件文本或粘贴文本后提交，无需 multipart |
 | POST | `/api/jobs`（已有） | 见 §7，增加 `plan` 形态 |
 
 - 导入：`templates.py` 拆出 `plan_definition_from_text(content, fmt)`（`plan_definition_from_file` 调用它），用 `plan_from_dict(raw, source=filename)` 校验；通过后 `store.create_template(name, {"plan": raw})` **原样保存**（保留全部顶层键、`id`、`enabled`）。名称优先级：请求 `name` > `plan.name` > 文件名。
-- 重名：默认返回 409 `template_exists` 并带建议名（`<name> 副本`），前端提供「另存为副本 / 覆盖现有（传 `overwrite: true` + `template_id`）」。覆盖走 `update_template`，定义变化时 `revision + 1`（[store.py:1209](../coinpilot/control/store.py#L1209)）。
+- 重名：默认返回 409 `template_exists` 并带建议名（`<name> 副本`），前端提供「另存为副本 / 覆盖现有（传 `overwrite: true` + `template_id`）」。覆盖走 `update_template`，定义变化时 `revision + 1`（[store.py:1209](../../coinpilot/control/store.py#L1209)）。
 - 校验失败返回 400 `invalid_params` 与 `PlanError` 原文（含未知顶层键、未知参数、表达式语法、重复 `id`）；`configs/devices.toml` 这类多设备清单会得到「未知顶层配置 devices」，前端提示「这不是计划配置文件」。
-- 大小：沿用 `_read_body` 的 1 MiB 限制（[web_server.py:525](../coinpilot/control/web_server.py#L525)），超限 413。
+- 大小：沿用 `_read_body` 的 1 MiB 限制（[web_server.py:525](../../coinpilot/control/web_server.py#L525)），超限 413。
 - 权限：导出 GET 需登录会话；导入 POST 需登录 + CSRF（与其他写接口一致），写 `template_imported` 事件。
 
 ### 6.3 TOML 写出器
@@ -226,7 +228,7 @@ sample_interval = "random(4, 8)"
 
 ### 7.2 服务端支持表达式（任务模式）
 
-- 现状：`/api/jobs` 的 `tasks` 模式用 `validate_task_params` 严格校验，`"random(0.2, 0.4)"` 这类字符串会被拒绝；前端捕获 `invalid_params` 后用 `{}` 重试（[web/app.js:4177](../web/app.js#L4177)）。
+- 现状：`/api/jobs` 的 `tasks` 模式用 `validate_task_params` 严格校验，`"random(0.2, 0.4)"` 这类字符串会被拒绝；前端捕获 `invalid_params` 后用 `{}` 重试（[web/app.js:4177](../../web/app.js#L4177)）。
 - 方案：`_api_submit_job` 的 `tasks` 分支对每个参数值先判断 `_is_plan_expression`，是表达式则用 `plan.resolve_value` 抽样一次得到具体值，再用 `validate_task_params` 校验并**把抽样结果写入作业快照**。单任务作业只跑一次，提交时抽样与执行时抽样等价，且作业详情能看到本次实际参数。
 - 作业文件/代理侧不变：快照里是具体值，`job_mode._parse_tasks` 仍严格校验。
 - 顺带：作业详情页的「重新提交/再试一次」复用同一个弹层（`plan_snapshot` 里取出参数）。
@@ -267,7 +269,7 @@ sample_interval = "random(4, 8)"
 
 ### 8.3 服务端：`POST /api/jobs` 支持 `plan`
 
-- 现有 `tasks` 模式要求单应用（[web_server.py:2179](../coinpilot/control/web_server.py#L2179)）且没有轮数/间隔，无法直接提交多步多应用计划。
+- 现有 `tasks` 模式要求单应用（[web_server.py:2179](../../coinpilot/control/web_server.py#L2179)）且没有轮数/间隔，无法直接提交多步多应用计划。
 - 增加 `plan` body（与 `tasks`、`template_id` 三选一）：用 `plan_from_dict` 校验，快照存 `{"plan": plan}`；`title` 取 `plan.name` 或 `_job_title_from_snapshot`；`resume` 允许 `continue`/`fresh`；多设备/设备组按现有逻辑生成多个作业。
 - `plan` 模式与模板提交共用同一条执行链路（`dispatcher._start_payload` 已支持 `snapshot["plan"]`）。
 - 不传 `state_key` 时服务端不自动生成（保持 `plan_from_dict` 由 `name` 推导），但**必须**有 `name` 或 `state_key`，否则拒绝（避免落到默认 `<memory>` 导致所有匿名计划共用断点）；任务中心计划篮默认带一个名称（如「手动计划 · 10:30」）。
@@ -276,7 +278,7 @@ sample_interval = "random(4, 8)"
 
 ## 9. 移动端
 
-- 断点沿用 720px（[web/style.css:1327](../web/style.css#L1327)），模板编辑两栏在窄屏变单列：
+- 断点沿用 720px（[web/style.css:1327](../../web/style.css#L1327)），模板编辑两栏在窄屏变单列：
   - 头部：`←`、模板名、保存（主按钮）；导入/导出/恢复默认收进 ⋯ 菜单。
   - 步骤列表全宽；行操作收起，只保留拖拽手柄（触屏不启用拖拽）与 ⋯ 菜单（上移/下移/停用/复制/删除）；点击整行打开参数抽屉。
   - 参数抽屉：底部弹出、约 88dvh、圆角顶部 + 把手；头部固定（步骤名、已改数量、关闭），内容滚动，底部固定「恢复本步骤默认 / 完成」；`已修改 / 全部` 分段与桌面一致；字段单列。
@@ -293,11 +295,11 @@ sample_interval = "random(4, 8)"
 
 | 类别 | 变更 | 位置 |
 | --- | --- | --- |
-| 快照构建 | `_build_template_snapshot` 接受并透传 `tasks[].id`、`tasks[].enabled`；校验 `id` 唯一；`task_interval`/`rounds` 接受表达式字符串（用 `plan_from_dict` 校验） | [web_server.py:291](../coinpilot/control/web_server.py#L291) |
-| 模板创建 | 方案无 `state_key` 时写入 `state_key = 模板名`，改名不再重置断点 | [web_server.py:1797](../coinpilot/control/web_server.py#L1797) |
+| 快照构建 | `_build_template_snapshot` 接受并透传 `tasks[].id`、`tasks[].enabled`；校验 `id` 唯一；`task_interval`/`rounds` 接受表达式字符串（用 `plan_from_dict` 校验） | [web_server.py:291](../../coinpilot/control/web_server.py#L291) |
+| 模板创建 | 方案无 `state_key` 时写入 `state_key = 模板名`，改名不再重置断点 | [web_server.py:1797](../../coinpilot/control/web_server.py#L1797) |
 | 导入导出 | `GET /api/templates/{id}/export?format=toml\|json`、`POST /api/templates/import` | `web_server.py`、`templates.py` |
 | TOML 写出 | 新增 `coinpilot/plan_export.py`（`dump_plan_toml`） | 新文件 |
-| 作业提交 | `POST /api/jobs` 增加 `plan` 形态；`tasks` 模式支持表达式（提交时抽样） | [web_server.py:2082](../coinpilot/control/web_server.py#L2082) |
+| 作业提交 | `POST /api/jobs` 增加 `plan` 形态；`tasks` 模式支持表达式（提交时抽样） | [web_server.py:2082](../../coinpilot/control/web_server.py#L2082) |
 | 模板编辑 | 步骤优先布局、已修改/全部视图、恢复默认、排序/停用/复制、`id` 生成、稀疏参数、导入导出弹窗 | `web/app.js`（新 `web/plan.js`） |
 | 统计重提 | 参数弹层、去掉静默 `{}` 回退、可选目标设备与优先级 | `web/app.js` |
 | 任务中心 | 计划篮、多设备/设备组、保存为模板/从模板载入 | `web/app.js` |
@@ -312,8 +314,8 @@ sample_interval = "random(4, 8)"
 2. **稀疏参数**：等于默认值的显式值在下次保存时被去掉，模板跟随任务默认值变化；若用户需要「钉死」默认值，可显式填同一个值——当前无法区分「显式默认」与「未设置」，按未设置处理（文档说明）。
 3. **表达式**：模板与计划模式保留表达式逐轮抽样；单任务提交在提交时抽样一次并写入快照，作业详情可核对。
 4. **TOML 写出**：只支持计划配置子集，不输出注释；用 `configs/*.toml` 全量往返测试兜底；若后续出现新值类型（如 datetime）需扩展或改用 `tomli-w`。
-5. **导入安全**：只解析文本，不写文件、不执行；1 MiB 限制；`plan_from_dict` 拒绝未知键；导入的 `logging.dir`/`recovery.incident_dir` 等路径在作业模式下被代理运行目录覆盖（[job_mode.py:256](../coinpilot/job_mode.py#L256)），不产生越权写路径。
-6. **目录版本**：不改任务声明，避免「加字段 = 换目录版本 = 所有代理停止接单」（见 [WEB_ROADMAP.md](WEB_ROADMAP.md) P1-2）。
+5. **导入安全**：只解析文本，不写文件、不执行；1 MiB 限制；`plan_from_dict` 拒绝未知键；导入的 `logging.dir`/`recovery.incident_dir` 等路径在作业模式下被代理运行目录覆盖（[job_mode.py:256](../../coinpilot/job_mode.py#L256)），不产生越权写路径。
+6. **目录版本**：不改任务声明，避免「加字段 = 换目录版本 = 所有代理停止接单」（见 [WEB_ROADMAP.md](../web/WEB_ROADMAP.md) P1-2）。
 7. **并发编辑**：同一模板两人同时编辑，后保存覆盖先保存；P2 可加 `base_revision` 乐观锁（不一致返回 409）。
 8. **不做**：自定义任务/脚本；模板版本历史回滚；表达式图形化编辑器（只提供输入与校验）；无限轮数 `rounds=0` 在编辑器里仍限制 1~100（导入的 0 轮模板只读提示，保存时要求改为 ≥1）。
 
@@ -353,14 +355,14 @@ sample_interval = "random(4, 8)"
 
 | 变更 | 位置 |
 | --- | --- |
-| 模板快照透传 `tasks[].id` / `tasks[].enabled`，校验 id 唯一与长度；`rounds` / `task_interval` 接受随机表达式；支持 `round_interval` / `app_grouping` / `app_switch_interval` / `state_key` / `day_reset_hour` / `resume` 表单字段，其余计划字段（`logging` / `recovery` / `description` 等）保存时原样保留 | [web_server.py](../coinpilot/control/web_server.py) `_build_template_snapshot` |
+| 模板快照透传 `tasks[].id` / `tasks[].enabled`，校验 id 唯一与长度；`rounds` / `task_interval` 接受随机表达式；支持 `round_interval` / `app_grouping` / `app_switch_interval` / `state_key` / `day_reset_hour` / `resume` 表单字段，其余计划字段（`logging` / `recovery` / `description` 等）保存时原样保留 | [web_server.py](../../coinpilot/control/web_server.py) `_build_template_snapshot` |
 | 模板创建时固定 `state_key = 模板名`（已写则用原值），改名不再重置断点 | 同上 |
 | 模板部分更新（只带 `rounds` / `tasks` 等）从原快照补齐其余计划字段 | `_api_template_update` |
 | `GET /api/templates/{id}/export?format=toml\|json`：下载文件，UTF-8 文件名，TOML 与 `configs/*.toml` 同构 | `_api_template_export` |
 | `POST /api/templates/import`：`{content, format, name, dry_run, overwrite, template_id}`；`dry_run` 只返回预览；同名默认 409，可覆盖（定义变化才递增修订） | `_api_template_import` |
 | `POST /api/jobs` 支持 `plan` 形态（多步多应用、可 `resume=fresh`，必须带 `name` 或 `state_key`）；`tasks` 模式的随机表达式在提交时抽样一次并写入快照 | `_api_submit_job` |
 | 新增 `coinpilot/plan_export.py`：标准库 TOML 写出器（`dump_plan_toml`），空参数表写 `params = {}` | 新文件 |
-| `templates.py` 拆出 `plan_definition_from_text`，导入统一走 `plan_from_dict` 校验后原样保存 | [templates.py](../coinpilot/control/templates.py) |
+| `templates.py` 拆出 `plan_definition_from_text`，导入统一走 `plan_from_dict` 校验后原样保存 | [templates.py](../../coinpilot/control/templates.py) |
 
 ### 14.2 前端
 

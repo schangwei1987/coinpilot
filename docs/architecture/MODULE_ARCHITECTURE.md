@@ -4,7 +4,7 @@
 > （AppProfile / AppSession）与 `coinpilot/runtime/`
 > （日志 / 断点 / 恢复 / 事故包），以及 `fleet.py` / `worker.py` 多设备层。
 > 本文的模块契约保持不变；完整分层见
-> [ARCHITECTURE.md §18](ARCHITECTURE.md) 与 [README](../README.md)。
+> [ARCHITECTURE.md §18](ARCHITECTURE.md) 与 [README](../../README.md)。
 
 > **应用实现边界**：模块、Overlay、视觉规则和任务实现属于具体应用，
 > 快手版本位于 `coinpilot/apps/kuaishou/`。根目录的 `coinpilot/modules/`、
@@ -845,11 +845,11 @@ python main.py --inspect
 
 | 能力 | 位置 | 说明 |
 |---|---|---|
-| 设备原子操作 | [device.py](../coinpilot/device.py) | 截图、dump、点击、滑动、返回、输入、前后台、启动、断线重连 |
+| 设备原子操作 | [device.py](../../coinpilot/device.py) | 截图、dump、点击、滑动、返回、输入、前后台、启动、断线重连 |
 | 点击/滑动随机化 | `jittered_point` / `click_bounds` / `swipe_up` | 控件内随机点、随机轨迹与时长 |
-| 视觉识别 | [vision.py](../coinpilot/apps/kuaishou/vision.py) | 起点按钮、继续赚钱、进度环三个纯函数 |
-| 随机互动 | [interact.py](../coinpilot/apps/kuaishou/interact.py) + [tasks/base.py](../coinpilot/apps/kuaishou/tasks/base.py) | 点赞/收藏/评论、评论面板、概率组合、异常忽略 |
-| 进程重启 | [device.py:383](../coinpilot/device.py#L383) `restart_app` | 只负责「杀进程 + 启动」 |
+| 视觉识别 | [vision.py](../../coinpilot/apps/kuaishou/vision.py) | 起点按钮、继续赚钱、进度环三个纯函数 |
+| 随机互动 | [interact.py](../../coinpilot/apps/kuaishou/interact.py) + [tasks/base.py](../../coinpilot/apps/kuaishou/tasks/base.py) | 点赞/收藏/评论、评论面板、概率组合、异常忽略 |
+| 进程重启 | [device.py:383](../../coinpilot/device.py#L383) `restart_app` | 只负责「杀进程 + 启动」 |
 | 页面级读取 | `countdown_text` / `ring_bounds` / `find_claim` / `state` | 单一用途的读取能力，后续并入控件 |
 
 这些不重写，只搬家：设备层保留；互动层保留，评论面板在 Phase 3 可选下沉为 overlay。

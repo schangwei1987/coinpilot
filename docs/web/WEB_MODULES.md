@@ -3,8 +3,8 @@
 > 依据当前代码（`coinpilot/version.py` 中 `APP_VERSION = 0.12.0`，接口版本 1）
 > 逐项整理，用于功能梳理和后续完善修改。整理时间 2026-12-16。
 > 启动方式、部署步骤见 [WEB_CONSOLE_USAGE.md](WEB_CONSOLE_USAGE.md)；
-> 模板/Cron 语义见 [SCHEDULING.md](SCHEDULING.md)；实时屏幕见
-> [SCREEN_LIVE.md](SCREEN_LIVE.md)。
+> 模板/Cron 语义见 [SCHEDULING.md](../architecture/SCHEDULING.md)；实时屏幕见
+> [SCREEN_LIVE.md](../architecture/SCREEN_LIVE.md)。
 
 ## 1. 总体结构
 

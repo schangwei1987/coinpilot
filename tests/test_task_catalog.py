@@ -15,11 +15,11 @@ from coinpilot.tasks.declaration import (ParamSpec, TaskCatalogError,
 from coinpilot.tasks.spec import TaskSpec
 
 _STANDARD_DOC = (
-    Path(__file__).resolve().parents[1] / "docs" / "TASK_STANDARD.md")
+    Path(__file__).resolve().parents[1] / "docs" / "standards" / "TASK_STANDARD.md")
 
 
 def _standard_doc_task_tables() -> dict[str, list[str]]:
-    """解析 docs/TASK_STANDARD.md §7 的逐应用任务表：{应用标题: [任务键]}。"""
+    """解析 docs/standards/TASK_STANDARD.md §7 的逐应用任务表：{应用标题: [任务键]}。"""
     text = _STANDARD_DOC.read_text(encoding="utf-8")
     start = text.index("## 7. ")
     end = text.index("## 8. ")
@@ -50,7 +50,7 @@ class TaskCatalogTest(unittest.TestCase):
         self.assertEqual(len(catalog["version"]), 64)
         apps = {app["key"]: app for app in catalog["apps"]}
         # 应用集合与任务数从注册表派生；「应该有哪些任务」由
-        # docs/TASK_STANDARD.md §7 清单守卫（见 TaskStandardDocTest）。
+        # docs/standards/TASK_STANDARD.md §7 清单守卫（见 TaskStandardDocTest）。
         self.assertEqual(set(apps), {profile.key for profile in list_apps()})
         for profile in list_apps():
             self.assertEqual(
@@ -198,7 +198,7 @@ class TaskCatalogTest(unittest.TestCase):
 
 
 class TaskStandardDocTest(unittest.TestCase):
-    """docs/TASK_STANDARD.md §7 清单是任务集合「防误删」的期望清单。"""
+    """docs/standards/TASK_STANDARD.md §7 清单是任务集合「防误删」的期望清单。"""
 
     def test_section7_lists_exactly_registered_tasks(self):
         tables = _standard_doc_task_tables()

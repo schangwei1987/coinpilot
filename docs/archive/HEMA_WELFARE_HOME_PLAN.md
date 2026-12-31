@@ -1,5 +1,7 @@
 # 河马剧场重构方案：福利中心作为任务起点页
 
+> **归档**：本文件为历史记录，内容已冻结，不再随代码更新；现行规则与最新文档见 [docs/README.md](../README.md)。
+
 > 状态：**已实施**（2026-12-17）  
 > 涉及应用：河马剧场 `hema`（`com.dz.hmjc`）  
 > 原则：本方案只重构起点页与导航/弹窗基础设施，不改变现有任务业务行为、配置格式、任务键和断点状态结构。
@@ -171,7 +173,7 @@
 
 ### Step 5：收尾与回归
 
-- 更新 `docs/HEMA_SIGNIN.md`、`docs/HEMA_WATCH_DRAMA.md`、`docs/ARCHITECTURE.md`（起点页描述）、`main.py` 注释。
+- 更新 `docs/apps/hema/HEMA_SIGNIN.md`、`docs/apps/hema/HEMA_WATCH_DRAMA.md`、`docs/architecture/ARCHITECTURE.md`（起点页描述）、`main.py` 注释。
 - 全量单测：`python -m unittest discover -s tests`。
 - 真机验收清单：
   1. 冷启动：原生首页/启动广告 → 自动点金币控件进福利中心 → 入口无遮挡；`--open-only` 停在福利中心。

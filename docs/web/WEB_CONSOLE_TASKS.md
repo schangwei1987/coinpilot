@@ -1,7 +1,7 @@
 # 收尾任务清单：Docker 化多设备任务控制台
 
-> 对照 [WEB_CONSOLE_PLAN.md](WEB_CONSOLE_PLAN.md) 与
-> [WEB_CONSOLE_IMPLEMENTATION_ORDER.md](WEB_CONSOLE_IMPLEMENTATION_ORDER.md)。
+> 对照 [WEB_CONSOLE_PLAN.md](../archive/WEB_CONSOLE_PLAN.md) 与
+> [WEB_CONSOLE_IMPLEMENTATION_ORDER.md](../archive/WEB_CONSOLE_IMPLEMENTATION_ORDER.md)。
 > 步骤 0–12 的主体代码已落地；T1–T4 已完成并做过真实 Docker 验证。
 > P1 已用两台真机（192.168.0.201/202）在容器中完成执行链路、并行作业、
 > 取消/暂停、故障恢复、备份恢复、实时屏幕协议与浏览器回归、负载限制、
@@ -157,11 +157,11 @@
 
 ### T8 更新过时文档 ✅
 
-- [x] [WEB_CONSOLE_PLAN.md](WEB_CONSOLE_PLAN.md) 顶部状态从“方案，尚未
+- [x] [WEB_CONSOLE_PLAN.md](../archive/WEB_CONSOLE_PLAN.md) 顶部状态从“方案，尚未
   实现”改为当前实施状态，并在已知限制中补充未完成项。
-- [x] [DEVICE_SCREEN.md](DEVICE_SCREEN.md) 删除“步骤 11 尚未实现”，改为
-  指向 [SCREEN_LIVE.md](SCREEN_LIVE.md)。
-- [x] [AGENT_CONNECTION.md](AGENT_CONNECTION.md) 第 7 节当前边界已过时
+- [x] [DEVICE_SCREEN.md](../architecture/DEVICE_SCREEN.md) 删除“步骤 11 尚未实现”，改为
+  指向 [SCREEN_LIVE.md](../architecture/SCREEN_LIVE.md)。
+- [x] [AGENT_CONNECTION.md](../architecture/AGENT_CONNECTION.md) 第 7 节当前边界已过时
   （作业进程、派发、网页等已实现），按现状更新。
 - [x] [WEB_CONSOLE_USAGE.md](WEB_CONSOLE_USAGE.md) 在 T1–T3 完成后更新
   页面结构、接口表和“当前边界”。

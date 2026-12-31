@@ -34,7 +34,7 @@
 ### 1.1 "可能有副作用"是什么意思
 
 作业详情里步骤结果的 `may_have_side_effects` 字段按 `entered` 与
-`outcome` 推导（[coinpilot/runtime/observer.py](coinpilot/runtime/observer.py)）：
+`outcome` 推导（[coinpilot/runtime/observer.py](../../coinpilot/runtime/observer.py)）：
 
 ```python
 "may_have_side_effects": may_have_side_effects(outcome, entered)
@@ -47,7 +47,7 @@
 
 为什么重要：金币、签到这类动作有每日次数限制。一个“失败/卡住”的步骤
 很可能已经领过奖励，重跑会白跑甚至触发风控。所以系统对 `unknown` 结果
-不自动重试，必须人工核对（[JOB_FILE.md](JOB_FILE.md) §3 也有说明）。
+不自动重试，必须人工核对（[JOB_FILE.md](../architecture/JOB_FILE.md) §3 也有说明）。
 
 页面现在只在 `blocked`/`failed`/`interrupted` 时显示“可能已产生副作用”，
 并带 tooltip「已进入任务执行，可能已在手机完成领取/签到；重跑前请先核对」；
@@ -59,9 +59,9 @@
 
 | 路径 | 触发条件 | 代码 |
 | --- | --- | --- |
-| 结果文件不可用 | 进程结束但没有 `result.json`、文件损坏、`status` 非法 | [agent/jobs.py:533](coinpilot/agent/jobs.py#L533) |
-| 租约到期失联 | 代理已接受/已投递后超时未回报 | [store.py:1371](coinpilot/control/store.py#L1371) |
-| 投递状态不确定 | 代理回 `attempt_exists` 或未知错误 | [dispatcher.py:305](coinpilot/control/dispatcher.py#L305) |
+| 结果文件不可用 | 进程结束但没有 `result.json`、文件损坏、`status` 非法 | [agent/jobs.py:533](../../coinpilot/agent/jobs.py#L533) |
+| 租约到期失联 | 代理已接受/已投递后超时未回报 | [store.py:1371](../../coinpilot/control/store.py#L1371) |
+| 投递状态不确定 | 代理回 `attempt_exists` 或未知错误 | [dispatcher.py:305](../../coinpilot/control/dispatcher.py#L305) |
 
 它的特殊性在于：**会封锁设备派发**（写 `devices.blocked_by_job_id`），
 直到人工在详情里三选一（标记完成 / 确认未执行重新排队 / 放弃）。
@@ -79,9 +79,9 @@
 
 ### 1.3 "运行"要显示的主要信息（当前缺什么）
 
-现在 [web/app.js:1085](web/app.js#L1085) 的作业行只显示
+现在 [web/app.js:1085](../../web/app.js#L1085) 的作业行只显示
 `job.device_id`、作业号前 12 位、时间、错误摘要。服务端
-[job_summary](coinpilot/control/web_server.py#L109) 也没有任务名和设备名。
+[job_summary](../../coinpilot/control/web_server.py#L109) 也没有任务名和设备名。
 
 需要补：
 
@@ -99,7 +99,7 @@
 
 ### 1.4 设备自动刷新改为默认关闭
 
-现状：`setInterval(poll, 1000)`（[app.js:2825](web/app.js#L2825)），
+现状：`setInterval(poll, 1000)`（[app.js:2825](../../web/app.js#L2825)），
 每 1 秒刷新作业；在设备页还会刷设备、每 2 秒抓一次截图。
 
 建议：
@@ -114,7 +114,7 @@
 - 升级横幅的自动刷新逻辑保留，但只在"自动刷新=关"且页面空闲时也生效。
 
 顺带必须修：`/api/devices` 每次调用会
-`list_jobs(limit=5000)` 全表扫一遍算活动/排队（[web_server.py:806](coinpilot/control/web_server.py#L806)），
+`list_jobs(limit=5000)` 全表扫一遍算活动/排队（[web_server.py:806](../../coinpilot/control/web_server.py#L806)），
 1 秒一次时是明显浪费。改成 SQL 聚合（`GROUP BY device_id, status`）
 后，即使打开自动刷新也不心疼。
 
@@ -171,7 +171,7 @@
 | 断点策略 `resume_policy` | 当天重复进入时跳不跳过 | 已有 `auto`/`checkpoint`/`always` | 不动 |
 
 为什么必须分开：`resume_policy = auto` 的含义是"用 `is_done` 探测
-服务端状态，已完成就跳过"（[checkpoint.py:308](coinpilot/runtime/checkpoint.py#L308)）。
+服务端状态，已完成就跳过"（[checkpoint.py:308](../../coinpilot/runtime/checkpoint.py#L308)）。
 而"每天跑 4 次"的任务（比如看广告、宝箱）恰恰需要**重复进入**，
 探测会一直返回"未完成"或"已完成"都不对。把它们塞进同一个字段，
 会让断点语义变形。
@@ -274,7 +274,7 @@ CREATE TABLE device_task_status (
 
 现状：`schedule_occurrences` 只记录触发时刻的 `queued / skipped`，
 **不记录作业最终结果**；`job_id` 在表里但接口和 UI 都没 join
-（[web/app.js:1861](web/app.js#L1861) 只显示 device_id 和"已生成作业"）。
+（[web/app.js:1861](../../web/app.js#L1861) 只显示 device_id 和"已生成作业"）。
 
 建议分两步：
 
@@ -320,7 +320,7 @@ CREATE TABLE device_task_status (
   需登录 + CSRF，写 `device_renamed` 事件）；
 - `ControlStore` 增 `set_device_name`；
 - 确认自动上报不会覆盖：现有逻辑是
-  `name = device["name"] or reported_name`（[store.py:697](coinpilot/control/store.py#L697)），
+  `name = device["name"] or reported_name`（[store.py:697](../../coinpilot/control/store.py#L697)），
   手工名优先，符合预期；但"清空名字"要显式允许回落；
 - 设备卡片名字改为可点击编辑（铅笔图标），不再单独占一个按钮；
 - 全链路补 `device_name`：`/api/jobs`、`/api/jobs/{id}`、
@@ -349,13 +349,13 @@ CREATE TABLE device_task_status (
 这是既有缺陷，不修会让上面两项在数据量上来后失效：
 
 - `ControlStore.list_jobs` 是 `ORDER BY created_at ASC ... LIMIT ?`
-  （[store.py:972](coinpilot/control/store.py#L972)），返回的是**最旧**
-  的 N 条；`_api_jobs` 拿到后再倒序展示（[web_server.py:938](coinpilot/control/web_server.py#L938)）。
+  （[store.py:972](../../coinpilot/control/store.py#L972)），返回的是**最旧**
+  的 N 条；`_api_jobs` 拿到后再倒序展示（[web_server.py:938](../../coinpilot/control/web_server.py#L938)）。
   作业超过 `limit` 后，最新作业反而看不到。
 - 同一接口先 `limit` 再按 `status` 过滤（Python 侧），
   筛选"失败"时可能返回 0 条，即使有大量失败。
 - `/api/devices` 用 `list_jobs(limit=5000)` 算活动作业，超过 5000 条后
-  活动作业会被漏掉（[web_server.py:806](coinpilot/control/web_server.py#L806)）。
+  活动作业会被漏掉（[web_server.py:806](../../coinpilot/control/web_server.py#L806)）。
 
 修法：
 - `list_jobs` 改为 `ORDER BY created_at DESC, id DESC LIMIT ?`，并把
@@ -396,10 +396,10 @@ CREATE TABLE device_task_status (
   计划加载器需要接受该键（目前 `_ITEM_KEYS` 会拒绝未知键）。
 
 > **重要兼容性**：任务目录的 `version` 是声明 `to_dict()` 的 SHA-256
-> （[catalog.py:72](coinpilot/tasks/catalog.py#L72)），而
+> （[catalog.py:72](../../coinpilot/tasks/catalog.py#L72)），而
 > `agent_compatible` 要求代理上报的版本**完全相等**
-> （[compat.py:22](coinpilot/control/compat.py#L22)），派发循环会跳过
-> 不兼容代理（[dispatcher.py:125](coinpilot/control/dispatcher.py#L125)）。
+> （[compat.py:22](../../coinpilot/control/compat.py#L22)），派发循环会跳过
+> 不兼容代理（[dispatcher.py:125](../../coinpilot/control/dispatcher.py#L125)）。
 > 加字段 = 换目录版本 = 所有代理停止接单。必须与控制面**同时升级**，
 > 并在升级说明里写清楚。建议顺带把摘要拆成"执行摘要"（key/revision/
 > 参数）和"展示摘要"（label/category），避免以后改文案也触发停机。
@@ -525,7 +525,7 @@ CREATE TABLE device_task_status (
 2. **状态筛选在 limit 之后**——筛选结果可能为空。
 3. **目录版本敏感**（§P1-2）——加任何声明字段都会让所有代理"不兼容"
    并停止接单；需要把升级流程写成固定步骤。
-4. **模板更新无条件递增 revision**（[store.py:868](coinpilot/control/store.py#L868)）——
+4. **模板更新无条件递增 revision**（[store.py:868](../../coinpilot/control/store.py#L868)）——
    只改名字也 +1，会让"修订号"失去"定义变化"的含义；建议只在
    `definition` 变化时递增。
 5. **`unknown` 会封锁设备**，但设备卡只显示"结果未知封锁"，没有

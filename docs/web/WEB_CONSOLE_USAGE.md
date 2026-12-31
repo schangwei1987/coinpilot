@@ -7,7 +7,7 @@
 ## 1. 启动
 
 日常开发在本机直接运行，不走 Docker（Docker 只用于正式部署，见
-[DEPLOYMENT_UPGRADE.md](DEPLOYMENT_UPGRADE.md) 和 `deploy/README.md`）。
+[DEPLOYMENT_UPGRADE.md](../architecture/DEPLOYMENT_UPGRADE.md) 和 `deploy/README.md`）。
 
 ### 本机开发（推荐）
 
@@ -144,7 +144,7 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 | `/api/schedules/preview` 等 | Cron 后续触发时间预览 |
 | `/api/schedules/{id}/occurrences` | 定时触发记录，包括跳过原因 |
 
-模板、设备组、Cron 语义和错过触发规则详见 [SCHEDULING.md](SCHEDULING.md)。
+模板、设备组、Cron 语义和错过触发规则详见 [SCHEDULING.md](../architecture/SCHEDULING.md)。
 
 提交作业只接受设备编号、任务键和参数，不接受命令、可执行路径或任意环境
 变量。服务端按任务声明校验参数后生成计划快照。`Idempotency-Key` 相同且
@@ -164,7 +164,7 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
   添加设备向导（选择代理、登记地址、无线配对和待确认设备状态）、修改地址、
   重新连接、暂停/恢复派发、点击铅笔图标重命名，以及按需打开的屏幕区域（截图每 2 秒最多刷新一次，
   支持全屏和保存，切换到其他页面或后台时停止，规则见
-  [DEVICE_SCREEN.md](DEVICE_SCREEN.md)）；身份冲突单独提示并阻止执行；
+  [DEVICE_SCREEN.md](../architecture/DEVICE_SCREEN.md)）；身份冲突单独提示并阻止执行；
 - **任务中心**：应用和任务下拉框来自任务目录，参数表单按声明生成，高级参数
   折叠显示，提交时生成并复用同一个幂等键；
 - **运行记录**：列表两行显示「状态 + 任务标题」和「设备名 + 作业号 + 时间 + 耗时」，
@@ -198,9 +198,9 @@ USB 设备传入分别使用 `deploy/docker-compose.tls.yml` 和
 - 失败附件单文件上限 2 MiB、每次尝试最多上传 50 个，超过上限的文件跳过
   并记录警告；附件写入控制面日志卷，随执行尝试一起保留清理；
 - 设备归属迁移、代理动态多设备编排不在网页范围内；
-- 定时和模板功能见 [SCHEDULING.md](SCHEDULING.md)，实时屏幕实现与降级规则
-  见 [SCREEN_LIVE.md](SCREEN_LIVE.md)，部署升级、代理排空和保留清理见
-  [DEPLOYMENT_UPGRADE.md](DEPLOYMENT_UPGRADE.md)；
+- 定时和模板功能见 [SCHEDULING.md](../architecture/SCHEDULING.md)，实时屏幕实现与降级规则
+  见 [SCREEN_LIVE.md](../architecture/SCREEN_LIVE.md)，部署升级、代理排空和保留清理见
+  [DEPLOYMENT_UPGRADE.md](../architecture/DEPLOYMENT_UPGRADE.md)；
 - 默认 Compose 不配置 TLS 和反向代理，需叠加 `deploy/docker-compose.tls.yml`；
 - 桌面 1280px 与移动 360px 视口已用 Edge 无头浏览器完成回归；真实
   Android/iOS 手机浏览器人工冒烟尚未进行。

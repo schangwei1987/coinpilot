@@ -151,7 +151,7 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
 | 代码生效 | 重启脚本 | 重建镜像 |
 | TLS / 反向代理 | 不需要（回环地址明文） | `docker-compose.tls.yml` |
 
-本机开发说明见 [WEB_CONSOLE_USAGE.md](WEB_CONSOLE_USAGE.md) §1；`setup`
+本机开发说明见 [WEB_CONSOLE_USAGE.md](../web/WEB_CONSOLE_USAGE.md) §1；`setup`
 可重复执行，负责初始化用户、轮换失效的代理令牌、生成代理配置，并可在
 数据库迁移前自动备份。
 
@@ -209,4 +209,4 @@ attachments/`），主库 `attachments` 表记录归属、路径、大小、摘�
 
 当前没有在真实 Docker 构建环境运行镜像，也没有做多版本容器滚动升级的
 真机验证；多控制面高可用仍不在本期范围。验收项见
-[WEB_CONSOLE_TASKS.md](WEB_CONSOLE_TASKS.md)。
+[WEB_CONSOLE_TASKS.md](../web/WEB_CONSOLE_TASKS.md)。

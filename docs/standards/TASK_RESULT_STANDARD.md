@@ -44,7 +44,7 @@
 ## 4. 证据（evidence）约定
 
 - 公共结构：`entry{title,description,button,state}`、`progress{done,total}`、`counters{rounds,videos,pages,books,episodes,dramas,watched_seconds,reentries,failures,dead_streak,idle,...}`。
-- 业务字段保留顶层并被下游消费：`coin-balance` 的 `coins`/`source`（[store.py](../coinpilot/control/store.py) 收益快照硬契约）、`coin-split` 的 `signed/signup_next/already_signed_up/skip_reason/target_amount/balance/submit_unconfirmed` 等。
+- 业务字段保留顶层并被下游消费：`coin-balance` 的 `coins`/`source`（[store.py](../../coinpilot/control/store.py) 收益快照硬契约）、`coin-split` 的 `signed/signup_next/already_signed_up/skip_reason/target_amount/balance/submit_unconfirmed` 等。
 - 恢复耗尽时结果证据追加 `cause_code`（原始瞬态 code）；采证现场保留原始证据。
 
 ## 5. 逐任务完成条件与归一

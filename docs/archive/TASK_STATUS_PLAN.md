@@ -1,8 +1,10 @@
 # 任务统计页方案
 
+> **归档**：本文件为历史记录，内容已冻结，不再随代码更新；现行规则与最新文档见 [docs/README.md](../README.md)。
+
 > 状态：已按方案实施（2026-12-18）。调查基线：`APP_VERSION 0.12.0`，schema v8
-> 迁移至 v9。模块现状见 [WEB_MODULES.md](WEB_MODULES.md)，
-> 相关路线图见 [WEB_ROADMAP.md](WEB_ROADMAP.md) §3.3。
+> 迁移至 v9。模块现状见 [WEB_MODULES.md](../web/WEB_MODULES.md)，
+> 相关路线图见 [WEB_ROADMAP.md](../web/WEB_ROADMAP.md) §3.3。
 >
 > 实施落点：`db.py` migration 9（`task_records` / `coin_snapshots`）；
 > `store.py` 结果拆分落库与查询；`income.py` 余额快照作业、内置模板与默认停用规则；
@@ -38,7 +40,7 @@
 | 重新提交 | `POST /api/jobs` 已支持单设备单任务提交 | 详情面板复用该接口 |
 | 金币余额 | 现有任务与结果中没有余额字段 | 新增内部 `coin-balance` 任务、快照表与采集触发 |
 
-[WEB_ROADMAP.md](WEB_ROADMAP.md) §3.3 曾规划 `attempt_steps` 与
+[WEB_ROADMAP.md](../web/WEB_ROADMAP.md) §3.3 曾规划 `attempt_steps` 与
 `device_task_status`。本方案首版**只建原始记录表 `task_records`**，不建预聚合
 表：页面按天查询，配合索引在 SQLite 上足够；以后数据量增大再考虑汇总缓存，
 避免双写一致性负担。
@@ -110,8 +112,8 @@
 
 - 「无效」就是兜底状态，不区分 `unavailable` 的「今日已完成」与「入口不存在」，
   统一落入无效；详情里通过 `reason` 区分。
-- `outcome` 直接沿用 [JOB_FILE.md](JOB_FILE.md) §3 与
-  [TASK_STANDARD.md](TASK_STANDARD.md) §3 的小写取值，不新增第二套状态名。
+- `outcome` 直接沿用 [JOB_FILE.md](../architecture/JOB_FILE.md) §3 与
+  [TASK_STANDARD.md](../standards/TASK_STANDARD.md) §3 的小写取值，不新增第二套状态名。
 - 一天内同一任务执行多次（多轮/重复提交）会产生多条记录，综合状态按上述规则
   聚合：只要有一次 `done` 就是完成；没有完成但有过失败就是失败；其余为无效。
 

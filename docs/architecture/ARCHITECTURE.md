@@ -22,7 +22,7 @@
 > 采集截图 + UI dump + 日志尾部到 `debug/incidents/`；配置见 `[recovery]`。
 >
 > **2026-12 P6 文档与真机回归**：完整分层、断点、多设备、恢复和日志见
-> 本文 §18；2026-12-11 真机结果见 [REGRESSION.md](REGRESSION.md)。
+> 本文 §18；2026-12-11 真机结果见 [REGRESSION.md](../archive/REGRESSION.md)。
 >
 > **2026-12 应用代码隔离**：快手业务实现已归入
 > `coinpilot/apps/kuaishou/`，包括 `spec.py`、`vision.py`、`modules/`、
@@ -1513,7 +1513,7 @@ logs/<设备>/<日期>/<方案>/<run_id>/
 
 ### 18.8 真机回归
 
-回归记录见 [REGRESSION.md](REGRESSION.md)。2026-12-11 的 smoke2 在
+回归记录见 [REGRESSION.md](../archive/REGRESSION.md)。2026-12-11 的 smoke2 在
 PCT-AL10 1080×2310 上完成：
 
 - 看视频 / 看广告 / 打卡 / 小说 / 宝箱：done；

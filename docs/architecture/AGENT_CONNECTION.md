@@ -189,7 +189,7 @@ keepalive，超过 `2.5 × heartbeat_interval` 未收到控制面消息会主动
 ## 7. 当前边界
 
 - 网页设备管理已接入：登记设备、配对、修改地址、重新连接和暂停/恢复派发
-  见 [WEB_CONSOLE_USAGE.md](WEB_CONSOLE_USAGE.md)；
+  见 [WEB_CONSOLE_USAGE.md](../web/WEB_CONSOLE_USAGE.md)；
 - 作业进程、日志、失败附件和租约派发见 [AGENT_JOBS.md](AGENT_JOBS.md)
   与 [DISPATCH_RECOVERY.md](DISPATCH_RECOVERY.md)；
 - 代理连接 TLS 由控制面启动参数 `--agent-tls-cert/--agent-tls-key` 启用，

@@ -1,7 +1,9 @@
 # 运行记录 / 作业详情 UI 升级方案
 
+> **归档**：本文件为历史记录，内容已冻结，不再随代码更新；现行规则与最新文档见 [docs/README.md](../README.md)。
+
 > 状态：**已实施（2026-12-25）**：前端 `web/app.js` / `web/style.css`、控制面 `web_server.py` / `store.py` / `agent_server.py`、代理 `jobs.py` / `client.py`、日志 `runtime/logging.py` 与测试均已按本方案完成；交互原型保留用于对照。
-> 配套交互原型：[debug/ui-upgrade-prototype.html](../debug/ui-upgrade-prototype.html)
+> 配套交互原型：[debug/ui-upgrade-prototype.html](../../debug/ui-upgrade-prototype.html)
 > 范围：`运行记录` 列表页、`运行记录详情` 页、日志与失败附件相关接口。
 
 ## 0.0 已确认的决策（2026-12-25）
@@ -43,10 +45,10 @@
 
 ### 现状
 
-- 运行日志由 runner 子进程输出，agent 按行收集（[coinpilot/agent/jobs.py:320](../coinpilot/agent/jobs.py#L320)），控制面只存 `seq / ts / stream / text`（[coinpilot/control/log_store.py](../coinpilot/control/log_store.py)）。
-- 控制台输出格式是 `时间 [级别] 消息`（[coinpilot/runtime/logging.py:182](../coinpilot/runtime/logging.py#L182)），**没有**上下文；而写文件的格式 `_FILE_FORMAT` 其实已经带 `[device][app][task]`（[coinpilot/runtime/logging.py:30](../coinpilot/runtime/logging.py#L30)），只是没有进入日志流。
+- 运行日志由 runner 子进程输出，agent 按行收集（[coinpilot/agent/jobs.py:320](../../coinpilot/agent/jobs.py#L320)），控制面只存 `seq / ts / stream / text`（[coinpilot/control/log_store.py](../../coinpilot/control/log_store.py)）。
+- 控制台输出格式是 `时间 [级别] 消息`（[coinpilot/runtime/logging.py:182](../../coinpilot/runtime/logging.py#L182)），**没有**上下文；而写文件的格式 `_FILE_FORMAT` 其实已经带 `[device][app][task]`（[coinpilot/runtime/logging.py:30](../../coinpilot/runtime/logging.py#L30)），只是没有进入日志流。
 - 日志里有用的信息只有开头的计划清单行，例如：`1. [kuaishou/watch-novel] 看小说领金币  参数: max_minutes=200`，但之后每一行都丢失了任务归属。
-- 日志上下文字段在任务执行时是有的：`task_context(device=..., app=item.app, task=item.key)`（[coinpilot/runtime/checkpoint.py:295](../coinpilot/runtime/checkpoint.py#L295)），其中 `app`、`task` 正是英文键名：`kuaishou`、`watch-drama`。
+- 日志上下文字段在任务执行时是有的：`task_context(device=..., app=item.app, task=item.key)`（[coinpilot/runtime/checkpoint.py:295](../../coinpilot/runtime/checkpoint.py#L295)），其中 `app`、`task` 正是英文键名：`kuaishou`、`watch-drama`。
 
 ### 方案
 
@@ -78,9 +80,9 @@
 
 ### 现状
 
-- 列表列：状态 / 任务 / 设备 / 作业号 / 来源 / 创建时间 / 耗时 / 结果（[web/app.js:2033](../web/app.js#L2033)）。
+- 列表列：状态 / 任务 / 设备 / 作业号 / 来源 / 创建时间 / 耗时 / 结果（[web/app.js:2033](../../web/app.js#L2033)）。
 - 「任务」列是 `job.title`：模板作业显示模板名（如「每日日常」）、定时作业显示规则名、手动作业显示计划名；**看不出实际会跑哪些任务**。
-- 计划快照本身已随作业落库，后端只算了 `task_count`（[coinpilot/control/web_server.py:160](../coinpilot/control/web_server.py#L160)）。
+- 计划快照本身已随作业落库，后端只算了 `task_count`（[coinpilot/control/web_server.py:160](../../coinpilot/control/web_server.py#L160)）。
 
 ### 方案
 
@@ -141,7 +143,7 @@
 
 ### 现状
 
-- 详情页中是一个折叠的 `<details>`，里面是 `JSON.stringify(job.plan_snapshot, null, 2)` 的原始 JSON（[web/app.js:2719-2760](../web/app.js#L2719)）。
+- 详情页中是一个折叠的 `<details>`，里面是 `JSON.stringify(job.plan_snapshot, null, 2)` 的原始 JSON（[web/app.js:2719-2760](../../web/app.js#L2719)）。
 - 快照里 `params: {}` 表示「全部用默认值」，用户看不出默认是多少；`random(5, 15)` 这类表达式也没有解释；`logging`、`recovery` 等运行配置混在一起。
 
 ### 方案（已定 D3：默认可视化，且只显示非默认参数）
@@ -174,11 +176,11 @@
 ### 用人话解释
 
 - 控制面把作业派给设备时，会创建一条**执行尝试（attempt）**，同时发一张**限时执行许可**，就是「租约（lease）」。
-- 设备上的 agent 在任务运行期间每 **10 秒**自动续租一次（`lease_renew_interval`，[coinpilot/agent/config.py:40](../coinpilot/agent/config.py#L40)），控制面每次把到期时间顺延 **120 秒**（`lease_seconds`，[coinpilot/control/dispatcher.py:34](../coinpilot/control/dispatcher.py#L34)）。
+- 设备上的 agent 在任务运行期间每 **10 秒**自动续租一次（`lease_renew_interval`，[coinpilot/agent/config.py:40](../../coinpilot/agent/config.py#L40)），控制面每次把到期时间顺延 **120 秒**（`lease_seconds`，[coinpilot/control/dispatcher.py:34](../../coinpilot/control/dispatcher.py#L34)）。
 - 控制面后台每 50ms 检查一次是否有尝试过期（`reap_expired`）。一旦超过 `lease_expires_at` 还没续上：
   - **设备还没接收**的尝试：安全释放（`expired`），作业重新排队，不产生副作用；
-  - **已投递/已接收**的尝试：标记「结果未知」（`unknown`），作业也进入「结果未知」，并锁住该设备等待人工核对（[coinpilot/control/store.py:2090](../coinpilot/control/store.py#L2090)），避免重复执行领金币这类有副作用的操作。
-- agent 续租时如果返回「租约失效」，会立刻停止任务进程（[coinpilot/agent/jobs.py:588](../coinpilot/agent/jobs.py#L588)）。
+  - **已投递/已接收**的尝试：标记「结果未知」（`unknown`），作业也进入「结果未知」，并锁住该设备等待人工核对（[coinpilot/control/store.py:2090](../../coinpilot/control/store.py#L2090)），避免重复执行领金币这类有副作用的操作。
+- agent 续租时如果返回「租约失效」，会立刻停止任务进程（[coinpilot/agent/jobs.py:588](../../coinpilot/agent/jobs.py#L588)）。
 
 ### 字段说明
 
@@ -252,7 +254,7 @@
 
 ### 结论：有用，不能直接删
 
-- 现在日志区上方显示 `当前尝试：8871a117d6fb49a9a26e93340673f613`（[web/app.js:2824-2834](../web/app.js#L2824)）。
+- 现在日志区上方显示 `当前尝试：8871a117d6fb49a9a26e93340673f613`（[web/app.js:2824-2834](../../web/app.js#L2824)）。
 - 这个 ID 是 `/api/attempts/{id}/log` 的查询参数，**对应「第 N 次尝试」**（attempt 表的 `number`）。一个作业失败重试后会有多条尝试，每条尝试的日志、附件、租约都独立；直接删掉用户就不知道在看哪一次的日志。
 - 问题是直接把 32 位主键暴露给用户，没有任何可读性。
 
@@ -274,7 +276,7 @@
 
 ### 现状
 
-- 按「尝试 → 事故现场（incident）→ 文件」分组（[web/app.js:2377-2515](../web/app.js#L2377)），结构本身是对的。
+- 按「尝试 → 事故现场（incident）→ 文件」分组（[web/app.js:2377-2515](../../web/app.js#L2377)），结构本身是对的。
 - 但新出现的事故会**默认展开**（`state.attachmentOpen[group.key] = true`），一次失败的作业会平铺出很多截图；只能逐个文件下载，没有整体导出。
 
 ### 方案
@@ -284,7 +286,7 @@
    - `全部展开` / `全部折叠`：一键切换当前作业所有事故现场。
    - `打包下载 ZIP`：带数量和体积提示，如 `打包下载 ZIP`（卡片摘要行显示 `2 个事故现场 · 8 个文件 · 3.2 MB`）；没有附件时禁用。
 3. **打包下载接口**：新增 `GET /api/jobs/{job_id}/attachments/zip`（沿用现有登录态 Cookie 鉴权）。
-   - 响应 `application/zip`，`Content-Disposition: attachment`，带 UTF-8 文件名（现有附件下载已有同样的编码写法，见 [web_server.py:1632](../coinpilot/control/web_server.py#L1632)）。
+   - 响应 `application/zip`，`Content-Disposition: attachment`，带 UTF-8 文件名（现有附件下载已有同样的编码写法，见 [web_server.py:1632](../../coinpilot/control/web_server.py#L1632)）。
    - 全部文件从附件存储读取；单个文件缺失时跳过并在 `00_说明.txt` 里记录，不整包失败。
    - 无附件返回 404 `no_attachments`；未配置附件存储返回 503。
 4. **ZIP 命名（便于转发调试）**：
@@ -323,7 +325,7 @@
 
 ### 现状
 
-- 事件卡片直接输出 `event.kind` + `JSON.stringify(event.detail)`，例如 `job_dispatched {"attempt_id":"...","lease_token":12}`，且倒序只取最近 80 条（[web/app.js:2677](../web/app.js#L2677)）。
+- 事件卡片直接输出 `event.kind` + `JSON.stringify(event.detail)`，例如 `job_dispatched {"attempt_id":"...","lease_token":12}`，且倒序只取最近 80 条（[web/app.js:2677](../../web/app.js#L2677)）。
 - `attachment_received` 一次事故 4 个文件就会出现 4 条几乎相同的原始事件，噪音很大。
 
 ### 方案

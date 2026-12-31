@@ -61,7 +61,7 @@
    按钮精确，无归一化/兜底/歧义拒绝，入口身份与按钮文案耦合；本地
    `WelfareTaskRow` 未接入通用 `TaskEntry`/`ctx.task_entry`。
 4. 河马 `TaskSpec`/`TaskDeclaration` 未声明任何恢复/采证策略。
-5. `docs/TASK_STANDARD.md` §7 中河马两项仍为 ⬜。
+5. `docs/standards/TASK_STANDARD.md` §7 中河马两项仍为 ⬜。
 
 河马需保留的独有能力：`WelfareTaskLocator` 的 H5 渲染等待、OCR 兜底、
 截图差分判到底、扫描报告（可读/不可读屏）、安全点击区与点击前微调。
@@ -199,7 +199,7 @@
 
 ### 目标
 
-对齐 `docs/TASK_STANDARD.md` §2–§3，消除「失败静默返回 `None` 被记为
+对齐 `docs/standards/TASK_STANDARD.md` §2–§3，消除「失败静默返回 `None` 被记为
 DONE」。
 
 ### 工作项
@@ -323,7 +323,7 @@ DONE」。
 ### 验收
 
 - 每个河马任务都能从 `TaskSpec` 读出明确的恢复/采证策略；
-- 与 `docs/TASK_STANDARD.md` 原则一致。
+- 与 `docs/standards/TASK_STANDARD.md` 原则一致。
 
 ---
 
@@ -366,14 +366,14 @@ DONE」。
 
 ### 工作项
 
-1. 更新 `docs/TASK_STANDARD.md` §7 清单：
+1. 更新 `docs/standards/TASK_STANDARD.md` §7 清单：
    - `daily-signin`、`watch-drama` 从 ⬜ 迁移到 🚧/✅ 并写明剩余待办；
 2. 同步任务 docstring：
    - `coinpilot/apps/hema/tasks/daily_signin.py` 头部「结束条件」说明补
      结果语义；
    - `coinpilot/apps/hema/tasks/watch_drama.py` 头部说明补恢复职责归属；
 3. 更新 `README.md` 任务入口/结果相关说明（如有描述变化）；
-4. 在 `TASK_STANDARD.md` 或 `docs/TASK_RECOVERY_PLAN.md` 记录河马 H5 特殊
+4. 在 `TASK_STANDARD.md` 或 `docs/archive/TASK_RECOVERY_PLAN.md` 记录河马 H5 特殊
    约定（OCR、扫描报告、安全点击）作为标准补充，避免后续任务按快手假设
    重写。
 

@@ -1,7 +1,9 @@
 # 实施方案：Docker 化多设备任务控制台
 
+> **归档**：本文件为历史记录，内容已冻结，不再随代码更新；现行规则与最新文档见 [docs/README.md](../README.md)。
+
 > 状态：步骤 0–12 主体已实现；尚未完成的真实环境验收和剩余缺口见
-> [WEB_CONSOLE_TASKS.md](WEB_CONSOLE_TASKS.md)。
+> [WEB_CONSOLE_TASKS.md](../web/WEB_CONSOLE_TASKS.md)。
 >
 > 目标：在现有 adb 自动化执行能力之上，增加 Docker 部署、Web 可视化、
 > 任务队列、定时任务、多设备并行、设备远程接入和实时日志，并用 SQLite
@@ -151,7 +153,7 @@
 - **events**：设备事件和人工操作，关联设备、作业和操作者。
 
 日志文件位置记录在执行尝试下，不单独建立日志行表。表结构、状态变化和
-备份用法见 [CONTROL_STORE.md](CONTROL_STORE.md)。
+备份用法见 [CONTROL_STORE.md](../architecture/CONTROL_STORE.md)。
 
 ### 4.3 SQLite 约束
 
@@ -192,7 +194,7 @@ SQLite 每次只允许一个写入事务，但本场景写入频率很低：作�
 
 控制面按任务目录校验提交内容，把任务、参数、计划和策略写入不可变作业
 文件；代理按固定参数数组启动入口，不经过 shell，不解释命令字符串。
-文件字段、结果和退出码见 [JOB_FILE.md](JOB_FILE.md)。
+文件字段、结果和退出码见 [JOB_FILE.md](../architecture/JOB_FILE.md)。
 这样网页无法借此执行任意命令，任务参数也不会出现在进程列表中。
 
 作业文件由控制面生成、代理落盘，包含：
@@ -272,7 +274,7 @@ SQLite 每次只允许一个写入事务，但本场景写入频率很低：作�
 
 ## 6. 设备接入与授权
 
-代理连接、消息字段、令牌和清单处理规则见 [AGENT_CONNECTION.md](AGENT_CONNECTION.md)。
+代理连接、消息字段、令牌和清单处理规则见 [AGENT_CONNECTION.md](../architecture/AGENT_CONNECTION.md)。
 
 ### 6.1 身份、地址和归属
 
@@ -334,7 +336,7 @@ DHCP 分配变化。
 - 预计耗时、是否支持断点续跑、自动重试规则；
 - 任务能否与同应用其他任务组成一次计划。
 
-声明结构、参数校验和目录摘要见 [TASK_CATALOG.md](TASK_CATALOG.md)。
+声明结构、参数校验和目录摘要见 [TASK_CATALOG.md](../standards/TASK_CATALOG.md)。
 
 声明随任务代码发布，由应用注册表统一提供给控制面。任务键是外部引用，
 不能随文案修改；行为或参数含义变化时提升声明修订。
@@ -655,4 +657,4 @@ host 网络；代理使用桥接网络主动向外连接即可。
   首期只读，不含音频和远程控制。
 - Docker 镜像、真机执行、多代理与定时、代理排空滚动升级、实时屏幕
   浏览器播放和负载限制已完成验收；剩余真实手机浏览器人工冒烟和可选改进，
-  详见 [WEB_CONSOLE_TASKS.md](WEB_CONSOLE_TASKS.md)。
+  详见 [WEB_CONSOLE_TASKS.md](../web/WEB_CONSOLE_TASKS.md)。

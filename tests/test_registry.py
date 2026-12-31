@@ -32,7 +32,7 @@ class RegistryTest(unittest.TestCase):
         return resolve_task_key(name, TASK_SPECS)
 
     def test_all_keys_registered(self):
-        # 任务集合的「防误删」由 docs/TASK_STANDARD.md §7 清单守卫
+        # 任务集合的「防误删」由 docs/standards/TASK_STANDARD.md §7 清单守卫
         # （tests/test_task_catalog.py::TaskStandardDocTest）；
         # 这里只校验注册表自身的形状与别名解析。
         keys = list(TASK_SPECS)
