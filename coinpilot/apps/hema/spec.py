@@ -391,7 +391,11 @@ FLIP_CARD_SAFE_Y_MAX_RATIO = 0.65     # 待做任务滚到屏幕中部：下边�
 AD_SKIP_MAX_Y_RATIO = 0.30            # 「跳过」只在屏幕顶部区域查找
 AD_ABANDON_PROMPT_HINTS = ("再玩一会", "奖励马上到手", "是否放弃领奖",
                            "确认要离开", "完整观看即可获得奖励",
-                           "可获得奖励", "可得奖励", "温馨提示")
+                           "可获得奖励", "可得奖励", "温馨提示",
+                           "确认要放弃")
+# 2026-12-31 0.201 实测百度激励视频（com.baidu.mobads.sdk.api.
+# MobRewardVideoActivity）：点「跳过」弹挽留弹窗「确认要放弃本次加速机会吗？」
+# +「继续观看」/「残忍离开」，弹窗后仍残留「跳过」节点。
 # 0.202 实测 AdBid（com.adbid.adx.activity.RewardedVideoActivity）：
 # 右上角匿名 X → 「温馨提示 / 继续观看 Ns 可获得奖励」→「坚持退出」。
 AD_ABANDON_CONFIRM_LABELS = ("残忍离开", "坚持退出", "放弃奖励离开",

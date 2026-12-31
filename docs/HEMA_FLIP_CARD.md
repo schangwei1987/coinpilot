@@ -114,6 +114,8 @@
 | 其它 SDK（文档中惊喜签到遇到过） | Sigmob / 腾讯 `PortraitADActivity` | `跳过` → `是否放弃领奖？`；腾讯 X → `完整观看即可获得奖励 确认要离开吗？` | `是` / `放弃奖励离开` |
 | Maplehaze 互动福利（0.202，2026-12-30） | `com.dz.hmjc/com.maplehaze.adsdk.video.MHRewardVideoNewActivity` | 「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层，左上「N秒后可领取奖励」；无「跳过」，右上角 X 是自绘图标不在无障碍树里，**返回键完全无效**；只有底部 `mh_reward_give_up` 文案「放弃福利」 | 点「放弃福利」（只关福利浮层，倒计时奖励继续发放）→ 回翻卡结果浮层；`find_direct_abandon_action` 识别，OCR 兜底认「放弃福利」 |
 | BeiZi 激励视频（0.202，2026-12-30） | `com.dz.hmjc/com.beizi.ad.v2.activity.BeiZiNewRewardVideoActivity` | 结束卡顶部可点 TextView「已经获得奖励 ｜ 关闭」（`beizi_reward_video_ad_end_car_close_tv`），无「跳过」，**返回键完全无效**；文案带前缀不是精确「关闭」 | 点「已经获得奖励 ｜ 关闭」；`find_labeled_close_action` 支持带前缀的关闭文案/rid，OCR 兜底也识别「…奖励…关闭」 |
+| 百度激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.baidu.mobads.sdk.api.MobRewardVideoActivity` | 点顶部「跳过」后弹挽留弹窗「确认要放弃本次加速机会吗？」+「继续观看」/「残忍离开」，弹窗后仍残留「跳过」节点 | `AD_ABANDON_PROMPT_HINTS` 加入「确认要放弃」→ 识别为 confirm 弹窗，点「残忍离开」 |
+| UBiX 激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.ubix.ssp.open.comm.UBiXVideoActivity` | 结束卡「恭喜获得奖励 … / 关闭广告」，`关闭广告` 节点 `clickable=false`；右上角匿名 X 无效，左上角是静音图标，返回键无效 | `find_labeled_close_action` 精确文案「关闭广告/关闭」不要求 clickable（可点节点仍优先），点 bounds 中心 |
 
 实测注意：
 
@@ -139,6 +141,9 @@
     现在循环结束前再探测一次页面，已关闭则按成功返回；
   - OCR 兜底在约 79% 屏宽处把广告内容误认成关闭 X，点击后打开广告落地页；
     右侧 OCR 关闭 X 收紧到 `x1 >= 85%` 屏宽。
+- 2026-12-31 真机 43.1（1080×2340）验证：百度激励视频「跳过」→
+  「残忍离开」（第 2 步）→ 翻卡成功；任务 `done（翻卡完成）`。UBiX
+  「关闭广告」不可点场景用 0.201 事故现场 UI 树离线验证可命中。
 - 30 秒等待不足：有一条广告写「观看29秒或点击视频，领积分」；默认
   `ad_wait_seconds = 32`。
 - 宝箱浮窗 `boxTask_ll`（`[824,2058][1051,2260]`，热区覆盖右下角）会挡住

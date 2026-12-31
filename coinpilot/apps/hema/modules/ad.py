@@ -146,15 +146,24 @@ def find_labeled_close_action(screen: Screen):
     （``BeiZiNewRewardVideoActivity``）结束卡顶部可点 TextView
     「已经获得奖励 ｜ 关闭」（``beizi_reward_video_ad_end_car_close_tv``），
     文案不是精确「关闭」；该页返回键完全无效，不识别就只能空按返回。
+
+    精确文案（「关闭广告 / 关闭」）不要求节点 ``clickable``：2026-12-31
+    0.201 实测 UBiX 激励视频（``com.ubix.ssp.open.comm.UBiXVideoActivity``）
+    结束卡「恭喜获得奖励 … / 关闭广告」的 TextView 无障碍树里
+    ``clickable=false``，点 bounds 中心有效；只认 clickable 节点会漏掉，
+    落到角落 X（误点左上角静音图标）后空按返回。可点节点仍然优先。
     """
     if screen is None:
         return None
     nodes = list(_visible_nodes(screen))
-    for text in config.AD_CLOSE_LABELS:
-        for node in nodes:
-            label = _node_label(node)
-            if node.clickable and label == text:
-                return label, node.bounds
+    for clickable_only in (True, False):
+        for text in config.AD_CLOSE_LABELS:
+            for node in nodes:
+                if clickable_only and not node.clickable:
+                    continue
+                label = _node_label(node)
+                if label == text:
+                    return label, node.bounds
     for node in nodes:
         if not node.clickable:
             continue

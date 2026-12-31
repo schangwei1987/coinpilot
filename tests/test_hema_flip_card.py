@@ -44,6 +44,9 @@ MAPLEHAZE_ABANDON = (408, 1743, 672, 1910)
 BEIZI_ACTIVITY = ("com.dz.hmjc/com.beizi.ad.v2.activity."
                   "BeiZiNewRewardVideoActivity")
 BEIZI_CLOSE = (598, 203, 1037, 289)
+BAIDU_ACTIVITY = ("com.dz.hmjc/com.baidu.mobads.sdk.api."
+                  "MobRewardVideoActivity")
+UBIX_ACTIVITY = "com.dz.hmjc/com.ubix.ssp.open.comm.UBiXVideoActivity"
 CORNER_RIGHT = (972, 164, 1036, 256)
 CORNER_LEFT = (43, 164, 107, 256)
 
@@ -755,6 +758,48 @@ class AdCloseHelperTest(unittest.TestCase):
         self.assertEqual(task._ocr_close_action(
             [OcrLine("已经获得奖励 | 关闭", (598, 203, 1037, 289))],
             1080, 2340), ("关闭X", (598, 203, 1037, 289)))
+
+    def test_abandon_confirm_baidu_accelerate_prompt(self):
+        """2026-12-31 0.201 实测：百度挽留弹窗「确认要放弃本次加速机会吗？」。
+
+        弹窗后仍残留顶部「跳过」节点，必须识别成 confirm 并点「残忍离开」。
+        """
+        screen = make_screen(
+            node("确认要放弃本次加速机会吗？", bounds="[108,798][972,855]")
+            + node("继续观看", bounds="[242,1398][838,1527]", clickable=True)
+            + node("残忍离开", bounds="[448,1590][632,1644]", clickable=True)
+            + node("跳过", bounds="[876,198][1020,282]", clickable=True),
+            BAIDU_ACTIVITY)
+        self.assertEqual(find_abandon_confirm_action(screen),
+                         ("残忍离开", (448, 1590, 632, 1644)))
+        self.assertNotEqual(
+            (find_abandon_confirm_action(screen) or ("",))[0], "继续观看")
+
+    def test_ubix_end_card_non_clickable_close_ad(self):
+        """2026-12-31 0.201 实测：UBiX 结束卡「关闭广告」节点 clickable=false。"""
+        screen = make_screen(
+            node("", bounds="[990,165][1050,225]", clickable=True,
+                 cls="android.widget.ImageView")
+            + node("", bounds="[30,153][114,237]", clickable=True,
+                   cls="android.widget.ImageView")
+            + node("恭喜获得奖励", bounds="[203,694][876,834]")
+            + node("查看详情", bounds="[266,2078][748,2184]", clickable=True)
+            + node("关闭广告", bounds="[203,1569][876,1674]"),
+            UBIX_ACTIVITY)
+        self.assertIsNone(find_skip_action(screen, WINDOW))
+        self.assertEqual(ad.find_labeled_close_action(screen),
+                         ("关闭广告", (203, 1569, 876, 1674)))
+        # 可点节点仍优先于不可点节点
+        prefer = make_screen(
+            node("关闭广告", bounds="[203,1569][876,1674]")
+            + node("关闭", bounds="[900,200][1040,300]", clickable=True),
+            UBIX_ACTIVITY)
+        self.assertEqual(ad.find_labeled_close_action(prefer),
+                         ("关闭", (900, 200, 1040, 300)))
+        # 只是包含「关闭」的广告正文不误判
+        self.assertIsNone(ad.find_labeled_close_action(make_screen(
+            node("点击关闭按钮继续观看", bounds="[100,900][900,1000]"),
+            UBIX_ACTIVITY)))
 
     def test_ad_activity_hints(self):
         self.assertTrue(ad.is_ad_activity(AD_ACTIVITY))
