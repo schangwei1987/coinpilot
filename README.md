@@ -7,6 +7,7 @@
 
 - 架构升级说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §18
 - 真机回归记录：[docs/REGRESSION.md](docs/REGRESSION.md)
+- 应用与任务开发标准：[docs/TASK_STANDARD.md](docs/TASK_STANDARD.md)
 
 可用 `--tasks` 选择任务：
 

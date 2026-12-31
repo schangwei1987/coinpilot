@@ -1,7 +1,20 @@
-# 任务开发标准
+# 应用与任务开发标准
+
+> 文件名沿用历史命名 `TASK_STANDARD.md`（外部链接保持稳定）；内容已扩展为
+> 「应用接入 + 任务开发」两部分。
 
 参考实现：`coinpilot/apps/kuaishou/tasks/continuous_signin.py`。
-后续所有任务按本文件检查、补齐；迁移状态见文末清单。
+本文件是新增应用、新增任务与协同开发的统一标准：
+
+- 新增应用（APP）接入见 §8；
+- 新增/改造任务按 §1–§7 实现，按 §9 完成接入清单；
+- 评审、发布与文档同步见 §10；
+- 结果语义见 [TASK_RESULT_STANDARD.md](TASK_RESULT_STANDARD.md)，任务声明与目录见
+  [TASK_CATALOG.md](TASK_CATALOG.md)，模块/控件/页面门面契约见
+  [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md)，分层见
+  [ARCHITECTURE.md](ARCHITECTURE.md) §18。
+
+后续所有任务按本文件检查、补齐；迁移状态见文末 §7 清单。
 
 ## 1. 职责边界
 
@@ -142,6 +155,9 @@
 | `watch-video` | 🚧 | 第三批：连续无产出且挂件全程缺失返回 `BLOCKED`，不再误判 `DONE`；`run` 统一返回 `TaskResult` |
 | `claim-chest` | 🚧 | 第三批：`run` 清除裸 `return`，无宝箱返回 `DONE`、回不了任务中心返回 `BLOCKED`，带轮次证据 |
 | `gold-challenge` | 🚧 | 第三批：`GoldChallengeStageError` 改为 `TaskFailedError`；入口缺失 `TaskUnavailableError`；入口按钮未定义/多行歧义终态失败；`run` 返回 `UNAVAILABLE/DONE` |
+| `coin-balance` | ✅ | 内部只读任务：停在任务中心读「我的金币」/左上角「金币: N」写入 `evidence.coins`，不点击；不在任务中心或未找到余额返回 BLOCKED；成功 DONE `done.completed`；`resume_policy="always"`、`max_recoveries=0` |
+| `coin-split` | ✅ | 入口完整匹配「投币瓜分百亿金币」（避开横幅）；入口「明天再来」/描述「打卡成功」→ DONE `done.already_done`；签到与投币浮层坐标一律来自实时 OCR（缺 `rapidocr_onnxruntime` 抛 `failed.env`）；投币只点一次，结果未确认 `failed.side_effect_unconfirmed` 绝不重投；`max_recoveries=0`；真机 43.1 实测，单测 `tests/test_coin_split.py` |
+| `watch-live` | 🚧 | 入口精确标题进直播间，读挂件 `pendant_task_status` 倒计时到「已完成」→ `done("今日已完成", code="done.already_done")`；调试时长 `limit.cap`；挂件缺失/读数停滞按 `blocked`；后续把任务内重进（`recovery_attempts`）收敛到框架恢复 |
 | `lucky-draw` | 🚧 | 新增：朋友消息搜索助力 + 活动页私信分享 + 抽奖；页面解析/状态机单测覆盖，待真机全流程验收 |
 
 ### 河马剧场
@@ -152,6 +168,7 @@
 | `split-coin` | ✅ | 已打卡 DONE `done.already_done`；入口不存在 `TaskUnavailableError(code="unavailable.entry_missing")`；活动页按钮无法识别 FAILED `failed.rule_mismatch`；证据含 title/description/button/state、activity 与扫描报告；`capture_policy="on_blocked"` |
 | `watch-drama` | ✅ | 调试上限 `TaskResult.limited(..., code="limit.cap")`；满环无可领 `TaskResult.done("看剧任务已完成")`；无完成信号退出按 LIMIT 兜底；`welfare_ring` 缺失抛 `TaskFailedError(..., code="failed.env")`；异常证据补齐 title/description/button/state；声明 `max_recoveries=0`（任务内恢复主导，避免框架叠加重启）。待真机验收（恢复预算、满环语义真机依据） |
 | `surprise-signin` | ✅ | 福利中心顶部「惊喜签到额外领」行来自声明式 `TASK_TITLE_RULES`；点击「去领取」后仅用快速控件树 dump（约 0.7s）识别浮层并在 3 秒自动进广告前关闭「取消」/匿名 X，不点追加视频；已领取（卡片消失/按钮变化）返回 `done("今日已领取", code="done.already_done")`，保留自动广告放弃返回兜底；证据含 title/description/button/state 与浮层轮次；`capture_policy="on_blocked"`。真机已验已领取态，待领取全流程待次日复验 |
+| `flip-card` | ✅ | 入口来自 `TASK_TITLE_RULES["flip-card"]`（兼容旧标题「翻卡领金币」）；已翻完/冷却 `done("今日已翻卡", code="done.already_done")`；入口确认不存在 `TaskUnavailableError(code="unavailable.entry_missing")`；入口按钮未定义 `failed.unsupported`；未翻出/达上限 `limit.incomplete`/`limit.cap`；广告只点关闭白名单、固定等 32 秒后「跳过→残忍离开」；真机 2026-12-29 实测，单测 `tests/test_hema_flip_card.py`，详见 [HEMA_FLIP_CARD.md](HEMA_FLIP_CARD.md) |
 | `coin-balance` | ✅ | 成功 DONE `done.completed`（证据保留 `coins`/`source` 硬契约）；证据补齐 title/description/button/state；无法进入/识别失败/未找到按 BLOCKED 由框架恢复 |
 
 **河马 H5 特殊约定**（后续河马任务按此实现，不要把河马的 H5 页面按快手
@@ -176,3 +193,205 @@
 2. 单任务改动完成后跑该任务全部测试 + 全量 `unittest discover`；
 3. 真机变更（新按钮/新页面文案）同步更新本文档清单和任务 docstring；
 4. 按上表顺序每次迁移 1~2 个任务，避免一次性改动过多导致回归难定位。
+
+## 8. 新增应用接入规范
+
+> **阅读门槛**：本节只在接入一个全新 App 时读；在已有应用里新增/改造任务
+> 请直接从 §9 开始。
+
+### 8.1 目录骨架
+
+```text
+coinpilot/apps/<key>/
+├── __init__.py        懒导出应用档案（__getattr__ 返回 PROFILE）
+├── profile.py         AppProfile 装配（本应用的注册入口）
+├── spec.py            常量命名空间：包名 / Activity / rid / 文案锚点 / 阈值 / TASK_TITLE_RULES
+├── vision.py          视觉识别（颜色阈值、模板/几何匹配）
+├── cli.py             add_arguments(parser) 与 TASK_PARAM_CLI
+├── task_matching.py   编译 spec.TASK_TITLE_RULES（薄封装，参照快手/河马）
+├── assets/            模板图、字模等静态资源（可无）
+├── modules/
+│   ├── ids.py         ModuleId(str, Enum)
+│   ├── *.py           各页面 BaseModule 实现与页面门面（*View）
+│   └── __init__.py    build_modules() / build_views(device, nav, overlays)
+├── overlays/
+│   ├── __init__.py    OverlayRegistry(device)
+│   ├── detection.py   detect_overlays(screen) -> set[str]
+│   └── *.py           各叠加控件（BaseOverlay 子类）
+└── tasks/
+    ├── base.py        应用级公共逻辑（入口查找 / 证据 / can_start_from_home）
+    ├── registry.py    TASK_SPECS
+    ├── declarations.py TASK_DECLARATIONS
+    └── <task>.py      每个任务一个文件
+```
+
+### 8.2 必须同步修改的注册点与散点
+
+| 位置 | 改什么 | 说明 |
+| --- | --- | --- |
+| `coinpilot/apps/registry.py` | `APP_PROFILES` 增加一行 | 唯一应用注册表；`DEFAULT_APP_KEY` 不改 |
+| `coinpilot/control/store.py` | `DEFAULT_COINS_PER_YUAN`、`INTERNAL_TASK_KEYS` | 汇率兜底（`profile.coins_per_yuan` 优先）；内部只读任务键（如 `coin-balance`） |
+| `web/app.js` / `web/style.css` | 应用徽标样式 | `plan-app-badge`、`statsAppClass` 目前按 `kuaishou`/`hema` 写死；新应用补映射或接受默认样式 |
+| `configs/all_tasks.toml`（及 `daily.toml`/`smoke.toml`） | 增加应用任务段 | `[[tasks]]` 写 `app = "<key>"` |
+| `tests/test_task_catalog.py` | 应用集合与任务数断言 | 已从注册表派生；新增应用/任务**不需要**改这些断言，改本文 §7 表即可（守卫测试比对 §7 与注册表） |
+| `tests/test_apps.py` | 注册/会话装配断言 | 新应用至少覆盖 key/别名解析与模块归属 |
+| `README.md` / 本文 §7 | 应用说明与任务清单 | 文档同步 |
+
+以下内容由注册表/声明自动生效，**无需手工登记**：`--list-apps`、`--list-tasks`、`--app` 解析、`--device-apps` 与设备管理安装状态（`apps/inventory.py`）、计划配置 `app = "<key>"`、Web 任务目录/表单（`build_catalog()`）、收益统计汇率（`profile.coins_per_yuan`）。
+
+### 8.3 AppProfile 字段口径
+
+| 字段 | 必填 | 约定 |
+| --- | --- | --- |
+| `key` / `label` / `package` | 是 | key 小写稳定键（CLI、配置、目录摘要引用，发布后不改）；label 中文名；package 包名（启动/前台/版本采集） |
+| `aliases` | 建议 | 简称与中文名（大小写不敏感） |
+| `spec` / `vision` | 是 / 可无 | 本应用常量与视觉模块 |
+| `build_modules` / `build_overlays` / `build_views` / `detect_overlays` | 是 | 缺一 `AppSession` 直接抛 `ValueError` |
+| `home_module` | 是 | 起点页模块；`build_views` 必须提供同 key 页面门面，否则 `Navigator` 抛 `ValueError` |
+| `unknown_module` | 默认 `"other"` | 识别不到任何模块时的回落 |
+| `transitional_modules` | 默认 `("other", "activity_page")` | 首页转场中识别到这些模块时 Navigator 等待而不是按返回 |
+| `home_activity_hint` | 默认 `"HomeActivity"` | 首页 Activity 名片段，用于首页转场判断与入口弹窗清理 |
+| `visual_skip_activity_hints` | 可无 | 这些 Activity 上不跑起点页视觉识别（广告页、活动页等） |
+| `webview_accessibility` | 可无 | H5/WebView 页面必须 `True`（启动前确保 DOM 可 dump） |
+| `coins_per_yuan` | 可无 | 金币→人民币汇率（正整数）；`None` 表示不参与收益统计 |
+| `cli_arguments` / `cli_task_params` / `cli_interaction_params` / `cli_interaction_disable_dest` | 可无 | 见 §8.7 |
+
+`AppProfile.__post_init__` 会校验：`coins_per_yuan` 必须是正整数；有 `cli_task_params` 必须有 `cli_arguments`；映射里的任务键必须存在、参数名必须是该任务构造参数；有互动参数必须有禁用选项。
+
+### 8.4 模块与页面门面
+
+契约正文见 [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md)（`detect` 只读、
+`leave_step` 一步退出、页面门面 `*View`）。新应用只需确认下表——前两行是
+`AppSession` / `Navigator` 强制校验的，后三行是最容易漏的差异：
+
+| 点 | 约定 |
+| --- | --- |
+| 必需工厂 | `build_modules` / `build_overlays` / `build_views` / `detect_overlays`，缺一 `AppSession` 抛 `ValueError` |
+| `home_module` 门面 | `build_views` 必须提供同 key 门面（就是 `ctx.center`），至少 `ensure()` 与 `scroll_to_top()`；起点页建议提供 `is_start_page()`；否则 `Navigator` 抛 `ValueError` |
+| `detect` / `leave_step` | `detect` 只读、只用本应用 `spec` 常量，多模块命中按 `(score, priority)` 取最高，未命中回落 `unknown_module`；按返回会退出应用或无效的页面（任务中心、直播、广告视频流、首页）必须覆写 `leave_step` |
+| 职责 | 页面级动作（查找任务行、点击、滚动、跳转）放门面；任务不直接 `device.launch` / `nav.restart`，也不写重启恢复循环 |
+
+### 8.5 叠加控件
+
+控件契约见 [MODULE_ARCHITECTURE.md](MODULE_ARCHITECTURE.md)。新应用提供
+`OverlayRegistry(device)`，Navigator 实际依赖的钩子如下：
+
+| 钩子 | 约定 |
+| --- | --- |
+| `__getitem__(key)` | 按 `BaseOverlay.key` 取控件（`nav.overlay("countdown")`） |
+| `dismiss_blocking(screen)` | 每轮导航前调用；返回 `True` 表示已关闭、应重抓快照 |
+| `home_popups` | 起点页入口弹窗守卫：`detect(screen, visual=...)`，`visual=True` 允许截图识别 |
+| `clear_home_popups(screen=..., incident=...)` | 清空并返回是否已无阻塞弹窗；旧命名 `task_center_popups` / `clear_task_center_popups` 仅兼容快手，新应用用通用命名 |
+
+- `detect_overlays(screen) -> set[str]` 纯只读、只用本应用常量；复用已有键名
+  （`countdown` / `progress_ring` / `close_button` / `reward_modal` 等），新键在注释写语义。
+- 关闭策略：优先明确关闭控件；返回键可能直接退出页面时禁用；关闭后校验是否消失。
+
+### 8.6 入口身份规则（TASK_TITLE_RULES）
+
+- 在 `spec.py` 声明 `TASK_TITLE_RULES: {task_key: rule}`；字段：`titles`（精确标题）、`patterns`（标题正则，对归一化文本 `re.fullmatch`）、`fallback_pattern` / `fallback_requires_button`（兜底标题及必须配到同行按钮）、`button_patterns` / `description_patterns`（可选的行内容约束）。
+- 归一化：NFKC + casefold + 去空白（`task_matching.normalize_match_text`）。
+- 未知字段在导入时抛 `ValueError`；规则必须至少有 `titles`/`patterns` 或 `fallback_pattern`。
+- 身份只由标题规则决定；按钮文案只用于状态与动作（§4.1）。
+- 新应用照搬 `task_matching.py` 的编译/求值薄封装，规则本身全部写在 `spec.py`。
+
+### 8.7 命令行参数
+
+- `cli.py` 提供 `add_arguments(parser)` 与 `TASK_PARAM_CLI: {task_key: {构造参数名: argparse dest}}`。
+- dest 带应用前缀（如 `hema_signin_attempts`），避免与其它应用/公共参数冲突。
+- 校验（`AppProfile` 与 `build_parser()` 启动时执行）：映射引用的任务必须已注册、参数名必须是该任务构造参数、dest 必须是真实存在的 argparse 选项。
+- 未映射的构造参数只能写在 `--config` 的 `[tasks.params]`；`--list-tasks` 会标为「仅配置」。
+- 建议每个任务都在 `TASK_PARAM_CLI` 有键（可为空 dict）：`tests/test_cli.py` 对快手断言 `set(TASK_PARAM_CLI) == set(TASK_SPECS)`。
+- 互动参数用 `cli_interaction_params` + `cli_interaction_disable_dest`（如 `--no-interact` 清零概率）。
+
+### 8.8 新应用验收清单
+
+- [ ] `python main.py --list-apps` 出现新应用（key / label / package）
+- [ ] `python main.py --app <key> --list-tasks` 列出全部任务与参数
+- [ ] `python -m unittest discover -s tests` 全绿
+- [ ] 真机 `python main.py --app <key> --open-only` 能停在 `home_module`
+- [ ] 真机 `python main.py --app <key> --inspect` / `--dump-ui <dir>` 页面识别正确
+- [ ] `python main.py --device-apps` 显示安装状态与版本
+- [ ] 每个任务真机至少跑通一次 `--tasks <task-key>`，结果与证据字段齐全
+- [ ] README、本文 §7、CHANGELOG 已更新
+
+## 9. 新增任务接入清单
+
+### 9.1 接入步骤
+
+1. 任务类：`coinpilot/apps/<key>/tasks/<name>.py`，继承 `BaseTask`（看视频类可继承应用 `VideoTaskBase`）；构造函数参数即配置参数，并存为同名属性。职责见 §1。
+2. 注册 `TaskSpec`：`tasks/registry.py` 的 `TASK_SPECS` 增加一行（key、label、factory、aliases、resume_policy，以及按需的策略字段见 §9.4）。
+3. 注册 `TaskDeclaration`：`tasks/declarations.py` 的 `TASK_DECLARATIONS` 增加一项（key/label/description/resume_policy/estimate_minutes/revision/params）。
+4. 入口身份：`spec.py` 的 `TASK_TITLE_RULES` 增加该任务规则（§8.6）。
+5. 命令行参数：需要 `--tasks` 模式调参时，在 `cli.py` 增加 `TASK_PARAM_CLI` 映射与 `add_arguments` 选项（§8.7）；快手必须补键。
+6. 示例配置：`configs/all_tasks.toml` 增加 `[[tasks]]` 段（写全默认值）。
+7. 测试：`tests/test_<task>.py` 按 §6；在本文 §7 对应应用的表里加一行（守卫测试会校验 §7 与注册表一致，漏加即失败）。
+8. 文档：本文 §7 清单加行、README 增加任务章节、`python scripts/changelog.py add "..."` 追加 CHANGELOG。
+
+### 9.2 命名与兼容规则
+
+- 任务键 kebab-case，是作业文件、计划快照、控制面记录的外部引用，**发布后不可改名**；需要新叫法只能追加 `aliases`（别名也会进目录摘要，只增不改）。
+- `label` 与界面标题一致，同时作为 `--tasks` 的可识别名称。
+- 参数名是外部引用，不改名、不改变含义；行为/默认值/参数含义变化时 `revision += 1`，只改说明文字不增。
+- 声明改动会改变 `build_catalog()["version"]`，见 §10.2。
+
+### 9.3 声明与参数
+
+字段定义、校验规则与完整性约束见 [TASK_CATALOG.md](TASK_CATALOG.md) §2–§4。
+新增任务时最常踩的三条：
+
+- 声明参数集合必须与构造函数签名完全一致，且每个参数存为同名实例属性
+  （`tests/test_task_catalog.py` 会构造任务逐项比对默认值）；
+- 修改行为、参数默认值或参数含义时 `revision += 1`；
+- `auto_retry` 当前一律 `false`；声明与注册必须在同一 PR 完成，否则目录测试失败。
+
+### 9.4 策略字段怎么选
+
+| 字段 | 取值 | 何时用 |
+| --- | --- | --- |
+| `resume_policy` | `auto`（默认）/ `checkpoint` / `always` | `checkpoint`：断点续跑且 `is_done` 能只读确认今日已完成；`always`：每次必跑（看剧、余额读取） |
+| `max_recoveries` | int / `None` | `None` 沿用 `[recovery].max_recoveries`；不可逆动作（报名/投币/领奖/领取）设 `0`，任务内部自带重启预算（如 `watch-drama`）也设 `0` |
+| `restart_first` | bool，默认 `True` | 恢复时先重启应用 |
+| `recover_on_failure` | bool，默认 `False` | 确定性失败不恢复 |
+| `capture_policy` | `on_blocked`（默认）/ `always` / `never` | 证据随结果持久化的任务保持 `on_blocked`（仅 blocked/failed 采证） |
+| `start_failure_policy` | `blocked`（默认）/ `unavailable` | `start()` 返回 `False` 的归一方向；只有「无法进入即不具备资格」才设 `unavailable` |
+
+### 9.5 新任务验收清单
+
+- [ ] `python -m unittest tests.test_<task>` 与全量 `python -m unittest discover -s tests` 通过
+- [ ] `python main.py --app <key> --list-tasks` 能看到新任务与参数（命令行 / 仅配置）
+- [ ] `python main.py --config configs/all_tasks.toml --dry-run` 通过参数校验
+- [ ] 真机 `python main.py --app <key> --tasks <task-key>` 至少覆盖：完成、今日已完成、无入口（能构造的场景）
+- [ ] `result.json` / 事故包中 `reason_code` 与 `evidence` 的 title/description/button/state 齐全
+
+## 10. 协同开发与发布规则
+
+### 10.1 PR 与评审
+
+- 一个 PR 只做一件事：新增应用 / 新增任务 / 修复某任务的规则或流程。改动公共层（`coinpilot/tasks/`、`coinpilot/runtime/`、`navigator.py`、`recognizer.py`、`apps/base.py`、`apps/session.py`）单独提 PR，并跑全量测试。
+- 应用隔离：`apps/<key>/` 不 import 其它应用的模块/常量；公共层不写应用分支（`if app.key == ...`）。
+- 复用优先：公共交互/入口查找放应用 `tasks/base.py` 或 `modules/*View`，不要在多个任务里复制粘贴。
+- 修改 `tasks/base.py` 等共用逻辑时，同应用下依赖它的任务全部跑测试。
+- PR 描述贴 §8.8 / §9.5 勾选清单 + 真机验证记录（设备、分辨率、App 版本、日期）。
+
+### 10.2 目录摘要与代理兼容
+
+摘要计算与变更规则见 [TASK_CATALOG.md](TASK_CATALOG.md) §5–§6。发布时只需记住：
+
+- 声明、别名、参数默认值/范围/说明、`revision` 任一变化都会改变
+  `build_catalog()["version"]`；设备代理上报的 `catalog_version` 不一致时
+  `compat.agent_compatible()` 判为不兼容，该代理的设备不派发作业；
+- 因此合并任务声明改动后必须同步升级/重启设备代理，发布说明中注明兼容窗口；
+- 只改文档不改声明，不会改变摘要。
+
+### 10.3 测试与命令
+
+- 全量：`python -m unittest discover -s tests`
+- 单任务：`python -m unittest tests.test_<task>`
+- 配置预检（不连设备）：`python main.py --config configs/all_tasks.toml --dry-run`
+- 真机冒烟：`python main.py --config configs/smoke.toml`
+
+### 10.4 文档与 CHANGELOG
+
+- 新增/变更真机行为时同步更新：任务 docstring、本文 §7 表、README 对应任务章节；声明结构有变化时更新 `docs/TASK_CATALOG.md`。
+- 用户可见的能力新增/改进用 `python scripts/changelog.py add "..."` 追加到 `CHANGELOG.md`（面向使用者，不写内部重构/测试细节）。

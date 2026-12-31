@@ -32,15 +32,19 @@ class RegistryTest(unittest.TestCase):
         return resolve_task_key(name, TASK_SPECS)
 
     def test_all_keys_registered(self):
-        self.assertEqual(
-            list(TASK_SPECS),
-            ["watch-video", "watch-ad", "watch-ad-video",
-             "watch-continuous-ad", "watch-short-drama", "watch-hot-drama",
-             "watch-live",
-             "checkin-phone", "gold-challenge", "coin-split", "watch-novel",
-             "search-coin", "claim-chest", "meal-subsidy", "lucky-draw",
-             "walk-coin", "continuous-signin", "open-xifan",
-             "coin-balance"])
+        # 任务集合的「防误删」由 docs/TASK_STANDARD.md §7 清单守卫
+        # （tests/test_task_catalog.py::TaskStandardDocTest）；
+        # 这里只校验注册表自身的形状与别名解析。
+        keys = list(TASK_SPECS)
+        self.assertEqual(len(keys), len(set(keys)))
+        for key, spec in TASK_SPECS.items():
+            self.assertEqual(spec.key, key)
+            self.assertRegex(key, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+            self.assertTrue(spec.label.strip())
+            for alias in spec.aliases:
+                self.assertEqual(
+                    self.resolve_key(alias), key,
+                    f"{key} 的别名 {alias!r} 解析到了其它任务")
 
     def test_parse_default_is_all(self):
         self.assertEqual(self.parse_tasks(None), list(TASK_SPECS))

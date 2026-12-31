@@ -2,7 +2,9 @@
 """任务声明完整性和目录生成测试。"""
 import dataclasses
 import json
+import re
 import unittest
+from pathlib import Path
 
 from coinpilot.apps.base import AppProfile
 from coinpilot.apps.registry import get_app, list_apps
@@ -11,6 +13,29 @@ from coinpilot.tasks.catalog import (build_catalog, get_declaration,
 from coinpilot.tasks.declaration import (ParamSpec, TaskCatalogError,
                                          TaskDeclaration)
 from coinpilot.tasks.spec import TaskSpec
+
+_STANDARD_DOC = (
+    Path(__file__).resolve().parents[1] / "docs" / "TASK_STANDARD.md")
+
+
+def _standard_doc_task_tables() -> dict[str, list[str]]:
+    """解析 docs/TASK_STANDARD.md §7 的逐应用任务表：{应用标题: [任务键]}。"""
+    text = _STANDARD_DOC.read_text(encoding="utf-8")
+    start = text.index("## 7. ")
+    end = text.index("## 8. ")
+    tables: dict[str, list[str]] = {}
+    current = None
+    for line in text[start:end].splitlines():
+        if line.startswith("### "):
+            current = line[4:].strip()
+            tables.setdefault(current, [])
+            continue
+        if current is None or not line.startswith("| `"):
+            continue
+        match = re.match(r"\|\s*`([^`]+)`\s*\|", line)
+        if match:
+            tables[current].append(match.group(1))
+    return tables
 
 
 class _DummyTask:
@@ -24,9 +49,12 @@ class TaskCatalogTest(unittest.TestCase):
         self.assertEqual(catalog["schema"], 1)
         self.assertEqual(len(catalog["version"]), 64)
         apps = {app["key"]: app for app in catalog["apps"]}
-        self.assertEqual(set(apps), {"kuaishou", "hema"})
-        self.assertEqual(len(apps["kuaishou"]["tasks"]), 19)
-        self.assertEqual(len(apps["hema"]["tasks"]), 6)
+        # 应用集合与任务数从注册表派生；「应该有哪些任务」由
+        # docs/TASK_STANDARD.md §7 清单守卫（见 TaskStandardDocTest）。
+        self.assertEqual(set(apps), {profile.key for profile in list_apps()})
+        for profile in list_apps():
+            self.assertEqual(
+                len(apps[profile.key]["tasks"]), len(profile.tasks))
 
         for profile in list_apps():
             entries = {task["key"]: task for task in apps[profile.key]["tasks"]}
@@ -167,6 +195,25 @@ class TaskCatalogTest(unittest.TestCase):
             })
         with self.assertRaisesRegex(TaskCatalogError, "未知任务"):
             build_catalog([extra_decl])
+
+
+class TaskStandardDocTest(unittest.TestCase):
+    """docs/TASK_STANDARD.md §7 清单是任务集合「防误删」的期望清单。"""
+
+    def test_section7_lists_exactly_registered_tasks(self):
+        tables = _standard_doc_task_tables()
+        for profile in list_apps():
+            with self.subTest(app=profile.key):
+                self.assertIn(
+                    profile.label, tables,
+                    f"§7 缺少应用小节「{profile.label}」")
+                documented = tables[profile.label]
+                self.assertEqual(
+                    len(documented), len(set(documented)),
+                    f"§7 {profile.label} 表有重复任务键")
+                self.assertEqual(
+                    set(documented), set(profile.tasks),
+                    f"§7 {profile.label} 表与 TASK_SPECS 不一致")
 
 
 if __name__ == "__main__":
