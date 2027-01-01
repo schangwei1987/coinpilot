@@ -459,3 +459,18 @@ popup_timeout = 8.0           # 点击「去签到」后等待签到浮层（秒
 close_timeout = 4.0           # 关闭签到浮层的等待（秒）
 scan_swipes = 4               # 面板里找不到签到行时最多下滑屏数
 scroll_interval = 0.8         # 面板每滑一屏后的等待（秒）
+
+# 24. 预约领金币 / 领金币：面板预约行 → 天天预约领金币 H5 页。
+# 第一天去预约；第二天去领取（默认看视频10秒领，收益最大）后直接续约明日。
+[[tasks]]
+id = "douyin-reserve"
+app = "douyin"
+task = "reserve"
+[tasks.params]
+enter_timeout = 8.0           # 进入「天天预约领金币」页的等待（秒）
+popup_timeout = 8.0           # 等待预约/领奖确认弹窗的秒数
+close_timeout = 4.0           # 关闭预约弹窗后的等待（秒）
+scan_swipes = 4               # 面板里找不到预约行时最多下滑屏数
+scroll_interval = 0.8         # 面板每滑一屏后的等待（秒）
+claim_mode = "video"          # video=看视频10秒领（默认，收益最大）；direct=直接领
+video_timeout = 30.0          # 看视频领取后等待奖励确认的秒数

@@ -192,6 +192,7 @@
 | 任务 | 状态 | 说明 / 待办 |
 | --- | --- | --- |
 | `signin` | ✅ | 首个任务（P0 骨架）。起点页：赚钱任务面板第一屏（`home_module = EARN`）——首页右上「红包」控件（失败再点底部「开宝箱」浮标）→ 全屏「赚钱任务」面板「限时任务」首行「新人签到领金币」+「去签到」；面板是自绘 View（标题/按钮/金额不进无障碍树，只有任务描述进），行定位一律走 OCR（`rows_from_ocr`：标题 + 同行右侧按钮 + 下方描述）；点击即到账，`max_recoveries=0`、只点一次，未确认 `failed.side_effect_unconfirmed` 绝不重投；签到后按钮从「去签到」变「去查看」判 `done.already_done`；读不到按钮或行不完整 `blocked`（不当作已完成）；缺 OCR 依赖 `failed.env`；未定义按钮 `failed.unsupported`；扫到底无此行 `unavailable.entry_missing`；证据含 title/description/button/state/row_bounds。43.1 / 201（1080×2340，41.7.0）与 202（PCT-AL10，Android 10，1080×2310）2027-01-01 实测（201 真机跑通 `done.already_done`），单测 `tests/test_douyin_signin.py` |
+| `reserve` | ✅ | 「预约领金币 / 领金币」两天循环：面板行三态（`预约领金币`+`去预约` / `领金币`+`去领取` / `明日0点领金币`+`已预约`），行描述在无障碍树里（`今日预约，明日领金币` / `已预约，24点前可领取` / `已预约，HH:MM:SS后可领取`），`已预约` 允许只靠描述判定（201 实测按钮被浮标遮挡）；点按钮进入 H5 页「天天预约领金币」（`BulletContainerActivity`，`ModuleId.RESERVE`，按钮在 content-desc，预约成功弹窗只在 OCR）；预约：`立即预约领取`→弹窗`恭喜预约成功`→点`不用提醒我也能来`；领取：默认 `看视频10秒领`（`claim_mode="video"`，金币收益最大化；`direct` 降级）→弹窗`金币领取成功`→点`继续预约明日金币`直接完成明日预约（201 实测）→`不用提醒我也能来`→回面板复核行状态；`max_recoveries=0`、领奖/预约未确认 `failed.side_effect_unconfirmed` 绝不重投；领奖成功但未续约 `blocked`（下次补约）；缺 OCR `failed.env`；无入口 `unavailable.entry_missing`；2027-01-01 201/202 实测预约与直接领奖+续约全链路（视频领取路径待 2027-01-02 复验），单测 `tests/test_douyin_reserve.py`，方案与验证记录见 [DOUYIN_RESERVE.md](../apps/douyin/DOUYIN_RESERVE.md) |
 
 **抖音自绘面板特殊约定**：
 
@@ -201,6 +202,11 @@
   无障碍树里）。
 - 面板文案（标题 / 按钮 / 金额）只在截图里，`content-desc` 仅有任务描述；
   找不到 `rapidocr_onnxruntime` 按 `failed.env`，不得把「读不到」当「无入口」。
+- 「天天预约领金币」页是 `BulletContainerActivity`（H5，仍在抖音包内，
+  已在 `LANDING_ACTIVITY_HINTS`）：模块识别用 activity 提示 + 页面
+  content-desc（`领钱进度` / `立即预约领取` / `直接领`），不需要 OCR；
+  关键按钮在 content-desc 里但都不可点击（点击走坐标），「恭喜预约成功」
+  弹窗与追加广告弹窗只在 OCR 里。
 - **起点页是赚钱任务面板第一屏**（`home_module = EARN`，所有任务的起点和
   终点）：`EarnView.is_start_page()` / `ensure()` 回到面板并回顶
   （`scroll_to_top` 以首屏倒计时描述为锚点，画面不再变化也按到顶）；

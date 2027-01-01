@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
+from .reserve import ReserveTask
 from .signin import SigninTask
 
 TASK_SPECS: dict[str, TaskSpec] = {
@@ -18,6 +19,18 @@ TASK_SPECS: dict[str, TaskSpec] = {
             # 点「去签到」即到账，不可逆：不允许框架重启后重试。
             max_recoveries=0,
             # 成功/已签到证据随作业输出持久化，仅 blocked/failed 采证。
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "reserve",
+            "预约领金币",
+            ReserveTask,
+            aliases=("reserve", "reserve-coin", "claim-coin", "预约",
+                     "预约领金币", "领金币", "天天预约领金币", "抖音预约"),
+            resume_policy="checkpoint",
+            # 领奖/预约不可逆：不允许框架重启后重试。
+            max_recoveries=0,
+            # 成功/已预约证据随作业输出持久化，仅 blocked/failed 采证。
             capture_policy="on_blocked",
         ),
     )

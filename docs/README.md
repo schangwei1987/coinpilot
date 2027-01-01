@@ -68,6 +68,7 @@
 | 文档 | 说明 |
 | --- | --- |
 | [DOUYIN_SIGNIN.md](apps/douyin/DOUYIN_SIGNIN.md) | `signin` 新人签到领金币（含自绘面板与 OCR 约定） |
+| [DOUYIN_RESERVE.md](apps/douyin/DOUYIN_RESERVE.md) | `reserve` 预约领金币/领金币：真机验证记录与实现说明 |
 
 ## archive/ — 归档（已实施 / 历史记录）
 

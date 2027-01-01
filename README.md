@@ -844,6 +844,39 @@ python main.py -s 192.168.0.201:5555 --app douyin --tasks signin
 python main.py -s 192.168.0.201:5555 --app douyin --list-tasks
 ```
 
+## 抖音极速版预约领金币任务（reserve）
+
+> 2027-01-01 201/202 真机验证记录与实现说明见
+> [docs/apps/douyin/DOUYIN_RESERVE.md](docs/apps/douyin/DOUYIN_RESERVE.md)。
+
+赚钱任务面板「限时任务」里的预约行（同一行两天循环，三种状态）：
+
+| 状态 | 标题 | 按钮 | 描述 |
+| --- | --- | --- | --- |
+| 第一天（未预约） | 预约领金币 | 去预约 | 今日预约，明日领金币 |
+| 预约后当天 | 明日0点领金币 | 已预约 | 已预约，HH:MM:SS后可领取 |
+| 第二天（可领取） | 领金币 | 去领取 | 已预约，24点前可领取 |
+
+- 点行按钮进入 H5 页「天天预约领金币」（`BulletContainerActivity`，仍在
+  抖音包内，模块 `reserve`）；
+- **第一天预约**：点「立即预约领取」→ 弹窗「恭喜预约成功」→ 点
+  「不用提醒我也能来」（不点「提醒我来领」，避免通知权限）→ 返回面板，
+  行变「明日0点领金币 / 已预约」；
+- **第二天领金币**：点「去领取」→ 默认点「看视频10秒领」（收益最大；
+  `claim_mode = "direct"` 可降级为「直接领」）→ 弹窗「金币领取成功 +N」→
+  点「继续预约明日金币」**直接完成明日预约** → 点「不用提醒我也能来」→
+  返回面板复核行状态；
+- 行已是「已预约」→ `done.already_done`（不重复点击）；预约/领奖未确认 →
+  `failed.side_effect_unconfirmed` 绝不重投（`max_recoveries=0`）；
+- 领奖成功但未完成明日预约 → `blocked`（下次运行看到「去预约」会补约）；
+- 面板行定位走 OCR，行描述在无障碍树里可作佐证（按钮被浮标遮挡时仍能判
+  「已预约」）；缺少 `rapidocr_onnxruntime` → `failed.env`。
+
+```bash
+python main.py -s 192.168.0.202:5555 --app douyin --tasks reserve
+python main.py -s 192.168.0.201:5555 --app douyin --tasks reserve --douyin-reserve-claim-mode direct
+```
+
 ## 看广告得金币任务
 
 入口在任务中心「日常任务」列表第一行：

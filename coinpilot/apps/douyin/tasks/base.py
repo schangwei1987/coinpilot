@@ -55,3 +55,12 @@ def earn_view(ctx):
     except Exception:
         log.debug("获取赚钱任务页面门面失败", exc_info=True)
         return None
+
+
+def reserve_view(ctx):
+    """取「天天预约领金币」页门面；缺失时返回 None（由任务报 BLOCKED）。"""
+    try:
+        return ctx.nav.view(ModuleId.RESERVE)
+    except Exception:
+        log.debug("获取预约领金币页面门面失败", exc_info=True)
+        return None

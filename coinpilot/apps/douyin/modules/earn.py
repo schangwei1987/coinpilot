@@ -155,6 +155,45 @@ def signin_row_state(row: EarnRow) -> str:
                      config.ROW_DONE_BUTTON_TEXTS)
 
 
+def reserve_desc_state(description: str) -> str:
+    """按行描述判预约任务三态；不匹配返回空串（归一化后 fullmatch）。"""
+    text = normalize_match_text(description or "")
+    if not text:
+        return ""
+    for state, pattern in config.RESERVE_DESC_PATTERNS.items():
+        if re.fullmatch(pattern, text):
+            return state
+    return ""
+
+
+def reserve_row_state(row: EarnRow) -> str:
+    """预约领金币 / 领金币行状态：pending_reserve / pending_claim / reserved
+    / unknown / unsupported。
+
+    - 按钮「去预约 / 立即预约」→ pending_reserve；
+    - 按钮「去领取 / 立即领取 / 领取」→ pending_claim；
+    - 按钮「已预约」→ reserved；
+    - 按钮读不到但描述是「已预约，HH:MM:SS后可领取」→ reserved（201 实测
+      预约后该行移到限时任务末尾，按钮被右下浮标遮挡）；
+    - 其余按钮文案 → unsupported；读不到按钮且描述不足 → unknown。
+    """
+    button = normalize_match_text(row.button_text)
+    if button:
+        if button in {normalize_match_text(t)
+                      for t in config.RESERVE_ENTRY_TEXTS}:
+            return "pending_reserve"
+        if button in {normalize_match_text(t)
+                      for t in config.CLAIM_ENTRY_TEXTS}:
+            return "pending_claim"
+        if button in {normalize_match_text(t)
+                      for t in config.RESERVED_BUTTON_TEXTS}:
+            return "reserved"
+        return "unsupported"
+    if reserve_desc_state(row.description) == "reserved":
+        return "reserved"
+    return "unknown"
+
+
 def panel_hints(screen: Screen) -> list[str]:
     labels = home.labels_of(screen)
     return [anchor for anchor in config.EARN_PANEL_ANCHORS if anchor in labels]
