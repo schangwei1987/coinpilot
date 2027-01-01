@@ -63,6 +63,12 @@
 | [KUAISHOU_COIN_SPLIT.md](apps/kuaishou/KUAISHOU_COIN_SPLIT.md) | `coin-split` 投币瓜分百亿金币 |
 | [KUAISHOU_LUCKY_DRAW.md](apps/kuaishou/KUAISHOU_LUCKY_DRAW.md) | `lucky-draw` 天天抽大奖 |
 
+### douyin（抖音极速版）
+
+| 文档 | 说明 |
+| --- | --- |
+| [DOUYIN_SIGNIN.md](apps/douyin/DOUYIN_SIGNIN.md) | `signin` 新人签到领金币（含自绘面板与 OCR 约定） |
+
 ## archive/ — 归档（已实施 / 历史记录）
 
 以下文档描述的工作已完成或为一次性记录，保留作历史参考；现行规则以上面各目录为准。

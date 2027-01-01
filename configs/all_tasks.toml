@@ -443,3 +443,19 @@ max_ad_backs = 8              # 单次广告尝试返回看剧页的最大次数
 id = "hema-coin-balance"
 app = "hema"
 task = "coin-balance"
+
+# ================================================================
+# 抖音极速版（douyin）
+# ================================================================
+
+# 23. 新人签到领金币：右下「开宝箱」→ 赚钱任务面板「限时任务」首行 →「去签到」。
+[[tasks]]
+id = "douyin-signin"
+app = "douyin"
+task = "signin"
+[tasks.params]
+enter_timeout = 8.0           # 打开赚钱任务面板的等待（秒）
+popup_timeout = 8.0           # 点击「去签到」后等待签到浮层（秒）
+close_timeout = 4.0           # 关闭签到浮层的等待（秒）
+scan_swipes = 4               # 面板里找不到签到行时最多下滑屏数
+scroll_interval = 0.8         # 面板每滑一屏后的等待（秒）

@@ -1,7 +1,8 @@
 # coinpilot — Android 金币任务自动化
 
 通过 adb / uiautomator2 控制 Android 手机，按**应用档案**执行金币任务。
-当前接入 **快手极速版**（`kuaishou`）和 **河马剧场**（`hema`，实验性看剧任务）。
+当前接入 **快手极速版**（`kuaishou`）、**河马剧场**（`hema`）和
+**抖音极速版**（`douyin`，新人签到领金币）。
 
 主要能力：多应用档案、任务级断点续跑、多设备 worker、卡死恢复与事故现场、运行日志。
 
@@ -819,6 +820,29 @@ python main.py -s 192.168.0.201:5555 --app hema --tasks flip-card
 python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hema
 ```
 
+## 抖音极速版新人签到领金币任务（signin）
+
+> 43.1 / 201（1080×2340，41.7.0）实测见
+> [docs/apps/douyin/DOUYIN_SIGNIN.md](docs/apps/douyin/DOUYIN_SIGNIN.md)。
+
+首页右下「开宝箱」浮标 → 全屏「赚钱任务」面板「限时任务」首行的
+「新人签到领金币」：
+
+- 面板是自绘界面，标题/按钮/金额都不进无障碍树（`content-desc` 只有任务
+  描述），所以行定位走 OCR（标题 + 同行右侧按钮 + 下方描述聚合）；
+- 点右侧「去签到」后签到奖励立即到账（浮层「明日签到 +N金币」+
+  「+N 签到奖励」），属不可逆动作：只点一次，`max_recoveries=0`，
+  未确认到账按 `failed.side_effect_unconfirmed` 结束，绝不重投；
+- 签到后同一行的按钮变为「去查看」（标题与描述不变）→ `done.already_done`；
+- 扫到底确认没有该行 → `unavailable`（未找到任务入口）；
+- 未安装 `rapidocr_onnxruntime` → `failed.env`（读不到不等于没有入口）；
+- 读不到按钮或行不完整 → `blocked`；按钮不在白名单 → `failed.unsupported`，不点。
+
+```bash
+python main.py -s 192.168.0.201:5555 --app douyin --tasks signin
+python main.py -s 192.168.0.201:5555 --app douyin --list-tasks
+```
+
 ## 看广告得金币任务
 
 入口在任务中心「日常任务」列表第一行：
@@ -1420,6 +1444,7 @@ docs/
   web/                  Web 控制台使用与模块说明
   apps/hema/            河马剧场任务标定与实测
   apps/kuaishou/        快手极速版任务标定与实测
+  apps/douyin/          抖音极速版任务标定与实测
   archive/              已实施的方案、历史报告与原型
 ```
 

@@ -5,6 +5,7 @@ from unittest import mock
 
 from coinpilot.apps import (APP_PROFILES, AppProfile, AppSession,
                             UnknownAppError, format_app_list, get_app)
+from coinpilot.apps.douyin import DOUYIN
 from coinpilot.apps.hema import HEMA
 from coinpilot.apps.kuaishou import KUAISHOU
 from coinpilot.apps.kuaishou import spec as kuaishou_spec
@@ -40,6 +41,29 @@ class AppRegistryTest(unittest.TestCase):
                          "coinpilot.apps.kuaishou.vision")
         self.assertEqual(KUAISHOU.detect_overlays.__module__,
                          "coinpilot.apps.kuaishou.overlays.detection")
+
+    def test_douyin_key_and_aliases(self):
+        self.assertIs(get_app("douyin"), DOUYIN)
+        self.assertIs(get_app("dy"), DOUYIN)
+        self.assertIs(get_app("抖音"), DOUYIN)
+        self.assertIs(get_app("抖音极速版"), DOUYIN)
+        self.assertEqual(DOUYIN.package, "com.ss.android.ugc.aweme.lite")
+        self.assertEqual(DOUYIN.coins_per_yuan, 10000)
+
+    def test_douyin_modules_and_views_are_app_owned(self):
+        modules = DOUYIN.build_modules()
+        self.assertTrue(modules)
+        self.assertTrue(all(
+            type(module).__module__.startswith(
+                "coinpilot.apps.douyin.modules")
+            for module in modules))
+        views = DOUYIN.build_views(mock.Mock(), mock.Mock(), mock.Mock())
+        self.assertIn(DOUYIN.home_module, views)
+        self.assertEqual(DOUYIN.detect_overlays.__module__,
+                         "coinpilot.apps.douyin.overlays.detection")
+        session = AppSession(object(), DOUYIN)
+        self.assertIs(session.nav.app, DOUYIN)
+        self.assertIs(session.center, session.nav.view(DOUYIN.home_module))
 
     def test_unknown_app(self):
         with self.assertRaises(UnknownAppError):

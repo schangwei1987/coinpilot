@@ -187,6 +187,25 @@
 - 点击必须经过安全区/宝箱遮挡判定与点击前微调（`safe_click_bounds` /
   `adjust_to_safe`），不要直接点原始 bounds。
 
+### 抖音极速版
+
+| 任务 | 状态 | 说明 / 待办 |
+| --- | --- | --- |
+| `signin` | ✅ | 首个任务（P0 骨架）。入口：首页右下「开宝箱」浮标 → 全屏「赚钱任务」面板「限时任务」首行「新人签到领金币」+「去签到」；面板是自绘 View（标题/按钮/金额不进无障碍树，只有任务描述进），行定位一律走 OCR（`rows_from_ocr`：标题 + 同行右侧按钮 + 下方描述）；点击即到账，`max_recoveries=0`、只点一次，未确认 `failed.side_effect_unconfirmed` 绝不重投；签到后按钮从「去签到」变「去查看」判 `done.already_done`；读不到按钮或行不完整 `blocked`（不当作已完成）；缺 OCR 依赖 `failed.env`；未定义按钮 `failed.unsupported`；扫到底无此行 `unavailable.entry_missing`；证据含 title/description/button/state/row_bounds。43.1 / 201（1080×2340，41.7.0）2027-01-01 实测（201 真机跑通 `done.already_done`），单测 `tests/test_douyin_signin.py` |
+
+**抖音自绘面板特殊约定**：
+
+- 首页 / 面板 / 签到浮层同在 `SplashActivity`，模块判定靠覆盖层特征
+  （全屏可点击 `root_view` 或 `距N月N日签到结束还剩N天` 描述），不能靠
+  Activity；首页判定必须先排除覆盖层（面板打开时底部导航与顶部 tab 仍在
+  无障碍树里）。
+- 面板文案（标题 / 按钮 / 金额）只在截图里，`content-desc` 仅有任务描述；
+  找不到 `rapidocr_onnxruntime` 按 `failed.env`，不得把「读不到」当「无入口」。
+- 首页没有滚动容器：`HomeView.scroll_to_top` 的语义是「关覆盖层 + 回首页
+  tab」；面板内滚动用 `EarnView.scroll_down/scroll_to_top`。
+- 浮标 rid 是混淆短名（`kfi`），只用几何区域（右下 35%~65% × 90%~100%）
+  取无文案可点击节点，取不到时按几何中心兜底。
+
 ### 推进方式
 
 1. 每个任务先补“状态分类 + 失败语义”测试，再改任务实现；

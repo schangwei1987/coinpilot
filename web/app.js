@@ -2437,7 +2437,7 @@
         <div class="plan-params-title">
           <h3>${esc(selected.task.label)}</h3>
           <code class="task-key-chip">${esc(selected.task.key)}</code>
-          <span class="plan-app-badge${selected.app.key === "hema" ? " hema" : ""}">${esc(selected.app.label)}</span>
+          <span class="plan-app-badge${selected.app.key === "hema" ? " hema" : selected.app.key === "douyin" ? " douyin" : ""}">${esc(selected.app.label)}</span>
           <span class="badge">${esc(est ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1]) : "预计耗时未知")}</span>
           ${basket.editingUid ? '<span class="badge accent">正在编辑计划篮步骤</span>' : ""}
         </div>
@@ -4724,7 +4724,7 @@
           <div class="plan-params-head">
             <div class="plan-params-title">
               <h3>步骤 ${editor.steps.indexOf(selected) + 1} · ${esc(found.task.label)}</h3>
-              <span class="plan-app-badge${found.app.key === "hema" ? " hema" : ""}">${esc(found.app.label)}</span>
+              <span class="plan-app-badge${found.app.key === "hema" ? " hema" : found.app.key === "douyin" ? " douyin" : ""}">${esc(found.app.label)}</span>
               <span class="badge">${esc(estText)}</span>
               <span class="badge">断点 ${esc(found.task.resume_policy || "auto")}</span>
               <button type="button" class="small plan-sheet-close" data-action="plan-sheet-close">收起</button>
@@ -6942,7 +6942,7 @@
   }
 
   function statsAppClass(key) {
-    return key === "kuaishou" ? "ks" : key === "hema" ? "hm" : "";
+    return key === "kuaishou" ? "ks" : key === "hema" ? "hm" : key === "douyin" ? "dy" : "";
   }
 
   function statsTasks(data) {

@@ -48,7 +48,7 @@ INTERNAL_TASK_KEYS = ("coin-balance",)
 # 内置余额快照模板与默认定时规则（默认停用；规则不可删除，只能修改/停用）。
 BALANCE_TEMPLATE_ID = "system-balance-snapshot"
 BALANCE_SCHEDULE_ID = "system-balance-snapshot"
-DEFAULT_COINS_PER_YUAN = {"kuaishou": 10000, "hema": 33000}
+DEFAULT_COINS_PER_YUAN = {"kuaishou": 10000, "hema": 33000, "douyin": 10000}
 FAILED_STEP_OUTCOMES = ("failed", "blocked", "interrupted", "unknown")
 
 

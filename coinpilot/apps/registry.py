@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .base import AppProfile
+from .douyin import DOUYIN
 from .hema import HEMA
 from .kuaishou import KUAISHOU
 
@@ -12,6 +13,7 @@ DEFAULT_APP_KEY = "kuaishou"
 APP_PROFILES: dict[str, AppProfile] = {
     KUAISHOU.key: KUAISHOU,
     HEMA.key: HEMA,
+    DOUYIN.key: DOUYIN,
 }
 
 

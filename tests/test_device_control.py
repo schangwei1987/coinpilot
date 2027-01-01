@@ -7,6 +7,7 @@ import unittest
 
 from coinpilot.agent.device_control import DeviceController
 from coinpilot.agent.device_link import DeviceLinkSupervisor
+from coinpilot.apps.inventory import supported_apps
 from coinpilot.contracts import agent as proto
 
 
@@ -173,16 +174,20 @@ class DeviceControlTest(unittest.TestCase):
         self.assertIn("adb 失败", result["message"])
 
     def test_apps_reads_supported_packages_only(self):
+        # 应用清单只取注册表：新增应用不需要改这条断言。
         backend, controller = self.make()
+        versions = {
+            "com.kuaishou.nebula": ("12202", "14.11.40.12202"),
+            "com.dz.hmjc": ("11031800", "3.18.0"),
+        }
+        packages = [app["package"] for app in supported_apps()]
         backend.outputs = [
-            ("dumpsys package com.kuaishou.nebula",
-             "    versionCode=12202 minSdk=21 targetSdk=30\n"
-             "    versionName=14.11.40.12202\n"
-             "    lastUpdateTime=2026-12-25 08:19:42\n"),
-            ("dumpsys package com.dz.hmjc",
-             "    versionCode=11031800 minSdk=21 targetSdk=33\n"
-             "    versionName=3.18.0\n"
-             "    lastUpdateTime=2026-12-31 11:58:24\n"),
+            (f"dumpsys package {package}",
+             "    versionCode=%s minSdk=21 targetSdk=30\n"
+             "    versionName=%s\n"
+             "    lastUpdateTime=2026-12-31 11:58:24\n"
+             % versions.get(package, ("1", "1.0.0")))
+            for package in packages
         ]
         result = controller.control("dev", "apps")
         self.assertTrue(result["ok"], result)
@@ -195,7 +200,7 @@ class DeviceControlTest(unittest.TestCase):
         self.assertTrue(all(app["installed"] for app in result["apps"]))
         package_cmds = [cmd for _s, cmd in backend.commands
                         if "dumpsys package" in cmd]
-        self.assertEqual(len(package_cmds), 2)
+        self.assertEqual(len(package_cmds), len(packages))
         self.assertFalse(any("dumpsys power" in cmd
                              for _s, cmd in backend.commands))
 
