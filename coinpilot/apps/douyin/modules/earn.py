@@ -32,6 +32,13 @@ log = logging.getLogger(__name__)
 _BUTTON_TEXTS = {normalize_match_text(t) for t in config.ROW_BUTTON_TEXTS}
 _DONE_TEXTS = {normalize_match_text(t) for t in config.ROW_DONE_BUTTON_TEXTS}
 _DIGITS_RE = re.compile(r"\d+")
+_AD_COOLDOWN_RE = re.compile(config.AD_COOLDOWN_BUTTON_PATTERN)
+
+
+def _is_button_text(text: str) -> bool:
+    """右侧按钮文案：白名单，或「看广告赚金币」冷却倒计时 MM:SS。"""
+    return (text in _BUTTON_TEXTS or text in _DONE_TEXTS
+            or bool(_AD_COOLDOWN_RE.fullmatch(text)))
 
 
 @dataclass(frozen=True)
@@ -94,7 +101,7 @@ def rows_from_ocr(lines, window_size) -> list[EarnRow]:
             if other is line:
                 continue
             text = normalize_match_text(other.text)
-            if text not in _BUTTON_TEXTS and text not in _DONE_TEXTS:
+            if not _is_button_text(text):
                 continue
             if other.bounds[0] < button_x:
                 continue
@@ -105,12 +112,17 @@ def rows_from_ocr(lines, window_size) -> list[EarnRow]:
 
         description = ""
         desc_bounds = None
+        # 描述与标题同列：横向必须与标题有重叠，排除左侧图标文字
+        # （「看广告赚金币」行左侧的「AD」图标文字 y 在标题下方、x 在最左，
+        # 不排除会被误当成描述；201/202 实测）。
         candidates = [
             other for other in lines
             if other is not line
             and other.bounds[0] < button_x
             and other.bounds[1] >= title_bounds[3] - 2
             and other.bounds[1] - title_bounds[3] <= desc_gap
+            and other.bounds[2] > title_bounds[0]
+            and other.bounds[0] < title_bounds[2]
         ]
         if candidates:
             first = min(candidates, key=lambda item: item.bounds[1])
@@ -191,6 +203,37 @@ def reserve_row_state(row: EarnRow) -> str:
         return "unsupported"
     if reserve_desc_state(row.description) == "reserved":
         return "reserved"
+    return "unknown"
+
+
+def ad_desc_done(description: str) -> bool:
+    """「看广告赚金币」行描述是否是冷却态（20分钟看一次广告…）。"""
+    text = normalize_match_text(description or "")
+    if not text:
+        return False
+    return any(re.fullmatch(pattern, text)
+               for pattern in config.AD_DONE_DESC_PATTERNS)
+
+
+def ad_row_state(row: EarnRow) -> str:
+    """看广告赚金币行状态：pending / done / unknown / unsupported。
+
+    - 按钮「去观看」→ pending；
+    - 按钮是「MM:SS」冷却倒计时（20 分钟看一次广告）→ done；
+    - 按钮是完成文案（ROW_DONE_BUTTON_TEXTS）→ done；
+    - 按钮读不到但描述是「20分钟看一次广告…」→ done（OCR 漏读按钮）；
+    - 其余按钮文案 → unsupported；读不到按钮且描述不足 → unknown。
+    """
+    button = normalize_match_text(row.button_text)
+    if button:
+        if button in {normalize_match_text(t)
+                      for t in config.AD_ENTRY_TEXTS}:
+            return "pending"
+        if _AD_COOLDOWN_RE.fullmatch(button) or button in _DONE_TEXTS:
+            return "done"
+        return "unsupported"
+    if ad_desc_done(row.description):
+        return "done"
     return "unknown"
 
 

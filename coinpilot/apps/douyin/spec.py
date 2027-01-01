@@ -20,7 +20,13 @@
   （``BulletContainerActivity``，仍在抖音包内）：页面按钮在无障碍
   content-desc 里（立即预约领取 / 直接领 / 继续预约明日金币 / 开心收下），
   但「恭喜预约成功」弹窗只在 OCR 里；预约后页面/面板行都出现
-  「已预约，HH:MM:SS后可领取」。
+  「已预约，HH:MM:SS后可领取」；
+- 面板「看广告赚金币」行点「去观看」进入激励广告页
+  （``com.ss.android.excitingvideo.ExcitingVideoActivity``，仍在抖音包内）：
+  播放中没有「跳过」，右上角是「N秒后可领奖励」；广告结束右上角变
+  「领取成功 ×」/「已领取 ×」，点 × 弹「再看一个视频额外获得 +N金币」挽留
+  弹窗（领取奖励 / 坚持退出），点「坚持退出」回面板；回面板可能再弹
+  「恭喜累计获得奖励 +N金币」（独立窗口，面板描述不在无障碍树里）。
 """
 
 # ---- 应用 ----
@@ -34,6 +40,8 @@ HOME_ACTIVITY_HINT = "SplashActivity"
 LANDING_ACTIVITY_HINTS = (
     "BulletContainerActivity",
     "AnnieXHostActivity",
+    "ExcitingVideoActivity",
+    "LivePlayActivity",
     "openadsdk",
     "bytedance",
     "adsdk",
@@ -87,7 +95,10 @@ EARN_ENTER_CLICK_COOLDOWN = 3.0  # 首页点入口后未进入面板时的点击
 
 # ---- 面板任务行（OCR 行聚合）----
 ROW_BUTTON_MIN_X_RATIO = 0.55    # 右侧按钮/状态文案的横向起点
-ROW_BUTTON_Y_BAND_RATIO = 0.025  # 与标题垂直中心差上限（屏高比例）
+# 与标题垂直中心差上限（屏高比例）。签到/预约行是单行描述（按钮中心比
+# 标题中心低约 30px）；「看广告赚金币」是两行描述，按钮中心低约 58~60px
+# （201/202 实测），故取 0.03（2340 屏约 70px，远小于行间距 ~290px）。
+ROW_BUTTON_Y_BAND_RATIO = 0.03
 ROW_DESC_MAX_GAP_RATIO = 0.05    # 描述与标题底边的最大垂直间距（屏高比例）
 ROW_BUTTON_TEXTS = (
     "去签到", "立即签到", "签到", "去领取", "立即领取", "领取",
@@ -158,6 +169,79 @@ RESERVE_CLOSE_TIMEOUT = 4.0
 RESERVE_VIDEO_TIMEOUT = 30.0
 RESERVE_VIDEO_POLL = 1.0
 
+# ---- 看广告赚金币（激励广告 ExcitingVideoActivity）----
+# 2027-01-01 201/202 实测（41.7.0）：
+# - 面板行：标题「看广告赚金币」+ 同行「最高20000」，按钮「去观看」，
+#   描述「看20秒指定视频任务，单日最高可赚」/「20000金币」；
+# - 点「去观看」进入激励广告页：视频广告是 ExcitingVideoActivity（播放中右上角
+#   「N秒后可领奖励」/「Ns ×」，没有「跳过」，只能等播完）；直播形式广告是
+#   LivePlayActivity（右上角「12s X」倒计时，结束后无障碍树顶部出现可点
+#   「关闭」，点它才切回 ExcitingVideoActivity 结束卡「已领取 ×」）；
+# - 广告结束右上角变成「领取成功 ×」（201）/「已领取 ×」（202），只在 OCR
+#   里（OCR 可能把 × 拆掉只读到「领取成功」，× 在文字右侧 x2+0.85*行高）；
+#   点胶囊右端的 × 弹挽留弹窗「再看一个视频额外获得 +N金币」+
+#   「领取奖励」/「坚持退出」（自绘；202 无障碍树里也有这些 desc，点击走
+#   坐标）；只点「坚持退出」回赚钱任务面板（「领取奖励」会再看一条广告）；
+# - 广告中途会弹挽留：「再看N秒可领奖励 / 继续观看 / 坚持退出」或
+#   「完成互动，领取金币福利 / 继续互动 / 坚持退出」→ 点「继续观看 / 继续互动」
+#   继续看完（不点则倒计时走完广告退出且不发奖励，201 实测两次）；
+# - 回面板可能弹「恭喜累计获得奖励 +N金币」+「评价并收下金币」（201 实测，
+#   独立窗口；但无障碍 dump 有时抓到的是背后的面板/首页窗口，X 的 ImageView
+#   候选要限制在标题行推算点附近）→ 点弹窗右上角 X 关闭（返回键会连面板一起关）；
+# - 完成后面板行按钮变「MM:SS」倒计时（20 分钟冷却）+ 描述
+#   「20分钟看一次广告，最高20000金币」，冷却结束变回「去观看」。
+AD_TASK_KEY = "watch-ad"
+AD_ROW_TEXT = "看广告赚金币"
+AD_ENTRY_TEXTS = ("去观看",)
+AD_COOLDOWN_BUTTON_PATTERN = r"^\d{1,2}:\d{2}$"   # 冷却倒计时按钮（归一化后 fullmatch）
+AD_DONE_DESC_PATTERNS = (r"^20分钟看一次广告.*$",)  # 冷却期行描述
+AD_PAGE_ACTIVITY_HINT = "ExcitingVideoActivity"
+# 激励广告页 Activity（视频广告 / 直播形式广告）
+AD_PAGE_ACTIVITY_HINTS = ("ExcitingVideoActivity", "LivePlayActivity")
+AD_LIVE_ACTIVITY_HINT = "LivePlayActivity"
+AD_LIVE_CLOSE_TEXTS = ("关闭",)     # 直播形式广告右上角无障碍可点关闭按钮
+AD_LIVE_CLOSE_MIN_X_RATIO = 0.70    # 只在右上角找（201/202 实测 [960,143][1068,251]）
+AD_LIVE_CLOSE_MAX_Y_RATIO = 0.16
+AD_LIVE_CLOSE_WAIT = 15.0           # 没读到倒计时时至少等这么久才点「关闭」
+AD_COUNTDOWN_PATTERNS = (r"\d+秒后可领奖励", r"^\d+\s*[sS]\b")  # 右上角倒计时（播放中）
+AD_TOP_RIGHT_MIN_X_RATIO = 0.55     # 右上角区域（屏宽起点 / 屏高下界）
+AD_TOP_RIGHT_MAX_Y_RATIO = 0.16
+AD_END_PILL_TEXTS = ("领取成功", "已领取")          # 右上角奖励状态胶囊
+AD_END_PILL_MAX_Y_RATIO = 0.30                     # 胶囊只在屏幕顶部 30%
+AD_END_PILL_MIN_X_RATIO = 0.50                     # 且右半屏
+AD_PILL_CLOSE_X_OFFSET_RATIO = 0.35  # 胶囊内 × 在行尾内侧（× 高度比例的偏移）
+AD_PILL_CLOSE_X_RIGHT_OFFSET_RATIO = 0.85  # OCR 把 × 拆掉时，× 在文字右侧（× 高度比例）
+AD_RETENTION_HINTS = ("再看一个视频额外获得",)
+AD_RETENTION_EXIT_TEXT = "坚持退出"
+AD_RETENTION_REWARD_TEXT = "领取奖励"  # 金额 > 阈值时点它再看一条广告
+# 广告中途的挽留弹窗（互动/试玩广告常见）：点「继续观看 / 继续互动」别白看
+AD_RETENTION_CONTINUE_TEXTS = ("继续观看", "继续互动")
+# 挽留弹窗金额判读：金额行在「再看一个视频额外获得」下方这段区域里找
+AD_RETENTION_AMOUNT_MAX_DY = 400
+AD_RETENTION_AMOUNT_MAX_DX = 200
+# 收益最大化（用户口径）：额外奖励 > 阈值时点「领取奖励」继续看下一条广告，
+# 否则点「坚持退出」；金额读不到也按「坚持退出」处理（不冒险）。
+AD_RETENTION_THRESHOLD = 500
+AD_MAX_ROUNDS = 4          # 单次任务最多看几条广告（含第一条）
+AD_NEXT_AD_TIMEOUT = 15.0  # 点「领取奖励」后等下一条广告就绪
+AD_RETENTION_DIALOG_TIMEOUT = 8.0  # 等挽留弹窗稳定（「坚持退出」+ 金额可读）
+AD_REWARD_POPUP_HINTS = ("恭喜累计获得奖励", "评价并收下金币")
+AD_REWARD_POPUP_TITLE = "恭喜累计获得奖励"
+AD_REWARD_POPUP_X_MAX_W_RATIO = 0.15  # 弹窗关闭 X 的 ImageView 尺寸上限（屏宽/屏高）
+AD_REWARD_POPUP_X_MAX_H_RATIO = 0.08
+AD_REWARD_POPUP_X_FALLBACK_DX = 0.07  # 无无障碍节点时按标题行几何推算 X
+AD_REWARD_POPUP_X_FALLBACK_DY = 0.035
+# 无障碍 ImageView 候选只在推算点附近才认（dump 可能抓到背后的面板/首页窗口）
+AD_REWARD_POPUP_X_TOLERANCE_DX = 0.10
+AD_REWARD_POPUP_X_TOLERANCE_DY = 0.08
+AD_TIMEOUT = 60.0          # 单条广告最长等待（安全阀；实测 12~20 秒）
+AD_POLL = 1.0
+AD_CLOSE_TIMEOUT = 8.0     # 点关闭后等挽留弹窗 / 回面板
+AD_CLOSE_POLL = 0.5
+AD_POPUP_TIMEOUT = 3.0     # 回面板后等奖励弹窗出现
+AD_POPUP_POLL = 0.5
+AD_POPUP_CLOSE_SETTLE = 1.0
+
 # ---- 开屏 / 激励广告关闭 ----
 AD_SKIP_TEXTS = ("跳过", "跳过广告")
 AD_SKIP_MAX_Y_RATIO = 0.30
@@ -180,5 +264,11 @@ TASK_TITLE_RULES = {
             r"^明日0点领金币.*$",
             r"^领金币.*$",
         ),
+    },
+    # 赚钱任务面板「限时任务」：看广告赚金币（「去观看」→ 激励广告页）
+    # 末尾「币」会被 OCR 混淆成「市」（201 实测读成「看广告赚金市」），
+    # 身份前缀只到「看广告赚金」，既容忍该混淆又不会误配其它行。
+    "watch-ad": {
+        "patterns": (r"^看广告赚金.*$",),
     },
 }

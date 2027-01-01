@@ -64,3 +64,12 @@ def reserve_view(ctx):
     except Exception:
         log.debug("获取预约领金币页面门面失败", exc_info=True)
         return None
+
+
+def ad_view(ctx):
+    """取激励广告页门面；缺失时返回 None（由任务报 BLOCKED）。"""
+    try:
+        return ctx.nav.view(ModuleId.AD)
+    except Exception:
+        log.debug("获取激励广告页面门面失败", exc_info=True)
+        return None

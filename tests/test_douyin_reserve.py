@@ -114,14 +114,19 @@ class RuleMatchTest(unittest.TestCase):
 
     def test_signin_and_other_rows_not_reserve(self):
         self.assertEqual(matched_task_key("新人签到领金币"), "signin")
-        self.assertEqual(matched_task_key("看广告赚金币"), "")
+        self.assertEqual(matched_task_key("看广告赚金币"), "watch-ad")
         self.assertEqual(matched_task_key("逛街赚钱"), "")
         self.assertEqual(matched_task_key(""), "")
 
 
+def rows_for(lines, key="reserve"):
+    """只取指定任务键的行（面板同时还有看广告等其它已识别行）。"""
+    return [row for row in rows_from_ocr(lines, WINDOW) if row.key == key]
+
+
 class RowParseTest(unittest.TestCase):
     def test_pending_reserve_row(self):
-        rows = rows_from_ocr(reserve_lines(), WINDOW)
+        rows = rows_for(reserve_lines())
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row.key, "reserve")
@@ -131,50 +136,50 @@ class RowParseTest(unittest.TestCase):
         self.assertEqual(reserve_row_state(row), "pending_reserve")
 
     def test_pending_claim_row(self):
-        rows = rows_from_ocr(reserve_lines(
-            title="领金币", button="去领取", desc="已预约，24点前可领取"), WINDOW)
+        rows = rows_for(reserve_lines(
+            title="领金币", button="去领取", desc="已预约，24点前可领取"))
         self.assertEqual(len(rows), 1)
         self.assertEqual(reserve_row_state(rows[0]), "pending_claim")
 
     def test_reserved_row(self):
-        rows = rows_from_ocr(reserve_lines(
+        rows = rows_for(reserve_lines(
             title="明日0点领金币", button="已预约",
-            desc="已预约，02:49:55后可领取"), WINDOW)
+            desc="已预约，02:49:55后可领取"))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].button_text, "已预约")
         self.assertEqual(reserve_row_state(rows[0]), "reserved")
 
     def test_reserved_by_description_when_button_occluded(self):
         # 201 实测：预约后行移到限时任务末尾，按钮被右下浮标遮挡，OCR 读不到
-        rows = rows_from_ocr(reserve_lines(
+        rows = rows_for(reserve_lines(
             title="明日0点领金币", with_button=False,
-            desc="已预约，02:48:01后可领取"), WINDOW)
+            desc="已预约，02:48:01后可领取"))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].button_text, "")
         self.assertEqual(reserve_row_state(rows[0]), "reserved")
 
     def test_missing_button_and_description_is_unknown(self):
-        rows = rows_from_ocr(reserve_lines(
-            title="领金币", with_button=False, with_desc=False), WINDOW)
+        rows = rows_for(reserve_lines(
+            title="领金币", with_button=False, with_desc=False))
         self.assertEqual(len(rows), 1)
         self.assertEqual(reserve_row_state(rows[0]), "unknown")
 
     def test_missing_button_with_pending_description_is_unknown(self):
-        rows = rows_from_ocr(reserve_lines(
+        rows = rows_for(reserve_lines(
             title="预约领金币", with_button=False,
-            desc="今日预约，明日领金币"), WINDOW)
+            desc="今日预约，明日领金币"))
         self.assertEqual(reserve_row_state(rows[0]), "unknown")
 
     def test_unsupported_button(self):
-        rows = rows_from_ocr(reserve_lines(
+        rows = rows_for(reserve_lines(
             title="预约领金币", button="立即签到",
-            desc="今日预约，明日领金币"), WINDOW)
+            desc="今日预约，明日领金币"))
         self.assertEqual(reserve_row_state(rows[0]), "unsupported")
 
     def test_signin_row_not_reserve(self):
-        rows = rows_from_ocr(reserve_lines(
+        rows = rows_for(reserve_lines(
             title="新人签到领金币", button="去查看",
-            desc="距1月23日签到结束还剩22天"), WINDOW)
+            desc="距1月23日签到结束还剩22天"), key="signin")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].key, "signin")
 

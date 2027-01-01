@@ -6,6 +6,7 @@ from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
 from .reserve import ReserveTask
 from .signin import SigninTask
+from .watch_ad import WatchAdTask
 
 TASK_SPECS: dict[str, TaskSpec] = {
     spec.key: spec for spec in (
@@ -31,6 +32,18 @@ TASK_SPECS: dict[str, TaskSpec] = {
             # 领奖/预约不可逆：不允许框架重启后重试。
             max_recoveries=0,
             # 成功/已预约证据随作业输出持久化，仅 blocked/failed 采证。
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "watch-ad",
+            "看广告赚金币",
+            WatchAdTask,
+            aliases=("watch-ad", "watch-ad-coin", "ad-coin", "看广告",
+                     "看广告赚金币", "看广告得金币", "抖音看广告"),
+            resume_policy="checkpoint",
+            # 看完广告即计入 20 分钟冷却：不允许框架重启后重投。
+            max_recoveries=0,
+            # 成功/冷却证据随作业输出持久化，仅 blocked/failed 采证。
             capture_policy="on_blocked",
         ),
     )

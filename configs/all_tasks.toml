@@ -474,3 +474,19 @@ scan_swipes = 4               # 面板里找不到预约行时最多下滑屏数
 scroll_interval = 0.8         # 面板每滑一屏后的等待（秒）
 claim_mode = "video"          # video=看视频10秒领（默认，收益最大）；direct=直接领
 video_timeout = 30.0          # 看视频领取后等待奖励确认的秒数
+
+# 25. 看广告赚金币：面板「看广告赚金币」→「去观看」→ 等广告播完 → 关闭 →
+# 挽留弹窗点「坚持退出」；完成后行按钮变 20 分钟倒计时（冷却中直接跳过）。
+[[tasks]]
+id = "douyin-watch-ad"
+app = "douyin"
+task = "watch-ad"
+[tasks.params]
+enter_timeout = 8.0           # 进入激励广告页 / 回面板复核的等待（秒）
+ad_timeout = 60.0             # 等待广告播完（出现领取成功胶囊）的秒数
+close_timeout = 8.0           # 点关闭后等挽留弹窗 / 回面板的秒数
+popup_timeout = 3.0           # 回面板后等奖励弹窗出现的秒数
+retention_threshold = 500     # 挽留弹窗额外奖励 > 该值点「领取奖励」继续看，否则「坚持退出」
+max_rounds = 4                # 单次任务最多连续看几条广告（含第一条）
+scan_swipes = 4               # 面板里找不到看广告行时最多下滑屏数
+scroll_interval = 0.8         # 面板每滑一屏后的等待（秒）

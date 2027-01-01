@@ -142,7 +142,7 @@ class RuleMatchTest(unittest.TestCase):
         self.assertEqual(matched_task_key("新人签到领金币"), "signin")
         # 标题后缀变化（金额/天数）仍算同一任务
         self.assertEqual(matched_task_key("新人签到领金币 3500"), "signin")
-        self.assertEqual(matched_task_key("看广告赚金币"), "")
+        self.assertEqual(matched_task_key("看广告赚金币"), "watch-ad")
         self.assertEqual(matched_task_key(""), "")
 
     def test_unknown_field_rejected(self):
@@ -159,9 +159,14 @@ class RuleMatchTest(unittest.TestCase):
             task_matching._compile_rule("x", {})
 
 
+def signin_rows(lines):
+    """只取签到行（同屏的「看广告赚金币」行已由 watch-ad 规则识别）。"""
+    return [row for row in rows_from_ocr(lines, WINDOW) if row.key == "signin"]
+
+
 class RowParseTest(unittest.TestCase):
     def test_row_with_button_and_description(self):
-        rows = rows_from_ocr(signin_lines(), WINDOW)
+        rows = signin_rows(signin_lines())
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row.key, "signin")
@@ -172,47 +177,51 @@ class RowParseTest(unittest.TestCase):
         self.assertEqual(signin_row_state(row), "pending")
 
     def test_button_without_description_is_still_pending(self):
-        rows = rows_from_ocr(signin_lines(with_desc=False), WINDOW)
+        rows = signin_rows(signin_lines(with_desc=False))
         self.assertEqual(len(rows), 1)
         self.assertEqual(signin_row_state(rows[0]), "pending")
 
     def test_button_after_signin_becomes_view_means_done(self):
         # 201 真机实测：签到后同排按钮从「去签到」变成「去查看」，不是消失
-        rows = rows_from_ocr(signin_lines(button_text="去查看"), WINDOW)
+        rows = signin_rows(signin_lines(button_text="去查看"))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].button_text, "去查看")
         self.assertEqual(signin_row_state(rows[0]), "done")
 
     def test_missing_button_is_unknown_not_done(self):
         # 读不到按钮可能是 OCR 漏读，不能当已完成（否则会漏签）
-        rows = rows_from_ocr(signin_lines(with_button=False), WINDOW)
+        rows = signin_rows(signin_lines(with_button=False))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].button_text, "")
         self.assertEqual(signin_row_state(rows[0]), "unknown")
 
     def test_incomplete_row_is_unknown(self):
-        rows = rows_from_ocr(
-            signin_lines(with_button=False, with_desc=False), WINDOW)
+        rows = signin_rows(
+            signin_lines(with_button=False, with_desc=False))
         self.assertEqual(len(rows), 1)
         self.assertEqual(signin_row_state(rows[0]), "unknown")
 
     def test_button_of_other_row_is_not_paired(self):
         lines = signin_lines(with_button=False, with_desc=False)
-        # 下方「看广告赚金币」行的「去观看」离得太远，不能配给签到行
-        rows = rows_from_ocr(lines, WINDOW)
+        # 下方「看广告赚金币」行的「去观看」属于看广告行，不能配给签到行
+        rows = signin_rows(lines)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].button_text, "")
+        ad_rows = [row for row in rows_from_ocr(lines, WINDOW)
+                   if row.key == "watch-ad"]
+        self.assertEqual(len(ad_rows), 1)
+        self.assertEqual(ad_rows[0].button_text, "去观看")
 
     def test_done_and_unsupported_button_texts(self):
-        done = rows_from_ocr(signin_lines(button_text="已完成"), WINDOW)[0]
+        done = signin_rows(signin_lines(button_text="已完成"))[0]
         self.assertEqual(signin_row_state(done), "done")
-        other = rows_from_ocr(signin_lines(button_text="立即领取"), WINDOW)[0]
+        other = signin_rows(signin_lines(button_text="立即领取"))[0]
         self.assertEqual(signin_row_state(other), "unsupported")
 
     def test_left_column_button_is_not_paired(self):
         lines = signin_lines(with_button=False)
         lines.append(OcrLine("去签到", (60, 852, 180, 894)))
-        rows = rows_from_ocr(lines, WINDOW)
+        rows = signin_rows(lines)
         self.assertEqual(rows[0].button_text, "")
 
 

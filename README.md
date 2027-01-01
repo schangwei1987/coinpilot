@@ -2,7 +2,7 @@
 
 通过 adb / uiautomator2 控制 Android 手机，按**应用档案**执行金币任务。
 当前接入 **快手极速版**（`kuaishou`）、**河马剧场**（`hema`）和
-**抖音极速版**（`douyin`，新人签到领金币）。
+**抖音极速版**（`douyin`，新人签到领金币 / 预约领金币 / 看广告赚金币）。
 
 主要能力：多应用档案、任务级断点续跑、多设备 worker、卡死恢复与事故现场、运行日志。
 
@@ -875,6 +875,44 @@ python main.py -s 192.168.0.201:5555 --app douyin --list-tasks
 ```bash
 python main.py -s 192.168.0.202:5555 --app douyin --tasks reserve
 python main.py -s 192.168.0.201:5555 --app douyin --tasks reserve --douyin-reserve-claim-mode direct
+```
+
+## 抖音极速版看广告赚金币任务（watch-ad）
+
+> 2027-01-01 201/202 真机验证记录与实现说明见
+> [docs/apps/douyin/DOUYIN_WATCH_AD.md](docs/apps/douyin/DOUYIN_WATCH_AD.md)。
+
+赚钱任务面板「限时任务」里的看广告行（20 分钟一次）：
+
+| 状态 | 标题 | 按钮 | 描述 |
+| --- | --- | --- | --- |
+| 待观看 | 看广告赚金币（最高20000） | 去观看 | 看20秒指定视频任务，单日最高可赚 20000金币 |
+| 冷却中 | 看广告赚金币（最高20000） | MM:SS 倒计时 | 20分钟看一次广告，最高20000金币 |
+
+- 点「去观看」进入激励广告页（视频 `ExcitingVideoActivity` 或直播形式
+  `LivePlayActivity`，仍在抖音包内，模块 `ad`）：播放中没有「跳过」，
+  右上角是「N秒后可领奖励」/「Ns ×」，直播形式倒计时结束后点右上角
+  无障碍「关闭」；
+- **等广告结束**：右上角出现奖励胶囊「领取成功 ×」/「已领取 ×」→ 点胶囊
+  右端的 × → 挽留弹窗「再看一个视频额外获得 +N金币」按**收益最大化**处理：
+  金额 N 大于 `retention_threshold`（默认 500 金币）且未达 `max_rounds`
+  （默认 4 条）时点「领取奖励」再看一条广告，否则点「坚持退出」；金额
+  读不到时按「坚持退出」处理；广告中途弹「继续观看 / 继续互动」会点它
+  继续看；
+- 回面板可能再弹「恭喜累计获得奖励 +N金币 / 评价并收下金币」（201 实测，
+  独立窗口）→ 点弹窗右上角 X 关闭（不点「评价并收下金币」）；
+- 回面板复核：行按钮变成 `MM:SS` 倒计时 → `done.completed`；
+- 冷却中（按钮是倒计时，或描述是「20分钟看一次广告…」）→
+  `done.already_done`，不重复点击；
+- 已看完广告但面板行仍是「去观看」或无法确认 → `failed.side_effect_unconfirmed`
+  绝不重投（`max_recoveries=0`）；
+- 等广告超时 / 点关闭后未弹挽留也未回面板 / 点「坚持退出」后未回面板 /
+  回面板失败 → `blocked`；缺 `rapidocr_onnxruntime` → `failed.env`；
+  扫到底无此行 → `unavailable`（未找到任务入口）。
+
+```bash
+python main.py -s 192.168.0.201:5555 --app douyin --tasks watch-ad
+python main.py -s 192.168.0.202:5555 --app douyin --tasks watch-ad
 ```
 
 ## 看广告得金币任务
