@@ -28,7 +28,9 @@ DOUYIN = AppProfile(
     build_overlays=_build_overlays,
     build_views=build_views,
     detect_overlays=detect_overlays,
-    home_module=ModuleId.HOME,
+    # 起点页 = 赚钱任务面板第一屏（所有任务的起点和终点）：开始和结束
+    # 都要回到面板并回顶。首页信息流是普通模块，离开时点入口打开面板。
+    home_module=ModuleId.EARN,
     unknown_module=ModuleId.OTHER,
     transitional_modules=(ModuleId.OTHER,),
     tasks=TASK_SPECS,

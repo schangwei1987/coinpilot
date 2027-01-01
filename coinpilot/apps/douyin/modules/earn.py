@@ -235,20 +235,17 @@ class EarnView:
     def is_visible(self, screen: Screen = None) -> bool:
         return home.panel_visible(screen or self.snapshot())
 
+    def is_start_page(self) -> bool:
+        """赚钱任务面板是起点页（所有任务的起点/终点）；无需视觉识别。"""
+        return self.is_visible()
+
     def ensure(self, timeout: float = None, restarts: int = None) -> bool:
-        """确保面板可见：已在面板直接返回；否则回首页再点浮标。"""
-        if self.is_visible():
-            return True
-        try:
-            home_view = self.nav.view(ModuleId.HOME)
-        except Exception:
-            log.debug("获取首页页面门面失败", exc_info=True)
+        """回到赚钱任务面板第一屏（所有任务的起点/终点）：面板可见并回顶。"""
+        if not self.nav.ensure(ModuleId.EARN, timeout=timeout,
+                               restarts=restarts):
             return False
-        if home_view is None:
-            return False
-        if not home_view.ensure(timeout=timeout, restarts=restarts):
-            return False
-        return home_view.open_earn_panel(timeout=timeout)
+        self.scroll_to_top()
+        return self.is_visible()
 
     def scroll_down(self) -> None:
         width, height = self.device.window_size()
@@ -257,18 +254,33 @@ class EarnView:
             int(width * 0.5), int(height * config.EARN_PANEL_SCROLL_TO_RATIO),
             0.3)
 
-    def scroll_to_top(self, times: int = 2) -> None:
-        """面板回顶：向下拖拽（首页无滚动容器，这一步只作用于面板）。"""
+    def scroll_to_top(self, times: int = None) -> bool:
+        """面板回顶到第一屏：一直下拉到顶部锚点可见或画面不再变化。"""
         if not self.is_visible():
-            return
+            return False
+        limit = (config.EARN_PANEL_SCROLL_TOP_MAX if times is None
+                 else max(1, times))
+        screen = self.snapshot()
+        if home.panel_at_top(screen):
+            return True
         width, height = self.device.window_size()
-        for _ in range(max(0, times)):
+        prev = _screen_signature(screen)
+        for _ in range(limit):
             self.device.swipe(
                 int(width * 0.5),
                 int(height * config.EARN_PANEL_SCROLL_TO_RATIO),
                 int(width * 0.5),
                 int(height * config.EARN_PANEL_SCROLL_FROM_RATIO), 0.3)
             time.sleep(0.5)
+            screen = self.snapshot()
+            if home.panel_at_top(screen):
+                return True
+            sig = _screen_signature(screen)
+            if sig and sig == prev:
+                return True   # 画面不再变化：已到物理顶部（或滑不动）
+            prev = sig
+        log.warning("面板回顶达到上限 %d 次仍未确认到第一屏", limit)
+        return False
 
     # ---------- 行定位 ----------
     def find_row(self, task_key: str, screen: Screen = None) -> EarnRow | None:

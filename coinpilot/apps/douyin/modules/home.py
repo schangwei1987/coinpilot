@@ -52,19 +52,24 @@ def labels_of(screen: Screen) -> set[str]:
 
 
 def is_home_screen(screen: Screen) -> bool:
-    """是否停在首页（底部导航 + 顶部 tab 同时存在，且没有覆盖层）。
+    """是否停在首页（顶部 tab + 底部导航或右上红包控件，且没有覆盖层）。
 
     43.1 实测：赚钱任务面板打开时底部导航与顶部 tab 仍然在无障碍树里，
     只看锚点会把面板误判成首页，所以必须排除覆盖层。
+    202（PCT-AL10，Android 10）实测：底部导航 tab 文案不进无障碍树，只有
+    4 个无文案可点击节点；此时以「顶部 tab + 右上红包控件」兜底（红包
+    控件面板打开后消失，不会把面板误判成首页）。
     """
     if screen.pkg != config.APP_PACKAGE:
         return False
     if panel_visible(screen):
         return False
     labels = labels_of(screen)
-    if not any(label in labels for label in config.HOME_TAB_LABELS):
+    if not any(label in labels for label in config.HOME_TOP_TAB_LABELS):
         return False
-    return any(label in labels for label in config.HOME_TOP_TAB_LABELS)
+    if any(label in labels for label in config.HOME_TAB_LABELS):
+        return True
+    return red_packet_bounds(screen) is not None
 
 
 def panel_overlay_bounds(screen: Screen):
@@ -84,15 +89,27 @@ def panel_overlay_bounds(screen: Screen):
     return None
 
 
+def panel_at_top(screen: Screen) -> bool:
+    """面板是否停在第一屏（顶部）：限时任务首行（新人签到）的倒计时描述可见。
+
+    面板是自绘 View，无障碍树里只有任务描述；「距N月N日签到结束还剩N天」
+    是限时任务首行描述，只在面板第一屏出现（201/202 实测，滚下去就消失）。
+    所有任务的起点和终点都是这一屏。
+    """
+    if screen.pkg != config.APP_PACKAGE:
+        return False
+    pattern = re.compile(config.EARN_PANEL_DESC_PATTERN)
+    return any(pattern.match((node.desc or "").strip())
+               for node in _nodes(screen))
+
+
 def panel_visible(screen: Screen) -> bool:
     """赚钱任务面板（或盖在上面的签到浮层）是否可见。"""
     if screen.pkg != config.APP_PACKAGE:
         return False
     if panel_overlay_bounds(screen) is not None:
         return True
-    pattern = re.compile(config.EARN_PANEL_DESC_PATTERN)
-    return any(pattern.match((node.desc or "").strip())
-               for node in _nodes(screen))
+    return panel_at_top(screen)
 
 
 def float_bounds(screen: Screen):
@@ -118,14 +135,73 @@ def float_bounds(screen: Screen):
     return best[1] if best else None
 
 
+def red_packet_bounds(screen: Screen):
+    """右上「红包」控件的可点击 bounds；取区域内面积最小的无文案可点击节点。
+
+    201/202 实测：无文案可点击节点（内层图标 e5q 面积最小），点它打开赚钱
+    任务面板；面板打开后控件消失，所以也可当「只在首页」的锚点。
+    """
+    width, height = screen_size(screen)
+    if not width or not height:
+        return None
+    x_min, x_max = config.EARN_PACKET_X_RANGE
+    y_min, y_max = config.EARN_PACKET_Y_RANGE
+    best = None
+    for node in _nodes(screen):
+        if not node.clickable:
+            continue
+        if (node.text or node.desc or "").strip():
+            continue
+        x1, y1, x2, y2 = node.bounds
+        cx = (x1 + x2) / 2 / width
+        cy = (y1 + y2) / 2 / height
+        if not (x_min <= cx <= x_max and y_min <= cy <= y_max):
+            continue
+        if best is None or node.area < best[0]:
+            best = (node.area, node.bounds)
+    return best[1] if best else None
+
+
+def bottom_tab_bounds(screen: Screen):
+    """底部导航几何兜底：最左侧的无文案可点击 tab（202 文案不进无障碍树）。
+
+    只在底部区域至少有 3 个无文案可点击节点（导航栏）时生效，避免把浮标
+    或其它控件当成「首页」tab。
+    """
+    width, height = screen_size(screen)
+    if not width or not height:
+        return None
+    tabs = []
+    for node in _nodes(screen):
+        if not node.clickable:
+            continue
+        if (node.text or node.desc or "").strip():
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if y1 < height * 0.9:
+            continue
+        if y2 - y1 < height * 0.03:
+            continue
+        tabs.append(node)
+    if len(tabs) < 3:
+        return None
+    tabs.sort(key=lambda node: (node.bounds[0], node.bounds[1]))
+    return tabs[0].bounds
+
+
 def tab_bounds(screen: Screen, label: str):
-    """底部 tab 的可点击区域：包住文字中心的最小可点击节点。"""
+    """底部 tab 的可点击区域：包住文字中心的最小可点击节点。
+
+    文案不在无障碍树时（202 实测），「首页」tab 按底部几何兜底（最左侧 tab）。
+    """
     target = None
     for node in _nodes(screen):
         if (node.text or "").strip() == label:
             target = node
             break
     if target is None:
+        if label == config.HOME_TAB_TEXT:
+            return bottom_tab_bounds(screen)
         return None
     x1, y1, x2, y2 = target.bounds
     cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
@@ -145,6 +221,10 @@ class HomeModule(BaseModule):
     id = ModuleId.HOME
     priority = 50
 
+    def __init__(self):
+        # 点入口后未进入面板时的点击冷却，避免导航循环里连续误点。
+        self._last_enter_click = 0.0
+
     def detect(self, screen: Screen) -> ModuleMatch | None:
         if not is_home_screen(screen):
             return None
@@ -157,7 +237,43 @@ class HomeModule(BaseModule):
         return ModuleMatch(self.id, score, signals)
 
     def leave_step(self, nav) -> bool:
-        """首页是起点页：再按返回会退出应用，这里不主动离开。"""
+        """离开首页：点右上红包控件（失败再点底部浮标）打开赚钱任务面板。
+
+        起点页是赚钱任务面板第一屏（``home_module = EARN``）；首页信息流
+        按返回会退出应用，只能通过入口打开面板。
+        """
+        device = getattr(nav, "device", None)
+        if device is None:
+            return False
+        try:
+            screen = nav.snapshot()
+        except Exception:
+            return False
+        if screen.pkg != config.APP_PACKAGE:
+            return False
+        identify = getattr(nav, "identify_screen", None)
+        try:
+            match = (identify(screen) if identify is not None
+                     else self.detect(screen))
+        except Exception:
+            match = None
+        if match is None or match.module is not ModuleId.HOME:
+            log.debug("当前页面已不是首页，不点击入口")
+            return False
+        now = time.monotonic()
+        if (self._last_enter_click
+                and now - self._last_enter_click
+                < config.EARN_ENTER_CLICK_COOLDOWN):
+            log.debug("入口点击冷却中，跳过本次点击")
+            return False
+        self._last_enter_click = now
+        view = HomeView(device, nav)
+        if view.open_earn_panel():
+            self._last_enter_click = 0.0
+            log.info("已从首页进入赚钱任务面板")
+            return True
+        log.warning("点击首页入口后未进入赚钱任务面板，冷却 %.1fs",
+                    config.EARN_ENTER_CLICK_COOLDOWN)
         return False
 
 
@@ -174,9 +290,6 @@ class HomeView:
 
     def is_visible(self, screen: Screen = None) -> bool:
         return is_home_screen(screen or self.snapshot())
-
-    def is_start_page(self) -> bool:
-        return self.is_visible()
 
     def ensure(self, timeout: float = None, restarts: int = None) -> bool:
         if not self.nav.ensure(ModuleId.HOME, timeout=timeout,
@@ -211,15 +324,37 @@ class HomeView:
         self.ensure_home_tab()
 
     def open_earn_panel(self, timeout: float = None) -> bool:
-        """点击右下「开宝箱」浮标，打开赚钱任务面板。"""
+        """打开赚钱任务面板：优先点右上红包控件，失败再点底部「开宝箱」浮标。
+
+        两台机器实测右上红包控件都能打开面板，且面板打开后控件消失；
+        底部浮标 kfi 面板打开后仍在无障碍树里，作为兜底入口。
+        """
         screen = self.snapshot()
         if panel_visible(screen):
             return True
-        bounds = float_bounds(screen)
-        if bounds is not None:
-            log.info("点击「开宝箱」浮标 @ %s", bounds)
+        total = config.EARN_PANEL_ENTER_TIMEOUT if timeout is None else timeout
+        deadline = time.time() + total
+        candidates = (
+            ("右上红包控件", red_packet_bounds),
+            ("开宝箱浮标", float_bounds),
+        )
+        tried = 0
+        for index, (label, finder) in enumerate(candidates):
+            bounds = finder(self.snapshot())
+            if bounds is None:
+                continue
+            tried += 1
+            log.info("点击「%s」@ %s", label, bounds)
             self.device.click_bounds(bounds)
-        else:
+            remaining = max(0.0, deadline - time.time())
+            slice_timeout = remaining / (len(candidates) - index)
+            if timing.wait_until(
+                    lambda: panel_visible(self.snapshot()),
+                    slice_timeout,
+                    interval=config.EARN_PANEL_ENTER_POLL,
+                    desc="打开赚钱任务面板"):
+                return True
+        if tried == 0:
             width, height = screen_size(screen)
             if not width or not height:
                 log.warning("未识别屏幕尺寸，无法定位「开宝箱」浮标")
@@ -228,8 +363,9 @@ class HomeView:
                      int(height * config.EARN_FLOAT_POINT[1]))
             log.info("未找到浮标节点，按几何位置点击 %s", point)
             self.device.tap(*point)
-        return timing.wait_until(
-            lambda: panel_visible(self.snapshot()),
-            config.EARN_PANEL_ENTER_TIMEOUT if timeout is None else timeout,
-            interval=config.EARN_PANEL_ENTER_POLL,
-            desc="打开赚钱任务面板")
+            return timing.wait_until(
+                lambda: panel_visible(self.snapshot()),
+                max(0.0, deadline - time.time()),
+                interval=config.EARN_PANEL_ENTER_POLL,
+                desc="打开赚钱任务面板")
+        return False

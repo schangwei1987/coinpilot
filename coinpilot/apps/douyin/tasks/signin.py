@@ -90,17 +90,15 @@ class SigninTask(BaseTask):
         return None
 
     def start(self, ctx) -> bool:
-        """打开赚钱任务面板；导航瞬态失败返回 False。"""
+        """回到赚钱任务面板第一屏（所有任务的起点/终点）；导航瞬态失败返回 False。"""
         view = earn_view(ctx)
         if view is None:
             log.error("抖音极速版缺少赚钱任务页面门面，无法执行新人签到")
             return False
-        if view.is_visible():
-            return True
         if not view.ensure(timeout=self.enter_timeout, restarts=0):
-            log.warning("未能打开「赚钱任务」面板")
+            log.warning("未能回到「赚钱任务」面板第一屏")
             return False
-        log.info("已打开赚钱任务面板")
+        log.info("已回到赚钱任务面板第一屏")
         return True
 
     def run(self, ctx) -> TaskResult:
@@ -163,11 +161,18 @@ class SigninTask(BaseTask):
             **{**data, "state": "unconfirmed"})
 
     def finish(self, ctx) -> None:
-        """收尾前先关浮层，再由基类导航回首页。"""
+        """收尾：关浮层（若还在），再回到赚钱任务面板第一屏（所有任务的起点/终点）。"""
         try:
             view = earn_view(ctx)
-            if view is not None:
+            # 浮层还在才按返回：空按返回会把整个面板关掉（起点页就丢了）
+            if view is not None and view.wait_signin_popup(0):
                 view.close_popup(self.close_timeout)
         except Exception:
             log.debug("收尾关闭签到浮层失败（忽略）", exc_info=True)
         super().finish(ctx)
+        try:
+            view = earn_view(ctx)
+            if view is not None and view.is_visible():
+                view.scroll_to_top()
+        except Exception:
+            log.debug("收尾回到面板第一屏失败（忽略）", exc_info=True)

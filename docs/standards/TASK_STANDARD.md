@@ -191,7 +191,7 @@
 
 | 任务 | 状态 | 说明 / 待办 |
 | --- | --- | --- |
-| `signin` | ✅ | 首个任务（P0 骨架）。入口：首页右下「开宝箱」浮标 → 全屏「赚钱任务」面板「限时任务」首行「新人签到领金币」+「去签到」；面板是自绘 View（标题/按钮/金额不进无障碍树，只有任务描述进），行定位一律走 OCR（`rows_from_ocr`：标题 + 同行右侧按钮 + 下方描述）；点击即到账，`max_recoveries=0`、只点一次，未确认 `failed.side_effect_unconfirmed` 绝不重投；签到后按钮从「去签到」变「去查看」判 `done.already_done`；读不到按钮或行不完整 `blocked`（不当作已完成）；缺 OCR 依赖 `failed.env`；未定义按钮 `failed.unsupported`；扫到底无此行 `unavailable.entry_missing`；证据含 title/description/button/state/row_bounds。43.1 / 201（1080×2340，41.7.0）2027-01-01 实测（201 真机跑通 `done.already_done`），单测 `tests/test_douyin_signin.py` |
+| `signin` | ✅ | 首个任务（P0 骨架）。起点页：赚钱任务面板第一屏（`home_module = EARN`）——首页右上「红包」控件（失败再点底部「开宝箱」浮标）→ 全屏「赚钱任务」面板「限时任务」首行「新人签到领金币」+「去签到」；面板是自绘 View（标题/按钮/金额不进无障碍树，只有任务描述进），行定位一律走 OCR（`rows_from_ocr`：标题 + 同行右侧按钮 + 下方描述）；点击即到账，`max_recoveries=0`、只点一次，未确认 `failed.side_effect_unconfirmed` 绝不重投；签到后按钮从「去签到」变「去查看」判 `done.already_done`；读不到按钮或行不完整 `blocked`（不当作已完成）；缺 OCR 依赖 `failed.env`；未定义按钮 `failed.unsupported`；扫到底无此行 `unavailable.entry_missing`；证据含 title/description/button/state/row_bounds。43.1 / 201（1080×2340，41.7.0）与 202（PCT-AL10，Android 10，1080×2310）2027-01-01 实测（201 真机跑通 `done.already_done`），单测 `tests/test_douyin_signin.py` |
 
 **抖音自绘面板特殊约定**：
 
@@ -201,8 +201,11 @@
   无障碍树里）。
 - 面板文案（标题 / 按钮 / 金额）只在截图里，`content-desc` 仅有任务描述；
   找不到 `rapidocr_onnxruntime` 按 `failed.env`，不得把「读不到」当「无入口」。
-- 首页没有滚动容器：`HomeView.scroll_to_top` 的语义是「关覆盖层 + 回首页
-  tab」；面板内滚动用 `EarnView.scroll_down/scroll_to_top`。
+- **起点页是赚钱任务面板第一屏**（`home_module = EARN`，所有任务的起点和
+  终点）：`EarnView.is_start_page()` / `ensure()` 回到面板并回顶
+  （`scroll_to_top` 以首屏倒计时描述为锚点，画面不再变化也按到顶）；
+  首页（`HOME`）是普通模块，`HomeModule.leave_step` 点右上红包控件（失败
+  再点底部浮标）打开面板；面板内滚动用 `EarnView.scroll_down/scroll_to_top`。
 - 浮标 rid 是混淆短名（`kfi`），只用几何区域（右下 35%~65% × 90%~100%）
   取无文案可点击节点，取不到时按几何中心兜底。
 

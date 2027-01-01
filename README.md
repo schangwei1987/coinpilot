@@ -822,11 +822,12 @@ python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hem
 
 ## 抖音极速版新人签到领金币任务（signin）
 
-> 43.1 / 201（1080×2340，41.7.0）实测见
-> [docs/apps/douyin/DOUYIN_SIGNIN.md](docs/apps/douyin/DOUYIN_SIGNIN.md)。
+> 43.1 / 201（1080×2340）与 202（Android 10，1080×2310，底部导航无文案）
+> 实测见 [docs/apps/douyin/DOUYIN_SIGNIN.md](docs/apps/douyin/DOUYIN_SIGNIN.md)。
 
-首页右下「开宝箱」浮标 → 全屏「赚钱任务」面板「限时任务」首行的
-「新人签到领金币」：
+首页右上「红包」控件（优先，失败再点右下「开宝箱」浮标）→ 全屏「赚钱任务」
+面板第一屏「限时任务」首行的「新人签到领金币」（**面板第一屏是所有任务的
+起点和终点**：`home_module = EARN`，开始和结束都回到面板并回顶）：
 
 - 面板是自绘界面，标题/按钮/金额都不进无障碍树（`content-desc` 只有任务
   描述），所以行定位走 OCR（标题 + 同行右侧按钮 + 下方描述聚合）；

@@ -33,7 +33,7 @@ def make_screen(xml: str, activity: str = config.HOME_ACTIVITY) -> Screen:
 
 
 def home_xml(panel: bool = False) -> str:
-    """43.1 首页实测结构：底部导航 + 顶部 tab（面板打开时二者仍在）。"""
+    """43.1 / 201 首页实测结构：底部导航 + 顶部 tab（面板打开时二者仍在）。"""
     parts = [
         node("首页", bounds="[57,2233][159,2301]", desc="首页，按钮"),
         node("朋友", bounds="[273,2233][375,2301]", desc="朋友，按钮"),
@@ -55,7 +55,63 @@ def home_xml(panel: bool = False) -> str:
         parts.append(node("", bounds="[173,881][648,933]",
                           desc="距1月29日签到结束还剩28天",
                           cls="android.view.ViewGroup"))
+    else:
+        # 右上红包控件：外层 kyl + 内层 e5q 都可点击、无文案；面板打开后消失
+        parts.append(node("", bounds="[864,384][1080,600]", clickable=True,
+                          rid="kyl", cls="android.view.ViewGroup"))
+        parts.append(node("", bounds="[900,420][1044,564]", clickable=True,
+                          rid="e5q", cls="android.widget.FrameLayout"))
     return "".join(parts)
+
+
+def home_xml_202(panel: bool = False) -> str:
+    """202（PCT-AL10，Android 10，1080×2310）实测首页：底部导航 tab 文案
+    不进无障碍树（4 个无文案可点击节点），顶部 tab 与右上红包控件可读。"""
+    parts = [
+        node("推荐", bounds="[681,150][777,215]",
+             desc="推荐，已选中，按钮"),
+        # 底部导航：4 个无文案可点击 tab（首页 / 朋友 / 消息 / 我）
+        node("", bounds="[0,2165][216,2310]", clickable=True,
+             cls="android.widget.FrameLayout"),
+        node("", bounds="[216,2165][432,2310]", clickable=True,
+             cls="android.widget.FrameLayout"),
+        node("", bounds="[648,2165][864,2310]", clickable=True,
+             cls="android.widget.FrameLayout"),
+        node("", bounds="[864,2165][1080,2310]", clickable=True,
+             cls="android.widget.FrameLayout"),
+        # 底部中间「赚钱 / 开宝箱」浮标
+        node("", bounds="[427,2130][652,2310]", clickable=True, rid="kfi",
+             cls="android.widget.FrameLayout"),
+    ]
+    if panel:
+        parts.append(node("", bounds="[0,0][1080,2310]", clickable=True,
+                          rid="root_view",
+                          cls="com.bytedance.highperformanceview.layout."
+                              "MeasureOnceRelativeLayout2"))
+        parts.append(node("", bounds="[173,881][648,933]",
+                          desc="距1月23日签到结束还剩22天",
+                          cls="android.view.ViewGroup"))
+    else:
+        parts.append(node("", bounds="[840,384][1080,624]", clickable=True,
+                          rid="kyl", cls="android.view.ViewGroup"))
+        parts.append(node("", bounds="[876,420][1044,588]", clickable=True,
+                          rid="e5q", cls="android.widget.FrameLayout"))
+    return "".join(parts)
+
+
+def panel_scrolled_xml() -> str:
+    """面板滚到下方（非第一屏）：仍有覆盖层 root_view，但没有首屏倒计时描述。"""
+    return "".join([
+        node("推荐", bounds="[681,150][777,215]",
+             desc="推荐，已选中，按钮"),
+        node("", bounds="[0,0][1080,2310]", clickable=True,
+             rid="root_view",
+             cls="com.bytedance.highperformanceview.layout."
+                 "MeasureOnceRelativeLayout2"),
+        node("", bounds="[173,1600][900,1700]",
+             desc="今日签到立即领10金币，做任务最高领130802金币",
+             cls="android.view.ViewGroup"),
+    ])
 
 
 def signin_lines(with_button: bool = True, with_desc: bool = True,
@@ -169,11 +225,35 @@ class HomeScreenTest(unittest.TestCase):
         self.assertTrue(home.panel_visible(screen))
         self.assertFalse(home.is_home_screen(screen))
 
+    def test_home_screen_202_without_bottom_labels(self):
+        # 202 实测：底部导航 tab 文案不进无障碍树，靠顶部 tab + 右上红包控件
+        screen = make_screen(home_xml_202())
+        self.assertEqual(home.labels_of(screen) & {"首页", "首页，按钮"}, set())
+        self.assertTrue(home.is_home_screen(screen))
+
+    def test_panel_202_is_not_home(self):
+        screen = make_screen(home_xml_202(panel=True))
+        self.assertTrue(home.panel_visible(screen))
+        self.assertFalse(home.is_home_screen(screen))
+
     def test_panel_visible_by_countdown_desc(self):
         xml = node("首页", bounds="[57,2233][159,2301]", desc="首页，按钮")
         xml += node("", bounds="[173,881][648,933]",
                      desc="距12月31日签到结束还剩28天")
         self.assertTrue(home.panel_visible(make_screen(xml)))
+
+    def test_panel_at_top(self):
+        # 第一屏：限时任务首行倒计时描述可见；滚下去后只剩覆盖层
+        self.assertTrue(home.panel_at_top(make_screen(home_xml(panel=True))))
+        self.assertTrue(home.panel_at_top(
+            make_screen(home_xml_202(panel=True))))
+        scrolled = make_screen(panel_scrolled_xml())
+        self.assertTrue(home.panel_visible(scrolled))
+        self.assertFalse(home.panel_at_top(scrolled))
+
+    def test_start_page_is_earn_panel(self):
+        # 任务面板第一屏是所有任务的起点和终点
+        self.assertIs(DOUYIN.home_module, ModuleId.EARN)
 
     def test_other_package_is_not_home(self):
         screen = Screen("com.other", config.HOME_ACTIVITY,
@@ -184,12 +264,30 @@ class HomeScreenTest(unittest.TestCase):
         bounds = home.float_bounds(make_screen(home_xml()))
         self.assertEqual(bounds, (427, 2160, 652, 2340))
 
+    def test_red_packet_bounds(self):
+        # 取右上区域里面积最小的无文案可点击节点（内层图标 e5q）
+        self.assertEqual(home.red_packet_bounds(make_screen(home_xml())),
+                         (900, 420, 1044, 564))
+        self.assertEqual(home.red_packet_bounds(make_screen(home_xml_202())),
+                         (876, 420, 1044, 588))
+
+    def test_red_packet_absent_on_panel(self):
+        self.assertIsNone(home.red_packet_bounds(
+            make_screen(home_xml(panel=True))))
+        self.assertIsNone(home.red_packet_bounds(
+            make_screen(home_xml_202(panel=True))))
+
     def test_tab_bounds_uses_clickable_container(self):
         xml = home_xml() + node("", bounds="[0,2195][216,2340]",
                                 clickable=True,
                                 cls="android.widget.FrameLayout")
         self.assertEqual(home.tab_bounds(make_screen(xml), "首页"),
                          (0, 2195, 216, 2340))
+
+    def test_tab_bounds_fallback_without_labels(self):
+        # 202 底部 tab 没有文案：「首页」按最左侧无文案可点击 tab 兜底
+        self.assertEqual(home.tab_bounds(make_screen(home_xml_202()), "首页"),
+                         (0, 2165, 216, 2310))
 
 
 class ModuleDetectTest(unittest.TestCase):
@@ -211,9 +309,179 @@ class ModuleDetectTest(unittest.TestCase):
         self.assertIsNone(
             self.modules[ModuleId.HOME].detect(make_screen(home_xml(panel=True))))
 
+    def test_home_detected_202(self):
+        match = self.modules[ModuleId.HOME].detect(
+            make_screen(home_xml_202()))
+        self.assertIsInstance(match, ModuleMatch)
+        self.assertEqual(match.module, ModuleId.HOME)
+
+    def test_earn_panel_detected_202(self):
+        match = self.modules[ModuleId.EARN].detect(
+            make_screen(home_xml_202(panel=True)))
+        self.assertIsInstance(match, ModuleMatch)
+        self.assertEqual(match.module, ModuleId.EARN)
+
     def test_other_always_fallback(self):
         match = self.modules[ModuleId.OTHER].detect(make_screen(""))
         self.assertEqual(match.module, ModuleId.OTHER)
+
+
+class FakeEarnDevice:
+    """打开面板用假设备：只有点中 opens_on 的 bounds（或 tap）才切到面板。"""
+
+    def __init__(self, opens_on=None):
+        self.taps = []
+        self.opens_on = opens_on
+        self.opened = False
+
+    def click_bounds(self, bounds):
+        self.taps.append(bounds)
+        if self.opens_on is not None and tuple(bounds) == tuple(self.opens_on):
+            self.opened = True
+
+    def tap(self, x, y):
+        self.taps.append((x, y))
+        if self.opens_on == "any":
+            self.opened = True
+
+
+class FakeEarnNav:
+    def __init__(self, device, home_screen, panel_screen):
+        self.device = device
+        self.home_screen = home_screen
+        self.panel_screen = panel_screen
+
+    def snapshot(self):
+        return self.panel_screen if self.device.opened else self.home_screen
+
+
+class OpenEarnPanelTest(unittest.TestCase):
+    """打开赚钱任务面板：优先右上红包控件，失败再点底部「开宝箱」浮标。"""
+
+    def _view(self, home_screen, panel_screen, opens_on):
+        device = FakeEarnDevice(opens_on)
+        nav = FakeEarnNav(device, home_screen, panel_screen)
+        return home.HomeView(device, nav, None), device
+
+    def test_panel_already_visible(self):
+        panel = make_screen(home_xml_202(panel=True))
+        view, device = self._view(panel, panel, None)
+        self.assertTrue(view.open_earn_panel(timeout=0.2))
+        self.assertEqual(device.taps, [])
+
+    def test_prefers_red_packet(self):
+        view, device = self._view(
+            make_screen(home_xml_202()),
+            make_screen(home_xml_202(panel=True)),
+            opens_on=(876, 420, 1044, 588))
+        self.assertTrue(view.open_earn_panel(timeout=0.2))
+        self.assertEqual(device.taps, [(876, 420, 1044, 588)])
+
+    def test_falls_back_to_float_when_packet_click_fails(self):
+        view, device = self._view(
+            make_screen(home_xml_202()),
+            make_screen(home_xml_202(panel=True)),
+            opens_on=(427, 2130, 652, 2310))
+        self.assertTrue(view.open_earn_panel(timeout=0.2))
+        self.assertEqual(device.taps,
+                         [(876, 420, 1044, 588), (427, 2130, 652, 2310)])
+
+    def test_geometry_fallback_when_no_entry_nodes(self):
+        xml = (node("", bounds="[0,0][1080,2310]", cls="android.widget.FrameLayout")
+               + node("推荐", bounds="[681,150][777,215]",
+                      desc="推荐，已选中，按钮")
+               + node("", bounds="[0,2165][216,2310]", clickable=True,
+                      cls="android.widget.FrameLayout")
+               + node("", bounds="[216,2165][432,2310]", clickable=True,
+                      cls="android.widget.FrameLayout")
+               + node("", bounds="[648,2165][864,2310]", clickable=True,
+                      cls="android.widget.FrameLayout"))
+        view, device = self._view(
+            make_screen(xml),
+            make_screen(home_xml_202(panel=True)),
+            opens_on="any")
+        self.assertTrue(view.open_earn_panel(timeout=0.2))
+        self.assertEqual(device.taps, [(540, 2222)])
+
+    def test_home_module_leave_step_opens_panel(self):
+        # 首页不是起点页：离开首页 = 点入口打开赚钱任务面板
+        device = FakeEarnDevice(opens_on=(876, 420, 1044, 588))
+        nav = FakeEarnNav(device, make_screen(home_xml_202()),
+                          make_screen(home_xml_202(panel=True)))
+        module = home.HomeModule()
+        self.assertTrue(module.leave_step(nav))
+        self.assertEqual(device.taps, [(876, 420, 1044, 588)])
+        self.assertTrue(device.opened)
+
+    def test_earn_view_is_start_page(self):
+        from coinpilot.apps.douyin.modules.earn import EarnView
+
+        panel = make_screen(home_xml_202(panel=True))
+        feed = make_screen(home_xml_202())
+        self.assertTrue(EarnView(None, _ScreenNav(panel), None).is_start_page())
+        self.assertFalse(EarnView(None, _ScreenNav(feed), None).is_start_page())
+
+
+class _ScreenNav:
+    def __init__(self, screen):
+        self.screen = screen
+
+    def snapshot(self):
+        return self.screen
+
+
+class ScrollToTopTest(unittest.TestCase):
+    """scroll_to_top：到第一屏（倒计时描述可见）或画面不再变化即停。"""
+
+    def _view(self, screens, swipes=None):
+        from coinpilot.apps.douyin.modules.earn import EarnView
+
+        class _Device:
+            def __init__(self):
+                self.swipes = []
+
+            def window_size(self):
+                return (1080, 2310)
+
+            def swipe(self, *args, **kwargs):
+                self.swipes.append(args)
+                if swipes is not None:
+                    swipes()
+
+        class _Nav:
+            def __init__(self, device):
+                self.device = device
+                self.idx = 0
+
+            def snapshot(self):
+                idx = min(self.idx, len(screens) - 1)
+                self.idx += 1
+                return screens[idx]
+
+        device = _Device()
+        nav = _Nav(device)
+        return EarnView(device, nav, None), device, nav
+
+    def test_already_at_top_no_swipe(self):
+        top = make_screen(home_xml_202(panel=True))
+        view, device, nav = self._view([top])
+        self.assertTrue(view.scroll_to_top())
+        self.assertEqual(device.swipes, [])
+
+    def test_swipes_until_top_anchor_visible(self):
+        scrolled = make_screen(panel_scrolled_xml())
+        top = make_screen(home_xml_202(panel=True))
+        seq = [scrolled, scrolled, top]
+        view, device, nav = self._view(seq)
+        self.assertTrue(view.scroll_to_top())
+        self.assertEqual(len(device.swipes), 1)
+
+    def test_stops_when_screen_stops_changing(self):
+        # 滑不动（画面不变）：不再空耗，按已到顶处理
+        scrolled = make_screen(panel_scrolled_xml())
+        view, device, nav = self._view([scrolled, scrolled, scrolled])
+        self.assertTrue(view.scroll_to_top())
+        self.assertEqual(len(device.swipes), 1)
 
 
 class OverlayTest(unittest.TestCase):
@@ -264,6 +532,7 @@ class FakeView:
         self.clicked = []
         self.closed = 0
         self.ensured = 0
+        self.scrolled_top = 0
         self.ensure_ok = True
         self.visible = True
 
@@ -273,6 +542,10 @@ class FakeView:
     def ensure(self, timeout=None, restarts=None):
         self.ensured += 1
         return self.ensure_ok
+
+    def scroll_to_top(self, times=None):
+        self.scrolled_top += 1
+        return True
 
     def locate_row(self, task_key, state_fn, max_swipes=None, interval=None):
         return self.lookup
@@ -426,12 +699,21 @@ class SigninTaskTest(unittest.TestCase):
         ctx.nav.screen = Screen("com.other", config.HOME_ACTIVITY, "", ())
         self.assertFalse(task.can_start(ctx))
 
-    def test_finish_returns_home(self):
+    def test_finish_returns_to_panel_first_screen(self):
         view = FakeView(row_lookup("done", button="去查看"))
         ctx = FakeCtx(view)
         SigninTask().finish(ctx)
         self.assertEqual(ctx.nav.ensured, 1)
         self.assertGreaterEqual(view.closed, 1)
+        # 结束回到面板第一屏（回顶）
+        self.assertEqual(view.scrolled_top, 1)
+
+    def test_start_returns_to_panel_first_screen(self):
+        # 面板可见也走 ensure：确保停在第一屏（回顶）
+        view = FakeView(row_lookup("pending"))
+        ctx = FakeCtx(view)
+        self.assertTrue(SigninTask().start(ctx))
+        self.assertEqual(view.ensured, 1)
 
     def test_invalid_params_rejected(self):
         with self.assertRaises(ValueError):
