@@ -32,6 +32,8 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_rounds": "douyin_watch_ad_max_rounds",
         "scan_swipes": "douyin_watch_ad_scan_swipes",
     },
+    # 内部只读任务（余额快照）：没有可调参数
+    "coin-balance": {},
 }
 
 

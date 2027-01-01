@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
+from .coin_balance import CoinBalanceTask
 from .reserve import ReserveTask
 from .signin import SigninTask
 from .watch_ad import WatchAdTask
@@ -44,6 +45,16 @@ TASK_SPECS: dict[str, TaskSpec] = {
             # 看完广告即计入 20 分钟冷却：不允许框架重启后重投。
             max_recoveries=0,
             # 成功/冷却证据随作业输出持久化，仅 blocked/failed 采证。
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "coin-balance",
+            "读取金币余额",
+            CoinBalanceTask,
+            aliases=("coin_balance", "balance", "读取金币余额",
+                     "金币余额"),
+            resume_policy="always",
+            max_recoveries=0,
             capture_policy="on_blocked",
         ),
     )

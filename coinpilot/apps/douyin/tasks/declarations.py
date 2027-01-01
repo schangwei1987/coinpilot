@@ -122,4 +122,13 @@ TASK_DECLARATIONS = {
         estimate_minutes=(1, 2),
         params=_WATCH_AD,
     ),
+    "coin-balance": TaskDeclaration(
+        key="coin-balance",
+        label="读取金币余额",
+        description="读取赚钱任务面板顶部「金币收益」的金币余额快照，供收益"
+                    "统计使用；只读、不点击、不领取，绝不读取「现金收益」。",
+        resume_policy="always",
+        estimate_minutes=(0, 1),
+        params=(),
+    ),
 }

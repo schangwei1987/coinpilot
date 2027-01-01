@@ -490,3 +490,10 @@ retention_threshold = 500     # 挽留弹窗额外奖励 > 该值点「领取奖
 max_rounds = 4                # 单次任务最多连续看几条广告（含第一条）
 scan_swipes = 4               # 面板里找不到看广告行时最多下滑屏数
 scroll_interval = 0.8         # 面板每滑一屏后的等待（秒）
+
+# 26. 读取金币余额（内部只读任务）：停在赚钱任务面板第一屏读「金币收益」，
+# 供收益统计快照使用；只读、不点击，不读「现金收益」。
+[[tasks]]
+id = "douyin-coin-balance"
+app = "douyin"
+task = "coin-balance"

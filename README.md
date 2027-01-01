@@ -2,7 +2,8 @@
 
 通过 adb / uiautomator2 控制 Android 手机，按**应用档案**执行金币任务。
 当前接入 **快手极速版**（`kuaishou`）、**河马剧场**（`hema`）和
-**抖音极速版**（`douyin`，新人签到领金币 / 预约领金币 / 看广告赚金币）。
+**抖音极速版**（`douyin`，新人签到领金币 / 预约领金币 / 看广告赚金币 /
+读取金币余额）。
 
 主要能力：多应用档案、任务级断点续跑、多设备 worker、卡死恢复与事故现场、运行日志。
 
@@ -913,6 +914,28 @@ python main.py -s 192.168.0.201:5555 --app douyin --tasks reserve --douyin-reser
 ```bash
 python main.py -s 192.168.0.201:5555 --app douyin --tasks watch-ad
 python main.py -s 192.168.0.202:5555 --app douyin --tasks watch-ad
+```
+
+## 抖音极速版读取金币余额任务（coin-balance）
+
+内部只读任务，供收益统计的「余额快照」使用（与快手的「我的金币」、河马的
+「金币余额」同一套机制：`evidence.coins` + 应用汇率 10000:1）：
+
+- 停在赚钱任务面板第一屏（`home_module = EARN`；面板已打开但被前一个任务
+  滚过时先 `scroll_to_top()` 回顶）；
+- 读顶部「金币收益 >」下方的大号数字：面板是自绘 View，标题与金额都不进
+  无障碍树，只能 OCR —— 取标题下方最近、且与标题同列（横向重叠）的纯数字
+  行，并限面板顶部 35% 区域，任务行里的阶段奖励金币（`24480` 等）不会误读；
+- **绝不读取「现金收益」**：它在右半屏不同列，且带小数点的现金金额
+  （`6.58`）天然过不了「纯数字」校验；
+- 连续两次读到同一个数才采信（发奖动画会让数字跳动），读满 3 次仍不一致时
+  采纳最后一次；
+- 成功 → `done.completed`（证据 `coins`/`source` + title/description/button/state）；
+  离开面板 / 回面板失败 / 读不到余额 → `blocked`；缺 `rapidocr_onnxruntime`
+  → `failed.env`；`resume_policy="always"`、`max_recoveries=0`。
+
+```bash
+python main.py -s 192.168.0.201:5555 --app douyin --tasks coin-balance
 ```
 
 ## 看广告得金币任务

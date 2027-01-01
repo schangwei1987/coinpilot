@@ -242,6 +242,20 @@ AD_POPUP_TIMEOUT = 3.0     # 回面板后等奖励弹窗出现
 AD_POPUP_POLL = 0.5
 AD_POPUP_CLOSE_SETTLE = 1.0
 
+# ---- 读取金币余额（内部只读任务）----
+# 2027-01-01 201/202 实测：赚钱任务面板第一屏顶部是「金币收益 >」+ 大号数字
+# （201：19716；202：16923），右侧「现金收益 >」+ 现金（6.58）是独立余额，
+# 绝不读取。面板是自绘 View，标题/金额都不进无障碍树，余额只能 OCR：
+# 「金币收益」标题行下方最近、且与标题同列（横向重叠）的纯数字行；
+# 现金金额带小数点，天然过不了「纯数字」校验。
+BALANCE_TASK_KEY = "coin-balance"
+BALANCE_LABEL = "金币收益"
+BALANCE_CASH_LABEL = "现金收益"       # 独立余额，绝不读取（只用于文档/测试说明）
+BALANCE_TOP_Y_RATIO = 0.35            # 余额区只在面板第一屏顶部
+BALANCE_VALUE_MAX_DY_RATIO = 0.12     # 数字与标题底边的最大垂直间距（屏高比例）
+BALANCE_READ_ATTEMPTS = 3             # 最多连续读取次数（两次一致才采信）
+BALANCE_READ_INTERVAL = 0.8           # 两次读取之间的间隔（秒）
+
 # ---- 开屏 / 激励广告关闭 ----
 AD_SKIP_TEXTS = ("跳过", "跳过广告")
 AD_SKIP_MAX_Y_RATIO = 0.30
