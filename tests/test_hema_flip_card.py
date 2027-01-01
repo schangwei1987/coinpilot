@@ -47,6 +47,9 @@ BEIZI_CLOSE = (598, 203, 1037, 289)
 BAIDU_ACTIVITY = ("com.dz.hmjc/com.baidu.mobads.sdk.api."
                   "MobRewardVideoActivity")
 UBIX_ACTIVITY = "com.dz.hmjc/com.ubix.ssp.open.comm.UBiXVideoActivity"
+OCTOPUS_ACTIVITY = ("com.dz.hmjc/com.octopus.ad.internal.activity."
+                    "StopoverDialogActivity")
+OCTOPUS_RESUME = (403, 1579, 683, 1626)
 CORNER_RIGHT = (972, 164, 1036, 256)
 CORNER_LEFT = (43, 164, 107, 256)
 
@@ -218,6 +221,20 @@ def maplehaze_xml(with_abandon: bool = True) -> str:
                           clickable=True,
                           rid="com.dz.hmjc:id/mh_reward_give_up"))
     return "".join(parts)
+
+
+def octopus_stopover_xml() -> str:
+    """2027-01-01 0.201 实测 Octopus 插屏「点击去逛 即刻提前领取」浮层。"""
+    return (node("点击去逛 即刻提前领取", bounds="[212,759][590,917]")
+            + node("15秒", bounds="[471,730][677,853]")
+            + node("红果", bounds="[396,1044][488,1202]",
+                   rid="com.dz.hmjc:id/tv_ad_title")
+            + node("热门漫剧合集轻松找好剧", bounds="[255,1217][695,1271]",
+                   rid="com.dz.hmjc:id/tv_ad_description")
+            + node("立即前往", bounds="[212,1432][874,1562]", clickable=True,
+                   rid="com.dz.hmjc:id/tv_button")
+            + node("继续播放视频内容", bounds="[403,1579][683,1626]",
+                   clickable=True, rid="com.dz.hmjc:id/tv_continue"))
 
 
 def beizi_end_card_xml() -> str:
@@ -801,9 +818,27 @@ class AdCloseHelperTest(unittest.TestCase):
             node("点击关闭按钮继续观看", bounds="[100,900][900,1000]"),
             UBIX_ACTIVITY)))
 
+    def test_octopus_stopover_resume_action(self):
+        """2027-01-01 0.201 实测 Octopus 插屏：退出按钮是「继续播放视频内容」。"""
+        screen = make_screen(octopus_stopover_xml(), OCTOPUS_ACTIVITY)
+        self.assertTrue(ad.is_ad_activity(OCTOPUS_ACTIVITY))
+        self.assertIsNone(find_skip_action(screen, WINDOW))
+        self.assertIsNone(ad.find_labeled_close_action(screen))
+        self.assertEqual(ad.find_resume_action(screen),
+                         ("继续播放视频内容", OCTOPUS_RESUME))
+        # 只在 Octopus 插屏下生效：其它广告的「继续播放」不能当退出按钮
+        other = make_screen(
+            node("继续播放视频内容", bounds="[403,1579][683,1626]",
+                 clickable=True, rid="com.dz.hmjc:id/tv_continue"),
+            AD_ACTIVITY)
+        self.assertIsNone(ad.find_resume_action(other))
+        self.assertIsNone(ad.find_resume_action(screen,
+                                                config.WELFARE_ACTIVITY))
+
     def test_ad_activity_hints(self):
         self.assertTrue(ad.is_ad_activity(AD_ACTIVITY))
         self.assertTrue(ad.is_ad_activity(AD_FULLSCREEN_ACTIVITY))
+        self.assertTrue(ad.is_ad_activity(OCTOPUS_ACTIVITY))
         self.assertFalse(ad.is_ad_activity(config.WELFARE_ACTIVITY))
 
 
@@ -1608,6 +1643,185 @@ class FlipCardTaskTest(unittest.TestCase):
         self.assertEqual(result.reason, "翻卡完成")
         self.assertEqual(result.evidence.get("flips"), 1)
         self.assertEqual(result.evidence.get("state"), "cooldown")
+
+    def test_octopus_stopover_closes_with_resume(self):
+        """2027-01-01 0.201 现场：Octopus 插屏无跳过/X、返回无效，点「继续播放视频内容」。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(octopus_stopover_xml(), OCTOPUS_ACTIVITY)
+        result_last = make_screen(dialog_xml("result", has_continue=False))
+        reopen_dialog = make_screen(
+            dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"row_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                state["row_clicks"] += 1
+                ctx.view.screen = (initial if state["row_clicks"] == 1
+                                   else reopen_dialog)
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = ad_screen
+            elif bounds == OCTOPUS_RESUME:
+                ctx.view.screen = result_last
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.completed")
+        self.assertIn(OCTOPUS_RESUME, ctx.device.clicks)
+        self.assertEqual(ctx.device.backs, 0)
+        info = result.evidence["ad_events"][0]
+        self.assertEqual(info["close_method"], "继续播放视频内容")
+
+    def test_repeated_skip_click_escalates_to_close_ad(self):
+        """「跳过」连点无效时升级：不再空耗步数，改点「关闭广告」。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        skip_bounds = (876, 198, 1020, 282)
+        close_bounds = (203, 1569, 876, 1674)
+        stuck_ad = make_screen(
+            node("跳过", bounds="[876,198][1020,282]", clickable=True)
+            + node("恭喜获得奖励", bounds="[203,694][876,834]")
+            + node("关闭广告", bounds="[203,1569][876,1674]"),
+            BAIDU_ACTIVITY)
+        result_last = make_screen(dialog_xml("result", has_continue=False))
+        reopen_dialog = make_screen(
+            dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"row_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                state["row_clicks"] += 1
+                ctx.view.screen = (initial if state["row_clicks"] == 1
+                                   else reopen_dialog)
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = stuck_ad
+            elif bounds == close_bounds:
+                ctx.view.screen = result_last
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1, max_close_steps=6),
+                                ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(ctx.device.clicks.count(skip_bounds), 2)
+        self.assertIn(close_bounds, ctx.device.clicks)
+        steps = result.evidence["ad_events"][0]["steps"]
+        self.assertEqual([s["action"] for s in steps[:3]],
+                         ["跳过", "跳过", "关闭广告"])
+
+    def test_entry_gone_after_flips_completes(self):
+        """翻出结果后入口行消失且读不到冷却文案 → 按已完成，不再报 unavailable。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
+        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="继续看视频翻千位"))
+        gone = make_screen(
+            node("福利中心", bounds="[50,156][273,212]")
+            + node("日常任务", bounds="[27,522][1053,636]")
+            + node("看小视频领积分 最高930", bounds="[63,663][789,729]")
+            + node("去观看", bounds="[807,672][1017,774]", clickable=True)
+            + node("如有疑问参考《活动规则》", bounds="[300,2178][780,2202]"))
+        left_page = make_screen(
+            node("首页", bounds="[62,2231][154,2285]"),
+            activity=config.HOME_ACTIVITY)
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"continue_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                ctx.view.screen = initial
+            elif bounds == DIALOG_CONTINUE:
+                state["continue_clicks"] += 1
+                ctx.view.screen = (ad_screen
+                                   if state["continue_clicks"] == 1
+                                   else left_page)
+            elif bounds == SKIP_BOUNDS:
+                ctx.view.screen = confirm
+            elif bounds == CONFIRM_EXIT:
+                ctx.view.screen = result_next
+        ctx.device.on_click = on_click
+
+        def ensure(target=None, timeout=None, restarts=None):
+            ctx.nav.ensure_targets.append(target)
+            ctx.view.screen = gone
+            return True
+        ctx.nav.ensure = ensure
+
+        result = run_with_clock(make_task(max_attempts=2, max_scrolls=0), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.reason, "翻卡完成")
+        self.assertEqual(result.evidence.get("state"),
+                         "entry_gone_after_flips")
+        self.assertEqual(result.evidence.get("flips"), 1)
+
+    def test_cooldown_card_on_later_page_means_already_done(self):
+        """入口行不在首屏、下滑后才看到冷却卡片 → done.already_done。"""
+        top = make_screen(
+            node("福利中心", bounds="[50,156][273,212]")
+            + node("日常任务", bounds="[27,522][1053,636]")
+            + node("看小视频领积分 最高930", bounds="[63,663][789,729]")
+            + node("去观看", bounds="[807,672][1017,774]", clickable=True))
+        cooldown = make_screen(cooldown_xml())
+        ctx = make_ctx(screen=top)
+
+        def on_drag(x1, y1, x2, y2):
+            ctx.view.screen = cooldown
+        ctx.device.on_drag = on_drag
+
+        result = run_with_clock(make_task(max_scrolls=3), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.already_done")
+        self.assertEqual(result.reason, "今日已翻完")
+        self.assertEqual(result.evidence.get("state"), "cooldown")
+        self.assertEqual(result.evidence.get("done_hint"), "距下次翻卡")
+
+    def test_max_positions_stops_clicking_continue(self):
+        """4 位翻满后浮层仍给「继续看视频翻X位」→ 不再盲点，直接领取/收尾。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
+        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="继续看视频翻千位"))
+        reopen_dialog = make_screen(
+            dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"row_clicks": 0, "flips": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                state["row_clicks"] += 1
+                ctx.view.screen = (initial if state["row_clicks"] == 1
+                                   else reopen_dialog)
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = ad_screen
+            elif bounds == SKIP_BOUNDS:
+                ctx.view.screen = confirm
+            elif bounds == CONFIRM_EXIT:
+                state["flips"] += 1
+                ctx.view.screen = result_next
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.reason, "翻卡领取成功")
+        self.assertEqual(result.evidence.get("flips"), 4)
+        self.assertEqual(ctx.device.clicks.count(DIALOG_CONTINUE), 4)
+        self.assertEqual(state["row_clicks"], 2)
 
     def test_done_row_skips_without_click(self):
         ctx = make_ctx(xml=flip_welfare_xml(button="已完成"))

@@ -160,6 +160,7 @@ class WelfareScanReport:
     saw_task_list: bool = False  # 扫描过程中是否见过「日常任务」列表标记
     stuck: bool = False          # 连续多次滑动画面无变化（滑不动，不等于到底）
     dom_present: bool = False    # 无障碍树（含离屏 bounds=0 节点）里存在目标入口
+    done_hint: str = ""          # 扫描中可见的「已完成/冷却」文案（如翻卡冷却卡片）
 
 
 @dataclass(frozen=True)
@@ -538,6 +539,20 @@ def has_visible_h5_marker(screen: Screen) -> bool:
                 config.SIGNIN_ROW_TEXT)):
             return True
     return False
+
+
+def visible_task_hint(screen: Screen, hints: Sequence[str]) -> str:
+    """当前屏可见文本里是否出现指定「已完成/冷却」文案，返回命中的 hint。"""
+    if screen is None or not hints:
+        return ""
+    for node in _visible_nodes(screen):
+        label = ((node.text or "") + " " + (node.desc or "")).strip()
+        if not label:
+            continue
+        for hint in hints:
+            if hint and hint in label:
+                return hint
+    return ""
 
 
 def dom_task_present(screen: Screen, query: TaskQuery) -> bool:
@@ -935,7 +950,8 @@ class WelfareTaskLocator:
                    max_swipes: int | None = None,
                    settle: float | None = None,
                    allow_ocr: bool = True,
-                   ensure_top: bool = True) -> WelfareScanReport:
+                   ensure_top: bool = True,
+                   done_hints: Sequence[str] = ()) -> WelfareScanReport:
         """严格扫描：先回顶到真正顶部，再逐屏无惯性下滑到底，查找匹配任务。
 
         对齐快手任务中心 ``search_task_center``：
@@ -963,6 +979,7 @@ class WelfareTaskLocator:
         unchanged = 0
         stuck = False
         saw_task_list = False
+        done_hint = ""
         prev_sig = screen_signature(screen)
         prev_image = self._screen_image(screen) if not prev_sig else None
         for index in range(max(0, max_swipes) + 1):
@@ -979,6 +996,17 @@ class WelfareTaskLocator:
                 unreadable += 1
             if self._has_task_list_marker(screen, rows):
                 saw_task_list = True
+            if not done_hint and done_hints:
+                done_hint = visible_task_hint(screen, done_hints)
+                if done_hint:
+                    # 入口已变成冷却/已完成态（如翻卡「距下次翻卡」卡片），
+                    # 不必继续下滑，交给调用方按已完成处理。
+                    log.info("扫描到「%s」完成态文案（%s），按已完成处理",
+                             query.key, done_hint)
+                    return WelfareScanReport(
+                        row=None, pages=pages, reached_bottom=False,
+                        readable_pages=readable, unreadable_pages=unreadable,
+                        saw_task_list=saw_task_list, done_hint=done_hint)
             for row in rows:
                 if query.matches(row):
                     return WelfareScanReport(

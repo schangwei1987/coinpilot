@@ -521,6 +521,61 @@ class SigninLocatorTest(unittest.TestCase):
         self.assertEqual(lookup.evidence.get("button"), "去签到")
 
 
+class DoneHintScanTest(unittest.TestCase):
+    def test_scan_reports_done_hint_for_cooldown_card(self):
+        """翻卡入口翻完后变成「距下次翻卡」冷却卡片：扫描要能识别为已完成。"""
+        top = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                      "观看小视频，得丰厚金币奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"))
+        second = make_screen(
+            node("距下次翻卡", bounds="[63,1860][324,1929]")
+            + node("翻卡看视频，最高可领9999积分",
+                   bounds="[63,1944][558,1992]")
+            + node("如有疑问参考《活动规则》", bounds="[300,2178][780,2202]"))
+        seq = SnapshotSequence([top, second])
+        device = FakeDevice()
+        locator = WelfareTaskLocator(device, snapshot=seq, use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            report = locator.scan_query(
+                welfare.FLIP_CARD_QUERY, max_swipes=5, settle=0,
+                done_hints=config.FLIP_CARD_COOLDOWN_HINTS)
+        self.assertIsNone(report.row)
+        self.assertEqual(report.done_hint, "距下次翻卡")
+        self.assertEqual(report.pages, 2)
+
+    def test_locate_task_entry_returns_done_state(self):
+        top = make_screen(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领金币 最高8910", "[63,663][789,729]",
+                      "观看小视频，得丰厚金币奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"))
+        second = make_screen(
+            node("距下次翻卡", bounds="[63,1860][324,1929]")
+            + node("翻卡看视频，最高可领9999积分",
+                   bounds="[63,1944][558,1992]"))
+        seq = SnapshotSequence([top, second])
+        device = FakeDevice()
+
+        class View:
+            def __init__(self):
+                self.device = device
+
+            def snapshot(self):
+                return seq()
+
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            lookup = welfare.locate_task_entry(
+                View(), "flip-card", max_scrolls=5, settle=0, allow_ocr=False,
+                done_hints=config.FLIP_CARD_COOLDOWN_HINTS)
+        self.assertEqual(lookup.state, "done")
+        self.assertFalse(lookup.found)
+        self.assertEqual(lookup.evidence().get("done_hint"), "距下次翻卡")
+
+
 class StrictScanTest(unittest.TestCase):
     def _img(self, color):
         return Image.new("RGB", (100, 200), color)

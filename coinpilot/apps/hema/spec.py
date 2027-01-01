@@ -94,7 +94,8 @@ FULL_CHAPTER_POLL_INTERVAL = 0.5
 # 信息流会插入穿山甲/BeiZi 等广告。广告页没有金币控件，而且整屏都会把
 # 上滑当成「打开详情」跳到抖音/闲鱼/落地页，所以只能用返回键关闭。
 AD_ACTIVITY_HINTS = ("openadsdk", "bytedance", "adsdk", "adactivity", "beizi",
-                     "adbid", "rewardedvideoactivity", "sigmob", "qq.e")
+                     "adbid", "rewardedvideoactivity", "sigmob", "qq.e",
+                     "octopus")
 # 播放页里的原生/激励广告仍停留在 NewPlayDetailActivity，只靠 Activity 和
 # 旧文案识别不到。实测（2026-12-16，202）覆盖在播放页上的广告会暴露
 # cl_ad_container / tv_slide_up 等容器，以及「广告 / 点击查看 /
@@ -371,6 +372,7 @@ FLIP_CARD_CLOSE_VERIFY_TIMEOUT = 2.0
 FLIP_CARD_CLOSE_STEP_WAIT = 0.8
 FLIP_CARD_MAX_CLOSE_STEPS = 10
 FLIP_CARD_MAX_FLIPS = 6               # 单次最多翻卡轮次（正常 4 位，安全上限）
+FLIP_CARD_MAX_POSITIONS = 4           # 卡片位数（千/百/十/个位），翻满即本轮完成
 FLIP_CARD_MAX_INCOMPLETE_RETRIES = 5  # 同一位「未完成」最多重试次数
 FLIP_CARD_CLAIM_TIMEOUT = 6.0         # 点击「立即领取」后等待浮层关闭/变化
 FLIP_CARD_MAX_ATTEMPTS = 2
@@ -418,9 +420,21 @@ AD_NEVER_CLICK_LABELS = ("继续试玩", "继续浏览", "继续观看", "领取
 # 右上角 X 是自绘图标不在无障碍树里，返回键完全无效（连按 10 次无反应），
 # 只有底部可点 TextView com.dz.hmjc:id/mh_reward_give_up 文案「放弃福利」。
 AD_DIRECT_ABANDON_LABELS = ("放弃福利",)
+# 2027-01-01 0.201 实测 Octopus 插屏（com.octopus.ad.internal.activity.
+# StopoverDialogActivity）：浮层「点击去逛 即刻提前领取」+「15秒」+
+# 「立即前往」（陷阱，会跳落地页），底部可点 TextView com.dz.hmjc:id/tv_continue
+# 文案「继续播放视频内容」是关闭插屏回到内容页的出口；返回键无效、角落没有 X。
+# 只在 Octopus 插屏 Activity 下生效，避免误点激励视频挽留弹窗的「继续观看」。
+AD_RESUME_ACTIVITY_HINTS = ("octopus",)
+AD_RESUME_LABELS = ("继续播放视频内容",)
+AD_RESUME_RIDS = ("com.dz.hmjc:id/tv_continue",)
 # 同一画面连续返回键无效达到该次数后升级：先兜底点顶部角落关闭 X，
 # 角落也用尽则提前结束关闭循环，交框架恢复（重启应用），不再空耗步数。
 AD_BACK_ESCALATE_AFTER = 2
+# 同一关闭控件（相同文案 + 相同 bounds）连续点击后画面指纹仍无变化达到该次数，
+# 视为无效：记入已尝试集合，换下一个关闭方式（2026-12-31 百度激励视频「跳过」
+# 节点残留，连点 10 次无效；2026-12-30 Maplehaze 同类）。
+AD_CLICK_ESCALATE_AFTER = 2
 # 顶部角落关闭 X 的兜底点击中心（屏宽/屏高比例，右上优先、再左上）；
 # 点击区域为以该点为中心、宽 6% 屏宽 / 高 4% 屏高的矩形。
 AD_CORNER_CLOSE_POINTS = ((0.93, 0.09), (0.07, 0.09))

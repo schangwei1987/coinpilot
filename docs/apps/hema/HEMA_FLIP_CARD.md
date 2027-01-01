@@ -116,6 +116,7 @@
 | BeiZi 激励视频（0.202，2026-12-30） | `com.dz.hmjc/com.beizi.ad.v2.activity.BeiZiNewRewardVideoActivity` | 结束卡顶部可点 TextView「已经获得奖励 ｜ 关闭」（`beizi_reward_video_ad_end_car_close_tv`），无「跳过」，**返回键完全无效**；文案带前缀不是精确「关闭」 | 点「已经获得奖励 ｜ 关闭」；`find_labeled_close_action` 支持带前缀的关闭文案/rid，OCR 兜底也识别「…奖励…关闭」 |
 | 百度激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.baidu.mobads.sdk.api.MobRewardVideoActivity` | 点顶部「跳过」后弹挽留弹窗「确认要放弃本次加速机会吗？」+「继续观看」/「残忍离开」，弹窗后仍残留「跳过」节点 | `AD_ABANDON_PROMPT_HINTS` 加入「确认要放弃」→ 识别为 confirm 弹窗，点「残忍离开」 |
 | UBiX 激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.ubix.ssp.open.comm.UBiXVideoActivity` | 结束卡「恭喜获得奖励 … / 关闭广告」，`关闭广告` 节点 `clickable=false`；右上角匿名 X 无效，左上角是静音图标，返回键无效 | `find_labeled_close_action` 精确文案「关闭广告/关闭」不要求 clickable（可点节点仍优先），点 bounds 中心 |
+| Octopus 插屏（0.201，2027-01-01） | `com.dz.hmjc/com.octopus.ad.internal.activity.StopoverDialogActivity` | 「点击去逛 即刻提前领取」+「15秒」+「立即前往」（陷阱，会跳落地页），底部可点 TextView「继续播放视频内容」（`com.dz.hmjc:id/tv_continue`）；返回键无效、角落没有 X | 点「继续播放视频内容」关闭插屏回内容页；`find_resume_action` 仅在 Octopus Activity 下生效（避免误点激励视频挽留弹窗的「继续观看」） |
 
 实测注意：
 
@@ -149,6 +150,11 @@
 - 宝箱浮窗 `boxTask_ll`（`[824,2058][1051,2260]`，热区覆盖右下角）会挡住
   屏幕底部的「领金币」按钮：待做任务必须先滚到屏幕中部（按钮中心
   y 在 30%~65% 屏高），且遮挡区包含 `boxTask_ll` 容器。
+- 同一关闭控件（相同文案 + 相同 bounds）连续点击后画面指纹（忽略数字）仍无
+  变化达到 `AD_CLICK_ESCALATE_AFTER`（2）次即判无效：记入已尝试集合、换下一个
+  关闭方式（跳过 → 关闭广告 → 角落 X → 放弃福利 → 插屏退出 → OCR → 返回）。
+  2026-12-31 百度激励视频「跳过」节点残留连点 10 次无效、2026-12-30 Maplehaze
+  同类空耗均由该规则收敛。
 
 ---
 
@@ -157,14 +163,20 @@
 1. `start`：进入福利中心；
 2. `_run_attempt`：
    - adb dump 读取整份 H5 DOM，若已是「距下次翻卡」冷却卡片 → `done.already_done`；
-   - `locate_task_entry("flip-card")` 回顶扫描入口；扫描到底无入口且无冷却卡片
-     → `TaskUnavailableError(unavailable.entry_missing)`；
+   - `locate_task_entry("flip-card")` 回顶扫描入口（`done_hints` 传入冷却文案，
+     下滑途中看到「距下次翻卡」即按已完成结束，不再扫到底判缺失）；
+   - 扫描到底无入口：先复核冷却卡片；本次 `run` 内已翻出 ≥1 位则按
+     `done.completed`（`entry_gone_after_flips`，翻满后入口行可能整行消失且
+     读不到冷却文案）；确实一位未翻才抛 `TaskUnavailableError`；
    - 行按钮 `领金币/领积分` → `pending`；完成类文案 → `done.already_done`；
      其它按钮 → `failed.unsupported`；
    - `scroll_to_middle` 把行滚到屏幕中部（无惯性拖拽，避开宝箱容器），点「领金币」；
 3. `_flip_loop`：
    - 浮层有「继续看视频翻X位」→ 点击 → 等广告（最长 20 秒）→ 固定等 32 秒 →
      通用广告关闭（`跳过` → `残忍离开`）→ 回到浮层；
+   - 已翻满 4 位（`FLIP_CARD_MAX_POSITIONS`）后浮层若仍给「继续看视频翻X位」，
+     不再盲点（翻满后再点不再出广告，容易掉出福利中心丢状态），直接走
+     `_claim` 领取/收尾；
    - 结果浮层 → `flips + 1`，继续翻下一位；
    - 「你未完成」浮层 → 不结束，继续点「继续看视频翻X位」重试（上限
      `max_incomplete_retries=5`）；
@@ -180,9 +192,10 @@
 | 场景 | 结果 |
 |---|---|
 | 翻完/领取成功 | `done.completed`（「翻卡完成」/「翻卡领取成功」） |
-| 今日已翻完（冷却卡片 / 行按钮完成态） | `done.already_done` |
+| 翻出后入口消失（无冷却文案可读） | `done.completed`（`entry_gone_after_flips`） |
+| 今日已翻完（冷却卡片 / 行按钮完成态 / 扫描见冷却文案） | `done.already_done` |
 | 多次「未完成」/ 翻卡轮次上限 | `limit.incomplete` / `limit.cap` |
-| 入口缺失 | `unavailable.entry_missing` |
+| 入口缺失（一位未翻） | `unavailable.entry_missing` |
 | 入口按钮未定义 | `failed.unsupported` |
 | 浮层/广告未出现、广告无法关闭、领取未确认、外部应用拉不回 | `blocked`（瞬态，交框架恢复） |
 
@@ -252,5 +265,30 @@ python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hem
 | 翻过一位后跑任务 | 「领金币」变为可点；任务自动翻完百位、千位：每次 `关闭` → `坚持退出`，再点「继续看视频翻千位」无广告且入口冷却 → `done("翻卡完成")`；积分 6096 → 11473（+5377） |
 | 穿山甲全屏直播广告 | `TTFullScreenVideoActivity` 左上角匿名 X（右上角静音），点 X 直接回福利中心；`find_ad_close_candidates` 会先试右上角再试左上角 |
 | 广告跳出河马 | 等待期间广告跳转到华为浏览器/系统页时先按返回拉回，再继续关闭循环 |
+
+### 2027-01-01 服务器日志复盘（近一周 29 次 flip-card 记录）
+
+服务器 `control.db` 近一周结果：`done.completed` 10、`unavailable.entry_missing` 6、
+`failed.recovery_exhausted` 5（3 次 unconfirmed + 2 次广告无法关闭）、
+`done.already_done` 4、`failed.interrupted` 4（用户中断）。对应规则修正：
+
+- **翻完 4 位后误报 `unavailable.entry_missing`（917 / 823 / 743）**：日志显示
+  翻满 4 位后再点一次「继续看视频翻千位」不出广告 → 掉出福利中心 → 重进后扫描
+  7 屏可读但 DOM 里既无「翻卡领积分」标题也无「距下次翻卡」文案。`flips` 原本
+  是 `_flip_loop` 局部变量，重试后丢失。现在 `self._flips_total` 跨 attempt
+  保留，扫描无入口且已翻 ≥1 位按 `done.completed` 结束；另在翻满 4 位后不再
+  盲点 continue，直接走领取/收尾。
+- **冷却卡片不在首屏时扫描不认（P0-2）**：`WelfareScanReport` 新增 `done_hint`，
+  `scan_query` 逐屏检查 `done_hints`（翻卡传 `FLIP_CARD_COOLDOWN_HINTS`），
+  `locate_task_entry` 返回 `state="done"`。
+- **广告关闭控件连点无效不升级（805 百度「跳过」连点 10 次；663 Maplehaze）**：
+  关闭循环记录上一次点击 `(label, bounds)` 与画面指纹，同一动作连续 2 次画面
+  无变化即记入 `tried_actions`、换下一个关闭方式。
+- **Octopus 插屏无退出规则（851 首次尝试）**：`StopoverDialogActivity` 不在
+  `AD_ACTIVITY_HINTS`，也没有识别「继续播放视频内容」；现补充 `octopus` hint
+  与 `find_resume_action`（仅 Octopus Activity 生效）。
+- **未处理（待真机验证）**：12-30 20:10–21:34 两台设备连续 3 次
+  `unconfirmed`（福利中心 H5 列表空白，恢复只做重启/重进）；建议后续增加
+  「切「福利商城」tab 再切回 / 下拉刷新」的 H5 重载恢复步骤。
 
 > 真机测试前确认设备已解锁；锁屏时 `uiautomator dump` 只能看到系统锁屏。

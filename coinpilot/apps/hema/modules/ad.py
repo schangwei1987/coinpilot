@@ -139,6 +139,40 @@ def find_direct_abandon_action(screen: Screen):
     return None
 
 
+def find_resume_action(screen: Screen, activity: str | None = None):
+    """插屏广告的退出按钮「继续播放视频内容」：返回 ``(label, bounds)`` 或 None。
+
+    2027-01-01 0.201 实测 Octopus 插屏（``com.octopus.ad.internal.activity.
+    StopoverDialogActivity``）：「点击去逛 即刻提前领取」+「立即前往」是陷阱
+    （会跳落地页），底部可点 TextView ``com.dz.hmjc:id/tv_continue`` 文案
+    「继续播放视频内容」才是关闭插屏回到内容页的按钮；该页返回键无效、
+    角落也没有 X。只在 Octopus 插屏 Activity 下生效，避免误点激励视频挽留
+    弹窗里的「继续观看」（那是继续看广告，不是退出）。
+    """
+    if screen is None:
+        return None
+    act = (activity if activity is not None
+           else getattr(screen, "activity", "") or "").lower()
+    if not any(hint in act for hint in config.AD_RESUME_ACTIVITY_HINTS):
+        return None
+    nodes = list(_visible_nodes(screen))
+    if not nodes:
+        return None
+    for text in config.AD_RESUME_LABELS:
+        for clickable_only in (True, False):
+            for node in nodes:
+                if clickable_only and not node.clickable:
+                    continue
+                if _node_label(node) == text:
+                    return text, node.bounds
+    for rid in config.AD_RESUME_RIDS:
+        for node in nodes:
+            if (node.rid or "") != rid:
+                continue
+            return _node_label(node) or "继续播放视频内容", node.bounds
+    return None
+
+
 def find_labeled_close_action(screen: Screen):
     """广告页的「关闭广告 / 关闭」文案控件（兜底，优先级低于「跳过」）。
 

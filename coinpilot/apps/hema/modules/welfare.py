@@ -313,6 +313,7 @@ class EntryLookup:
     - ``found``       命中唯一入口（entry/row 带 source 与 row_bounds）；
     - ``not_found``   扫描到底且所有屏可读，确认入口不存在；
     - ``unconfirmed`` 扫描未到底 / 存在不可读屏 / 同屏多行歧义；
+    - ``done``        扫描中看到任务已完成/冷却态文案（如翻卡「距下次翻卡」）；
     - ``left``        定位过程中离开福利中心。
     """
 
@@ -346,6 +347,8 @@ class EntryLookup:
                 "stuck": report.stuck,
                 "dom_present": report.dom_present,
             })
+            if report.done_hint:
+                data["done_hint"] = report.done_hint
         return data
 
 
@@ -420,7 +423,8 @@ def locate_task_entry(view, task_key: str, *,
                       settle: float | None = None,
                       allow_ocr: bool = True,
                       ensure_top: bool = True,
-                      display_name: str = "") -> EntryLookup:
+                      display_name: str = "",
+                      done_hints: tuple[str, ...] = ()) -> EntryLookup:
     """严格查找任务入口：wait_ready → 当前屏 → 回顶 → 小步扫描 → OCR 兜底。
 
     保留河马 H5 渲染等待、OCR 兜底与扫描报告；导航/页面离开返回 ``left``，
@@ -457,11 +461,14 @@ def locate_task_entry(view, task_key: str, *,
 
     report = locator.scan_query(
         query, max_swipes=max_scrolls, settle=settle,
-        allow_ocr=allow_ocr, ensure_top=ensure_top)
+        allow_ocr=allow_ocr, ensure_top=ensure_top,
+        done_hints=done_hints)
     if report.row is not None:
         row = report.row
         return EntryLookup("found", _row_to_entry(row, task_key, display_name),
                            row, report)
+    if report.done_hint:
+        return EntryLookup("done", report=report)
     if (report.reached_bottom and report.unreadable_pages == 0
             and not report.dom_present):
         return EntryLookup("not_found", report=report)

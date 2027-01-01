@@ -25,11 +25,14 @@
 
 广告关闭约束（2026-12-29 0.201 真机）
     - 只点白名单控件：顶部「跳过」、挽留弹窗「残忍离开 / 放弃奖励离开 /
-      确认离开 / 放弃奖励」、「是否放弃领奖」的「是」、关闭文案；
+      确认离开 / 放弃奖励」、「是否放弃领奖」的「是」、关闭文案、
+      Octopus 插屏的「继续播放视频内容」（仅 Octopus Activity 生效）；
     - 绝不点「继续试玩 / 继续浏览 / 继续观看 / 领取 / 立即前往 / 免费下载 /
       立即下载 / 重玩 / 反馈」或广告正文；
     - 节点树找不到「跳过」时用 OCR 兜底（跳过 / 顶部角落关闭 X /
       「放弃福利」直接放弃按钮）；再不行按返回键；
+    - 同一关闭控件（相同文案 + 相同 bounds）连点后画面指纹不变达到
+      ``AD_CLICK_ESCALATE_AFTER`` 次即判无效，记入已尝试集合换下一个关闭方式；
     - 同一画面连续 2 次返回键无效时升级：兜底点顶部角落关闭 X（右上、
       左上各一次），仍无效则提前结束关闭循环，交框架重启恢复；
     - 广告跳出河马应用（应用商店 / 外部 App）时先按返回，再经 Navigator
@@ -37,11 +40,15 @@
 
 结束条件与结果语义
     - 翻完并领取成功 → ``TaskResult.done("翻卡领取成功")``（``done.completed``）；
-    - 行按钮已是完成类文案 → ``TaskResult.done("今日已翻卡", code="done.already_done")``；
-    - 扫描到底但未见到该任务行 → 抛 ``TaskUnavailableError``
+    - 行按钮已是完成类文案 / 扫描到冷却卡片（``done_hints``）→
+      ``TaskResult.done("今日已翻卡", code="done.already_done")``；
+    - 本次 run 内已翻出 ≥1 位后入口行消失（冷却文案也可能读不到）→
+      ``TaskResult.done("翻卡完成", code="done.completed")``；
+    - 扫描到底但未见到该任务行（一位未翻）→ 抛 ``TaskUnavailableError``
       （``unavailable.entry_missing``）；
     - 多次「未完成」仍未翻出、或达到翻卡轮次上限 → ``TaskResult.limited``
       （``limit.incomplete`` / ``limit.cap``）；
+    - 翻满 4 位后浮层仍给「继续看视频翻X位」→ 不再盲点，直接领取/收尾；
     - 入口按钮未定义 → ``TaskResult.failed(..., code="failed.unsupported")``；
     - 无法进入/离开福利中心、浮层/广告未出现、广告无法关闭、领取未确认
       → ``TaskResult.blocked(...)`` + 证据。
@@ -83,7 +90,7 @@ def _lookup_evidence(lookup, state: str, **extra) -> dict:
         for key in ("title", "description", "button", "source",
                     "row_bounds", "pages", "readable_pages",
                     "unreadable_pages", "reached_bottom", "stuck",
-                    "dom_present"):
+                    "dom_present", "done_hint"):
             if key in ev:
                 data[key] = ev[key]
     data["task_key"] = welfare.FLIP_CARD_TASK_KEY
@@ -144,6 +151,9 @@ class FlipCardTask(BaseTask):
         self.scroll_interval = scroll_interval
         self.close_step_wait = config.FLIP_CARD_CLOSE_STEP_WAIT
         self._ocr_engine = _UNSET
+        # 本次 run 内累计已翻位数：跨 attempt 保留（checkpoint），避免翻完
+        # 4 位后入口变成冷却卡片/消失时被误判成「未找到入口」。
+        self._flips_total = 0
 
     # ---------- 生命周期 ----------
     def can_start(self, ctx) -> bool:
@@ -175,6 +185,7 @@ class FlipCardTask(BaseTask):
         return True
 
     def run(self, ctx) -> TaskResult:
+        self._flips_total = 0
         view = self._view(ctx)
         if view is None:
             return TaskResult.blocked(
@@ -228,27 +239,44 @@ class FlipCardTask(BaseTask):
             # 整份 H5 DOM，直接判定今日已翻完，不必再回顶逐屏扫描。
             if welfare.flip_card_cooldown_present(view.snapshot()):
                 log.info("翻卡领积分今日已翻完（冷却中）")
-                return TaskResult.done(
-                    "今日已翻完", code="done.already_done",
-                    **_evidence(state="cooldown", attempt=attempt)), None
+                return self._finish_done(
+                    None, self._flips_total, [], None, attempt,
+                    "cooldown"), None
             lookup = welfare.locate_task_entry(
                 view, welfare.FLIP_CARD_TASK_KEY, locator=locator,
                 max_scrolls=self.max_scrolls,
                 settle=(self.scroll_interval if self.scroll_interval > 0
                         else config.WELFARE_SCAN_SETTLE),
                 allow_ocr=True, ensure_top=True,
-                display_name=config.FLIP_CARD_ROW_TEXT)
+                display_name=config.FLIP_CARD_ROW_TEXT,
+                done_hints=config.FLIP_CARD_COOLDOWN_HINTS)
             if lookup.state == "left":
                 return TaskResult.blocked(
                     "定位翻卡领积分入口时离开福利中心",
                     **lookup.evidence()), None
+            if lookup.state == "done":
+                log.info("翻卡领积分扫描到冷却卡片，今日已翻完（本次已翻 %d 位）",
+                         self._flips_total)
+                return self._finish_done(
+                    lookup, self._flips_total, [], None, attempt,
+                    "cooldown"), None
             if lookup.state == "not_found":
                 if self._cooldown_present(ctx, view):
                     log.info("翻卡领积分今日已翻完（冷却中）")
+                    return self._finish_done(
+                        lookup, self._flips_total, [], None, attempt,
+                        "cooldown"), None
+                if self._flips_total > 0:
+                    # 翻满后入口行会消失/变成冷却卡片且可能读不到文案；
+                    # 本次已翻出 N 位（奖励已到账），按已完成处理，不再误报
+                    # unavailable.entry_missing 触发无意义的恢复重试。
+                    log.info("翻卡后入口已消失（本次已翻 %d 位），按已完成处理",
+                             self._flips_total)
                     return TaskResult.done(
-                        "今日已翻完", code="done.already_done",
-                        **_lookup_evidence(lookup, "cooldown",
-                                           attempt=attempt)), None
+                        "翻卡完成",
+                        **_lookup_evidence(lookup, "entry_gone_after_flips",
+                                           attempt=attempt,
+                                           flips=self._flips_total)), None
                 evidence = {
                     "task": config.FLIP_CARD_ROW_TEXT,
                     "task_key": welfare.FLIP_CARD_TASK_KEY,
@@ -363,6 +391,13 @@ class FlipCardTask(BaseTask):
                             lookup, "max_flips", attempt=attempt,
                             flips=flips, ad_events=ad_events,
                             dialog=dialog.evidence())), None
+                if flips >= config.FLIP_CARD_MAX_POSITIONS:
+                    # 4 位已翻满：翻满后再点「继续看视频翻X位」不再出广告，
+                    # 容易掉出福利中心丢状态；直接走领取/收尾。
+                    log.info("已翻满 %d 位，转为领取/收尾（不再点「%s」）",
+                             flips, dialog.continue_text)
+                    return self._claim(ctx, view, lookup, dialog, flips,
+                                       ad_events, attempt)
                 log.info("点击「%s」@ %s（已翻 %d 次）",
                          dialog.continue_text, dialog.continue_bounds, flips)
                 ctx.device.click_bounds(dialog.continue_bounds)
@@ -449,6 +484,7 @@ class FlipCardTask(BaseTask):
                     continue
                 if dialog.variant == "result":
                     flips += 1
+                    self._flips_total += 1
                     incomplete = 0
                     log.info("翻卡成功（已翻 %d 次）", flips)
                     continue
@@ -768,9 +804,20 @@ class FlipCardTask(BaseTask):
         info["waited_seconds"] = round(time.monotonic() - started, 1)
 
         tried_close_x = set()
+        tried_actions = set()      # 已确认无效的 (label, bounds) 点击
         tried_corners = set()
         back_sig = None
         ineffective_backs = 0
+        last_click = None          # 上一次点击的 (label, bounds)
+        click_sig = None           # 上次点击时的画面指纹
+        ineffective_clicks = 0
+
+        def _usable(candidate):
+            if candidate is None:
+                return None
+            key = (candidate[0], tuple(candidate[1]))
+            return None if key in tried_actions else candidate
+
         for step in range(1, self.max_close_steps + 1):
             task_progress(ctx, "关闭翻卡广告")
             state, screen, activity = self._probe(ctx)
@@ -784,37 +831,63 @@ class FlipCardTask(BaseTask):
                                           "action": "recover_left"})
                     back_sig = None
                     ineffective_backs = 0
+                    last_click = None
+                    click_sig = None
+                    ineffective_clicks = 0
                     continue
                 info["error"] = "left_app_unrecovered"
                 return False, info
 
+            sig = self._ad_screen_signature(state, activity, screen)
+            # 同一控件连续点击后画面指纹不变 → 视为无效，换下一个关闭方式
+            # （2026-12-31 百度激励视频「跳过」节点残留连点 10 次无效）。
+            if last_click is not None:
+                if sig == click_sig:
+                    ineffective_clicks += 1
+                else:
+                    ineffective_clicks = 0
+                if ineffective_clicks >= config.AD_CLICK_ESCALATE_AFTER:
+                    tried_actions.add(last_click)
+                    log.info("翻卡广告点击「%s」连续 %d 次无效果，换下一个"
+                             "关闭方式（第 %d 步，%s）", last_click[0],
+                             ineffective_clicks, step, activity)
+                    last_click = None
+                    click_sig = None
+                    ineffective_clicks = 0
+
             action = None
             if state == "confirm" and screen is not None:
-                action = ad.find_abandon_confirm_action(screen)
+                action = _usable(ad.find_abandon_confirm_action(screen))
                 if action is None:
-                    action = self._ocr_ad_action(ctx, "confirm")
+                    action = _usable(self._ocr_ad_action(ctx, "confirm"))
                     if action is not None:
                         info["ocr_used"] = True
             elif state == "ad" and screen is not None:
-                action = ad.find_skip_action(screen,
-                                             ctx.device.window_size())
+                action = _usable(ad.find_skip_action(
+                    screen, ctx.device.window_size()))
                 if action is None:
-                    action = ad.find_labeled_close_action(screen)
+                    action = _usable(ad.find_labeled_close_action(screen))
                 if action is None:
                     for candidate in ad.find_ad_close_candidates(
                             screen, ctx.device.window_size()):
-                        if tuple(candidate[1]) not in tried_close_x:
-                            action = candidate
-                            break
+                        if tuple(candidate[1]) in tried_close_x:
+                            continue
+                        if _usable(candidate) is None:
+                            continue
+                        action = candidate
+                        break
                 if action is None:
-                    action = ad.find_direct_abandon_action(screen)
+                    action = _usable(ad.find_direct_abandon_action(screen))
                 if action is None:
-                    action = self._ocr_ad_action(ctx, "ad")
+                    action = _usable(ad.find_resume_action(screen, activity))
+                if action is None:
+                    action = _usable(self._ocr_ad_action(ctx, "ad"))
                     if action is not None:
                         info["ocr_used"] = True
 
             if action is not None:
                 label, bounds = action
+                key = (label, tuple(bounds))
                 log.info("翻卡广告点击「%s」@ %s（第 %d 步，%s）",
                          label, bounds, step, activity)
                 ctx.device.click_bounds(bounds)
@@ -824,12 +897,15 @@ class FlipCardTask(BaseTask):
                 info["close_method"] = label
                 if label == "关闭X":
                     tried_close_x.add(tuple(bounds))
+                if not (last_click == key and click_sig == sig):
+                    ineffective_clicks = 0
+                last_click = key
+                click_sig = sig
                 back_sig = None
                 ineffective_backs = 0
                 time.sleep(self.close_step_wait)
                 continue
 
-            sig = self._ad_screen_signature(state, activity, screen)
             if back_sig is not None and sig == back_sig:
                 ineffective_backs += 1
             else:
