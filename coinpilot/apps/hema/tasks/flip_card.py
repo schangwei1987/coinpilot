@@ -64,6 +64,7 @@ from contextlib import nullcontext
 from .. import spec as config
 from ..modules import ad, welfare
 from ..modules.ids import ModuleId
+from ..overlays.welfare_popups import WelfarePopupGuard
 from .base import (can_start_from_home, evidence as _evidence,
                    set_task_entry, welfare_view)
 from .... import timing
@@ -75,6 +76,9 @@ log = logging.getLogger(__name__)
 
 _UNSET = object()
 _DIGITS_RE = re.compile(r"\d+")
+# 广告结束卡里图片节点的 text 是内容哈希（每次渲染/动画都变），画面指纹
+# 必须忽略，否则返回键无效升级永远不会触发。
+_HEX_RE = re.compile(r"[0-9a-fA-F]{16,}")
 
 
 def _adb_dump_mode(device):
@@ -235,6 +239,10 @@ class FlipCardTask(BaseTask):
         """
         with _adb_dump_mode(ctx.device):
             locator = welfare.WelfareTaskLocator(ctx.device, view=view)
+            # 2027-01-02 0.202 实测：福利中心「翻倍任务开启」弹窗（盖在签到
+            # 浮层上）会挡住列表滑动，扫描被判「滑不动」→ unconfirmed →
+            # 重启恢复。扫描前先清掉已知入口弹窗和签到浮层（翻卡不需要签到）。
+            self._dismiss_blocking_popups(ctx, view)
             # 4 位全部翻完后入口行变成「距下次翻卡」冷却卡片：adb dump 能读到
             # 整份 H5 DOM，直接判定今日已翻完，不必再回顶逐屏扫描。
             if welfare.flip_card_cooldown_present(view.snapshot()):
@@ -375,6 +383,40 @@ class FlipCardTask(BaseTask):
             return None, _lookup_evidence(lookup, "dialog_timeout",
                                           attempt=attempt)
         return self._flip_loop(ctx, view, lookup, dialog, attempt)
+
+    def _dismiss_blocking_popups(self, ctx, view) -> None:
+        """关闭福利中心上挡住任务列表的入口弹窗与签到浮层。
+
+        - 已知入口弹窗（翻卡结果浮层 / 翻倍任务开启）走 ``WelfarePopupGuard``；
+        - 签到浮层（「连续签到得积分 / 立即签到 +N积分」）是其它任务的业务
+          浮层，入口守卫会跳过它；翻卡不需要签到，直接点右上角 X 关掉，
+          否则 H5 列表被遮罩挡住滑不动。
+        """
+        try:
+            guard = WelfarePopupGuard(ctx.device)
+            screen = view.snapshot()
+            if guard.detect(screen, visual=False) is not None:
+                ok = guard.clear(
+                    screen=screen,
+                    timeout=config.WELFARE_POPUP_CLEAR_TIMEOUT,
+                    visual=False,
+                    incident=getattr(ctx, "incident", None))
+                if ok:
+                    log.info("已关闭福利中心入口弹窗（%s）",
+                             ",".join(guard.last_cleared))
+                else:
+                    log.warning("福利中心入口弹窗未能清除，继续尝试定位入口")
+        except Exception:
+            log.debug("关闭福利中心入口弹窗失败（忽略）", exc_info=True)
+        try:
+            screen = view.snapshot()
+            close_modal = getattr(view, "close_modal", None)
+            if (callable(close_modal)
+                    and welfare.signin_modal_open(screen)):
+                log.info("关闭福利中心签到浮层（翻卡任务不需要签到）")
+                close_modal(timeout=config.WELFARE_POPUP_CLEAR_TIMEOUT)
+        except Exception:
+            log.debug("关闭福利中心签到浮层失败（忽略）", exc_info=True)
 
     def _flip_loop(self, ctx, view, lookup, dialog, attempt: int):
         flips = 0
@@ -811,6 +853,7 @@ class FlipCardTask(BaseTask):
         last_click = None          # 上一次点击的 (label, bounds)
         click_sig = None           # 上次点击时的画面指纹
         ineffective_clicks = 0
+        countdown_waited = 0.0     # 已等待倒计时总秒数（上限 AD_COUNTDOWN_MAX_WAIT）
 
         def _usable(candidate):
             if candidate is None:
@@ -868,6 +911,28 @@ class FlipCardTask(BaseTask):
                 if action is None:
                     action = _usable(ad.find_labeled_close_action(screen))
                 if action is None:
+                    action = _usable(ad.find_direct_abandon_action(screen))
+                if action is None:
+                    # 2027-01-02 实测 Maplehaze：倒计时「NS后可领取奖励」没走完
+                    # 时点 X 会打开落地页/跳出应用，先等到倒计时结束再关；
+                    # 倒计时期间 OCR 只允许找「放弃福利」（浮层被丢节点时），
+                    # 绝不点 X/跳过。
+                    remaining = ad.find_ad_countdown_seconds(screen)
+                    if (remaining and remaining > 0
+                            and self._countdown_wait_applies(activity)
+                            and countdown_waited
+                            < config.AD_COUNTDOWN_MAX_WAIT):
+                        lines = self._ocr_lines(ctx)
+                        abandon = (_usable(self._ocr_abandon_action(lines))
+                                   if lines else None)
+                        if abandon is not None:
+                            action = abandon
+                            info["ocr_used"] = True
+                        else:
+                            countdown_waited += self._wait_ad_countdown(
+                                ctx, remaining, step, info, countdown_waited)
+                            continue
+                if action is None:
                     for candidate in ad.find_ad_close_candidates(
                             screen, ctx.device.window_size()):
                         if tuple(candidate[1]) in tried_close_x:
@@ -877,7 +942,11 @@ class FlipCardTask(BaseTask):
                         action = candidate
                         break
                 if action is None:
-                    action = _usable(ad.find_direct_abandon_action(screen))
+                    # 2027-01-02 0.202 实测 Sigmob 结束卡（Endcard112 WebView）：
+                    # 关闭 X 画在画布上，无障碍树只有「反馈」，OCR 也认不出 X，
+                    # 按右上角固定位置兜底点击。
+                    action = _usable(ad.find_endcard_close_action(
+                        screen, ctx.device.window_size()))
                 if action is None:
                     action = _usable(ad.find_resume_action(screen, activity))
                 if action is None:
@@ -953,14 +1022,54 @@ class FlipCardTask(BaseTask):
 
     @staticmethod
     def _ad_screen_signature(state, activity, screen) -> str:
-        """广告页画面指纹（忽略数字变化，避免倒计时导致误判画面已变）。"""
+        """广告页画面指纹（忽略数字变化与内容哈希，避免动画/倒计时误判）。"""
         parts = [state or "", activity or ""]
         for node in (getattr(screen, "nodes", None) or ()):
             label = _DIGITS_RE.sub(
-                "#", ((node.text or "") + " " + (node.desc or "")).strip())
+                "#", _HEX_RE.sub(
+                    "#", ((node.text or "") + " " + (node.desc or "")).strip()))
             parts.append(
                 f"{node.rid}|{label}|{node.clickable}|{node.bounds}")
         return hashlib.md5("\n".join(parts).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _countdown_wait_applies(activity: str | None) -> bool:
+        act = (activity or "").lower()
+        return any(hint in act
+                   for hint in config.AD_COUNTDOWN_WAIT_ACTIVITY_HINTS)
+
+    def _wait_ad_countdown(self, ctx, seconds: int, step: int, info,
+                           already_waited: float = 0.0) -> float:
+        """等激励视频倒计时结束再关闭；返回实际等待秒数。
+
+        2027-01-02 0.201 实测 Maplehaze：倒计时没走完时点右上角 X 会打开
+        落地页（WebViewActivity）或跳出应用，返回键也无效。等待期间每秒
+        检查一次前台应用/Activity，离开广告就提前结束等待。
+        """
+        budget = max(0.0, config.AD_COUNTDOWN_MAX_WAIT - already_waited)
+        wait = min(float(seconds) + 1.0, budget)
+        if wait <= 0:
+            return 0.0
+        log.info("翻卡广告倒计时未结束（%d 秒后可领取奖励），先等待 %.1f 秒"
+                 "再关闭（第 %d 步）", seconds, wait, step)
+        info["steps"].append({"step": step, "action": "wait_countdown",
+                              "seconds": round(wait, 1)})
+        started = time.monotonic()
+        deadline = started + wait
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(max(self.poll_interval, 0.05), left))
+            try:
+                pkg, activity = ctx.device.app_current()
+            except Exception:
+                break
+            if pkg != config.APP_PACKAGE:
+                break
+            if config.WELFARE_ACTIVITY in (activity or ""):
+                break
+        return max(0.0, time.monotonic() - started)
 
     def _corner_close_bounds(self, ctx, index: int):
         """顶部角落兜底点击区域（以配置比例点为中心的矩形）。"""

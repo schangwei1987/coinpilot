@@ -109,9 +109,9 @@ class GuardTestBase:
 
 
 class DefaultNoOpTest(GuardTestBase, unittest.TestCase):
-    def test_default_rules_only_flip_card_and_unknown_is_noop(self):
+    def test_default_rules_only_known_popups_and_unknown_is_noop(self):
         self.assertEqual([rule.key for rule in DEFAULT_WELFARE_POPUP_RULES],
-                         ["flip_card_result"])
+                         ["flip_card_result", "stay_promo"])
         xml = hierarchy(
             node(text="福利中心"),
             node(text="日常任务"),
@@ -151,6 +151,56 @@ class DefaultNoOpTest(GuardTestBase, unittest.TestCase):
         self.assertTrue(guard.clear(settle=0.0, visual=False))
         # 只点左侧「放弃翻卡」，绝不点右侧继续看视频
         self.assertEqual(device.clicks, [(155, 1377, 429, 1504)])
+        self.assertEqual(guard.last_cleared_count, 1)
+
+    def test_stay_promo_popup_over_signin_modal_closed_via_close_rid(self):
+        """2027-01-02 0.202 实测：「翻倍任务开启」盖在签到浮层上。
+
+        背景有「立即签到 +N积分」仍要识别成翻倍弹窗（不能整屏当签到浮层
+        跳过），只点右上角 iv_stay_close，绝不点「去看内容」。
+        """
+        from coinpilot.apps.hema.overlays.welfare_popups import (
+            is_signin_modal)
+        signin_only = hierarchy(
+            node(text="福利中心"),
+            node(text="日常任务"),
+            node(text="连续签到得积分"),
+            node(text="立即签到 +2888积分", clickable=True,
+                 bounds="[156,1581][924,1713]"),
+            node(cls="android.widget.Image", clickable=True,
+                 bounds="[894,507][966,579]"),
+        )
+        stay_popup = hierarchy(
+            node(text="福利中心"),
+            node(text="日常任务"),
+            node(text="连续签到得积分"),
+            node(text="立即签到 +2888积分", clickable=True,
+                 bounds="[156,1581][924,1713]"),
+            node(cls="android.widget.Image", clickable=True,
+                 bounds="[894,507][966,579]"),
+            node(text="看内容领取金币",
+                 rid="com.dz.hmjc:id/tv_stay_subtitle",
+                 bounds="[411,1014][670,1065]"),
+            node(text="3300", rid="com.dz.hmjc:id/tv_stay_gold_num",
+                 bounds="[368,1330][632,1476]"),
+            node(text="去看内容", rid="com.dz.hmjc:id/tv_stay_sure",
+                 clickable=True, bounds="[154,1522][926,1660]"),
+            node(rid="com.dz.hmjc:id/iv_stay_close",
+                 cls="android.widget.ImageView", clickable=True,
+                 bounds="[861,566][965,670]"),
+        )
+        self.assertTrue(is_signin_modal(screen(signin_only)))
+        self.assertFalse(is_signin_modal(screen(stay_popup)))
+
+        device = FakeDevice(stay_popup)
+        device.on_click = lambda b: setattr(device, "xml", signin_only)
+        guard = WelfarePopupGuard(device)
+
+        match = guard.detect(visual=False)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.key, "stay_promo")
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(861, 566, 965, 670)])
         self.assertEqual(guard.last_cleared_count, 1)
 
     def test_registry_exposes_generic_home_hooks(self):

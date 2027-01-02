@@ -21,7 +21,8 @@
 - 明确排除签到业务浮层（「连续签到得金币」/「立即签到」/「明日签到可领」），
   避免提前关掉任务要操作的弹窗；
 - 未知弹窗不盲点：没有匹配规则的遮挡层只记录日志/事故现场并返回未清除；
-- 规则表 ``DEFAULT_WELFARE_POPUP_RULES`` 目前只含真机确认的翻卡结果浮层。
+- 规则表 ``DEFAULT_WELFARE_POPUP_RULES`` 只含真机确认的翻卡结果浮层与
+  「翻倍任务开启」弹窗。
 """
 from __future__ import annotations
 
@@ -77,6 +78,7 @@ class PopupRule:
                  threshold: float | None = None,
                  confirm_texts: tuple[str, ...] = (),
                  confirm_clickable: bool = False,
+                 confirm_rids: tuple[str, ...] = (),
                  close: tuple[str, ...] | None = None,
                  relative_tap: tuple[float, float] | None = None,
                  back_safe: bool = False, enabled: bool = True):
@@ -87,6 +89,7 @@ class PopupRule:
                           if threshold is None else threshold)
         self.confirm_texts = confirm_texts
         self.confirm_clickable = confirm_clickable
+        self.confirm_rids = confirm_rids
         self.close = (config.WELFARE_POPUP_CLOSE_STRATEGIES
                       if close is None else close)
         self.relative_tap = relative_tap
@@ -108,6 +111,7 @@ class PopupRule:
             anchor_mode="xml",
             confirm_texts=self.confirm_texts,
             confirm_clickable=self.confirm_clickable,
+            confirm_rids=self.confirm_rids,
             template=self.template,
             threshold=self.threshold,
             close=self.close,
@@ -140,6 +144,16 @@ DEFAULT_WELFARE_POPUP_RULES: tuple[PopupRule, ...] = (
         confirm_clickable=True,
         close=("confirm", "anonymous", "label"),
     ),
+    # 2027-01-02 0.202 实测「翻倍任务开启」弹窗：「看内容领取金币」+「去看内容」
+    # （会跳走，绝不点），关闭走右上角 iv_stay_close。常盖在签到浮层上面，
+    # is_signin_modal 会因背景里的「立即签到」误判成签到浮层而跳过，故排除
+    # 判定里放行带本弹窗锚点的画面。
+    PopupRule(
+        key="stay_promo",
+        xml_anchors=(config.WELFARE_STAY_POPUP_ANCHOR,),
+        confirm_rids=(config.WELFARE_STAY_POPUP_CLOSE_RID,),
+        close=("confirm_rid",),
+    ),
 )
 
 # 未知新弹窗：不猜相对坐标、不点视觉 X、也不允许按返回键。
@@ -163,6 +177,11 @@ def is_signin_modal(screen: Screen) -> bool:
 
     入口弹窗守卫必须跳过这类浮层，避免提前关掉任务要操作的弹窗。
     """
+    # 2027-01-02 0.202：「翻倍任务开启」原生弹窗会盖在签到浮层上，画面里
+    # 仍有背景的「立即签到 +N积分」；此时应识别/关闭翻倍弹窗，不能整屏
+    # 当成签到业务浮层跳过。
+    if config.WELFARE_STAY_POPUP_ANCHOR in (getattr(screen, "xml", "") or ""):
+        return False
     xml = getattr(screen, "xml", "") or ""
     for hint in config.WELFARE_POPUP_EXCLUDED_HINTS:
         if hint and hint in xml:

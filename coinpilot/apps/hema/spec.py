@@ -420,6 +420,20 @@ AD_NEVER_CLICK_LABELS = ("继续试玩", "继续浏览", "继续观看", "领取
 # 右上角 X 是自绘图标不在无障碍树里，返回键完全无效（连按 10 次无反应），
 # 只有底部可点 TextView com.dz.hmjc:id/mh_reward_give_up 文案「放弃福利」。
 AD_DIRECT_ABANDON_LABELS = ("放弃福利",)
+# 2027-01-02 0.202 实测 Maplehaze 激励视频（MHRewardVideoNewActivity）：
+# 点「放弃福利」关掉限时福利浮层后，激励视频继续倒计时「NS后可领取奖励」
+# （rid sdk_reward_countdown）；倒计时结束前点右上角 X 会打开落地页
+# （com.maplehaze.adsdk.WebViewActivity）或跳出应用，返回键也无效，
+# 必须等倒计时结束再点 X。
+AD_COUNTDOWN_WAIT_ACTIVITY_HINTS = ("maplehaze",)
+AD_COUNTDOWN_MAX_WAIT = 90.0
+# 2027-01-02 0.202 实测 Sigmob 激励视频（com.sigmob.sdk.base.common.
+# PortraitAdActivity）结束卡：WebView「Endcard112」（rid endcard_btn /
+# endcard_btn_box，文案「立即下载」）；关闭 X 画在 WebView 画布上不在
+# 无障碍树里，OCR 也识别不到（只能认出旁边的「反馈」），按右上角固定位置
+# 点击关闭（AD_CORNER_CLOSE_POINTS[0]）。
+AD_ENDCARD_RID_HINTS = ("endcard",)
+AD_ENDCARD_TEXT_HINTS = ("endcard",)
 # 2027-01-01 0.201 实测 Octopus 插屏（com.octopus.ad.internal.activity.
 # StopoverDialogActivity）：浮层「点击去逛 即刻提前领取」+「15秒」+
 # 「立即前往」（陷阱，会跳落地页），底部可点 TextView com.dz.hmjc:id/tv_continue
@@ -476,6 +490,11 @@ BALANCE_RELOAD_ATTEMPTS = 1
 # 右侧继续看视频。
 WELFARE_FLIP_CARD_POPUP_ANCHOR = "放弃翻卡"
 WELFARE_FLIP_CARD_POPUP_CONFIRM = "放弃翻卡"
+# 2027-01-02 0.202 实测福利中心「翻倍任务开启」弹窗（原生，盖在签到浮层上）：
+# 「翻倍任务开启 / 看内容领取金币 / 3300金币 / 去看内容」，右上角可点
+# ImageView com.dz.hmjc:id/iv_stay_close；「去看内容」会跳走，不能点。
+WELFARE_STAY_POPUP_ANCHOR = "看内容领取金币"
+WELFARE_STAY_POPUP_CLOSE_RID = "com.dz.hmjc:id/iv_stay_close"
 WELFARE_POPUP_CLOSE_LABELS = ("关闭", "关闭弹窗", "跳过", "×", "x")
 WELFARE_POPUP_CLOSE_STRATEGIES = ("label", "anonymous", "visual_x",
                                   "relative_tap")

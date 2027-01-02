@@ -112,6 +112,8 @@
 | 穿山甲全屏直播广告（0.202） | `TTFullScreenVideoActivity`（`直播中`、`任务已完成，恭喜你获得奖励`） | 左上角匿名 X（`clickable=false`），右上角是静音图标 | 点左上角 X → 直接回福利中心；通用关闭会先试右上角静音、无变化再试左上角 X |
 | AdBid 激励视频（0.202） | `com.dz.hmjc/com.adbid.adx.activity.RewardedVideoActivity` | 顶部「关闭」/匿名 X；「10秒更快拿奖 / 我要更快拿奖」是陷阱 | `关闭`/X → `温馨提示 / 继续观看 Ns 可获得奖励` → `坚持退出` |
 | 其它 SDK（文档中惊喜签到遇到过） | Sigmob / 腾讯 `PortraitADActivity` | `跳过` → `是否放弃领奖？`；腾讯 X → `完整观看即可获得奖励 确认要离开吗？` | `是` / `放弃奖励离开` |
+| Sigmob 结束卡（0.202，2027-01-02） | `PortraitAdActivity` 内嵌 WebView `Endcard112`（rid `endcard_btn` / `endcard_btn_box`，文案「立即下载」，旁边只有「反馈」按钮） | 关闭 X 画在 WebView 画布上，不在无障碍树里；OCR 也认不出 X（可能把「反馈」误认成「跳过」） | `find_endcard_close_action` 按右上角固定位置（`AD_CORNER_CLOSE_POINTS[0]`）点击，优先于 OCR |
+| Maplehaze 激励视频倒计时（0.201/0.202，2027-01-02） | `MHRewardVideoNewActivity`：点「放弃福利」后视频继续，顶部「NS后可领取奖励」（rid `sdk_reward_countdown`）、右上角静音 + `sdk_reward_close` | 倒计时结束前点 X 会打开落地页 `com.maplehaze.adsdk.WebViewActivity` 或跳出应用，返回键无效；静音图标也会被当成关闭 X 候选 | `find_ad_countdown_seconds` 识别倒计时，Maplehaze Activity 下先等到倒计时结束（上限 `AD_COUNTDOWN_MAX_WAIT`）再点 X |
 | Maplehaze 互动福利（0.202，2026-12-30） | `com.dz.hmjc/com.maplehaze.adsdk.video.MHRewardVideoNewActivity` | 「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层，左上「N秒后可领取奖励」；无「跳过」，右上角 X 是自绘图标不在无障碍树里，**返回键完全无效**；只有底部 `mh_reward_give_up` 文案「放弃福利」 | 点「放弃福利」（只关福利浮层，倒计时奖励继续发放）→ 回翻卡结果浮层；`find_direct_abandon_action` 识别，OCR 兜底认「放弃福利」 |
 | BeiZi 激励视频（0.202，2026-12-30） | `com.dz.hmjc/com.beizi.ad.v2.activity.BeiZiNewRewardVideoActivity` | 结束卡顶部可点 TextView「已经获得奖励 ｜ 关闭」（`beizi_reward_video_ad_end_car_close_tv`），无「跳过」，**返回键完全无效**；文案带前缀不是精确「关闭」 | 点「已经获得奖励 ｜ 关闭」；`find_labeled_close_action` 支持带前缀的关闭文案/rid，OCR 兜底也识别「…奖励…关闭」 |
 | 百度激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.baidu.mobads.sdk.api.MobRewardVideoActivity` | 点顶部「跳过」后弹挽留弹窗「确认要放弃本次加速机会吗？」+「继续观看」/「残忍离开」，弹窗后仍残留「跳过」节点 | `AD_ABANDON_PROMPT_HINTS` 加入「确认要放弃」→ 识别为 confirm 弹窗，点「残忍离开」 |
@@ -211,7 +213,7 @@
 | 定位器 | `coinpilot/apps/hema/modules/welfare_locator.py`（`scroll_to_middle`、`boxTask_ll` 遮挡区） |
 | 注册 / 参数 / CLI | `tasks/registry.py`、`tasks/declarations.py`、`cli.py` |
 | 配置 | `configs/daily.toml`（`hema-flip-card`）、`configs/all_tasks.toml` |
-| 测试 | `tests/test_hema_flip_card.py`（52 项） |
+| 测试 | `tests/test_hema_flip_card.py`（65 项） |
 
 ---
 
@@ -290,5 +292,37 @@ python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hem
 - **未处理（待真机验证）**：12-30 20:10–21:34 两台设备连续 3 次
   `unconfirmed`（福利中心 H5 列表空白，恢复只做重启/重进）；建议后续增加
   「切「福利商城」tab 再切回 / 下拉刷新」的 H5 重载恢复步骤。
+
+### 2027-01-02 服务器日志复盘（今日 4 次 flip-card：全部 done，其中 2 次中途 blocked 后恢复）
+
+服务器 `control.db` 今日结果：`done.completed` 4（其中 1055 恢复 2 次、
+1077 恢复 1 次），0 次最终失败。中途 blocked 的现场与新增规则：
+
+- **福利中心「翻倍任务开启」弹窗（0.202 09:57，1055 第 1 次 blocked）**：
+  扫描时报「福利中心列表滑不动（连续 2 次画面无变化）」→ `unconfirmed` →
+  重启应用恢复。事故现场显示原生弹窗「翻倍任务开启 / 看内容领取金币 /
+  3300金币 / 去看内容」（`layout_root_center`、`tv_stay_subtitle`、
+  `iv_stay_close`），并**盖在签到浮层「连续签到得积分 / 立即签到 +2888积分」
+  上面**。新增 `stay_promo` 入口弹窗规则（锚点「看内容领取金币」+ 关闭 rid
+  `iv_stay_close`，只点关闭 X 不点「去看内容」），`is_signin_modal` 不再把
+  带该锚点的画面当签到浮层跳过；翻卡扫描前还会主动关闭签到浮层
+  （`view.close_modal`），避免遮罩挡住列表。
+- **Sigmob 结束卡（0.202 10:00，1055 第 2 次 blocked）**：`PortraitAdActivity`
+  的 WebView 结束卡 `Endcard112`（「老板撒钱啦 / 立即下载」，树里只有
+  「反馈」按钮，关闭 X 画在画布上）。OCR 把「反馈」误认成「跳过」、把
+  信封按钮认成「关闭广告」，连点后返回键又因结束卡图片节点 text 是内容
+  哈希（画面指纹每次都变）而没触发角落兜底，10 步耗尽。新增
+  `find_endcard_close_action`：识别 `endcard` rid / `Endcard` WebView 后按
+  右上角固定位置点 X；`_ad_screen_signature` 忽略 16 位以上十六进制内容哈希。
+- **Maplehaze 激励视频倒计时（0.201 11:53，1077 第 1 次 blocked）**：
+  点「放弃福利」后视频继续倒计时「21S后可领取奖励」；倒计时没走完时点
+  `sdk_reward_close` 会打开 `com.maplehaze.adsdk.WebViewActivity` 落地页
+  （或跳出应用），返回键无效；随后静音图标 `mh_reward_sdk_reward_mute`
+  又被当成关闭 X 候选。新增 `find_ad_countdown_seconds`：Maplehaze Activity
+  下倒计时期间不点 X/跳过（OCR 只允许找「放弃福利」），等倒计时结束
+  （上限 `AD_COUNTDOWN_MAX_WAIT=90s`）再走关闭规则。
+- 其余非规则问题：0.202 11:51 一轮里 uiautomator 层级连续为空自动重置 3 次
+  （每次约 2 分钟，框架自动重连后完成）；「去完成」点击未出浮层后改点
+  「翻个位」卡片已能兜底。
 
 > 真机测试前确认设备已解锁；锁屏时 `uiautomator dump` 只能看到系统锁屏。

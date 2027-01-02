@@ -41,6 +41,11 @@ ADBID_EXIT = (220, 1360, 820, 1450)
 MAPLEHAZE_ACTIVITY = ("com.dz.hmjc/com.maplehaze.adsdk.video."
                       "MHRewardVideoNewActivity")
 MAPLEHAZE_ABANDON = (408, 1743, 672, 1910)
+MAPLEHAZE_COUNTDOWN = (144, 184, 390, 259)
+MAPLEHAZE_MUTE = (850, 184, 922, 256)
+MAPLEHAZE_CLOSE = (962, 184, 1034, 256)
+SIGMOB_ACTIVITY = ("com.dz.hmjc/com.sigmob.sdk.base.common."
+                   "PortraitAdActivity")
 BEIZI_ACTIVITY = ("com.dz.hmjc/com.beizi.ad.v2.activity."
                   "BeiZiNewRewardVideoActivity")
 BEIZI_CLOSE = (598, 203, 1037, 289)
@@ -223,6 +228,31 @@ def maplehaze_xml(with_abandon: bool = True) -> str:
     return "".join(parts)
 
 
+def maplehaze_countdown_xml(seconds: int = 21) -> str:
+    """2027-01-02 现场：Maplehaze 激励视频倒计时页（放弃福利后）。"""
+    return (node(f"{seconds}S后可领取奖励", bounds="[144,184][390,259]",
+                 rid="com.dz.hmjc:id/sdk_reward_countdown")
+            + node("摇动或点击", bounds="[432,1088][647,1146]")
+            + node("", bounds="[850,184][922,256]", clickable=True,
+                   rid="com.dz.hmjc:id/mh_reward_sdk_reward_mute",
+                   cls="android.widget.ImageView")
+            + node("", bounds="[962,184][1034,256]", clickable=True,
+                   rid="com.dz.hmjc:id/sdk_reward_close",
+                   cls="android.widget.ImageView"))
+
+
+def sigmob_endcard_xml() -> str:
+    """2027-01-02 现场：Sigmob 结束卡（Endcard112 WebView，X 不在树里）。"""
+    return (node("Endcard112", bounds="[0,117][1080,2310]",
+                 cls="android.webkit.WebView")
+            + node("b9fe9de9aa98242908cb9e26d44f2e35",
+                   bounds="[0,117][1080,2310]", cls="android.widget.Image")
+            + node("立即下载", bounds="[186,1980][831,2133]", clickable=True,
+                   rid="endcard_btn")
+            + node("", bounds="[829,166][959,252]", clickable=True,
+                   cls="android.view.View"))
+
+
 def octopus_stopover_xml() -> str:
     """2027-01-01 0.201 实测 Octopus 插屏「点击去逛 即刻提前领取」浮层。"""
     return (node("点击去逛 即刻提前领取", bounds="[212,759][590,917]")
@@ -271,6 +301,8 @@ class FakeClock:
 class FakeView:
     def __init__(self, screen):
         self.screen = screen
+        self.closed_modal_bounds = None
+        self.on_close_modal = None
 
     def snapshot(self):
         return self.screen
@@ -280,6 +312,18 @@ class FakeView:
 
     def enter(self, timeout=None):
         return True
+
+    def close_modal(self, timeout=None, is_open=None):
+        is_open = welfare.signin_modal_open if is_open is None else is_open
+        if not is_open(self.screen):
+            return True
+        node = welfare.find_modal_close(self.screen, WINDOW)
+        if node is None:
+            return False
+        self.closed_modal_bounds = tuple(node.bounds)
+        if self.on_close_modal is not None:
+            self.on_close_modal(tuple(node.bounds))
+        return not is_open(self.screen)
 
 
 class ScriptedDevice:
@@ -835,6 +879,18 @@ class AdCloseHelperTest(unittest.TestCase):
         self.assertIsNone(ad.find_resume_action(screen,
                                                 config.WELFARE_ACTIVITY))
 
+    def test_sigmob_endcard_close_action(self):
+        """2027-01-02 0.202 实测：Sigmob 结束卡 X 在 WebView 画布上，按角落点。"""
+        screen = make_screen(sigmob_endcard_xml(), SIGMOB_ACTIVITY)
+        self.assertTrue(ad.is_endcard_screen(screen))
+        self.assertIsNone(find_skip_action(screen, WINDOW))
+        self.assertIsNone(ad.find_labeled_close_action(screen))
+        self.assertEqual(ad.find_ad_close_candidates(screen, WINDOW), [])
+        self.assertEqual(ad.find_endcard_close_action(screen, WINDOW),
+                         ("关闭X(结束卡)", CORNER_RIGHT))
+        self.assertIsNone(ad.find_endcard_close_action(
+            make_screen(ad_xml(), AD_ACTIVITY), WINDOW))
+
     def test_ad_activity_hints(self):
         self.assertTrue(ad.is_ad_activity(AD_ACTIVITY))
         self.assertTrue(ad.is_ad_activity(AD_FULLSCREEN_ACTIVITY))
@@ -1268,6 +1324,129 @@ class FlipCardTaskTest(unittest.TestCase):
                          sig("ad", AD_ACTIVITY, b))
         self.assertNotEqual(sig("ad", AD_ACTIVITY, a),
                             sig("ad", AD_ACTIVITY, c))
+
+    def test_ad_signature_ignores_content_hash(self):
+        """结束卡图片节点的 text 是每次渲染都变的内容哈希，不能影响画面指纹。"""
+        a = make_screen(node("b9fe9de9aa98242908cb9e26d44f2e35",
+                             cls="android.widget.Image"), AD_ACTIVITY)
+        b = make_screen(node("deadbeefdeadbeefdeadbeefdeadbeef",
+                             cls="android.widget.Image"), AD_ACTIVITY)
+        sig = FlipCardTask._ad_screen_signature
+        self.assertEqual(sig("ad", AD_ACTIVITY, a),
+                         sig("ad", AD_ACTIVITY, b))
+
+    def test_maplehaze_countdown_waits_before_closing_x(self):
+        """2027-01-02 0.201 实测：倒计时结束前点 X 会打开落地页，必须先等待。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        result_last = make_screen(dialog_xml("result", has_continue=False))
+        reopen_dialog = make_screen(
+            dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+        clock = FakeClock()
+        state = {"row_clicks": 0, "ad_enter": None, "early_click": False}
+        ctx.view.screen = welfare_screen
+
+        def remaining_xml():
+            elapsed = (clock.now - state["ad_enter"]
+                       if state["ad_enter"] is not None else 0.0)
+            return maplehaze_countdown_xml(max(0, 21 - int(elapsed)))
+
+        ctx.device.dump_xml = remaining_xml
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                state["row_clicks"] += 1
+                ctx.view.screen = (initial if state["row_clicks"] == 1
+                                   else reopen_dialog)
+            elif bounds == DIALOG_CONTINUE:
+                state["ad_enter"] = clock.now
+                ctx.view.screen = make_screen(
+                    maplehaze_countdown_xml(21), MAPLEHAZE_ACTIVITY)
+            elif bounds == MAPLEHAZE_CLOSE:
+                if state["ad_enter"] is None or \
+                        clock.now - state["ad_enter"] < 21.0:
+                    state["early_click"] = True
+                ctx.view.screen = result_last
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        task = make_task(poll_interval=0.5, max_close_steps=6)
+        result = run_with_clock(task, ctx, clock)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertFalse(state["early_click"])
+        self.assertIn(MAPLEHAZE_CLOSE, ctx.device.clicks)
+        self.assertNotIn(MAPLEHAZE_MUTE, ctx.device.clicks)
+        info = result.evidence["ad_events"][0]
+        steps = [s["action"] for s in info["steps"]]
+        self.assertEqual(steps[0], "wait_countdown")
+        self.assertIn("关闭X", steps)
+        self.assertGreaterEqual(clock.now - state["ad_enter"], 21.0)
+
+    def test_sigmob_endcard_closes_via_corner_x(self):
+        """2027-01-02 0.202 实测：Sigmob 结束卡走角落 X，不等 OCR/返回键。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        endcard = make_screen(sigmob_endcard_xml(), SIGMOB_ACTIVITY)
+        result_last = make_screen(dialog_xml("result", has_continue=False))
+        reopen_dialog = make_screen(
+            dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"row_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                state["row_clicks"] += 1
+                ctx.view.screen = (initial if state["row_clicks"] == 1
+                                   else reopen_dialog)
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = endcard
+            elif bounds == CORNER_RIGHT:
+                ctx.view.screen = result_last
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_close_steps=4), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(ctx.device.clicks.count(CORNER_RIGHT), 1)
+        self.assertEqual(ctx.device.backs, 0)
+        info = result.evidence["ad_events"][0]
+        self.assertEqual(info["close_method"], "关闭X(结束卡)")
+
+    def test_dismiss_blocking_popups_closes_stay_promo_and_signin_modal(self):
+        """2027-01-02 0.202 实测：翻倍任务开启弹窗 + 签到浮层挡住列表。"""
+        signin_only = (flip_welfare_xml()
+                       + node("连续签到得积分", bounds="[156,795][930,870]")
+                       + node("立即签到 +2888积分",
+                              bounds="[156,1581][924,1713]", clickable=True)
+                       + node("", bounds="[894,507][966,579]", clickable=True,
+                              cls="android.widget.Image"))
+        stay_popup = (signin_only
+                      + node("看内容领取金币", bounds="[411,1014][670,1065]",
+                             rid="com.dz.hmjc:id/tv_stay_subtitle")
+                      + node("去看内容", bounds="[154,1522][926,1660]",
+                             clickable=True,
+                             rid="com.dz.hmjc:id/tv_stay_sure")
+                      + node("", bounds="[861,566][965,670]", clickable=True,
+                             rid="com.dz.hmjc:id/iv_stay_close",
+                             cls="android.widget.ImageView"))
+        clean = make_screen(flip_welfare_xml())
+        ctx = make_ctx(xml=stay_popup)
+        view = ctx.view
+        view.on_close_modal = lambda bounds: setattr(view, "screen", clean)
+
+        def on_click(bounds):
+            if bounds == (861, 566, 965, 670):
+                view.screen = make_screen(signin_only)
+        ctx.device.on_click = on_click
+        task = make_task()
+        with mock.patch.object(config, "WELFARE_POPUP_CLICK_WAIT", 0.0), \
+                mock.patch.object(config, "WELFARE_POPUP_VERIFY_TIMEOUT",
+                                  0.05):
+            task._dismiss_blocking_popups(ctx, view)
+        self.assertIn((861, 566, 965, 670), ctx.device.clicks)
+        self.assertEqual(view.closed_modal_bounds, (894, 507, 966, 579))
+        self.assertFalse(welfare.signin_modal_open(view.screen))
 
     def test_ocr_matchers_corner_x_and_abandon(self):
         task = FlipCardTask()

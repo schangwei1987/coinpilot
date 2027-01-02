@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from .. import spec as config
@@ -137,6 +138,75 @@ def find_direct_abandon_action(screen: Screen):
                 if _node_label(node) == text:
                     return text, node.bounds
     return None
+
+
+_COUNTDOWN_RE = re.compile(r"(\d+)\s*[Ss秒]?\s*后可领取奖励")
+
+
+def find_ad_countdown_seconds(screen: Screen) -> int | None:
+    """激励视频顶部「NS后可领取奖励」倒计时剩余秒数；没有返回 None。
+
+    2027-01-02 实测 Maplehaze 激励视频（``MHRewardVideoNewActivity``）：
+    倒计时结束前点右上角 X 会打开落地页/跳出应用，返回键也无效，必须等
+    倒计时结束再关闭。节点 rid 为 ``sdk_reward_countdown``。
+    """
+    if screen is None:
+        return None
+    for node in _visible_nodes(screen):
+        label = _node_label(node)
+        rid = (node.rid or "").lower()
+        if "countdown" not in rid and "后可领取奖励" not in label:
+            continue
+        m = _COUNTDOWN_RE.search(label) or re.search(r"(\d+)", label)
+        if m:
+            try:
+                return int(m.group(1))
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def is_endcard_screen(screen: Screen) -> bool:
+    """是否广告结束卡（Sigmob ``Endcard112`` WebView / ``endcard_btn``）。"""
+    if screen is None:
+        return False
+    for node in _visible_nodes(screen):
+        rid = (node.rid or "").lower()
+        if any(hint in rid for hint in config.AD_ENDCARD_RID_HINTS):
+            return True
+        label = _node_label(node).lower()
+        if label and any(label.startswith(hint)
+                         for hint in config.AD_ENDCARD_TEXT_HINTS):
+            return True
+    return False
+
+
+def find_endcard_close_action(screen: Screen,
+                              window_size: tuple[int, int] | None = None):
+    """结束卡右上角关闭 X 的兜底点击区域：返回 ``(label, bounds)`` 或 None。
+
+    2027-01-02 0.202 实测 Sigmob 结束卡：关闭 X 画在 WebView 画布上，不在
+    无障碍树里（树里只有「反馈」按钮），OCR 也认不出 X；按顶部右上角固定
+    位置点击（``AD_CORNER_CLOSE_POINTS[0]``，与实测 X 圆心重合）。
+    """
+    if screen is None or not is_endcard_screen(screen):
+        return None
+    if window_size is not None:
+        width, height = window_size
+    else:
+        nodes = list(_visible_nodes(screen))
+        if not nodes:
+            return None
+        width = max(n.bounds[2] for n in nodes)
+        height = max(n.bounds[3] for n in nodes)
+    if width <= 0 or height <= 0:
+        return None
+    rx, ry = config.AD_CORNER_CLOSE_POINTS[0]
+    cx, cy = int(width * rx), int(height * ry)
+    hw = max(8, int(width * 0.03))
+    hh = max(8, int(height * 0.02))
+    return "关闭X(结束卡)", (max(0, cx - hw), max(0, cy - hh),
+                            min(width, cx + hw), min(height, cy + hh))
 
 
 def find_resume_action(screen: Screen, activity: str | None = None):
