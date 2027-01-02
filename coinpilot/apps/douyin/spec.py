@@ -129,7 +129,9 @@ SIGNIN_POPUP_CLOSE_TIMEOUT = 4.0
 # 点按钮都进入 H5 页「天天预约领金币」（BulletContainerActivity，抖音包内）：
 # - 预约：立即预约领取 → 弹窗「恭喜预约成功 / 记得明日来领奖励」→ 点「不用提醒我也能来」；
 # - 领取：看视频10秒领（默认，收益最大）/ 直接领 → 弹窗「金币领取成功 +N」→
-#   点「继续预约明日金币」直接完成明日预约 → 再点「不用提醒我也能来」。
+#   点「继续预约明日金币」直接完成明日预约 → 再点「不用提醒我也能来」；
+#   2027-01-02 201 新变体：领取页只有单个「领取金币」主按钮（上方「看视频奖金
+#   N金币」），点它直接到账，后续弹窗与续约流程相同。
 # 行描述（无障碍 content-desc 与 OCR 都有）三态模式，归一化后 fullmatch。
 RESERVE_TASK_KEY = "reserve"
 RESERVE_ROW_TEXT = "预约领金币"
@@ -145,8 +147,9 @@ RESERVE_DESC_PATTERNS = {
 # 预约页（H5）
 RESERVE_PAGE_TITLE = "天天预约领金币"
 RESERVE_PAGE_ACTIVITY_HINT = "BulletContainerActivity"
-# 页面就绪判据：无障碍树里至少有其一（领钱进度 / 立即预约领取 / 直接领）。
-RESERVE_PAGE_DESC_TEXTS = ("领钱进度", "立即预约领取", "直接领")
+# 页面就绪判据：无障碍树里至少有其一（领钱进度 / 立即预约领取 / 直接领 /
+# 领取金币）。
+RESERVE_PAGE_DESC_TEXTS = ("领钱进度", "立即预约领取", "直接领", "领取金币")
 RESERVE_CONFIRM_TEXT = "立即预约领取"
 RESERVE_SUCCESS_TEXTS = ("恭喜预约成功", "记得明日来领奖励")
 RESERVE_NO_REMIND_TEXT = "不用提醒我也能来"
@@ -155,6 +158,10 @@ RESERVE_REMIND_TEXT = "提醒我来领"
 CLAIM_VIDEO_TEXT = "看视频10秒领"
 CLAIM_VIDEO_KEY = "看视频"
 CLAIM_DIRECT_TEXT = "直接领"
+# 2027-01-02 201 实测新领取页变体：只有单个「领取金币」主按钮（a11y desc
+# 同名），上方「看视频奖金 N金币」；点它直接到账「金币领取成功 +N」，
+# 没有「看视频10秒领 / 直接领」按钮。
+CLAIM_BUTTON_TEXT = "领取金币"
 CLAIM_SUCCESS_TEXTS = ("金币领取成功", "领取成功")
 CLAIM_CONTINUE_RESERVE_TEXT = "继续预约明日金币"
 CLAIM_ACCEPT_TEXT = "开心收下"

@@ -20,7 +20,9 @@
          点「不用提醒我也能来」→ 回面板复核行状态 → DONE ``done.completed``；
        - ``pending_claim``（去领取）→ 点按钮进入领取页 → 默认
          「看视频10秒领」（金币收益最大化；``claim_mode="direct"`` 降级为
-         「直接领」）→ 等「金币领取成功」弹窗 → 点「继续预约明日金币」
+         「直接领」）；领取页是新变体（只有单个「领取金币」主按钮，上方
+         「看视频奖金 N金币」，2027-01-02 201 实测）时点「领取金币」→
+         等「金币领取成功」弹窗 → 点「继续预约明日金币」
          直接完成明日预约 → 等预约成功 → 点「不用提醒我也能来」→
          回面板复核行状态 → DONE ``done.completed``；
        - 领奖弹窗里没有「继续预约明日金币」时：回面板复核，行是「去预约」
@@ -283,30 +285,51 @@ class ReserveTask(BaseTask):
                    "page_state": page.page_state()})
 
         mode = self.claim_mode
-        if mode == config.CLAIM_MODE_VIDEO and not page.tap_claim_video():
-            log.warning("未找到「%s」，降级为「%s」",
-                        config.CLAIM_VIDEO_TEXT, config.CLAIM_DIRECT_TEXT)
-            mode = config.CLAIM_MODE_DIRECT
-        progress = getattr(ctx, "progress", None)
+        action = ""
         if mode == config.CLAIM_MODE_VIDEO:
-            log.info("看视频领取（%s）", config.CLAIM_VIDEO_TEXT)
-            claimed = page.wait_claim_success(
-                timeout=self.video_timeout, tap_reward=True, progress=progress)
-        else:
-            if not page.tap_claim_direct():
+            if page.tap_claim_video():
+                action = config.CLAIM_VIDEO_TEXT
+            elif page.tap_claim_button():
+                # 2027-01-02 201 新领取页变体：只有单个「领取金币」主按钮
+                # （上方「看视频奖金 N金币」），点它直接到账
+                action = config.CLAIM_BUTTON_TEXT
+                log.info("领取页只有「%s」主按钮（看视频奖金），直接点它",
+                         action)
+            else:
+                log.warning("未找到「%s」/「%s」，降级为「%s」",
+                            config.CLAIM_VIDEO_TEXT, config.CLAIM_BUTTON_TEXT,
+                            config.CLAIM_DIRECT_TEXT)
+                mode = config.CLAIM_MODE_DIRECT
+        if not action and mode == config.CLAIM_MODE_DIRECT:
+            if page.tap_claim_direct():
+                action = config.CLAIM_DIRECT_TEXT
+            elif page.tap_claim_button():
+                action = config.CLAIM_BUTTON_TEXT
+                log.info("领取页只有「%s」主按钮，直接点它", action)
+            else:
                 return TaskResult.blocked(
                     f"未找到「{config.CLAIM_DIRECT_TEXT}」按钮",
                     **{**data, "state": "claim_button_missing"})
+        progress = getattr(ctx, "progress", None)
+        if action == config.CLAIM_DIRECT_TEXT:
+            log.info("直接领取（%s）", action)
             claimed = page.wait_claim_success(
                 timeout=self.popup_timeout, progress=progress)
+        else:
+            log.info("看视频领取（%s）", action)
+            claimed = page.wait_claim_success(
+                timeout=self.video_timeout, tap_reward=True, progress=progress)
         if not claimed:
-            log.warning("已点击领金币但未确认奖励到账（mode=%s）", mode)
+            log.warning("已点击领金币但未确认奖励到账（mode=%s, action=%s）",
+                        mode, action)
             return TaskResult.failed(
                 "已点击领金币但未确认奖励到账",
                 code="failed.side_effect_unconfirmed",
-                **{**data, "state": "unconfirmed", "claim_mode": mode})
+                **{**data, "state": "unconfirmed", "claim_mode": mode,
+                   "claim_action": action})
 
-        base = {**data, "claimed": claimed, "claim_mode": mode}
+        base = {**data, "claimed": claimed, "claim_mode": mode,
+                "claim_action": action}
         # 领奖成功弹窗里「继续预约明日金币」：直接完成明日预约（201 实测）。
         reserve_evidence = ""
         if page.tap_continue_reserve():
@@ -346,7 +369,8 @@ class ReserveTask(BaseTask):
             data2 = row_evidence(verify_row, verify_state,
                                  pages=extra.get("verify_pages"))
             result = self._run_reserve(ctx, view, page, verify_row, data2)
-            result.evidence.update({"claimed": claimed, "claim_mode": mode})
+            result.evidence.update({"claimed": claimed, "claim_mode": mode,
+                                    "claim_action": action})
             return result
         return TaskResult.blocked(
             "领奖已成功但未完成明日预约", code="blocked.reserve_unconfirmed",

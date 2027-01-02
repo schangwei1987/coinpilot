@@ -198,6 +198,12 @@ class ReservePageTest(unittest.TestCase):
         self.assertFalse(is_reserve_page(screen))
         self.assertIsNone(ReserveModule().detect(screen))
 
+    def test_claim_button_desc_detects_page(self):
+        screen = make_screen(page_xml(("领取金币",)), PAGE_ACTIVITY)
+        self.assertTrue(is_reserve_page(screen))
+        self.assertEqual(ReserveModule().detect(screen).module,
+                         ModuleId.RESERVE)
+
     def test_panel_is_not_reserve_page(self):
         screen = make_screen(panel_xml())
         self.assertFalse(is_reserve_page(screen))
@@ -218,6 +224,13 @@ class ReservePageTest(unittest.TestCase):
         screen = make_screen(
             page_xml(("领钱进度", "直接领", "看视频", "10", "秒", "领")),
             PAGE_ACTIVITY)
+        self.assertEqual(ReserveView(None, _ScreenNav(screen)).page_state(),
+                         "claim_ready")
+
+    def test_page_state_claim_ready_by_claim_button_desc(self):
+        # 2027-01-02 201 新领取页变体：只有「领取金币」主按钮 desc
+        screen = make_screen(
+            page_xml(("领钱进度", "领取金币")), PAGE_ACTIVITY)
         self.assertEqual(ReserveView(None, _ScreenNav(screen)).page_state(),
                          "claim_ready")
 
@@ -329,6 +342,26 @@ class ReserveViewTest(unittest.TestCase):
         self.assertTrue(view.tap_claim_video())
         self.assertEqual(device.taps, [(250, 1350)])
 
+    def test_tap_claim_button_uses_desc(self):
+        view, device = self._view(("领取金币",))
+        self.assertTrue(view.tap_claim_button())
+        self.assertEqual(device.taps, [(250, 1350)])
+
+    def test_tap_claim_button_falls_back_to_ocr_exact(self):
+        view, device = self._view(
+            ("领钱进度",), lines=[OcrLine("领取金币",
+                                         (438, 1359, 642, 1411))])
+        self.assertTrue(view.tap_claim_button())
+        self.assertEqual(device.taps, [(540, 1385)])
+
+    def test_tap_claim_button_ignores_progress_text(self):
+        # 「今日领取金币」是领钱进度文案，不是按钮，OCR 只认整行「领取金币」
+        view, device = self._view(
+            ("领钱进度",),
+            lines=[OcrLine("今日领取金币", (736, 1998, 935, 2032))])
+        self.assertFalse(view.tap_claim_button())
+        self.assertEqual(device.taps, [])
+
     def test_tap_continue_reserve(self):
         view, device = self._view(("继续预约明日金币",))
         self.assertTrue(view.tap_continue_reserve())
@@ -434,7 +467,8 @@ class FakeReservePage:
                  reserve_success="countdown:02:51:12",
                  claim_success="金币领取成功", page_opened=True,
                  confirm_ok=True, continue_ok=True, video_ok=True,
-                 direct_ok=True, accept_ok=False, visible=True):
+                 direct_ok=True, button_ok=False, accept_ok=False,
+                 visible=True):
         self.state = state
         self.reserve_success = reserve_success
         self.claim_success = claim_success
@@ -443,6 +477,7 @@ class FakeReservePage:
         self.continue_ok = continue_ok
         self.video_ok = video_ok
         self.direct_ok = direct_ok
+        self.button_ok = button_ok
         self.accept_ok = accept_ok
         self.visible = visible
         self.calls = []
@@ -479,6 +514,10 @@ class FakeReservePage:
     def tap_claim_direct(self, screen=None):
         self.calls.append("tap_claim_direct")
         return self.direct_ok
+
+    def tap_claim_button(self, screen=None):
+        self.calls.append("tap_claim_button")
+        return self.button_ok
 
     def wait_claim_success(self, timeout=None, tap_reward=False, progress=None):
         self.calls.append("wait_claim_success")
@@ -671,6 +710,66 @@ class ReserveTaskTest(unittest.TestCase):
         self.assertEqual(result.status, TaskStatus.DONE)
         self.assertEqual(result.evidence["claim_mode"], "direct")
         self.assertIn("tap_claim_direct", page.calls)
+
+    def test_claim_new_variant_single_button(self):
+        # 2027-01-02 201 新领取页变体：无「看视频10秒领 / 直接领」，只有「领取金币」
+        ctx, earn_view, page = self._ctx(
+            [row_lookup("pending_claim", title="领金币", button="去领取",
+                        desc="已预约，24点前可领取"),
+             row_lookup("reserved", title="明日0点领金币", button="已预约",
+                        desc="已预约，02:48:01后可领取")],
+            state="claim_ready", claim_success="金币领取成功",
+            video_ok=False, direct_ok=False, button_ok=True)
+        result = ReserveTask().run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.evidence["state"], "claimed_reserved")
+        self.assertEqual(result.evidence["claim_mode"], "video")
+        self.assertEqual(result.evidence["claim_action"], "领取金币")
+        self.assertIn("tap_claim_button", page.calls)
+        self.assertNotIn("tap_claim_direct", page.calls)
+        self.assertTrue(page.claim_tap_reward)
+        self.assertEqual(page.claim_timeout, config.RESERVE_VIDEO_TIMEOUT)
+
+    def test_claim_direct_mode_falls_back_to_single_button(self):
+        ctx, earn_view, page = self._ctx(
+            [row_lookup("pending_claim", title="领金币", button="去领取",
+                        desc="已预约，24点前可领取"),
+             row_lookup("reserved", title="明日0点领金币", button="已预约",
+                        desc="已预约，02:48:01后可领取")],
+            state="claim_ready", claim_success="金币领取成功",
+            direct_ok=False, button_ok=True)
+        task = ReserveTask(claim_mode="direct")
+        result = task.run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.evidence["claim_mode"], "direct")
+        self.assertEqual(result.evidence["claim_action"], "领取金币")
+        self.assertNotIn("tap_claim_video", page.calls)
+        self.assertIn("tap_claim_direct", page.calls)
+        self.assertIn("tap_claim_button", page.calls)
+
+    def test_claim_video_preferred_over_single_button(self):
+        ctx, earn_view, page = self._ctx(
+            [row_lookup("pending_claim", title="领金币", button="去领取",
+                        desc="已预约，24点前可领取"),
+             row_lookup("reserved", title="明日0点领金币", button="已预约",
+                        desc="已预约，02:48:01后可领取")],
+            state="claim_ready", video_ok=True, button_ok=True)
+        result = ReserveTask().run(ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.evidence["claim_action"], "看视频10秒领")
+        self.assertNotIn("tap_claim_button", page.calls)
+
+    def test_claim_all_buttons_missing_is_blocked(self):
+        ctx, earn_view, page = self._ctx(
+            [row_lookup("pending_claim", title="领金币", button="去领取",
+                        desc="已预约，24点前可领取")],
+            state="claim_ready", video_ok=False, direct_ok=False,
+            button_ok=False)
+        result = ReserveTask().run(ctx)
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.evidence["state"], "claim_button_missing")
+        self.assertNotIn("wait_claim_success", page.calls)
 
     def test_claim_unconfirmed_is_final_failure(self):
         ctx, earn_view, page = self._ctx(

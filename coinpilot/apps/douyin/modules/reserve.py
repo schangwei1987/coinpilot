@@ -123,7 +123,8 @@ class ReserveView:
 
         注意顺序：已预约态的无障碍树里仍有「直接领 / 看视频」按钮 desc，
         必须先判倒计时 desc；初始态（未预约）也有「直接领 / 看视频10秒领」，
-        所以「立即预约领取」先于「直接领」。
+        所以「立即预约领取」先于「直接领」。「领取金币」是 2027-01-02 201
+        新领取页变体（单个主按钮）的 desc。
         """
         screen = screen or self.snapshot()
         labels = _labels(screen)
@@ -132,6 +133,8 @@ class ReserveView:
         if config.RESERVE_CONFIRM_TEXT in labels:
             return "reserve_ready"
         if config.CLAIM_DIRECT_TEXT in labels:
+            return "claim_ready"
+        if config.CLAIM_BUTTON_TEXT in labels:
             return "claim_ready"
         return "unknown"
 
@@ -219,6 +222,22 @@ class ReserveView:
         point = ((x1 + x2) // 2, (y1 + y2) // 2)
         log.info("点击预约页「%s」@ %s", config.CLAIM_VIDEO_KEY, point)
         self.device.tap(*point)
+        return True
+
+    def tap_claim_button(self, screen: Screen = None) -> bool:
+        """点新领取页变体的「领取金币」主按钮：a11y desc 优先，OCR 整行兜底。
+
+        2027-01-02 201 实测：该页只有「领取金币」一个主按钮（上方「看视频
+        奖金 N金币」），desc 同名；OCR 整行匹配，避免误点「今日领取金币」
+        这类进度文案。
+        """
+        if self.tap_desc(config.CLAIM_BUTTON_TEXT, screen):
+            return True
+        line = self._find_ocr_exact((config.CLAIM_BUTTON_TEXT,), screen)
+        if line is None:
+            return False
+        log.info("点击预约页「%s」@ %s", line.text, line.center)
+        self.device.tap(*line.center)
         return True
 
     def tap_continue_reserve(self, screen: Screen = None) -> bool:
