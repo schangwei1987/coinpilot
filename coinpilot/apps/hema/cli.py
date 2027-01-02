@@ -51,6 +51,17 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_scrolls": "hema_flip_max_scrolls",
         "scroll_interval": "hema_flip_scroll_interval",
     },
+    "daily-cash": {
+        "enter_timeout": "hema_cash_enter_timeout",
+        "page_timeout": "hema_cash_page_timeout",
+        "action_timeout": "hema_cash_action_timeout",
+        "close_timeout": "hema_cash_close_timeout",
+        "poll_interval": "hema_cash_poll_interval",
+        "max_attempts": "hema_cash_attempts",
+        "max_rounds": "hema_cash_max_rounds",
+        "max_scrolls": "hema_cash_max_scrolls",
+        "scroll_interval": "hema_cash_scroll_interval",
+    },
     "watch-drama": {
         "min_watch_seconds": "hema_watch_min",
         "max_watch_seconds": "hema_watch_max",
@@ -258,6 +269,52 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=float, default=config.FLIP_CARD_SCROLL_INTERVAL, metavar="SEC",
         help=f"扫描任务列表时每次滑动后的等待秒数"
              f"（默认 {config.FLIP_CARD_SCROLL_INTERVAL:g}）")
+
+    cash = parser.add_argument_group("河马剧场每天打卡白拿现金任务")
+    cash.add_argument(
+        "--hema-cash-enter-timeout", dest="hema_cash_enter_timeout",
+        type=float, default=config.DAILY_CASH_ENTER_TIMEOUT, metavar="SEC",
+        help=f"进入福利中心的等待秒数"
+             f"（默认 {config.DAILY_CASH_ENTER_TIMEOUT:g}）")
+    cash.add_argument(
+        "--hema-cash-page-timeout", dest="hema_cash_page_timeout",
+        type=float, default=config.DAILY_CASH_PAGE_TIMEOUT, metavar="SEC",
+        help=f"点击「去领取」后等待打卡活动页的秒数"
+             f"（默认 {config.DAILY_CASH_PAGE_TIMEOUT:g}）")
+    cash.add_argument(
+        "--hema-cash-action-timeout", dest="hema_cash_action_timeout",
+        type=float, default=config.DAILY_CASH_ACTION_TIMEOUT, metavar="SEC",
+        help=f"点击打卡子任务后等待该行变成已完成的秒数"
+             f"（默认 {config.DAILY_CASH_ACTION_TIMEOUT:g}）")
+    cash.add_argument(
+        "--hema-cash-close-timeout", dest="hema_cash_close_timeout",
+        type=float, default=config.DAILY_CASH_CLOSE_TIMEOUT, metavar="SEC",
+        help=f"点击「取消」/关闭 X 后等待打卡浮层消失的秒数"
+             f"（默认 {config.DAILY_CASH_CLOSE_TIMEOUT:g}）")
+    cash.add_argument(
+        "--hema-cash-poll-interval", dest="hema_cash_poll_interval",
+        type=float, default=config.DAILY_CASH_POLL_INTERVAL, metavar="SEC",
+        help=f"等待活动页/浮层/子任务状态的轮询间隔"
+             f"（默认 {config.DAILY_CASH_POLL_INTERVAL:g}）")
+    cash.add_argument(
+        "--hema-cash-attempts", dest="hema_cash_attempts", type=int,
+        default=config.DAILY_CASH_MAX_ATTEMPTS, metavar="N",
+        help=f"单个打卡子任务最多尝试几次"
+             f"（默认 {config.DAILY_CASH_MAX_ATTEMPTS}）")
+    cash.add_argument(
+        "--hema-cash-max-rounds", dest="hema_cash_max_rounds", type=int,
+        default=config.DAILY_CASH_MAX_ROUNDS, metavar="N",
+        help="调试：最多处理多少个子任务轮次；0 = 不限")
+    cash.add_argument(
+        "--hema-cash-max-scrolls", dest="hema_cash_max_scrolls",
+        type=int, default=config.DAILY_CASH_MAX_SCROLLS, metavar="N",
+        help=f"查找每天打卡白拿现金入口时最多回顶/扫描滑动几次"
+             f"（默认 {config.DAILY_CASH_MAX_SCROLLS}）")
+    cash.add_argument(
+        "--hema-cash-scroll-interval", dest="hema_cash_scroll_interval",
+        type=float, default=config.DAILY_CASH_SCROLL_INTERVAL, metavar="SEC",
+        help=f"扫描任务列表时每次滑动后的等待秒数"
+             f"（默认 {config.DAILY_CASH_SCROLL_INTERVAL:g}）")
 
     group = parser.add_argument_group("河马剧场看剧任务")
     group.add_argument(

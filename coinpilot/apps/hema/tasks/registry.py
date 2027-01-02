@@ -5,6 +5,7 @@ from __future__ import annotations
 from ....tasks.registry import build_aliases
 from ....tasks.spec import TaskSpec
 from .coin_balance import CoinBalanceTask
+from .daily_cash import DailyCashTask
 from .daily_signin import DailySignInTask
 from .flip_card import FlipCardTask
 from .split_coin import SplitCoinTask
@@ -54,6 +55,18 @@ TASK_SPECS: dict[str, TaskSpec] = {
                      "翻卡", "翻卡领积分", "翻卡领金币", "河马翻卡"),
             resume_policy="checkpoint",
             # 翻完并领取后结果随作业输出持久化；仅 blocked/failed 时采证。
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "daily-cash",
+            "每天打卡白拿现金",
+            DailyCashTask,
+            aliases=("daily_cash", "dailycash", "hema-daily-cash",
+                     "daka-cash", "cash-checkin",
+                     "每天打卡", "每天打卡白拿现金", "打卡白拿现金",
+                     "河马每天打卡", "每日打卡"),
+            resume_policy="checkpoint",
+            # 成功/已打卡证据已随作业输出持久化，仅在 blocked/failed 时采证。
             capture_policy="on_blocked",
         ),
         TaskSpec(

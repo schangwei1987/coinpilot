@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -271,12 +272,14 @@ DRAMA_REWARD_KEY = "watch-drama-reward"
 SPLIT_COIN_TASK_KEY = "split-coin"
 SURPRISE_SIGNIN_TASK_KEY = "surprise-signin"
 FLIP_CARD_TASK_KEY = config.FLIP_CARD_TASK_KEY
+DAILY_CASH_TASK_KEY = config.DAILY_CASH_TASK_KEY
 TASK_DISPLAY_NAMES = {
     SIGNIN_TASK_KEY: config.SIGNIN_ROW_TEXT,
     DRAMA_REWARD_KEY: config.WELFARE_DRAMA_ROW_TEXT,
     SPLIT_COIN_TASK_KEY: config.SPLIT_COIN_ROW_TEXT,
     SURPRISE_SIGNIN_TASK_KEY: config.SURPRISE_SIGNIN_ROW_TEXT,
     FLIP_CARD_TASK_KEY: config.FLIP_CARD_ROW_TEXT,
+    DAILY_CASH_TASK_KEY: config.DAILY_CASH_ROW_TEXT,
 }
 
 
@@ -302,6 +305,10 @@ SURPRISE_SIGNIN_ROW_QUERY = TaskQuery.from_rule(
 FLIP_CARD_QUERY = task_query(FLIP_CARD_TASK_KEY)
 FLIP_CARD_ROW_QUERY = TaskQuery.from_rule(
     task_title_rule(FLIP_CARD_TASK_KEY), key="flip-card-row",
+    require_button=False)
+DAILY_CASH_QUERY = task_query(DAILY_CASH_TASK_KEY)
+DAILY_CASH_ROW_QUERY = TaskQuery.from_rule(
+    task_title_rule(DAILY_CASH_TASK_KEY), key="daily-cash-row",
     require_button=False)
 
 
@@ -500,6 +507,46 @@ def split_coin_state_with_locator(locator: WelfareTaskLocator, screen: Screen):
     if row is None:
         return "unknown", None
     return split_coin_row_state(row), row
+
+
+# ---------- 每天打卡白拿现金 ----------
+def daily_cash_row_state(row: WelfareTaskRow) -> str:
+    """行级「每天打卡白拿现金」状态。
+
+    按钮命中待打卡白名单 → ``pending``；完成类白名单 → ``done``；
+    其余文案 → ``unsupported``（不点击，由任务报 failed.unsupported）。
+    """
+    button = normalize_match_text(row.button_text)
+    pending = tuple(normalize_match_text(t)
+                    for t in config.DAILY_CASH_ROW_PENDING_TEXTS)
+    if button in pending:
+        return "pending"
+    done = tuple(normalize_match_text(t)
+                 for t in config.DAILY_CASH_ROW_DONE_TEXTS)
+    if button in done:
+        return "done"
+    return "unsupported"
+
+
+def daily_cash_state_with_locator(locator: WelfareTaskLocator,
+                                  screen: Screen):
+    """当前屏「每天打卡白拿现金」行状态；返回 ``(state, row)``。
+
+    state：``pending`` / ``done`` / ``unsupported`` / ``ambiguous`` /
+    ``unknown``（当前屏没看到该行；打卡后整行消失，由任务扫全列表确认）。
+    """
+    rows = [row for row in locator.visible_rows(
+        screen, allow_ocr=True, query=DAILY_CASH_ROW_QUERY)
+        if DAILY_CASH_ROW_QUERY.matches(row)]
+    if len(rows) > 1:
+        log.warning("「%s」当前屏命中 %d 行，拒绝判定状态: %s",
+                    config.DAILY_CASH_ROW_TEXT, len(rows),
+                    [row.title for row in rows])
+        return "ambiguous", None
+    if not rows:
+        return "unknown", None
+    row = rows[0]
+    return daily_cash_row_state(row), row
 
 
 # ---------- 惊喜签到额外领 ----------
@@ -1200,6 +1247,258 @@ def split_coin_confirmed(screen: Screen) -> bool:
     if split_coin_modal_open(screen):
         return True
     return split_coin_done(screen)
+
+
+# ---------- 每天打卡白拿现金活动页（WebActivity H5） ----------
+@dataclass(frozen=True)
+class DailyCashSubtask:
+    """打卡活动页的一个今日子任务行：左侧标题 + 下方提示 + 右侧按钮。"""
+
+    title: str
+    hint: str
+    button: object
+    title_bounds: tuple | None = None
+
+    @property
+    def key(self) -> str:
+        """归一化标题，用作重试计数的稳定 key。"""
+        return normalize_match_text(self.title)
+
+    @property
+    def button_text(self) -> str:
+        return (getattr(self.button, "text", "") or "").strip()
+
+    def _button_state(self) -> str:
+        button = normalize_match_text(self.button_text)
+        pending = tuple(normalize_match_text(t)
+                        for t in config.DAILY_CASH_SUBTASK_PENDING_TEXTS)
+        if button in pending:
+            return "pending"
+        done = tuple(normalize_match_text(t)
+                     for t in config.DAILY_CASH_SUBTASK_DONE_TEXTS)
+        if button in done:
+            return "done"
+        return "unsupported"
+
+    @property
+    def is_pending(self) -> bool:
+        return self._button_state() == "pending"
+
+    @property
+    def is_done(self) -> bool:
+        return self._button_state() == "done"
+
+    @property
+    def is_unsupported(self) -> bool:
+        return self._button_state() == "unsupported"
+
+
+def _daily_cash_visible_nodes(screen: Screen):
+    for node in getattr(screen, "nodes", ()) or ():
+        if node.bounds and node.area > 0:
+            yield node
+
+
+def _daily_cash_label(node) -> str:
+    return ((node.text or "") or (node.desc or "")).strip()
+
+
+def _has_word(text: str) -> bool:
+    return bool(re.search(r"[\u4e00-\u9fffA-Za-z]", text or ""))
+
+
+def in_daily_cash_page(screen: Screen) -> bool:
+    """是否停在「每天打卡白拿现金」H5 活动页（WebActivity + 页面锚点）。"""
+    if screen is None or screen.pkg != config.APP_PACKAGE:
+        return False
+    if config.WEB_ACTIVITY not in (screen.activity or ""):
+        return False
+    xml = screen.xml or ""
+    return any(hint in xml for hint in config.DAILY_CASH_PAGE_HINTS)
+
+
+def _daily_cash_progress_node(screen: Screen):
+    pattern = re.compile(config.DAILY_CASH_PROGRESS_RE)
+    for node in _daily_cash_visible_nodes(screen):
+        if pattern.fullmatch(normalize_match_text(node.text or "")):
+            return node
+    return None
+
+
+def daily_cash_progress(screen: Screen):
+    """「今日打卡任务 X/Y」→ ``(done, total)``；读不到返回 None。"""
+    node = _daily_cash_progress_node(screen)
+    if node is None:
+        return None
+    m = re.fullmatch(config.DAILY_CASH_PROGRESS_RE,
+                     normalize_match_text(node.text or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _daily_cash_stage_node(screen: Screen):
+    """日历区起点「阶段N」节点（子任务区在进度行与日历之间）。"""
+    for node in _daily_cash_visible_nodes(screen):
+        label = normalize_match_text(_daily_cash_label(node))
+        if label.startswith("阶段"):
+            return node
+    return None
+
+
+def _daily_cash_description(title, button, nodes):
+    """标题正下方、左对齐、最近的描述节点（如「点击按钮签到」）。"""
+    if title is None or not title.bounds:
+        return None
+    tx1, ty1, tx2, ty2 = title.bounds
+    best = None
+    for node in nodes:
+        if node is title or node is button or not node.bounds:
+            continue
+        label = _daily_cash_label(node)
+        if not label or not _has_word(label):
+            continue
+        x1, y1, x2, y2 = node.bounds
+        if x2 <= tx1 or x1 >= tx2:
+            continue
+        if not (ty2 - 4 <= y1 <= ty2 + 95):
+            continue
+        if best is None or y1 < best.bounds[1]:
+            best = node
+    return best
+
+
+def daily_cash_subtasks(screen: Screen):
+    """解析活动页「今日打卡任务」区的子任务行（标题 + 提示 + 按钮）。
+
+    子任务区位于进度行「今日打卡任务 X/Y」与日历「阶段N」之间；右侧按钮
+    是右半屏文案节点，左侧同一行最上方的文案节点作为标题。按钮文案不在
+    待做/完成白名单的行也会返回（``is_unsupported``），供任务报
+    ``failed.unsupported``；按按钮 y 从上到下排序。
+    """
+    nodes = list(_daily_cash_visible_nodes(screen))
+    if not nodes:
+        return []
+    progress_node = _daily_cash_progress_node(screen)
+    stage_node = _daily_cash_stage_node(screen)
+    min_y = progress_node.bounds[3] - 4 if progress_node is not None else 0
+    max_y = stage_node.bounds[1] + 4 if stage_node is not None else 10 ** 9
+    width = max((n.bounds[2] for n in nodes), default=1080)
+    progress_re = re.compile(config.DAILY_CASH_PROGRESS_RE)
+    result = []
+    for button in nodes:
+        if button is progress_node or not button.bounds:
+            continue
+        label = _daily_cash_label(button)
+        if not label or not _has_word(label):
+            continue
+        if progress_re.fullmatch(normalize_match_text(label)):
+            continue
+        x1, y1, x2, y2 = button.bounds
+        if x1 < width * config.DAILY_CASH_SUBTASK_LEFT_X_RATIO:
+            continue
+        if y1 < min_y or y2 > max_y:
+            continue
+        # 同一行左侧最上方的文案节点作为标题
+        title = None
+        best_overlap = 0
+        for node in nodes:
+            if node is button or not node.bounds:
+                continue
+            tlabel = _daily_cash_label(node)
+            if not tlabel or not _has_word(tlabel):
+                continue
+            tx1, ty1, tx2, ty2 = node.bounds
+            if tx2 > x1 + 4:
+                continue
+            overlap = _row_overlap(node.bounds, button.bounds)
+            if overlap <= 0:
+                continue
+            if (title is None or ty1 < title.bounds[1]
+                    or (ty1 == title.bounds[1]
+                        and overlap > best_overlap)):
+                title = node
+                best_overlap = overlap
+        if title is None:
+            continue
+        desc = _daily_cash_description(title, button, nodes)
+        result.append(DailyCashSubtask(
+            title=_daily_cash_label(title),
+            hint=_daily_cash_label(desc) if desc is not None else "",
+            button=button,
+            title_bounds=title.bounds,
+        ))
+    result.sort(key=lambda s: (s.button.bounds[1], s.button.bounds[0]))
+    return result
+
+
+def daily_cash_pending_subtasks(screen: Screen):
+    """当前页待完成的子任务行（按从上到下排序）。"""
+    return [s for s in daily_cash_subtasks(screen) if s.is_pending]
+
+
+def daily_cash_subtask(screen: Screen, title_hint: str):
+    """按标题片段找子任务行（待完成/已完成都算）；没有返回 None。"""
+    for subtask in daily_cash_subtasks(screen):
+        if title_hint in subtask.title:
+            return subtask
+    return None
+
+
+def daily_cash_page_state(screen: Screen) -> tuple[str, object]:
+    """活动页状态：``pending`` / ``done`` / ``unsupported`` / ``unknown``。
+
+    第二项为进度 ``(done, total)`` 或 None：
+    - 进度 X/Y 满 → done；
+    - 存在待完成子任务 → pending；
+    - 有子任务行但按钮都不在白名单 → unsupported；
+    - 页面锚点在但进度/子任务还没渲染出来 → unknown。
+    """
+    if not in_daily_cash_page(screen):
+        return "unknown", None
+    progress = daily_cash_progress(screen)
+    if progress is not None and progress[1] > 0 and progress[0] >= progress[1]:
+        return "done", progress
+    subtasks = daily_cash_subtasks(screen)
+    if any(s.is_pending for s in subtasks):
+        return "pending", progress
+    if subtasks:
+        return "unsupported", progress
+    return "unknown", progress
+
+
+def daily_cash_modal_cancel(screen: Screen):
+    """打卡浮层上的「取消」节点（成功浮层 / 双倍追加浮层共用）。"""
+    for node in _daily_cash_visible_nodes(screen):
+        if _daily_cash_label(node) == config.DAILY_CASH_MODAL_CANCEL_TEXT:
+            return node
+    return None
+
+
+def daily_cash_modal_open(screen: Screen) -> bool:
+    """打卡成功/追加视频浮层是否打开（页面上有「取消」或成功锚点文案）。"""
+    if screen is None:
+        return False
+    if daily_cash_modal_cancel(screen) is not None:
+        return True
+    if not in_daily_cash_page(screen):
+        return False
+    return any(config.DAILY_CASH_MODAL_HINT in _daily_cash_label(node)
+               for node in _daily_cash_visible_nodes(screen))
+
+
+def daily_cash_double_modal_open(screen: Screen) -> bool:
+    """「再看一个视频即可获得双倍金币」追加浮层是否打开。"""
+    if screen is None:
+        return False
+    labels = [_daily_cash_label(node)
+              for node in _daily_cash_visible_nodes(screen)]
+    if any(anchor in label
+           for anchor in config.DAILY_CASH_DOUBLE_MODAL_ANCHORS
+           for label in labels):
+        return True
+    return (any(config.DAILY_CASH_DOUBLE_MODAL_TITLE in label
+                for label in labels)
+            and any(config.DAILY_CASH_MODAL_COUNTDOWN_HINT in label
+                    for label in labels))
 
 
 class WelfareModule(BaseModule):

@@ -240,7 +240,71 @@ TASK_TITLE_RULES = {
     "flip-card": {
         "patterns": (r"^翻卡领积分.*$", r"^翻卡领金币.*$"),
     },
+    # 「每天打卡白拿现金」：福利中心日常任务行，右侧按钮「去领取」；
+    # 打卡后重新进入福利中心，该行按钮变为完成类文案「明日再来」。
+    "daily-cash": {
+        "patterns": (r"^每天打卡白拿现金.*$",),
+    },
 }
+
+# ---- 福利中心「每天打卡白拿现金」----
+# 2027-01-02 0.202 实测（192.168.0.202，1080×2310，Android 10）：
+# 福利中心日常任务行「每天打卡白拿现金」/「再打卡29天拿走12元现金」+「去领取」；
+# 打卡后重新进入福利中心，该行按钮变为「明日再来」（今日已打卡）。
+# 2027-01-02 0.201（3.18.0）实测该账号福利中心没有这一行（任务不存在 → UNAVAILABLE）。
+# 点击「去领取」进入通用 H5（WebActivity）打卡活动页：
+#   - 顶部「完成30天打卡任务 白拿好礼」「现金12元」「已坚持1天」；
+#   - 进度锚点「今日打卡任务 X/Y」；
+#   - 子任务行：「每日签到」/「点击按钮签到」+ 右侧「去签到」（无障碍树里
+#     clickable=false，按 bounds 中心点击）；点击后行变「已完成今日签到」+
+#     「已完成」，进度变 1/1；
+#   - 打卡成功弹出「今日打卡已完成」浮层：累计打卡天数 /「看视频最高再领
+#     N积分」（绝不能点）/「5s自动领积分 | 取消」，右上角匿名可点击
+#     Image X [894,525][966,597]；不处理 5 秒后自动进入激励广告（穿山甲
+#     TTRewardVideoActivity，跳过 →「再玩一会/奖励马上到手」→「残忍离开」）；
+#   - 从广告放弃返回后可能再弹「再看一个视频即可获得 双倍 金币」浮层
+#     （「2s自动领金币 | 取消」），同样只点「取消」；
+#   - 后续子任务（看视频/看广告/下载等）遇到再补充，默认分支为「点一下完成」。
+DAILY_CASH_TASK_KEY = "daily-cash"
+DAILY_CASH_ROW_TEXT = "每天打卡白拿现金"
+DAILY_CASH_ENTRY_TEXT = "去领取"
+# 福利中心行按钮：待打卡白名单 / 完成类白名单（其余 → unsupported，不点击）。
+DAILY_CASH_ROW_PENDING_TEXTS = ("去领取", "去打卡")
+DAILY_CASH_ROW_DONE_TEXTS = ("已打卡", "已领取", "已完成", "明日再来",
+                             "明天再来", "明日可领")
+# 活动页锚点文案（任一出现在 XML 即可判定停在活动页）。
+DAILY_CASH_PAGE_HINTS = ("今日打卡任务", "完成30天打卡任务")
+# 进度文案归一化（NFKC + 去空白）后匹配，如「今日打卡任务0/1」。
+DAILY_CASH_PROGRESS_RE = r"^今日打卡任务(\d+)/(\d+)$"
+# 子任务行右侧按钮白名单：待完成 / 已完成（其余 → unsupported，不点击）。
+DAILY_CASH_SUBTASK_PENDING_TEXTS = ("去签到", "去打卡", "去完成", "去观看",
+                                    "去看看", "去领取")
+DAILY_CASH_SUBTASK_DONE_TEXTS = ("已完成", "已打卡", "已签到", "已领取",
+                                 "明日再来", "明天再来")
+# 子任务按钮位于右半屏（左侧是标题/描述）。
+DAILY_CASH_SUBTASK_LEFT_X_RATIO = 0.55
+# 打卡成功浮层 / 追加视频浮层（只点「取消」或右上角 X）。
+DAILY_CASH_MODAL_HINT = "今日打卡已完成"
+# 双倍追加浮层：「再看一个视频即可获得 双倍 金币」+「Ns自动领金币 | 取消」。
+DAILY_CASH_DOUBLE_MODAL_ANCHORS = ("再看一个视频",)
+DAILY_CASH_DOUBLE_MODAL_TITLE = "双倍"
+DAILY_CASH_MODAL_COUNTDOWN_HINT = "自动领"
+DAILY_CASH_MODAL_CANCEL_TEXT = "取消"
+DAILY_CASH_ENTER_TIMEOUT = 8.0
+DAILY_CASH_PAGE_TIMEOUT = 8.0
+DAILY_CASH_ACTION_TIMEOUT = 6.0
+DAILY_CASH_CLOSE_TIMEOUT = 2.0
+DAILY_CASH_BACK_TIMEOUT = 5.0
+DAILY_CASH_POLL_INTERVAL = 0.3
+DAILY_CASH_MAX_ATTEMPTS = 2
+DAILY_CASH_MAX_ROUNDS = 0             # 调试上限，0 = 不限
+DAILY_CASH_MAX_SCROLLS = 30
+DAILY_CASH_SCROLL_INTERVAL = 0.8
+DAILY_CASH_IDLE_LIMIT = 5             # 无待办子任务时的观察轮数（渲染过渡）
+DAILY_CASH_MAX_CLOSE_STEPS = 6
+DAILY_CASH_AD_TIMEOUT = 25.0          # 被自动带进广告后放弃返回的最长等待
+DAILY_CASH_AD_BACK_COOLDOWN = 1.2
+DAILY_CASH_MAX_AD_BACKS = 4
 
 # ---- 福利中心「平分金币」----
 # 任务行：「平分金币 66亿」/「再打卡N天可获平分资格」+「去打卡」；

@@ -101,6 +101,11 @@
     「跳过 → 残忍离开」关闭；「你未完成」继续看视频重试；逐位翻完
     （入口变成「距下次翻卡」冷却卡片）即结束，详见
     [docs/apps/hema/HEMA_FLIP_CARD.md](docs/apps/hema/HEMA_FLIP_CARD.md)。
+20. **河马剧场每天打卡白拿现金**（应用 `hema`，任务键 `daily-cash`）：福利中心
+    「每天打卡白拿现金」→「去领取」进入 H5 打卡活动页（「今日打卡任务 X/Y」），
+    完成今日子任务（当前只有「每日签到」），只点「取消」/右上角 X 关闭
+    「今日打卡已完成」浮层；已打卡（行按钮「明日再来」）直接跳过，详见
+    [docs/apps/hema/HEMA_DAILY_CASH.md](docs/apps/hema/HEMA_DAILY_CASH.md)。
 
 > 河马剧场起点页重构方案（福利中心作为任务起点，已实施）：
 > [docs/archive/HEMA_WELFARE_HOME_PLAN.md](docs/archive/HEMA_WELFARE_HOME_PLAN.md)。
@@ -819,6 +824,30 @@ python main.py -s 192.168.0.27:5555 --app hema --tasks watch-drama \
 ```bash
 python main.py -s 192.168.0.201:5555 --app hema --tasks flip-card
 python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hema
+```
+
+## 河马剧场每天打卡白拿现金任务（daily-cash）
+
+> 页面标定与实测见 [docs/apps/hema/HEMA_DAILY_CASH.md](docs/apps/hema/HEMA_DAILY_CASH.md)。
+
+福利中心「日常任务」的「每天打卡白拿现金」行（描述「再打卡N天拿走M元现金」）：
+
+- 点右侧「去领取」进入 H5 打卡活动页（`WebActivity`），页面锚点
+  「今日打卡任务 X/Y」；当前子任务只有「每日签到」（「点击按钮签到」+
+  「去签到」）；
+- 点「去签到」后行变「已完成」、进度变 1/1，同时弹出「今日打卡已完成」
+  浮层（「看视频最高再领 N积分」+「5s自动领积分 | 取消」）——只点
+  「取消」或右上角 X，5 秒不处理会自动进激励广告（被带进广告时按
+  「跳过 → 残忍离开」放弃返回，「双倍金币」浮层同样只点「取消」）；
+- 进度 X/Y 满 → `done`（本次完成）；
+- 行按钮已是「明日再来」等完成类文案 / 活动页已是 1/1 → `done.already_done`；
+- 扫描到底无入口（含账号/版本没有该任务）→ `unavailable`；
+- 入口/子任务按钮未定义 → `failed.unsupported`；活动页无法识别 →
+  `failed.rule_mismatch`；进不去/子任务多次未完成/浮层关不掉 → `blocked`。
+
+```bash
+python main.py -s 192.168.0.202:5555 --app hema --tasks daily-cash
+python main.py -s 192.168.0.202:5555 --config configs/daily.toml --only-apps hema
 ```
 
 ## 抖音极速版新人签到领金币任务（signin）

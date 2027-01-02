@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 
 from .. import spec as config
 from ..modules import welfare
@@ -18,6 +19,12 @@ from ..modules.ids import ModuleId
 from ....tasks.base import TaskUnavailableError
 
 log = logging.getLogger(__name__)
+
+
+def adb_dump_mode(device):
+    """福利中心 H5 列表定位期间临时切到 adb dump（不支持时为空操作）。"""
+    fn = getattr(device, "adb_dump_mode", None)
+    return fn() if callable(fn) else nullcontext()
 
 
 # ---------- 结构化证据（title/description/button/state 统一口径） ----------
