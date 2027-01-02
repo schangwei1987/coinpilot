@@ -80,6 +80,19 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "recovery_attempts": "live_recovery_attempts",
         "missing_grace": "live_missing_grace",
     },
+    "watch-live-90s": {
+        "max_rounds": "live90_max_rounds",
+        "sample_interval": "live90_sample_interval",
+        "end_threshold": "live90_end_threshold",
+        "end_extra_wait": "live90_end_extra_wait",
+        "missing_confirm_wait": "live90_missing_confirm_wait",
+        "timeout_buffer": "live90_timeout_buffer",
+        "default_seconds": "live90_default_seconds",
+        "entry_scrolls": "live90_entry_scrolls",
+        "enter_timeout": "live90_enter_timeout",
+        "exit_timeout": "live90_exit_timeout",
+        "round_settle": "live90_round_settle",
+    },
     "checkin-phone": {
         "max_rounds": "max_checkin",
     },
@@ -118,6 +131,14 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "sample_interval": "xifan_sample_interval",
         "entry_scrolls": "xifan_entry_scrolls",
         "launch_timeout": "xifan_launch_timeout",
+    },
+    "open-app-8s": {
+        "max_rounds": "open_app_max_rounds",
+        "entry_scrolls": "open_app_entry_scrolls",
+        "launch_timeout": "open_app_launch_timeout",
+        "stay_seconds_min": "open_app_stay_min",
+        "stay_seconds_max": "open_app_stay_max",
+        "round_settle": "open_app_round_settle",
     },
     "coin-balance": {},
 }
@@ -263,6 +284,51 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                     default=config.LIVE_MISSING_GRACE,
                     help=f"刚进直播间等待时间控件挂载的宽限秒数，默认 {config.LIVE_MISSING_GRACE:g}")
 
+    l9 = p.add_argument_group("看直播90秒")
+    l9.add_argument("--live90-max-rounds", type=int,
+                    default=config.LIVE_90S_MAX_ROUNDS,
+                    help=f"最多执行轮数（0 = 直到任务行完成/入口消失），"
+                         f"默认 {config.LIVE_90S_MAX_ROUNDS}")
+    l9.add_argument("--live90-sample-interval", type=float,
+                    default=config.LIVE_90S_SAMPLE_INTERVAL,
+                    help=f"倒计时读取间隔秒数，默认 {config.LIVE_90S_SAMPLE_INTERVAL:g}")
+    l9.add_argument("--live90-end-threshold", type=int,
+                    default=config.LIVE_90S_END_THRESHOLD,
+                    help=f"倒计时剩余秒数不大于该值判定接近结束，"
+                         f"默认 {config.LIVE_90S_END_THRESHOLD}")
+    l9.add_argument("--live90-end-extra-wait", type=float,
+                    default=config.LIVE_90S_END_EXTRA_WAIT,
+                    help=f"到达结束阈值后的额外等待秒数，"
+                         f"默认 {config.LIVE_90S_END_EXTRA_WAIT:g}")
+    l9.add_argument("--live90-missing-confirm-wait", type=float,
+                    default=config.LIVE_90S_MISSING_CONFIRM_WAIT,
+                    help=f"读到过倒计时后控件消失时的确认等待秒数，"
+                         f"默认 {config.LIVE_90S_MISSING_CONFIRM_WAIT:g}")
+    l9.add_argument("--live90-timeout-buffer", type=float,
+                    default=config.LIVE_90S_TIMEOUT_BUFFER,
+                    help=f"兜底超时在预计时长基础上额外增加的秒数，"
+                         f"默认 {config.LIVE_90S_TIMEOUT_BUFFER:g}")
+    l9.add_argument("--live90-default-seconds", type=int,
+                    default=config.LIVE_90S_DEFAULT_SECONDS,
+                    help=f"无法从标题提取秒数时的默认直播时长，"
+                         f"默认 {config.LIVE_90S_DEFAULT_SECONDS}")
+    l9.add_argument("--live90-entry-scrolls", type=int,
+                    default=config.LIVE_90S_ENTRY_SCROLLS,
+                    help=f"查找任务入口最多下滑屏数，"
+                         f"默认 {config.LIVE_90S_ENTRY_SCROLLS}")
+    l9.add_argument("--live90-enter-timeout", type=float,
+                    default=config.LIVE_90S_ENTER_TIMEOUT,
+                    help=f"点击入口后等待进入直播间的秒数，"
+                         f"默认 {config.LIVE_90S_ENTER_TIMEOUT:g}")
+    l9.add_argument("--live90-exit-timeout", type=float,
+                    default=config.LIVE_90S_EXIT_TIMEOUT,
+                    help=f"退出直播间时等待离开页面的秒数，"
+                         f"默认 {config.LIVE_90S_EXIT_TIMEOUT:g}")
+    l9.add_argument("--live90-round-settle", type=float,
+                    default=config.LIVE_90S_ROUND_SETTLE,
+                    help=f"退出直播间后到下一轮开始前的等待秒数，"
+                         f"默认 {config.LIVE_90S_ROUND_SETTLE:g}")
+
     cs = p.add_argument_group("投币瓜分百亿金币")
     cs.add_argument("--coin-split-signup-next", dest="coin_split_signup_next",
                     action="store_true", default=True,
@@ -325,6 +391,32 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    default=config.XIFAN_LAUNCH_TIMEOUT,
                    help=f"点击后等待跳转外部应用的秒数，"
                         f"默认 {config.XIFAN_LAUNCH_TIMEOUT:g}")
+
+    oa = p.add_argument_group("打开xx8秒必得金币")
+    oa.add_argument("--open-app-max-rounds", type=int,
+                    default=config.OPEN_APP_MAX_ROUNDS,
+                    help=f"最多执行轮数（0 = 直到找不到待执行行），"
+                         f"默认 {config.OPEN_APP_MAX_ROUNDS}")
+    oa.add_argument("--open-app-entry-scrolls", type=int,
+                    default=config.OPEN_APP_ENTRY_SCROLLS,
+                    help=f"查找任务入口最多下滑屏数，"
+                         f"默认 {config.OPEN_APP_ENTRY_SCROLLS}")
+    oa.add_argument("--open-app-launch-timeout", type=float,
+                    default=config.OPEN_APP_LAUNCH_TIMEOUT,
+                    help=f"点击后等待跳转外部应用的秒数，"
+                         f"默认 {config.OPEN_APP_LAUNCH_TIMEOUT:g}")
+    oa.add_argument("--open-app-stay-min", type=float,
+                    default=config.OPEN_APP_STAY_SECONDS_MIN,
+                    help=f"外部应用最短停留秒数，"
+                         f"默认 {config.OPEN_APP_STAY_SECONDS_MIN:g}")
+    oa.add_argument("--open-app-stay-max", type=float,
+                    default=config.OPEN_APP_STAY_SECONDS_MAX,
+                    help=f"外部应用最长停留秒数，"
+                         f"默认 {config.OPEN_APP_STAY_SECONDS_MAX:g}")
+    oa.add_argument("--open-app-round-settle", type=float,
+                    default=config.OPEN_APP_ROUND_SETTLE,
+                    help=f"拉回任务中心后到下一轮查找前的等待秒数，"
+                         f"默认 {config.OPEN_APP_ROUND_SETTLE:g}")
 
     ld = p.add_argument_group("天天抽大奖")
     ld.add_argument("--lucky-draw-targets",

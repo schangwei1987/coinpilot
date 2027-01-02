@@ -288,6 +288,42 @@ _META = {
         "int", "最多抽奖次数",
         "单次运行最多抽奖次数（安全阀）。",
         minimum=1, unit="次"),
+    "end_threshold": _meta(
+        "int", "倒计时结束阈值",
+        "倒计时剩余秒数不大于该值时判定本轮接近结束。",
+        minimum=0, unit="秒"),
+    "end_extra_wait": _meta(
+        "float", "结束确认等待",
+        "倒计时到达结束阈值后额外等待多少秒再判定本轮完成。",
+        minimum=0, advanced=True, unit="秒"),
+    "missing_confirm_wait": _meta(
+        "float", "控件消失确认等待",
+        "读到过倒计时后控件消失时，额外等待多少秒判定本轮完成。",
+        minimum=0, advanced=True, unit="秒"),
+    "timeout_buffer": _meta(
+        "float", "超时缓冲",
+        "兜底等待超时在预计直播时长基础上额外增加的秒数。",
+        minimum=0, advanced=True, unit="秒"),
+    "default_seconds": _meta(
+        "int", "默认直播时长",
+        "无法从任务标题提取秒数时使用的默认直播时长。",
+        minimum=1, unit="秒"),
+    "exit_timeout": _meta(
+        "float", "退出直播间超时",
+        "退出直播间时等待离开页面的最长秒数。",
+        minimum=0, advanced=True, unit="秒"),
+    "round_settle": _meta(
+        "float", "轮间等待",
+        "退出直播间后到下一轮开始前的等待秒数。",
+        minimum=0, advanced=True, unit="秒"),
+    "stay_seconds_min": _meta(
+        "float", "最短停留时间",
+        "跳转到外部应用后最短停留多少秒再拉回快手。",
+        minimum=0, unit="秒"),
+    "stay_seconds_max": _meta(
+        "float", "最长停留时间",
+        "跳转到外部应用后最长停留多少秒再拉回快手。",
+        minimum=0, unit="秒"),
 }
 
 
@@ -439,6 +475,36 @@ TASK_DECLARATIONS = {
               minimum=0, advanced=True, unit="秒"),
         ),
     ),
+    "watch-live-90s": TaskDeclaration(
+        key="watch-live-90s",
+        label="看直播90秒",
+        description="任务中心「看直播90秒」行点击「看精彩直播领金币」进入直播间，"
+                    "每 5 秒读取挂件倒计时，剩余 ≤5 秒后再等 3 秒判定本轮完成并退出直播间；"
+                    "默认最多执行 3 轮。",
+        resume_policy="auto",
+        estimate_minutes=(2, 8),
+        params=(
+            P("max_rounds", 3,
+              label="最大轮数",
+              description="最多执行多少轮；0 表示直到任务行完成或入口消失。",
+              minimum=0, unit="轮"),
+            P("sample_interval", 5.0,
+              label="倒计时读取间隔",
+              description="读取直播间挂件倒计时的间隔秒数。",
+              minimum=0, unit="秒"),
+            P("end_threshold", 5),
+            P("end_extra_wait", 3.0),
+            P("missing_confirm_wait", 2.0),
+            P("timeout_buffer", 30.0),
+            P("default_seconds", 90),
+            P("entry_scrolls", 15),
+            P("enter_timeout", 12.0),
+            P("exit_timeout", 3.0),
+            P("round_settle", 1.5),
+            P("state_retries", 2),
+            P("poll_interval", 0.5),
+        ),
+    ),
     "checkin-phone": TaskDeclaration(
         key="checkin-phone",
         label="连续打卡白拿好礼",
@@ -582,6 +648,28 @@ TASK_DECLARATIONS = {
             P("fallback_seconds", 90.0),
             P("sample_interval", 2.0),
             P("action_timeout", 10.0),
+            P("poll_interval", 0.5),
+        ),
+    ),
+    "open-app-8s": TaskDeclaration(
+        key="open-app-8s",
+        label="打开xx8秒必得金币",
+        description="任务中心滑动查找「打开xx8秒必得金币」任务行（xx 可为京东、美团、千问等），"
+                    "点击跳转外部应用后停留 9~10 秒凑足任务时长，再拉回快手任务中心"
+                    "继续滑动查找下一条待执行行，直到没有待执行行。",
+        resume_policy="auto",
+        estimate_minutes=(1, 8),
+        params=(
+            P("max_rounds", 10,
+              label="最大轮数",
+              description="最多执行多少轮；0 表示直到找不到待执行任务行。",
+              minimum=0, unit="轮"),
+            P("entry_scrolls", 30),
+            P("launch_timeout", 12.0),
+            P("stay_seconds_min", 9.0),
+            P("stay_seconds_max", 10.0),
+            P("round_settle", 1.0),
+            P("state_retries", 2),
             P("poll_interval", 0.5),
         ),
     ),

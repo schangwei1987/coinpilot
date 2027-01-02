@@ -80,6 +80,15 @@
     「去看剧」跳转外部应用喜番短剧（`com.kwai.theater`），页面左侧倒计时
     （「再看 00 : 59」）结束后拉回快手；读不到倒计时时兜底等待 90 秒后拉回，
     返回后校验任务行变为「已完成」。
+15.1 **打开xx8秒必得金币**（任务键 `open-app-8s`）：任务中心滑动查找标题
+    「打开xx8秒必得金币」（xx 可为京东、美团、千问等任意外部应用）→ 点击
+    跳转外部应用 → 停留 9~10 秒凑足 8 秒时长 → 拉回快手任务中心 → 重新
+    滑动查找下一条待执行行（完成后任务行会刷新成别的 APP、位置也可能变化），
+    直到没有待执行行。
+15.2 **看直播90秒**（任务键 `watch-live-90s`）：任务中心「看直播90秒」行
+    点击「看精彩直播领金币」进入直播间，每 5 秒读取挂件 `pendant_task_status`
+    倒计时，剩余 ≤5 秒后再等 3 秒判定本轮完成；退出直播间（关闭「退出直播间」
+    确认框）后回到任务中心继续下一轮，默认最多执行 3 轮。
 16. **河马剧场看剧**（应用 `hema`，任务键 `watch-drama`）：起点页为福利中心，
     任务从福利中心按一次返回进入看剧页；每集随机看 30~45 秒后上滑下一集；
     窗口内多次采样金币环动画，连续 5 集角度不变或连续 5 次控件丢失时记录
@@ -607,7 +616,7 @@ python main.py -s 192.168.43.1:5555
 | `--start-lead SEC` | `15` | 同步启动前的准备时间（秒） |
 | `--require-all` | 关闭 | 任一设备预连接失败则整体退出 |
 | `--only-apps LIST` | — | 只执行指定应用；多设备请用 `devices.toml` 的 `apps` |
-| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `gold-challenge` / `watch-live`（观看直播赚海量金币） / `coin-split`（投币瓜分百亿金币） / `watch-novel` / `search-coin` / `claim-chest` / `meal-subsidy` / `walk-coin` / `continuous-signin` / `open-xifan` / `all`，也接受中文名；与 `--config` 二选一 |
+| `--tasks` | `all` | 要执行的任务，逗号分隔：`watch-video` / `watch-ad` / `watch-ad-video` / `watch-continuous-ad` / `watch-short-drama` / `watch-hot-drama` / `checkin-phone` / `gold-challenge` / `watch-live`（观看直播赚海量金币） / `watch-live-90s`（看直播90秒） / `coin-split`（投币瓜分百亿金币） / `watch-novel` / `search-coin` / `claim-chest` / `meal-subsidy` / `walk-coin` / `continuous-signin` / `open-xifan` / `open-app-8s`（打开xx8秒必得金币） / `all`，也接受中文名；与 `--config` 二选一 |
 | `--app APP` | `kuaishou` | 应用键或别名（`ks` / `快手`）；只能与 `--tasks` 一起使用 |
 | `--list-apps` | 关闭 | 列出可用应用后退出 |
 | `--device-apps` | 关闭 | 连接设备并打印已支持应用的安装状态与版本后退出（可配合 `-s`） |
@@ -1540,6 +1549,8 @@ coinpilot/
     meal_subsidy.py     到饭点领饭补任务
     walk_coin.py        走路赚金币任务
     open_xifan.py       打开喜番看剧1分钟任务
+    open_app_8s.py      打开xx8秒必得金币任务
+    watch_live_90s.py   看直播90秒任务
   runner.py             单项任务调度（可插入任务间隔回调）
   runtime/              运行基础设施：日志 / 事件 / 状态 / 卡死检测 / 事故包
     context.py          日志上下文（设备/应用/任务）

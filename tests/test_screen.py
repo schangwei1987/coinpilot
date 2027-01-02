@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Screen 解析与查询的纯函数测试（不需要设备）。"""
 import unittest
+from xml.etree import ElementTree as ET
 
 from coinpilot.screen import Node, Screen, parse_bounds, parse_nodes
 
@@ -92,6 +93,38 @@ class ScreenParseTest(unittest.TestCase):
         self.assertFalse(screen.contains_text("云空间通知"))
         self.assertTrue(screen.contains_text("最近阅读"))
         self.assertIsNone(screen.find_desc("云空间通知：【任务中心】您有免费云空间待领取"))
+        # 过滤后 XML 仍需结构完整、可被弹窗守卫解析（不能留下孤立 </node>）
+        root = ET.fromstring(screen.xml)
+        self.assertEqual(root.tag, "hierarchy")
+        self.assertNotIn("systemui", screen.xml)
+
+    def test_filtering_keeps_wellformed_xml_with_nested_foreign_nodes(self):
+        xml = """<hierarchy rotation="0">
+<node index="0" class="android.widget.FrameLayout"
+      package="com.vivo.upslide" bounds="[0,0][1080,2408]">
+  <node index="0" class="android.widget.FrameLayout"
+        package="com.vivo.upslide" bounds="[0,0][1080,114]"/>
+</node>
+<node index="1" class="android.widget.FrameLayout"
+      package="com.kuaishou.nebula" bounds="[0,0][1080,2408]">
+  <node index="0" class="android.widget.TextView" text="任务中心"
+        package="com.kuaishou.nebula" bounds="[0,114][1080,231]"/>
+  <node index="1" class="android.widget.FrameLayout"
+        package="com.android.systemui" bounds="[0,0][1080,114]">
+    <node index="0" class="android.widget.ImageView"
+          package="com.android.systemui" bounds="[448,21][487,108]"/>
+  </node>
+</node>
+</hierarchy>"""
+        screen = Screen("com.kuaishou.nebula", "HomeActivity",
+                        xml, parse_nodes(xml))
+        root = ET.fromstring(screen.xml)
+        classes = [n.attrib.get("class") for n in root.iter("node")]
+        self.assertEqual(classes, ["android.widget.FrameLayout",
+                                   "android.widget.TextView"])
+        self.assertTrue(screen.contains_text("任务中心"))
+        self.assertNotIn("systemui", screen.xml)
+        self.assertNotIn("vivo", screen.xml)
 
 
 if __name__ == "__main__":

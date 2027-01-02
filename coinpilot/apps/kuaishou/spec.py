@@ -66,6 +66,22 @@ TASK_CENTER_POPUP_INVITE_REWARD_HINTS = (
     # 红色红包弹窗，底部居中圆形 X，关闭前会挡住任务中心滚动。
     "成功邀请1位好友", "30天内不再提醒我该消息",
 )
+TASK_CENTER_POPUP_BROWSE_HINTS = (
+    # 2026-12-31：「浏览内容领金币」弹窗；标题文本节点的父节点的兄弟节点
+    # 是右上角 X 关闭按钮，由 parent_sibling 策略按 XML 层级定位点击。
+    "浏览内容领金币",
+)
+TASK_CENTER_POPUP_KUAIYING_HINTS = (
+    # 2026-12-31：「打开快影必得金币」弹窗；标题父节点与右上角 X 容器同属
+    # 一个父布局，由 parent_sibling 策略按层级+方位评分定位 X 点击。
+    "打开快影必得金币",
+)
+# 任务中心任务列表所在容器 class：列表行里的同名文案是普通任务行，不能当作
+# 入口弹窗处理（2026-12-31/2027-01-02 实测「浏览内容领金币」「打开快影必得金币」
+# 任务行位于 ScrollView 或任务中心 H5 WebView 内被误判为入口弹窗）。
+TASK_CENTER_POPUP_LIST_ANCESTOR_CLASSES = (
+    "android.widget.ScrollView", "android.webkit.WebView",
+)
 TASK_CENTER_POPUP_TEMPLATE_DIR = "assets/popups"
 TASK_CENTER_POPUP_TEMPLATE_THRESHOLD = 20.0  # 缩略灰度图平均绝对差（0~255）
 TASK_CENTER_POPUP_DIM_MIN_RATIO = 0.25  # 无标准 X 时模板兜底的压暗像素占比门槛
@@ -359,6 +375,29 @@ XIFAN_ACTION_TIMEOUT = 10.0            # 等待任务行变为已完成
 XIFAN_COUNTDOWN_GRACE = 15.0           # 倒计时归零后的额外缓冲
 XIFAN_LEFT_CONFIRM = 3                 # 连续 N 次读不到倒计时控件才认定结束
 XIFAN_MAX_WAIT = 300.0                 # 单次等待安全上限
+
+# ---- 打开xx8秒必得金币（open-app-8s）----
+# 任务中心行标题形如「打开京东8秒必得金币」「打开美团8秒必得金币」
+# 「打开千问8秒必得金币」，xx 随任务刷新变化且可能同时存在多行。点击后
+# 跳转到对应外部 APP，停留 9~10 秒凑足 8 秒时长再拉回快手任务中心；完成后
+# 任务行刷新为另一个 APP（位置也可能变化），需要重新滑动查找。
+OPEN_APP_TASK_TITLE = "打开xx8秒必得金币"
+OPEN_APP_TASK_TITLE_RULE = {
+    "patterns": (r"^打开.+8秒必得金币$",),
+}
+# 按钮 → 状态/动作的显式白名单（只用于状态分类，不参与入口身份判定）。
+OPEN_APP_PENDING_BUTTONS = ("去打开", "去完成", "去查看", "去领取", "立即打开")
+OPEN_APP_DONE_BUTTONS = ("已完成", "已领取", "已查看", "已打开",
+                         "明日再来", "明日继续")
+OPEN_APP_DONE_HINTS = ("已完成", "已领取", "明日再来")
+OPEN_APP_ENTRY_SCROLLS = 30             # 任务中心入口最多下滑查找屏数
+OPEN_APP_LAUNCH_TIMEOUT = 12.0          # 点击后等待跳转外部 APP 的秒数
+OPEN_APP_STAY_SECONDS_MIN = 9.0         # 外部 APP 最短停留秒数
+OPEN_APP_STAY_SECONDS_MAX = 10.0        # 外部 APP 最长停留秒数
+OPEN_APP_ROUND_SETTLE = 1.0             # 拉回任务中心后到下一轮查找前的等待秒数
+OPEN_APP_MAX_ROUNDS = 10                # 最多执行轮数；0 = 直到没有待执行行
+OPEN_APP_STATE_RETRIES = 2              # 行不完整/过渡态时重抓快照的次数
+OPEN_APP_POLL_INTERVAL = 0.5            # 重抓快照前的等待间隔（秒）
 
 # ---- 连续打卡白拿好礼（checkin-phone）----
 # 入口：任务中心行标题，通配匹配「连续打卡…白拿…」（兼容新旧标题与运营改名）；
@@ -976,6 +1015,32 @@ LIVE_RECOVERY_ATTEMPTS = 5          # 单次异常恢复循环内最大重进次
 LIVE_MAX_REENTRIES = 0              # 整场任务重进直播间总次数上限；0 = 不限制
 LIVE_MAX_MINUTES = 0.0              # 调试最长执行分钟数；0 = 不限制，直到挂件完成
 
+# ---- 看直播90秒（watch-live-90s）----
+# 任务中心任务行标题「看直播90秒」，右侧按钮「看精彩直播领金币」；点击按钮
+# 进入直播间，挂件 pendant_task_status 倒计时（MM:SS）剩余 ≤5 秒后再等 3 秒
+# 判定本轮完成；按返回键后关闭「退出直播间」确认框退出，默认最多执行 3 轮。
+LIVE_90S_TASK_TITLE = "看直播90秒"
+LIVE_90S_TASK_TITLE_RULE = {"titles": (LIVE_90S_TASK_TITLE,)}
+LIVE_90S_ENTRY_BUTTON = "看精彩直播领金币"
+LIVE_90S_PENDING_BUTTONS = ("看精彩直播领金币", "去观看", "去直播", "立即观看",
+                            "观看直播", "去完成")
+LIVE_90S_DONE_BUTTONS = ("已完成", "明日再来", "明日继续", "已领取")
+LIVE_90S_DONE_HINTS = ("今日已完成", "明日再来")
+LIVE_90S_MAX_ROUNDS = 3             # 最多执行轮数；0 = 直到任务行完成/入口消失
+LIVE_90S_SAMPLE_INTERVAL = 5.0      # 倒计时读取间隔（秒）
+LIVE_90S_END_THRESHOLD = 5          # 剩余秒数 ≤ 该值判定接近结束
+LIVE_90S_END_EXTRA_WAIT = 3.0       # 到达阈值后的额外等待（秒）
+LIVE_90S_MISSING_CONFIRM_WAIT = 2.0  # 读到过倒计时后控件消失的确认等待（秒）
+LIVE_90S_TIMEOUT_BUFFER = 30.0      # 兜底超时 = 预计时长 + 该缓冲（秒）
+LIVE_90S_DEFAULT_SECONDS = 90       # 无法从标题提取秒数时的默认直播时长
+LIVE_90S_ENTRY_SCROLLS = 15         # 查找入口最多下滑屏数
+LIVE_90S_ENTER_TIMEOUT = 12.0       # 点击入口后等待进入直播间的秒数
+LIVE_90S_EXIT_TIMEOUT = 3.0         # 退出直播间时等待离开页面的秒数
+LIVE_90S_EXIT_BACK_SETTLE = 0.8     # 按返回键后等待「退出直播间」确认框出现的秒数
+LIVE_90S_ROUND_SETTLE = 1.5         # 退出直播间后到下一轮开始前的等待（秒）
+LIVE_90S_STATE_RETRIES = 2          # 行不完整/过渡态时重抓快照的次数
+LIVE_90S_POLL_INTERVAL = 0.5        # 重抓快照前的等待间隔（秒）
+
 # ---- 天天抽大奖（lucky-draw）----
 # 活动页在 KwaiYodaWebViewActivity 的 H5 里，标题「天天抽大奖」。
 # 中心文案两态：
@@ -1056,6 +1121,7 @@ TASK_TITLE_RULES = {
     "watch-short-drama": SHORT_DRAMA_TASK_TITLE_RULE,
     "watch-hot-drama": HOT_DRAMA_TASK_TITLE_RULE,
     "open-xifan": XIFAN_TASK_TITLE_RULE,
+    "open-app-8s": OPEN_APP_TASK_TITLE_RULE,
     "checkin-phone": CHECKIN_TASK_TITLE_RULE,
     "gold-challenge": GOLD_CHALLENGE_TASK_TITLE_RULE,
     "coin-split": COIN_SPLIT_TASK_TITLE_RULE,
@@ -1065,6 +1131,7 @@ TASK_TITLE_RULES = {
     "walk-coin": WALK_TASK_TITLE_RULE,
     "continuous-signin": CONTINUOUS_SIGNIN_TASK_TITLE_RULE,
     "watch-live": LIVE_TASK_TITLE_RULE,
+    "watch-live-90s": LIVE_90S_TASK_TITLE_RULE,
 }
 
 # ---- 兜底 ----

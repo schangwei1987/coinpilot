@@ -992,7 +992,7 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(data["preview"]["name"], "每日日常")
         self.assertEqual(
-            len(data["preview"]["plan"]["tasks"]), 16)
+            len(data["preview"]["plan"]["tasks"]), 18)
         self.assertNotIn(
             "每日日常 预演",
             [item["name"] for item in self.store.list_templates()])

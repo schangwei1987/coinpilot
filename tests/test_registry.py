@@ -7,12 +7,14 @@ from coinpilot.apps.kuaishou.tasks.checkin_phone import CheckinPhoneTask
 from coinpilot.apps.kuaishou.tasks.continuous_signin import ContinuousSigninTask
 from coinpilot.apps.kuaishou.tasks.gold_challenge import GoldChallengeTask
 from coinpilot.apps.kuaishou.tasks.meal_subsidy import MealSubsidyTask
+from coinpilot.apps.kuaishou.tasks.open_app_8s import OpenApp8sTask
 from coinpilot.apps.kuaishou.tasks.open_xifan import OpenXifanTask
 from coinpilot.apps.kuaishou.tasks.registry import TASK_SPECS
 from coinpilot.apps.kuaishou.tasks.search_coin import SearchCoinTask
 from coinpilot.apps.kuaishou.tasks.walk_coin import WalkCoinTask
 from coinpilot.apps.kuaishou.tasks.watch_ad import WatchAdTask
 from coinpilot.apps.kuaishou.tasks.watch_hot_drama import WatchHotDramaTask
+from coinpilot.apps.kuaishou.tasks.watch_live_90s import WatchLive90sTask
 from coinpilot.apps.kuaishou.tasks.watch_novel import WatchNovelTask
 from coinpilot.apps.kuaishou.tasks.watch_short_drama import WatchShortDramaTask
 from coinpilot.apps.kuaishou.tasks.watch_video import WatchVideoTask
@@ -93,6 +95,12 @@ class RegistryTest(unittest.TestCase):
         self.assertIsInstance(hot, WatchHotDramaTask)
         self.assertEqual(hot.max_points, 1)
 
+        live90 = self.build_task("watch-live-90s", {"max_rounds": 2})
+        self.assertIsInstance(live90, WatchLive90sTask)
+        self.assertEqual(live90.max_rounds, 2)
+        self.assertEqual(self.resolve_key("\u770b\u76f4\u64ad90\u79d2"),
+                         "watch-live-90s")
+
         chest = self.build_task("claim-chest")
         self.assertIsInstance(chest, ClaimChestTask)
 
@@ -139,6 +147,13 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(self.resolve_key("\u559c\u756a"), "open-xifan")
         self.assertEqual(self.resolve_key("\u6253\u5f00\u559c\u756a\u770b\u52671\u5206\u949f"),
                          "open-xifan")
+
+        open_app = self.build_task("open-app-8s", {"stay_seconds_min": 8})
+        self.assertIsInstance(open_app, OpenApp8sTask)
+        self.assertEqual(open_app.stay_seconds_min, 8)
+        self.assertEqual(
+            self.resolve_key("\u6253\u5f00xx8\u79d2\u5fc5\u5f97\u91d1\u5e01"),
+            "open-app-8s")
 
     def test_build_task_rejects_unknown_param(self):
         with self.assertRaisesRegex(TaskRegistryError, "不支持参数"):

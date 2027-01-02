@@ -30,13 +30,57 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
+from xml.etree import ElementTree as ET
 
 from .... import timing
-from ....screen import Bounds, Node, Screen
+from ....screen import Bounds, Node, Screen, parse_bounds
 
 log = logging.getLogger(__name__)
 
 _SHORT_LABEL_MAX = 40
+
+
+def _inside_excluded_ancestor(elem, parent_map,
+                              excluded_classes: tuple[str, ...]) -> bool:
+    """节点是否位于 class 命中 excluded_classes 的祖先容器内。"""
+    if not excluded_classes:
+        return False
+    parent = parent_map.get(elem)
+    while parent is not None:
+        cls = parent.attrib.get("class") or ""
+        if any(bad in cls for bad in excluded_classes):
+            return True
+        parent = parent_map.get(parent)
+    return False
+
+
+def _xml_anchor_outside_ancestors(screen: Screen, anchors: tuple[str, ...],
+                                  excluded_classes: tuple[str, ...]) -> bool:
+    """XML 文本锚点命中且节点不在被排除的祖先容器内。
+
+    例：任务中心列表行「浏览内容领金币」位于 ScrollView 内，不是弹窗；
+    真正的弹窗标题节点不在任务列表的 ScrollView 里。
+    """
+    xml = getattr(screen, "xml", "") or ""
+    if not xml:
+        return False
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as e:
+        log.debug("弹窗 XML 解析失败（忽略）: %s", e)
+        return False
+    parent_map = {child: parent for parent in root.iter() for child in parent}
+    labels = tuple(anchor for anchor in anchors if anchor)
+    if not labels:
+        return False
+    for elem in root.iter():
+        text = ((elem.attrib.get("text") or "")
+                + " " + (elem.attrib.get("content-desc") or ""))
+        if not any(anchor in text for anchor in labels):
+            continue
+        if not _inside_excluded_ancestor(elem, parent_map, excluded_classes):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -69,6 +113,9 @@ class PopupRule:
     anchor_mode: str = "exact"          # exact | contains | xml
     anchor_max_len: int = _SHORT_LABEL_MAX
     exclude_rids: tuple[str, ...] = ()
+    # XML 锚点位于这些 class 的祖先容器内时不算命中（如任务中心列表行在
+    # ScrollView 里，避免与弹窗同名文案误判）；空元组表示不做祖先排除。
+    exclude_ancestor_classes: tuple[str, ...] = ()
     confirm_texts: tuple[str, ...] = ()
     confirm_rids: tuple[str, ...] = ()
     # 确认按钮必须是可点击节点（奖励确认弹窗用，避免点到说明文案）
@@ -155,6 +202,9 @@ class PopupRule:
         if not self.anchors:
             return False
         if self.anchor_mode == "xml":
+            if self.exclude_ancestor_classes:
+                return _xml_anchor_outside_ancestors(
+                    screen, self.anchors, self.exclude_ancestor_classes)
             if hasattr(screen, "contains_text"):
                 return screen.contains_text(*self.anchors)
             xml = getattr(screen, "xml", "") or ""
@@ -272,6 +322,117 @@ def find_confirm_node(screen: Screen, rule: PopupRule,
         return node
     return _find_by_text(screen, rule.effective_confirm_texts(purpose),
                          clickable_only=rule.confirm_clickable)
+
+
+def _sibling_click_bounds(elem) -> Bounds | None:
+    """取兄弟节点自身的 bounds；不可点击时优先用子树里最小的可点击节点。"""
+    own = parse_bounds(elem.attrib.get("bounds", ""))
+    if elem.attrib.get("clickable") == "true" and own:
+        return own
+    best = None
+    for node in elem.iter():
+        if node is elem or node.attrib.get("clickable") != "true":
+            continue
+        bounds = parse_bounds(node.attrib.get("bounds", ""))
+        if bounds is None:
+            continue
+        area = max(0, bounds[2] - bounds[0]) * max(0, bounds[3] - bounds[1])
+        if best is None or area < best[0]:
+            best = (area, bounds)
+    if best is not None:
+        return best[1]
+    if own:
+        return own
+    for node in elem.iter():
+        bounds = parse_bounds(node.attrib.get("bounds", ""))
+        if bounds:
+            return bounds
+    return None
+
+
+def find_parent_sibling_close(screen: Screen,
+                              anchor_text: str,
+                              exclude_ancestor_classes: tuple[str, ...] = ()
+                              ) -> Bounds | None:
+    """按「锚点文本的父节点的兄弟节点是关闭按钮」定位关闭控件 bounds。
+
+    适用结构：标题节点 ``<parent><text>锚点</text></parent>`` 与关闭按钮
+    同属一个父布局（即标题父节点的兄弟节点就是关闭按钮）。按 XML 层级
+    精确定位，不依赖坐标或文案猜测：多个兄弟时优先可点击/图片类/无文案
+    且位于锚点右上方的节点（关闭按钮通常在标题右上方，弹窗横幅/卡片
+    面积更大但不在右上方位）。
+    """
+    if screen is None or not anchor_text:
+        return None
+    xml = getattr(screen, "xml", "") or ""
+    if not xml:
+        return None
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as e:
+        log.debug("弹窗 XML 解析失败（忽略）: %s", e)
+        return None
+
+    parent_map = {child: parent for parent in root.iter() for child in parent}
+    anchor = None
+    for elem in root.iter():
+        if _inside_excluded_ancestor(elem, parent_map,
+                                     exclude_ancestor_classes):
+            continue
+        text = (elem.attrib.get("text") or "").strip()
+        desc = (elem.attrib.get("content-desc") or "").strip()
+        if anchor_text in (text, desc) or anchor_text in text:
+            anchor = elem
+            break
+    if anchor is None:
+        return None
+    parent = parent_map.get(anchor)
+    if parent is None:
+        return None
+    grandparent = parent_map.get(parent)
+    if grandparent is None:
+        return None
+
+    anchor_bounds = parse_bounds(anchor.attrib.get("bounds", ""))
+    anchor_cx = anchor_cy = None
+    if anchor_bounds:
+        anchor_cx = (anchor_bounds[0] + anchor_bounds[2]) / 2.0
+        anchor_cy = (anchor_bounds[1] + anchor_bounds[3]) / 2.0
+
+    best = None
+    for sibling in list(grandparent):
+        if sibling is parent:
+            continue
+        bounds = _sibling_click_bounds(sibling)
+        if bounds is None:
+            continue
+        x1, y1, x2, y2 = bounds
+        if x2 <= x1 or y2 <= y1:
+            continue
+        cls = sibling.attrib.get("class", "")
+        clickable = sibling.attrib.get("clickable") == "true"
+        label = ((sibling.attrib.get("text") or "")
+                 + (sibling.attrib.get("content-desc") or "")).strip()
+        score = 0
+        if clickable:
+            score += 4
+        if cls in ("android.widget.ImageView", "android.widget.Image",
+                   "android.widget.ImageButton"):
+            score += 3
+        if not label:
+            score += 2
+        if anchor_cx is not None:
+            cx = (x1 + x2) / 2.0
+            cy = (y1 + y2) / 2.0
+            if cx > anchor_cx:
+                score += 1
+            if cy < anchor_cy:
+                score += 1
+        area = max(0, x2 - x1) * max(0, y2 - y1)
+        key = (score, -area)
+        if best is None or key > best[0]:
+            best = (key, bounds)
+    return best[1] if best else None
 
 
 def _enclosing_clickable_bounds(screen: Screen,
@@ -403,6 +564,7 @@ class PopupGuard:
         return {
             "confirm": self._strategy_confirm,
             "confirm_rid": self._strategy_confirm_rid,
+            "parent_sibling": self._strategy_parent_sibling,
             "positive_rid": self._strategy_confirm_rid,
             "label": self._strategy_label,
             "close_view": self._strategy_close_view,
@@ -652,6 +814,22 @@ class PopupGuard:
                  label, node.rid.split("/")[-1], node.bounds)
         self.device.click_bounds(node.bounds)
         return True
+
+    def _strategy_parent_sibling(self, match: PopupMatch,
+                                 screen: Screen | None) -> bool:
+        """锚点文本父节点的兄弟节点即关闭按钮（如「浏览内容领金币」弹窗 X）。"""
+        if screen is None:
+            return False
+        for anchor in match.rule.anchors:
+            bounds = find_parent_sibling_close(
+                screen, anchor,
+                exclude_ancestor_classes=match.rule.exclude_ancestor_classes)
+            if bounds is None:
+                continue
+            log.info("  点击锚点「%s」父级兄弟关闭控件 @ %s", anchor, bounds)
+            self.device.click_bounds(bounds)
+            return True
+        return False
 
     def _strategy_label(self, match: PopupMatch,
                         screen: Screen | None) -> bool:

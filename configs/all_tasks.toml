@@ -160,6 +160,27 @@ enter_timeout = 12.0             # 点击入口后等待进入直播间（秒）
 recovery_attempts = 5            # 单次异常连续尝试重进的最大次数
 missing_grace = 10.0             # 刚进直播间挂件未挂载时的宽限等待（秒）
 
+# 4.3 看直播90秒：点击任务行「看精彩直播领金币」进入直播间，倒计时剩余 ≤5 秒
+#     后再等 3 秒判定本轮完成，退出直播间后继续下一轮。
+[[tasks]]
+id = "ks-watch-live-90s"
+app = "kuaishou"
+task = "watch-live-90s"
+[tasks.params]
+max_rounds = 3                    # 最多执行轮数；0 = 直到任务行完成/入口消失
+sample_interval = 5.0             # 倒计时读取间隔（秒）
+end_threshold = 5                 # 倒计时剩余秒数 ≤ 该值判定接近结束
+end_extra_wait = 3.0              # 到达阈值后的额外等待（秒）
+missing_confirm_wait = 2.0        # 读到过倒计时后控件消失的确认等待（秒）
+timeout_buffer = 30.0             # 兜底超时 = 预计时长 + 该缓冲（秒）
+default_seconds = 90              # 无法从标题提取秒数时的默认直播时长
+entry_scrolls = 15                # 查找入口最多下滑屏数
+enter_timeout = 12.0              # 点击入口后等待进入直播间的秒数
+exit_timeout = 3.0                # 退出直播间时等待离开页面的秒数
+round_settle = 1.5                # 退出直播间后到下一轮开始前的等待（秒）
+state_retries = 2                 # 行状态无法识别时重抓快照的次数
+poll_interval = 0.5               # 重抓快照前的等待间隔（秒）
+
 # 5. 搜索赚金币：搜索预置词并浏览结果直到完成当日次数。
 [[tasks]]
 id = "ks-search"
@@ -329,6 +350,23 @@ fallback_seconds = 90.0       # 读不到倒计时时的兜底等待（秒）
 sample_interval = 2.0         # 倒计时采样间隔（秒）
 action_timeout = 10.0         # 返回后等待任务行完成（秒）
 poll_interval = 0.5           # 校验任务行状态轮询间隔（秒）
+
+# 15.1 打开xx8秒必得金币：任务中心查找标题「打开xx8秒必得金币」（xx 为京东/
+#      美团/千问等外部应用），点击跳转后停留 9~10 秒凑足时长，再拉回快手
+#      任务中心重新滑动查找下一条待执行行，直到没有待执行行。
+[[tasks]]
+id = "ks-open-app-8s"
+app = "kuaishou"
+task = "open-app-8s"
+[tasks.params]
+max_rounds = 10               # 最多执行轮数；0 = 直到找不到待执行行
+entry_scrolls = 30            # 查找入口最多上滑屏数
+launch_timeout = 12.0         # 点击后等待跳转外部应用（秒）
+stay_seconds_min = 9.0        # 外部应用最短停留（秒）
+stay_seconds_max = 10.0       # 外部应用最长停留（秒）
+round_settle = 1.0            # 拉回任务中心后到下一轮查找前的等待（秒）
+state_retries = 2             # 行状态无法识别时重抓快照的次数
+poll_interval = 0.5           # 重抓快照前的等待间隔（秒）
 
 # 16. 读取金币余额（内部只读任务）：停在任务中心读取余额快照，供收益统计使用。
 [[tasks]]
