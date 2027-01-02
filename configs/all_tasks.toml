@@ -553,3 +553,27 @@ scroll_interval = 0.8         # 面板每滑一屏后的等待（秒）
 id = "douyin-coin-balance"
 app = "douyin"
 task = "coin-balance"
+
+# 28. 看视频赚金币：首页信息流连续看视频（右上角金币控件不涨就上滑），
+# 每看若干个视频回面板看「连续看视频30天赚44元」卡片的「立即领取」。
+# 没有完成态：按视频数 / 时长 / 连续无产出上限结束。
+[[tasks]]
+id = "douyin-watch-video"
+app = "douyin"
+task = "watch-video"
+[tasks.params]
+enter_timeout = 8.0            # 回首页 / 打开面板 / 领取后复核的等待（秒）
+sample_interval = 5.0          # 读右上角金币控件的间隔（秒）
+epsilon = 1                    # 两次读数差小于该值即无产出
+stall_samples = 2              # 连续几次无产出判定该视频结束
+grace = 4.0                    # 上滑后等新视频开始计费（秒）
+max_watch_per_video = 45.0     # 单视频最长观看（秒，安全阀）
+max_videos = 0                 # 调试上限：最多看多少个视频（0 = 不限制）
+max_minutes = 30.0             # 本次任务最长观看分钟数（0 = 不限制）
+max_dead_videos = 8            # 连续多少个视频无产出后结束
+claim_every_videos = 5         # 每看多少个视频回面板看一次「立即领取」（0 = 不检查）
+claim_max_empty = 3            # 连续多少次没有可领奖励后不再检查
+scan_swipes = 4                # 面板里找不到卡片时最多下滑屏数
+scroll_interval = 0.8          # 面板每滑一屏后的等待（秒）
+swipe_delay_min = 1.0          # 判定无产出到上滑之间的最小随机延时（秒）
+swipe_delay_max = 3.0          # 判定无产出到上滑之间的最大随机延时（秒）

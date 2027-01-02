@@ -3,7 +3,7 @@
 通过 adb / uiautomator2 控制 Android 手机，按**应用档案**执行金币任务。
 当前接入 **快手极速版**（`kuaishou`）、**河马剧场**（`hema`）和
 **抖音极速版**（`douyin`，新人签到领金币 / 预约领金币 / 看广告赚金币 /
-读取金币余额）。
+看视频赚金币 / 读取金币余额）。
 
 主要能力：多应用档案、任务级断点续跑、多设备 worker、卡死恢复与事故现场、运行日志。
 
@@ -952,6 +952,58 @@ python main.py -s 192.168.0.201:5555 --app douyin --tasks reserve --douyin-reser
 ```bash
 python main.py -s 192.168.0.201:5555 --app douyin --tasks watch-ad
 python main.py -s 192.168.0.202:5555 --app douyin --tasks watch-ad
+```
+
+## 抖音极速版看视频赚金币任务（watch-video）
+
+> 2027-01-02 202（PCT-AL10，Android 10，1080×2310，41.7.0）真机标定见
+> [docs/apps/douyin/DOUYIN_WATCH_VIDEO.md](docs/apps/douyin/DOUYIN_WATCH_VIDEO.md)。
+
+**起点是首页信息流**（`ModuleId.HOME`，不是 `home_module = EARN`）：
+
+- 右上角有圆形控件（外层可点击容器 rid 混淆、内层进度环 rid 真名
+  `com.ss.android.ugc.aweme.lite:id/progress`，202 实测 `[876,364][1044,532]`）；
+  环内数字是「今日看视频已赚金币」**累计值，不是倒计时**，且不进无障碍树，
+  只能在环内中间区域 OCR（视频字幕会叠在环上，只认纯数字行、取面积最大）；
+- 每 `sample_interval`（默认 5 秒）读一次：读数差 < `epsilon`（默认 1）连续
+  `stall_samples`（默认 2）次 → 该视频无产出，上滑下一个；控件消失
+  （广告/直播/详情页）立即上滑；单视频 `max_watch_per_video`（默认 45 秒）
+  安全阀；
+- 202 实测节奏：同一视频 35 秒读数恒定；换视频后每 5 秒 **+40 金币**，达到
+  单视频封顶后不变；个别视频（读到 `1079`、`494`）全程不涨。
+
+**定期领奖**：每 `claim_every_videos`（默认 5）个视频点右上控件打开赚钱任务
+面板（失败回退底部「赚钱」浮标），看第一屏卡片「连续看视频30天赚44元」：
+
+| 按钮 | 状态 | 处理 |
+| --- | --- | --- |
+| 立即领取 | `pending_claim` | 点它 → 弹窗「恭喜获得看视频奖励 / N 金币」→ 点「开心收下」 |
+| 去看视频 | `pending_watch` | 今日已领，只记证据，不点击 |
+| 已完成类 | `done` | 同上 |
+| 读不到 | `unknown` | 只记证据，交下次检查 |
+| 其它 | `unsupported` | 只记证据，不点击 |
+
+- 「立即领取」是**打包领取当日 4 档里程碑**（202 实测 `108+128+168+188=592`
+  金币，弹窗金额与余额增量一致）；一天一次；
+- 实测关弹窗后按钮**不会立刻刷新**（2 秒后仍读到「立即领取」），所以领取后
+  一律退回首页**重开面板**复核按钮变「去看视频」；
+- 不点弹窗里的「看广告再赚 N」（会再看广告）；
+- 连续 `claim_max_empty`（默认 3）次没有可领奖励后，本次不再打断视频流。
+
+**没有完成态**（当日收益 24 点清零，随时可看）：
+
+- `max_videos`（调试上限）/ `max_minutes`（默认 30 分钟）→ `limit.cap`；
+- 连续 `max_dead_videos`（默认 8）个视频无产出 → `limit.incomplete`；
+- 点了「立即领取」但弹窗和行状态都没确认到账 →
+  `failed.side_effect_unconfirmed`（`max_recoveries=1`，绝不重投）；
+- 缺 `rapidocr_onnxruntime` → `failed.env`；
+- 回不到首页 / 控件持续缺失 / 面板打不开 / 上滑后回不到信息流 → `blocked`；
+- `resume_policy="always"`（每次必跑）。
+
+```bash
+python main.py -s 192.168.0.202:5555 --app douyin --tasks watch-video
+python main.py -s 192.168.0.202:5555 --app douyin --tasks watch-video \
+  --douyin-watch-video-max-videos 10 --douyin-watch-video-claim-every 5
 ```
 
 ## 抖音极速版读取金币余额任务（coin-balance）

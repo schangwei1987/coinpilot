@@ -85,6 +85,56 @@ _WATCH_AD = (
 )
 
 
+_WATCH_VIDEO = (
+    ParamSpec("enter_timeout", "float", "打开页面超时",
+              "回到首页信息流、打开赚钱任务面板、领取后复核的最长秒数。",
+              default=8.0, minimum=0, advanced=True, unit="秒"),
+    ParamSpec("sample_interval", "float", "采样间隔",
+              "读取右上角金币控件的间隔（秒）；实测新视频每 5 秒 +40 金币，"
+              "间隔过大容易漏判。",
+              default=5.0, minimum=1, advanced=True, unit="秒"),
+    ParamSpec("epsilon", "int", "产出阈值",
+              "两次采样金币累计值差小于该值视为没有产出。",
+              default=1, minimum=0, advanced=True, unit="金币"),
+    ParamSpec("stall_samples", "int", "无产出确认次数",
+              "连续多少次采样没有产出才判定该视频结束并上滑。",
+              default=2, minimum=1, advanced=True, unit="次"),
+    ParamSpec("grace", "float", "新视频等待",
+              "上滑后等新视频开始计费的秒数，期间不采样。",
+              default=4.0, minimum=0, advanced=True, unit="秒"),
+    ParamSpec("max_watch_per_video", "float", "单视频最长观看",
+              "单个视频最长观看秒数（安全阀）。",
+              default=45.0, minimum=1, advanced=True, unit="秒"),
+    ParamSpec("max_videos", "int", "最多看多少个视频",
+              "调试用上限；0 表示不限制（按无产出 / 时长结束）。",
+              default=0, minimum=0, advanced=True, unit="个"),
+    ParamSpec("max_minutes", "float", "最长观看时长",
+              "本次任务最长观看分钟数（安全阀）；0 表示不限制。",
+              default=30.0, minimum=0, unit="分钟"),
+    ParamSpec("max_dead_videos", "int", "连续无产出上限",
+              "连续多少个视频没有产生金币后结束任务。",
+              default=8, minimum=1, unit="个"),
+    ParamSpec("claim_every_videos", "int", "领取检查间隔",
+              "每看多少个视频回一次赚钱任务面板检查「立即领取」；0 表示不检查。",
+              default=5, minimum=0, unit="个"),
+    ParamSpec("claim_max_empty", "int", "空检查上限",
+              "连续多少次没有可领奖励后本次不再检查面板。",
+              default=3, minimum=1, advanced=True, unit="次"),
+    ParamSpec("scan_swipes", "int", "最多下滑屏数",
+              "在赚钱任务面板里找不到看视频卡片时最多下滑几屏。",
+              default=4, minimum=0, advanced=True, unit="屏"),
+    ParamSpec("scroll_interval", "float", "下滑间隔",
+              "面板每滑一屏后的等待时间。",
+              default=0.8, minimum=0, advanced=True, unit="秒"),
+    ParamSpec("swipe_delay_min", "float", "上滑最小间隔",
+              "判定无产出到上滑之间的最小随机延时。",
+              default=1.0, minimum=0, advanced=True, unit="秒"),
+    ParamSpec("swipe_delay_max", "float", "上滑最大间隔",
+              "判定无产出到上滑之间的最大随机延时。",
+              default=3.0, minimum=0, advanced=True, unit="秒"),
+)
+
+
 TASK_DECLARATIONS = {
     "signin": TaskDeclaration(
         key="signin",
@@ -121,6 +171,18 @@ TASK_DECLARATIONS = {
         resume_policy="checkpoint",
         estimate_minutes=(1, 2),
         params=_WATCH_AD,
+    ),
+    "watch-video": TaskDeclaration(
+        key="watch-video",
+        label="看视频赚金币",
+        description="在首页信息流连续看视频：右上角金币控件每 5 秒读一次累计值，"
+                    "不涨就上滑下一个；每看若干个视频回赚钱任务面板看"
+                    "「连续看视频30天赚44元」卡片，按钮为「立即领取」时领取当日"
+                    "里程碑奖励（弹窗「开心收下」）；没有完成态，按视频数、"
+                    "时长或无产出上限结束。",
+        resume_policy="always",
+        estimate_minutes=(10, 60),
+        params=_WATCH_VIDEO,
     ),
     "coin-balance": TaskDeclaration(
         key="coin-balance",

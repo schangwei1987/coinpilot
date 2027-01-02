@@ -32,6 +32,22 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "max_rounds": "douyin_watch_ad_max_rounds",
         "scan_swipes": "douyin_watch_ad_scan_swipes",
     },
+    "watch-video": {
+        "enter_timeout": "douyin_watch_video_enter_timeout",
+        "sample_interval": "douyin_watch_video_sample_interval",
+        "epsilon": "douyin_watch_video_epsilon",
+        "stall_samples": "douyin_watch_video_stall_samples",
+        "grace": "douyin_watch_video_grace",
+        "max_watch_per_video": "douyin_watch_video_max_watch",
+        "max_videos": "douyin_watch_video_max_videos",
+        "max_minutes": "douyin_watch_video_max_minutes",
+        "max_dead_videos": "douyin_watch_video_max_dead",
+        "claim_every_videos": "douyin_watch_video_claim_every",
+        "claim_max_empty": "douyin_watch_video_claim_max_empty",
+        "scan_swipes": "douyin_watch_video_scan_swipes",
+        "swipe_delay_min": "douyin_watch_video_swipe_delay_min",
+        "swipe_delay_max": "douyin_watch_video_swipe_delay_max",
+    },
     # 内部只读任务（余额快照）：没有可调参数
     "coin-balance": {},
 }
@@ -140,3 +156,88 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=int, default=config.EARN_PANEL_SCAN_SWIPES, metavar="N",
         help=f"面板里找不到看广告行时最多下滑几屏"
              f"（默认 {config.EARN_PANEL_SCAN_SWIPES}）")
+
+    group = parser.add_argument_group("抖音极速版看视频赚金币任务")
+    group.add_argument(
+        "--douyin-watch-video-enter-timeout",
+        dest="douyin_watch_video_enter_timeout",
+        type=float, default=config.EARN_PANEL_ENTER_TIMEOUT, metavar="SEC",
+        help=f"回首页信息流/打开赚钱任务面板/领取后复核的秒数"
+             f"（默认 {config.EARN_PANEL_ENTER_TIMEOUT:g}）")
+    group.add_argument(
+        "--douyin-watch-video-sample-interval",
+        dest="douyin_watch_video_sample_interval",
+        type=float, default=config.WATCH_SAMPLE_INTERVAL, metavar="SEC",
+        help=f"读取右上角金币控件的间隔秒数"
+             f"（默认 {config.WATCH_SAMPLE_INTERVAL:g}）")
+    group.add_argument(
+        "--douyin-watch-video-epsilon",
+        dest="douyin_watch_video_epsilon",
+        type=int, default=config.WATCH_PROGRESS_EPSILON, metavar="COINS",
+        help=f"两次采样金币累计值差小于该值即无产出"
+             f"（默认 {config.WATCH_PROGRESS_EPSILON}）")
+    group.add_argument(
+        "--douyin-watch-video-stall-samples",
+        dest="douyin_watch_video_stall_samples",
+        type=int, default=config.WATCH_STALL_SAMPLES, metavar="N",
+        help=f"连续多少次无产出才上滑（默认 {config.WATCH_STALL_SAMPLES}）")
+    group.add_argument(
+        "--douyin-watch-video-grace",
+        dest="douyin_watch_video_grace",
+        type=float, default=config.WATCH_VIDEO_GRACE, metavar="SEC",
+        help=f"上滑后等新视频开始计费的秒数"
+             f"（默认 {config.WATCH_VIDEO_GRACE:g}）")
+    group.add_argument(
+        "--douyin-watch-video-max-watch",
+        dest="douyin_watch_video_max_watch",
+        type=float, default=config.WATCH_MAX_WATCH_PER_VIDEO, metavar="SEC",
+        help=f"单个视频最长观看秒数（安全阀）"
+             f"（默认 {config.WATCH_MAX_WATCH_PER_VIDEO:g}）")
+    group.add_argument(
+        "--douyin-watch-video-max-videos",
+        dest="douyin_watch_video_max_videos",
+        type=int, default=config.WATCH_MAX_VIDEOS, metavar="N",
+        help=f"调试上限：最多看多少个视频（0 = 不限制，默认"
+             f" {config.WATCH_MAX_VIDEOS}）")
+    group.add_argument(
+        "--douyin-watch-video-max-minutes",
+        dest="douyin_watch_video_max_minutes",
+        type=float, default=config.WATCH_MAX_MINUTES, metavar="MIN",
+        help=f"本次任务最长观看分钟数（0 = 不限制，默认"
+             f" {config.WATCH_MAX_MINUTES:g}）")
+    group.add_argument(
+        "--douyin-watch-video-max-dead",
+        dest="douyin_watch_video_max_dead",
+        type=int, default=config.WATCH_MAX_DEAD_VIDEOS, metavar="N",
+        help=f"连续多少个视频无产出后结束"
+             f"（默认 {config.WATCH_MAX_DEAD_VIDEOS}）")
+    group.add_argument(
+        "--douyin-watch-video-claim-every",
+        dest="douyin_watch_video_claim_every",
+        type=int, default=config.WATCH_CLAIM_EVERY_VIDEOS, metavar="N",
+        help=f"每看多少个视频回面板看一次「立即领取」"
+             f"（0 = 不检查，默认 {config.WATCH_CLAIM_EVERY_VIDEOS}）")
+    group.add_argument(
+        "--douyin-watch-video-claim-max-empty",
+        dest="douyin_watch_video_claim_max_empty",
+        type=int, default=config.WATCH_CLAIM_MAX_EMPTY, metavar="N",
+        help=f"连续多少次没有可领奖励后不再检查面板"
+             f"（默认 {config.WATCH_CLAIM_MAX_EMPTY}）")
+    group.add_argument(
+        "--douyin-watch-video-scan-swipes",
+        dest="douyin_watch_video_scan_swipes",
+        type=int, default=config.EARN_PANEL_SCAN_SWIPES, metavar="N",
+        help=f"面板里找不到看视频卡片时最多下滑几屏"
+             f"（默认 {config.EARN_PANEL_SCAN_SWIPES}）")
+    group.add_argument(
+        "--douyin-watch-video-swipe-delay-min",
+        dest="douyin_watch_video_swipe_delay_min",
+        type=float, default=config.WATCH_SWIPE_DELAY_MIN, metavar="SEC",
+        help=f"判定无产出到上滑之间的最小随机延时"
+             f"（默认 {config.WATCH_SWIPE_DELAY_MIN:g}）")
+    group.add_argument(
+        "--douyin-watch-video-swipe-delay-max",
+        dest="douyin_watch_video_swipe_delay_max",
+        type=float, default=config.WATCH_SWIPE_DELAY_MAX, metavar="SEC",
+        help=f"判定无产出到上滑之间的最大随机延时"
+             f"（默认 {config.WATCH_SWIPE_DELAY_MAX:g}）")

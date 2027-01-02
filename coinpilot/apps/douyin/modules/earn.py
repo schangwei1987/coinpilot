@@ -237,6 +237,30 @@ def ad_row_state(row: EarnRow) -> str:
     return "unknown"
 
 
+def watch_row_state(row: EarnRow) -> str:
+    """「连续看视频N天赚M元」卡片状态：pending_claim / pending_watch / done
+    / unknown / unsupported。
+
+    - 按钮「立即领取」→ pending_claim（当日 4 档里程碑打包领取，一天一次）；
+    - 按钮「去看视频」→ pending_watch（今日已领，继续看只累加当日进度）；
+    - 按钮是完成类文案 → done；
+    - 读不到按钮 → unknown（OCR 漏读，不能当已领，交框架重试）；
+    - 其余按钮文案 → unsupported（终态失败，不点）。
+    """
+    button = normalize_match_text(row.button_text)
+    if button:
+        if button in {normalize_match_text(t)
+                      for t in config.WATCH_CLAIM_TEXTS}:
+            return "pending_claim"
+        if button in {normalize_match_text(t)
+                      for t in config.WATCH_WATCH_TEXTS}:
+            return "pending_watch"
+        if button in _DONE_TEXTS:
+            return "done"
+        return "unsupported"
+    return "unknown"
+
+
 def panel_hints(screen: Screen) -> list[str]:
     labels = home.labels_of(screen)
     return [anchor for anchor in config.EARN_PANEL_ANCHORS if anchor in labels]
@@ -496,3 +520,60 @@ class EarnView:
         self.device.press_back()
         time.sleep(1.2)
         return self.snapshot().pkg == config.APP_PACKAGE
+
+    # ---------- 「立即领取」奖励弹窗（看视频任务）----------
+    def watch_popup_lines(self, screen: Screen = None):
+        """当前 OCR 行；领取弹窗标题命中时返回全部行，否则返回空列表。"""
+        lines = self.ocr_lines(screen)
+        if not lines:
+            return []
+        for line in lines:
+            text = (line.text or "").strip()
+            if any(hint in text for hint in config.WATCH_POPUP_HINTS):
+                return list(lines)
+        return []
+
+    def wait_watch_popup(self, timeout: float = None) -> str:
+        """等「恭喜获得看视频奖励」领取弹窗；返回命中的标题，超时返回空串。"""
+        timeout = (config.WATCH_POPUP_TIMEOUT if timeout is None
+                   else max(0.0, timeout))
+        deadline = time.time() + timeout
+        while True:
+            lines = self.watch_popup_lines()
+            if lines:
+                for line in lines:
+                    text = (line.text or "").strip()
+                    if any(hint in text for hint in config.WATCH_POPUP_HINTS):
+                        return text
+            if time.time() >= deadline:
+                return ""
+            time.sleep(config.WATCH_POPUP_POLL)
+
+    def wait_watch_popup_gone(self, timeout: float = None) -> bool:
+        """等领取弹窗消失（OCR 不再命中弹窗标题）。"""
+        timeout = (config.WATCH_POPUP_CLOSE_TIMEOUT if timeout is None
+                   else max(0.0, timeout))
+        deadline = time.time() + timeout
+        while True:
+            if not self.watch_popup_lines():
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(config.WATCH_POPUP_POLL)
+
+    def tap_popup_accept(self, screen: Screen = None) -> bool:
+        """点领取弹窗的「开心收下」（只认整行文案，不点「看广告再赚N」）。"""
+        target = {normalize_match_text(t)
+                  for t in config.WATCH_POPUP_ACCEPT_TEXTS}
+        for line in self.watch_popup_lines(screen) or ():
+            if normalize_match_text(line.text or "") not in target:
+                continue
+            x1, y1, x2, y2 = line.bounds
+            point = ((x1 + x2) // 2, (y1 + y2) // 2)
+            log.info("点击「%s」@ %s", line.text.strip(), point)
+            self.device.tap(*point)
+            time.sleep(config.WATCH_POPUP_CLOSE_TIMEOUT)
+            return True
+        log.warning("领取弹窗里没有「%s」按钮",
+                    "/".join(config.WATCH_POPUP_ACCEPT_TEXTS))
+        return False

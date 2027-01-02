@@ -8,6 +8,7 @@ from .coin_balance import CoinBalanceTask
 from .reserve import ReserveTask
 from .signin import SigninTask
 from .watch_ad import WatchAdTask
+from .watch_video import WatchVideoTask
 
 TASK_SPECS: dict[str, TaskSpec] = {
     spec.key: spec for spec in (
@@ -45,6 +46,20 @@ TASK_SPECS: dict[str, TaskSpec] = {
             # 看完广告即计入 20 分钟冷却：不允许框架重启后重投。
             max_recoveries=0,
             # 成功/冷却证据随作业输出持久化，仅 blocked/failed 采证。
+            capture_policy="on_blocked",
+        ),
+        TaskSpec(
+            "watch-video",
+            "看视频赚金币",
+            WatchVideoTask,
+            aliases=("watch_video", "video", "看视频", "看视频赚金币",
+                     "连续看视频"),
+            # 没有完成态（当日随时可看）：每次必跑。
+            resume_policy="always",
+            # 点了「立即领取」就是当日发放：只允许一次重启（限瞬态），
+            # 未确认到账按 failed.side_effect_unconfirmed 绝不重投。
+            max_recoveries=1,
+            # 成功/进度证据随作业输出持久化，仅 blocked/failed 采证。
             capture_policy="on_blocked",
         ),
         TaskSpec(

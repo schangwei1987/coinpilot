@@ -23,10 +23,13 @@ import time
 from .. import spec as config
 from .... import timing
 from ....modules.base import BaseModule, ModuleMatch
+from ....ocr import default_ocr_engine
 from ....screen import Screen
 from .ids import ModuleId
 
 log = logging.getLogger(__name__)
+
+_WATCH_COINS_RE = re.compile(r"^[+＋]?\d{1,7}$")
 
 
 def _nodes(screen: Screen):
@@ -167,6 +170,42 @@ def red_packet_bounds(screen: Screen):
     return best[1] if best else None
 
 
+def watch_widget_bounds(screen: Screen):
+    """首页右上角「今日看视频已赚金币」控件的 bounds；控件不存在返回 None。
+
+    202 实测（1080×2310）：外层是可点击容器 [840,328][1080,568]（rid 是混淆
+    短名），内层进度环 rid 是真名 ``...:id/progress`` [876,364][1044,532]，
+    两者中心都落在右上角区域。点击取中心（实测 (960,448) 能打开赚钱任务
+    面板），OCR 取环内中间区域；控件消失（广告/直播/详情页）返回 None。
+    """
+    if screen.pkg != config.APP_PACKAGE:
+        return None
+    width, height = screen_size(screen)
+    if not width or not height:
+        return None
+    x_min, x_max = config.WATCH_WIDGET_X_RANGE
+    y_min, y_max = config.WATCH_WIDGET_Y_RANGE
+    best = None
+    for node in _nodes(screen):
+        if not node.bounds:
+            continue
+        x1, y1, x2, y2 = node.bounds
+        cx = (x1 + x2) / 2 / width
+        cy = (y1 + y2) / 2 / height
+        if not (x_min <= cx <= x_max and y_min <= cy <= y_max):
+            continue
+        tail = (node.rid or "").rsplit("/", 1)[-1]
+        if tail == config.WATCH_WIDGET_RID_TAIL:
+            return node.bounds
+        if not node.clickable:
+            continue
+        if (node.text or node.desc or "").strip():
+            continue
+        if best is None or node.area < best[0]:
+            best = (node.area, node.bounds)
+    return best[1] if best else None
+
+
 def bottom_tab_bounds(screen: Screen):
     """底部导航几何兜底：最左侧的无文案可点击 tab（202 文案不进无障碍树）。
 
@@ -289,9 +328,86 @@ class HomeView:
         self.device = device
         self.nav = nav
         self.overlays = overlays
+        self._engine = None
+        self._engine_loaded = False
 
     def snapshot(self) -> Screen:
         return self.nav.snapshot()
+
+    # ---------- 右上角金币控件（看视频任务）----------
+    def capture(self) -> Screen:
+        return Screen.capture(self.device, image=True)
+
+    def ocr_engine(self):
+        """懒加载 OCR 引擎；未安装依赖时返回 None（由任务判 failed.env）。"""
+        if not self._engine_loaded:
+            self._engine = default_ocr_engine()
+            self._engine_loaded = True
+        return self._engine
+
+    def watch_widget_bounds(self, screen: Screen = None):
+        """右上角金币控件的 bounds；控件不存在返回 None。"""
+        return watch_widget_bounds(screen or self.snapshot())
+
+    def has_watch_widget(self, screen: Screen = None) -> bool:
+        return self.watch_widget_bounds(screen) is not None
+
+    def wait_watch_widget(self, timeout: float = None) -> bool:
+        total = (config.WATCH_WIDGET_WAIT if timeout is None
+                 else max(0.0, timeout))
+        return timing.wait_until(self.has_watch_widget, total, interval=0.5,
+                                 desc="等待右上角金币控件")
+
+    def watch_probe(self, screen: Screen = None):
+        """读一次右上角控件：返回 ``(控件是否存在, 今日看视频金币累计值)``。
+
+        控件在但读不到数字时值为 None（OCR 漏读/字幕干扰），调用方按 0 处理。
+        """
+        screen = screen or self.capture()
+        bounds = watch_widget_bounds(screen)
+        if bounds is None:
+            return False, None
+        return True, self.read_watch_coins(bounds, screen)
+
+    def read_watch_coins(self, bounds, screen: Screen):
+        """控件环内区域的纯数字行（金币累计值）；读不到返回 None。"""
+        engine = self.ocr_engine()
+        if engine is None:
+            return None
+        image = screen.image
+        if image is None:
+            try:
+                image = screen.ensure_image(self.device)
+            except Exception as e:  # 截图失败按「读不到」处理
+                log.warning("截图失败，无法读取右上角金币控件: %s", e)
+                return None
+        x1, y1, x2, y2 = bounds
+        ratio = config.WATCH_WIDGET_INNER_RATIO
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        half_w = (x2 - x1) * ratio / 2
+        half_h = (y2 - y1) * ratio / 2
+        box = (max(0, int(cx - half_w)), max(0, int(cy - half_h)),
+               int(cx + half_w), int(cy + half_h))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return None
+        crop = image.crop(box)
+        try:
+            lines = list(engine.recognize(crop) or ())
+        except Exception as e:  # 引擎异常按「读不到」处理
+            log.warning("OCR 识别右上角金币控件失败: %s", e)
+            return None
+        best = None
+        for line in lines:
+            text = (getattr(line, "text", "") or "").strip()
+            if not _WATCH_COINS_RE.fullmatch(text):
+                continue
+            lx1, ly1, lx2, ly2 = line.bounds
+            if lx1 < 0 or ly1 < 0 or lx2 > crop.width or ly2 > crop.height:
+                continue
+            area = (lx2 - lx1) * (ly2 - ly1)
+            if best is None or area > best[0]:
+                best = (area, int(re.sub(r"\D", "", text)))
+        return best[1] if best else None
 
     def is_visible(self, screen: Screen = None) -> bool:
         return is_home_screen(screen or self.snapshot())
@@ -375,3 +491,28 @@ class HomeView:
                 interval=config.EARN_PANEL_ENTER_POLL,
                 desc="打开赚钱任务面板")
         return False
+
+    def open_panel_by_widget(self, timeout: float = None) -> bool:
+        """点右上角金币控件打开赚钱任务面板；取不到控件时走底部浮标兜底。
+
+        看视频任务每看几个视频就回面板看一次「立即领取」，走右上角控件比点
+        底部浮标更贴近用户操作（实测两者打开同一面板）。
+        """
+        screen = self.snapshot()
+        if panel_visible(screen):
+            return True
+        total = (config.EARN_PANEL_ENTER_TIMEOUT if timeout is None
+                 else max(0.0, timeout))
+        bounds = watch_widget_bounds(screen)
+        if bounds is not None:
+            x1, y1, x2, y2 = bounds
+            point = ((x1 + x2) // 2, (y1 + y2) // 2)
+            log.info("点击右上角金币控件 @ %s", point)
+            self.device.tap(*point)
+            if timing.wait_until(
+                    lambda: panel_visible(self.snapshot()), total,
+                    interval=config.EARN_PANEL_ENTER_POLL,
+                    desc="打开赚钱任务面板"):
+                return True
+            log.warning("点右上角金币控件未进入赚钱任务面板，改用底部浮标")
+        return self.open_earn_panel(timeout)

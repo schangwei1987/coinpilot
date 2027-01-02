@@ -114,7 +114,7 @@ ROW_DESC_MAX_GAP_RATIO = 0.05    # 描述与标题底边的最大垂直间距（
 ROW_BUTTON_TEXTS = (
     "去签到", "立即签到", "签到", "去领取", "立即领取", "领取",
     "去观看", "去完成", "领取奖励", "去提现",
-    "去预约", "立即预约",
+    "去预约", "立即预约", "去看视频",
 )
 ROW_DONE_BUTTON_TEXTS = (
     "去查看", "已完成", "已领取", "已签到", "明天再来", "明日再来", "明日可领",
@@ -260,6 +260,58 @@ AD_POPUP_TIMEOUT = 3.0     # 回面板后等奖励弹窗出现
 AD_POPUP_POLL = 0.5
 AD_POPUP_CLOSE_SETTLE = 1.0
 
+# ---- 看视频赚金币（首页信息流 + 右上角金币控件）----
+# 2027-01-02 202（PCT-AL10，Android 10，1080×2310，41.7.0）实测：
+# - 首页信息流右上角有圆形控件：可点击容器 [840,328][1080,568]（rid 是混淆
+#   短名 kzc/e71），内层进度环 rid 是真名 ``com.ss.android.ugc.aweme.lite:id/
+#   progress`` [876,364][1044,532]；环内数字是「今日看视频已赚金币」累计值，
+#   不是倒计时；
+# - 数字不进无障碍树，只能在环内区域 OCR：实测同一视频 35 秒恒定不变；
+#   上滑换视频后每 5 秒 +40 金币直到单视频封顶；个别视频（如读到 1079、494）
+#   全程不涨。所以「5 秒内不涨」就是该视频无产出，该上滑；控件消失（广告/
+#   直播/详情页）同样该上滑；
+# - 点控件中心（约 (0.89w, 0.19h)，实测 (960,448)）打开赚钱任务面板（与底部
+#   「赚钱」浮标同一面板），第一屏第一行是「连续看视频30天赚44元」卡片：
+#   描述「已打卡2天 今天可赚14545金币」，按钮「立即领取」可领当日 4 档
+#   里程碑打包奖励（实测 108+128+168+188=592 金币）；点按钮弹窗「恭喜获得
+#   看视频奖励 / 592 金币 / 看广告再赚1238」+ 按钮「开心收下」；点「开心
+#   收下」后行按钮变「去看视频」，当日进度（如 493/13306）继续累计。
+# - 注意：关弹窗后按钮不会立刻刷新（实测 2 秒后仍读到「立即领取」），必须
+#   退回首页再重开面板才能读到「去看视频」；所以领取后的复核要重开面板。
+WATCH_TASK_KEY = "watch-video"
+WATCH_ROW_TEXT = "连续看视频30天赚44元"
+WATCH_CLAIM_TEXTS = ("立即领取",)
+WATCH_WATCH_TEXTS = ("去看视频",)
+WATCH_TITLE_PATTERN = r"^连续看视频\d+天赚.*$"
+# 领取弹窗（OCR）：标题只在弹窗里；按钮只点整行「开心收下」，不点
+# 「看广告再赚N」（会再看广告）。
+WATCH_POPUP_HINTS = ("恭喜获得看视频奖励",)
+WATCH_POPUP_ACCEPT_TEXTS = ("开心收下",)
+WATCH_POPUP_TIMEOUT = 8.0
+WATCH_POPUP_POLL = 1.0
+WATCH_POPUP_CLOSE_TIMEOUT = 4.0
+# 右上角控件几何（屏宽/屏高比例）与 OCR 口径
+WATCH_WIDGET_RID_TAIL = "progress"   # 进度环 rid 尾名（实测是真名，首选锚点）
+WATCH_WIDGET_X_RANGE = (0.72, 1.00)
+WATCH_WIDGET_Y_RANGE = (0.12, 0.32)
+WATCH_WIDGET_POINT = (0.89, 0.19)    # 取不到节点时的几何兜底点
+WATCH_WIDGET_INNER_RATIO = 0.80      # 环内只取中间 80% OCR，避开叠在环上的字幕
+WATCH_WIDGET_WAIT = 8.0              # 进入首页后等控件渲染
+WATCH_FEED_WAIT = 15.0               # 上滑后等首页信息流恢复
+# 采样与上滑
+WATCH_SAMPLE_INTERVAL = 5.0          # 每 5 秒读一次金币累计值
+WATCH_PROGRESS_EPSILON = 1           # 两次读数差 < 1 金币即无产出
+WATCH_STALL_SAMPLES = 2              # 连续 2 次无产出 → 该视频结束，上滑
+WATCH_VIDEO_GRACE = 4.0              # 上滑后等新视频开始计费
+WATCH_MAX_WATCH_PER_VIDEO = 45.0     # 单视频最长观看（安全阀）
+WATCH_MAX_DEAD_VIDEOS = 8            # 连续无产出视频上限 → limit.incomplete
+WATCH_MAX_VIDEOS = 0                 # 调试上限（0 = 不限）
+WATCH_MAX_MINUTES = 30.0             # 时长安全阀（分钟，0 = 不限）
+WATCH_CLAIM_EVERY_VIDEOS = 5         # 每看 N 个视频回面板看一次「立即领取」
+WATCH_CLAIM_MAX_EMPTY = 3            # 连续 N 次没有可领奖励后不再检查
+WATCH_SWIPE_DELAY_MIN = 1.0
+WATCH_SWIPE_DELAY_MAX = 3.0
+
 # ---- 读取金币余额（内部只读任务）----
 # 2027-01-01 201/202 实测：赚钱任务面板第一屏顶部是「金币收益 >」+ 大号数字
 # （201：19716；202：16923），右侧「现金收益 >」+ 现金（6.58）是独立余额，
@@ -302,5 +354,10 @@ TASK_TITLE_RULES = {
     # 身份前缀只到「看广告赚金」，既容忍该混淆又不会误配其它行。
     "watch-ad": {
         "patterns": (r"^看广告赚金.*$",),
+    },
+    # 赚钱任务面板第一屏「连续看视频30天赚44元」卡片（天数/金额随活动变，
+    # 标题前缀固定；OCR 偶尔把「元」读成相近字，末尾放宽）。
+    "watch-video": {
+        "patterns": (WATCH_TITLE_PATTERN,),
     },
 }

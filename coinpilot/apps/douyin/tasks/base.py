@@ -57,6 +57,15 @@ def earn_view(ctx):
         return None
 
 
+def home_view(ctx):
+    """取首页信息流页面门面；缺失时返回 None（由任务报 BLOCKED）。"""
+    try:
+        return ctx.nav.view(ModuleId.HOME)
+    except Exception:
+        log.debug("获取首页信息流页面门面失败", exc_info=True)
+        return None
+
+
 def reserve_view(ctx):
     """取「天天预约领金币」页门面；缺失时返回 None（由任务报 BLOCKED）。"""
     try:
