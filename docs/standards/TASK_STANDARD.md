@@ -279,7 +279,7 @@ coinpilot/apps/<key>/
 | --- | --- | --- |
 | `coinpilot/apps/registry.py` | `APP_PROFILES` 增加一行 | 唯一应用注册表；`DEFAULT_APP_KEY` 不改 |
 | `coinpilot/control/store.py` | `DEFAULT_COINS_PER_YUAN`、`INTERNAL_TASK_KEYS` | 汇率兜底（`profile.coins_per_yuan` 优先）；内部只读任务键（如 `coin-balance`） |
-| `web/app.js` / `web/style.css` | 应用徽标样式 | `plan-app-badge`、`statsAppClass` 目前按 `kuaishou`/`hema` 写死；新应用补映射或接受默认样式 |
+| `web/plan.js` / `web/style.css` | 应用配色 | 颜色只定义在 `style.css` 的 `--app-<key>` / `--app-<key>-soft` 变量里；`plan.js` 的 `APP_COLOR_CLASS` 是唯一的 key → 修饰类映射（收益统计、运行记录日志、计划篮共用）。新应用在变量和映射里各补一行，未登记的应用用中性色 |
 | `configs/all_tasks.toml`（及 `daily.toml`/`smoke.toml`） | 增加应用任务段 | `[[tasks]]` 写 `app = "<key>"` |
 | `tests/test_task_catalog.py` | 应用集合与任务数断言 | 已从注册表派生；新增应用/任务**不需要**改这些断言，改本文 §7 表即可（守卫测试比对 §7 与注册表） |
 | `tests/test_apps.py` | 注册/会话装配断言 | 新应用至少覆盖 key/别名解析与模块归属 |

@@ -2437,7 +2437,7 @@
         <div class="plan-params-title">
           <h3>${esc(selected.task.label)}</h3>
           <code class="task-key-chip">${esc(selected.task.key)}</code>
-          <span class="plan-app-badge${selected.app.key === "hema" ? " hema" : selected.app.key === "douyin" ? " douyin" : ""}">${esc(selected.app.label)}</span>
+          <span class="plan-app-badge ${appColorClass(selected.app.key)}">${esc(selected.app.label)}</span>
           <span class="badge">${esc(est ? "预计 " + P.formatMinutes(est[0]) + "~" + P.formatMinutes(est[1]) : "预计耗时未知")}</span>
           ${basket.editingUid ? '<span class="badge accent">正在编辑计划篮步骤</span>' : ""}
         </div>
@@ -2960,7 +2960,10 @@
       const app = appLabel(step.app);
       const name = step.name || taskLabelFor(step.app, step.task) ||
         step.item_id || "步骤";
-      const title = app ? `${app} · ${name}` : name;
+      const appCls = appColorClass(step.app);
+      const titleHtml = app
+        ? `<span class="task-chip cn${appCls ? " " + appCls : ""}">${esc(app)}</span> ${esc(name)}`
+        : esc(name);
       const outcome = step.outcome || step.status || "unknown";
       // 旧结果没有 entered 字段，回退到 attempted。
       const entered = step.entered !== undefined
@@ -2996,7 +2999,7 @@
       return `<div class="step-row" id="job-step-${index + 1}">
         <span class="step-no">步骤 ${index + 1}</span>
         ${stepBadge(outcome)}
-        <span class="step-task">${esc(title)}</span>
+        <span class="step-task">${titleHtml}</span>
         <span class="reason">${parts.join(" ") || "—"}</span>
       </div>`;
     }).join("");
@@ -4271,8 +4274,8 @@
     if (info.app && info.task) {
       const label = appLabel(info.app);
       const taskName = taskLabelFor(info.app, info.task) || info.task;
-      const appCls = info.app === "hema" ? " hm" : "";
-      taskHtml = `<span class="task-chip cn${appCls}" title="${esc(label + " · " + taskName + " (" + info.app + "/" + info.task + ")")}">${esc(taskName)}</span>`;
+      const appCls = appColorClass(info.app);
+      taskHtml = `<span class="task-chip cn${appCls ? " " + appCls : ""}" title="${esc(label + " · " + taskName + " (" + info.app + "/" + info.task + ")")}">${esc(taskName)}</span>`;
     } else if (stepKey >= 0 && stepKey === spans.length) {
       taskHtml = `<span class="task-chip cn rt" title="未绑定任务">收尾</span>`;
     }
@@ -4416,8 +4419,11 @@
         }
       }
       const stExtra = stClass === "done" ? "" : " " + stClass;
+      const appCls = appColorClass(info.app);
+      const appTag = info.app
+        ? `<span class="task-chip cn${appCls ? " " + appCls : ""}">${esc(appLabel(info.app))}</span>` : "";
       html += `<button type="button" class="log-step-fold${isLast ? " log-step-last" : ""}" data-action="log-step-toggle" data-step-key="${esc(openKey)}" aria-expanded="${open ? "true" : "false"}">` +
-        `<span class="st${stExtra}">${stLabel}</span><b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
+        `<span class="st${stExtra}">${stLabel}</span>${appTag}<b>步骤 ${key + 1} · ${esc(info.label)}</b>` +
         `<span>${durText ? esc(durText) + " · " : ""}${items.length} 行${open ? "" : " · 已折叠"}</span>` +
         `<span class="expand-hint">${open ? "收起" : "展开"}</span></button>`;
       if (open) html += items.map((item) => item.rowHtml).join("");
@@ -4724,7 +4730,7 @@
           <div class="plan-params-head">
             <div class="plan-params-title">
               <h3>步骤 ${editor.steps.indexOf(selected) + 1} · ${esc(found.task.label)}</h3>
-              <span class="plan-app-badge${found.app.key === "hema" ? " hema" : found.app.key === "douyin" ? " douyin" : ""}">${esc(found.app.label)}</span>
+              <span class="plan-app-badge ${appColorClass(found.app.key)}">${esc(found.app.label)}</span>
               <span class="badge">${esc(estText)}</span>
               <span class="badge">断点 ${esc(found.task.resume_policy || "auto")}</span>
               <button type="button" class="small plan-sheet-close" data-action="plan-sheet-close">收起</button>
@@ -6941,8 +6947,10 @@
     return { manual: "手动", schedule: "定时", retry: "重试" }[source] || source || "";
   }
 
-  function statsAppClass(key) {
-    return key === "kuaishou" ? "ks" : key === "hema" ? "hm" : key === "douyin" ? "dy" : "";
+  // 应用配色修饰类（ks / hm / dy）：与收益统计、计划篮共用 plan.js 的唯一映射。
+  function appColorClass(key) {
+    const P = window.CoinpilotPlan;
+    return P && P.appColorClass ? P.appColorClass(key) : "";
   }
 
   function statsTasks(data) {
@@ -7345,7 +7353,7 @@
         <div class="stats-overview-split">
           ${incomeApps.map((app) => `
             <span class="stats-overview-app">
-              <span class="stats-app-sw ${statsAppClass(app.key)}"></span>${esc(app.label)}
+              <span class="app-dot ${appColorClass(app.key)}"></span>${esc(app.label)}
               <b>¥${statsYuan((summary.by_app || {})[app.key])}</b>
             </span>`).join("")}
         </div>

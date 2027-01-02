@@ -216,5 +216,33 @@ class TaskStandardDocTest(unittest.TestCase):
                     f"§7 {profile.label} 表与 TASK_SPECS 不一致")
 
 
+class AppColorMapTest(unittest.TestCase):
+    """应用配色：已注册应用在 plan.js 有修饰类、在 style.css 有 --app-<key> 变量。
+
+    收益统计、运行记录日志、计划篮三处都用同一套 .ks/.hm/.dy 类，新增应用漏配
+    会退回中性色，这里做「防遗忘」守卫。
+    """
+
+    def test_every_registered_app_has_color_mapping(self):
+        root = Path(__file__).resolve().parents[1]
+        plan_js = (root / "web" / "plan.js").read_text(encoding="utf-8")
+        css = (root / "web" / "style.css").read_text(encoding="utf-8")
+        match = re.search(r"APP_COLOR_CLASS\s*=\s*\{([^}]*)\}", plan_js)
+        self.assertIsNotNone(match, "plan.js 缺少 APP_COLOR_CLASS 映射")
+        mapping = dict(re.findall(
+            r'([a-z0-9_-]+)\s*:\s*"([a-z0-9]+)"', match.group(1)))
+        for profile in list_apps():
+            with self.subTest(app=profile.key):
+                self.assertIn(profile.key, mapping,
+                              f"plan.js APP_COLOR_CLASS 缺少 {profile.key}")
+                cls = mapping[profile.key]
+                self.assertIn(f"--app-{profile.key}:", css)
+                self.assertIn(f"--app-{profile.key}-soft:", css)
+                for selector in ("app-dot", "plan-app-badge",
+                                 "task-chip.cn"):
+                    self.assertIn(f".{selector}.{cls}", css,
+                                  f"style.css 缺少 .{selector}.{cls}")
+
+
 if __name__ == "__main__":
     unittest.main()

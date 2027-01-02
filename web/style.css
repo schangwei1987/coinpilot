@@ -35,6 +35,15 @@
   --blue-soft: #e8effd;
   --invalid-fill: #b8b8c2;
 
+  /* 应用配色（全站唯一口径）：收益统计、运行记录、计划篮共用同一套
+     .ks / .hm / .dy 修饰类，新增应用在这里补一行即可。 */
+  --app-kuaishou: var(--amber);
+  --app-kuaishou-soft: var(--amber-soft);
+  --app-hema: var(--blue);
+  --app-hema-soft: var(--blue-soft);
+  --app-douyin: var(--green);
+  --app-douyin-soft: var(--green-soft);
+
   /* 兼容旧变量名 */
   --panel: var(--card);
   --text: var(--fg);
@@ -1780,10 +1789,11 @@ details.card summary { cursor: pointer; font-weight: 600; min-height: 28px; }
 .stats-overview-split { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .stats-overview-app { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .stats-overview-app b { color: var(--fg); font-weight: 650; font-variant-numeric: tabular-nums; }
-.stats-app-sw { width: 7px; height: 7px; border-radius: 2px; flex: none; }
-.stats-app-sw.ks { background: var(--amber); }
-.stats-app-sw.hm { background: var(--blue); }
-.stats-app-sw.dy { background: var(--green); }
+/* 应用色点：收益统计、运行记录、计划篮统一使用，颜色见 --app-<key>。 */
+.app-dot { display: inline-block; width: 7px; height: 7px; border-radius: 2px; flex: none; vertical-align: 1px; }
+.app-dot.ks { background: var(--app-kuaishou); }
+.app-dot.hm { background: var(--app-hema); }
+.app-dot.dy { background: var(--app-douyin); }
 
 .stats-layout {
   display: grid; grid-template-columns: minmax(0, 1fr) 372px;
@@ -2062,8 +2072,9 @@ table.stats-matrix {
 .plan-chip.mod { background: var(--blue-soft); color: var(--blue); }
 .plan-chip.off { background: var(--amber-soft); color: var(--amber); }
 .plan-app-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 6px; font-size: 11px; background: var(--pill); color: var(--fg-2); white-space: nowrap; }
-.plan-app-badge.hema { background: var(--amber-soft); color: var(--amber); }
-.plan-app-badge.douyin { background: var(--green-soft); color: var(--green); }
+.plan-app-badge.ks { background: var(--app-kuaishou-soft); color: var(--app-kuaishou); }
+.plan-app-badge.hm { background: var(--app-hema-soft); color: var(--app-hema); }
+.plan-app-badge.dy { background: var(--app-douyin-soft); color: var(--app-douyin); }
 .plan-step-acts { flex: none; display: flex; align-items: center; gap: 1px; }
 .plan-step-acts .icon-button { width: 24px; height: 24px; min-height: 0; font-size: 12px; }
 .plan-steps-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line-2); font-size: 11.5px; color: var(--muted); }
@@ -2446,8 +2457,10 @@ table.stats-matrix {
   .log-row.err { background: var(--red-soft); box-shadow: inset 2px 0 0 var(--red); }
   .log-row.warn .log-msg { color: var(--amber); }
   .log-row.err .log-msg { color: var(--red); font-weight: 600; }
-  .task-chip.cn { font-family: var(--font); font-size: 10px; background: var(--amber-soft); color: var(--amber); }
-  .task-chip.cn.hm { background: var(--blue-soft); color: var(--blue); }
+  .task-chip.cn { font-family: var(--font); font-size: 10px; }
+  .task-chip.cn.ks { background: var(--app-kuaishou-soft); color: var(--app-kuaishou); }
+  .task-chip.cn.hm { background: var(--app-hema-soft); color: var(--app-hema); }
+  .task-chip.cn.dy { background: var(--app-douyin-soft); color: var(--app-douyin); }
   .task-chip.cn.rt { background: var(--pill); color: var(--fg-2); }
   .log-step-fold { display: flex; align-items: center; gap: 6px; margin: 5px 6px; padding: 7px 8px; border: 1px dashed var(--line); border-radius: 8px; font-size: 11px; color: var(--muted); width: calc(100% - 12px); background: none; text-align: left; min-height: 34px; }
   .log-step-fold b { color: var(--fg-2); font-weight: 600; }
@@ -2546,8 +2559,10 @@ table.stats-matrix {
 .log-row.err { background: var(--red-soft); }
 .log-row.warn .log-msg { color: var(--amber); }
 .log-row.err .log-msg { color: var(--red); font-weight: 600; }
-.task-chip.cn { font-family: var(--font); font-size: 10.5px; background: var(--amber-soft); color: var(--amber); }
-.task-chip.cn.hm { background: var(--blue-soft); color: var(--blue); }
+.task-chip.cn { font-family: var(--font); font-size: 10.5px; }
+.task-chip.cn.ks { background: var(--app-kuaishou-soft); color: var(--app-kuaishou); }
+.task-chip.cn.hm { background: var(--app-hema-soft); color: var(--app-hema); }
+.task-chip.cn.dy { background: var(--app-douyin-soft); color: var(--app-douyin); }
 .task-chip.cn.rt { background: var(--pill); color: var(--fg-2); }
 .dev-filter-row { display: flex; gap: 6px; overflow-x: auto; padding: 1px 0 2px; margin-bottom: 10px; scrollbar-width: none; }
 .dev-filter-row::-webkit-scrollbar { display: none; }

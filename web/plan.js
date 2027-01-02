@@ -6,6 +6,14 @@
   var EXPR_PREFIXES = ["random(", "randint(", "uniform(", "choice("];
   var taskLookup = null;
 
+  // 应用配色修饰类：全站唯一口径（收益统计 / 运行记录 / 计划篮共用），
+  // 颜色本身定义在 style.css 的 --app-<key> 变量里。
+  var APP_COLOR_CLASS = { kuaishou: "ks", hema: "hm", douyin: "dy" };
+
+  function appColorClass(key) {
+    return APP_COLOR_CLASS[key] || "";
+  }
+
   function setTaskLookup(fn) {
     taskLookup = typeof fn === "function" ? fn : null;
   }
@@ -742,7 +750,7 @@
       if (!enabled) chips += '<span class="plan-chip off">已停用</span>';
       var title = task ? escapeHtml(task.label) : escapeHtml(step.taskKey || "未知任务");
       var appBadge = app
-        ? '<span class="plan-app-badge' + (app.key === "hema" ? " hema" : "") + '">' +
+        ? '<span class="plan-app-badge ' + appColorClass(app.key) + '">' +
           escapeHtml(app.label) + "</span>"
         : "";
       return '<div class="plan-step' + (step.uid === selectedUid ? " selected" : "") +
@@ -860,5 +868,6 @@
     nextId: nextId,
     escapeHtml: escapeHtml,
     setTaskLookup: setTaskLookup,
+    appColorClass: appColorClass,
   };
 })();
