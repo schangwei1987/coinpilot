@@ -64,9 +64,13 @@ def home_xml(panel: bool = False) -> str:
     return "".join(parts)
 
 
-def home_xml_202(panel: bool = False) -> str:
+def home_xml_202(panel: bool = False, packet_left: bool = False) -> str:
     """202（PCT-AL10，Android 10，1080×2310）实测首页：底部导航 tab 文案
-    不进无障碍树（4 个无文案可点击节点），顶部 tab 与右上红包控件可读。"""
+    不进无障碍树（4 个无文案可点击节点），顶部 tab 可读。
+
+    packet_left=True 为 2027-01-02 实测的镜像布局：右上红包控件跑到左上
+    （[0,384][240,624]，内层 [36,420][204,588]），底部「赚钱」浮标不动。
+    """
     parts = [
         node("推荐", bounds="[681,150][777,215]",
              desc="推荐，已选中，按钮"),
@@ -91,6 +95,11 @@ def home_xml_202(panel: bool = False) -> str:
         parts.append(node("", bounds="[173,881][648,933]",
                           desc="距1月23日签到结束还剩22天",
                           cls="android.view.ViewGroup"))
+    elif packet_left:
+        parts.append(node("", bounds="[0,384][240,624]", clickable=True,
+                          rid="kzc", cls="android.view.ViewGroup"))
+        parts.append(node("", bounds="[36,420][204,588]", clickable=True,
+                          rid="e6h", cls="android.widget.FrameLayout"))
     else:
         parts.append(node("", bounds="[840,384][1080,624]", clickable=True,
                           rid="kyl", cls="android.view.ViewGroup"))
@@ -235,10 +244,17 @@ class HomeScreenTest(unittest.TestCase):
         self.assertFalse(home.is_home_screen(screen))
 
     def test_home_screen_202_without_bottom_labels(self):
-        # 202 实测：底部导航 tab 文案不进无障碍树，靠顶部 tab + 右上红包控件
+        # 202 实测：底部导航 tab 文案不进无障碍树，靠底部导航几何 / 浮标兜底
         screen = make_screen(home_xml_202())
         self.assertEqual(home.labels_of(screen) & {"首页", "首页，按钮"}, set())
         self.assertTrue(home.is_home_screen(screen))
+
+    def test_home_screen_202_mirrored_packet(self):
+        # 2027-01-02 实测：202 红包控件镜像到左上，首页判定仍成立
+        screen = make_screen(home_xml_202(packet_left=True))
+        self.assertIsNone(home.red_packet_bounds(screen))
+        self.assertTrue(home.is_home_screen(screen))
+        self.assertEqual(home.float_bounds(screen), (427, 2130, 652, 2310))
 
     def test_panel_202_is_not_home(self):
         screen = make_screen(home_xml_202(panel=True))
@@ -297,6 +313,89 @@ class HomeScreenTest(unittest.TestCase):
         # 202 底部 tab 没有文案：「首页」按最左侧无文案可点击 tab 兜底
         self.assertEqual(home.tab_bounds(make_screen(home_xml_202()), "首页"),
                          (0, 2165, 216, 2310))
+
+
+class PanelOcrKeywordsTest(unittest.TestCase):
+    """赚钱任务页 OCR 识别关键字（赚钱任务 / 金币收益 / 现金收益）。"""
+
+    def test_panel_ocr_keywords_hit(self):
+        lines = [OcrLine("赚钱任务", (136, 156, 329, 204)),
+                 OcrLine("金币收益》", (104, 321, 282, 358)),
+                 OcrLine("现金收益》", (539, 321, 717, 358))]
+        self.assertEqual(earn.panel_ocr_keywords(lines),
+                         ["赚钱任务", "金币收益", "现金收益"])
+        self.assertTrue(earn.panel_ocr_hit(lines))
+
+    def test_panel_ocr_keywords_scrolled_header(self):
+        # 滚下去后标题变成「金币收益 3627 / 现金收益 1.85 / 返回顶部」，
+        # 仍算面板页，但不是第一屏
+        lines = [OcrLine("金币收益3627", (151, 180, 402, 219)),
+                 OcrLine("现金收益1.85", (464, 182, 704, 217)),
+                 OcrLine("返回顶部", (878, 182, 1029, 223))]
+        self.assertEqual(earn.panel_ocr_keywords(lines),
+                         ["金币收益", "现金收益"])
+        self.assertTrue(earn.panel_ocr_hit(lines))
+        self.assertFalse(earn.panel_at_top_ocr(lines))
+
+    def test_panel_at_top_ocr_requires_title(self):
+        lines = [OcrLine("赚钱任务", (137, 176, 329, 223))]
+        self.assertTrue(earn.panel_at_top_ocr(lines))
+        self.assertFalse(earn.panel_at_top_ocr([OcrLine("推荐", (0, 0, 10, 10))]))
+        self.assertFalse(earn.panel_at_top_ocr(None))
+
+
+class FakeOcrEngine:
+    def __init__(self, lines):
+        self.lines = list(lines)
+        self.calls = 0
+
+    def recognize(self, image):
+        self.calls += 1
+        return list(self.lines)
+
+
+class EarnViewOcrFallbackTest(unittest.TestCase):
+    """EarnView.is_visible / at_top 的 OCR 兜底（202 实测没有倒计时描述）。"""
+
+    def _view(self, screen, lines):
+        from PIL import Image
+
+        from coinpilot.apps.douyin.modules.earn import EarnView
+
+        screen.image = Image.new("RGB", (1080, 2310))
+        view = EarnView(None, _ScreenNav(screen), None)
+        view._engine = FakeOcrEngine(lines)
+        view._engine_loaded = True
+        return view
+
+    def test_visible_by_ocr_keywords_when_a11y_missing(self):
+        # 没有 root_view 覆盖层、也没有倒计时描述：靠 OCR 关键字认页面
+        screen = make_screen(home_xml_202())
+        view = self._view(screen, [OcrLine("金币收益》", (104, 321, 282, 358))])
+        self.assertTrue(view.is_visible(screen))
+
+    def test_not_visible_without_keywords(self):
+        screen = make_screen(home_xml_202())
+        view = self._view(screen, [OcrLine("推荐", (0, 0, 10, 10))])
+        self.assertFalse(view.is_visible(screen))
+
+    def test_at_top_by_ocr_title(self):
+        # 202 实测面板第一屏没有「距N月N日签到结束还剩N天」描述
+        xml = "".join([
+            node("推荐", bounds="[681,150][777,215]",
+                 desc="推荐，已选中，按钮"),
+            node("", bounds="[0,0][1080,2310]", clickable=True,
+                 rid="root_view", cls="android.widget.FrameLayout"),
+            node("", bounds="[173,2105][770,2209]",
+                 desc="今日签到立即领10金币，做任务最高领133055金币",
+                 cls="android.view.ViewGroup"),
+        ])
+        screen = make_screen(xml)
+        self.assertFalse(home.panel_at_top(screen))
+        view = self._view(screen, [OcrLine("赚钱任务", (136, 156, 329, 204))])
+        self.assertTrue(view.at_top(screen))
+        scrolled = self._view(screen, [OcrLine("返回顶部", (878, 182, 1029, 223))])
+        self.assertFalse(scrolled.at_top(screen))
 
 
 class ModuleDetectTest(unittest.TestCase):
@@ -365,7 +464,7 @@ class FakeEarnNav:
 
 
 class OpenEarnPanelTest(unittest.TestCase):
-    """打开赚钱任务面板：优先右上红包控件，失败再点底部「开宝箱」浮标。"""
+    """打开赚钱任务面板：优先底部「赚钱」浮标，失败再点右上红包控件。"""
 
     def _view(self, home_screen, panel_screen, opens_on):
         device = FakeEarnDevice(opens_on)
@@ -378,22 +477,31 @@ class OpenEarnPanelTest(unittest.TestCase):
         self.assertTrue(view.open_earn_panel(timeout=0.2))
         self.assertEqual(device.taps, [])
 
-    def test_prefers_red_packet(self):
-        view, device = self._view(
-            make_screen(home_xml_202()),
-            make_screen(home_xml_202(panel=True)),
-            opens_on=(876, 420, 1044, 588))
-        self.assertTrue(view.open_earn_panel(timeout=0.2))
-        self.assertEqual(device.taps, [(876, 420, 1044, 588)])
-
-    def test_falls_back_to_float_when_packet_click_fails(self):
+    def test_prefers_float(self):
         view, device = self._view(
             make_screen(home_xml_202()),
             make_screen(home_xml_202(panel=True)),
             opens_on=(427, 2130, 652, 2310))
         self.assertTrue(view.open_earn_panel(timeout=0.2))
+        self.assertEqual(device.taps, [(427, 2130, 652, 2310)])
+
+    def test_prefers_float_with_mirrored_packet(self):
+        # 2027-01-02 实测：202 红包控件镜像到左上，底部「赚钱」浮标仍稳定
+        view, device = self._view(
+            make_screen(home_xml_202(packet_left=True)),
+            make_screen(home_xml_202(panel=True)),
+            opens_on=(427, 2130, 652, 2310))
+        self.assertTrue(view.open_earn_panel(timeout=0.2))
+        self.assertEqual(device.taps, [(427, 2130, 652, 2310)])
+
+    def test_falls_back_to_packet_when_float_click_fails(self):
+        view, device = self._view(
+            make_screen(home_xml_202()),
+            make_screen(home_xml_202(panel=True)),
+            opens_on=(876, 420, 1044, 588))
+        self.assertTrue(view.open_earn_panel(timeout=0.2))
         self.assertEqual(device.taps,
-                         [(876, 420, 1044, 588), (427, 2130, 652, 2310)])
+                         [(427, 2130, 652, 2310), (876, 420, 1044, 588)])
 
     def test_geometry_fallback_when_no_entry_nodes(self):
         xml = (node("", bounds="[0,0][1080,2310]", cls="android.widget.FrameLayout")
@@ -414,12 +522,12 @@ class OpenEarnPanelTest(unittest.TestCase):
 
     def test_home_module_leave_step_opens_panel(self):
         # 首页不是起点页：离开首页 = 点入口打开赚钱任务面板
-        device = FakeEarnDevice(opens_on=(876, 420, 1044, 588))
+        device = FakeEarnDevice(opens_on=(427, 2130, 652, 2310))
         nav = FakeEarnNav(device, make_screen(home_xml_202()),
                           make_screen(home_xml_202(panel=True)))
         module = home.HomeModule()
         self.assertTrue(module.leave_step(nav))
-        self.assertEqual(device.taps, [(876, 420, 1044, 588)])
+        self.assertEqual(device.taps, [(427, 2130, 652, 2310)])
         self.assertTrue(device.opened)
 
     def test_earn_view_is_start_page(self):
@@ -469,7 +577,10 @@ class ScrollToTopTest(unittest.TestCase):
 
         device = _Device()
         nav = _Nav(device)
-        return EarnView(device, nav, None), device, nav
+        view = EarnView(device, nav, None)
+        view._engine_loaded = True   # 不跑真实 OCR（_Device 没有截图）
+        view._engine = None
+        return view, device, nav
 
     def test_already_at_top_no_swipe(self):
         top = make_screen(home_xml_202(panel=True))

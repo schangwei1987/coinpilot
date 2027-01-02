@@ -7,7 +7,7 @@ from ....tasks.declaration import ParamSpec, TaskDeclaration
 
 _SIGNIN = (
     ParamSpec("enter_timeout", "float", "打开面板超时",
-              "点击「开宝箱」浮标后等待赚钱任务面板出现的最长时间。",
+              "点击底部「赚钱」浮标后等待赚钱任务面板出现的最长时间。",
               default=8.0, minimum=0, advanced=True, unit="秒"),
     ParamSpec("popup_timeout", "float", "签到确认超时",
               "点击「去签到」后等待签到浮层（明日签到/签到奖励）的最长时间。",

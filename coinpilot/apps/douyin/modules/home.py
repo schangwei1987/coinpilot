@@ -7,7 +7,10 @@
 
 - 首页 = 底部导航 + 顶部 tab 同时存在，且没有覆盖层；
 - 覆盖层（面板 / 浮层）用「全屏可点击 root_view」或面板特有的
-  「距N月N日签到结束还剩N天」描述只读判定，不需要 OCR，成本低；
+  「距N月N日签到结束还剩N天」描述（201）只读判定，不需要 OCR，成本低；
+- 202 底部导航 tab 文案不进无障碍树，首页判定用底部导航几何
+  （``bottom_tab_bounds``）或底部「赚钱」浮标兜底；右上红包控件 202 实测
+  会镜像到左上，不参与判定；
 - 首页的 ``scroll_to_top`` 语义是「关掉覆盖层、回到首页 tab」：
   信息流本身没有传统滚动容器，不能上滑。
 """
@@ -52,13 +55,13 @@ def labels_of(screen: Screen) -> set[str]:
 
 
 def is_home_screen(screen: Screen) -> bool:
-    """是否停在首页（顶部 tab + 底部导航或右上红包控件，且没有覆盖层）。
+    """是否停在首页（顶部 tab + 底部导航/浮标，且没有覆盖层）。
 
     43.1 实测：赚钱任务面板打开时底部导航与顶部 tab 仍然在无障碍树里，
     只看锚点会把面板误判成首页，所以必须排除覆盖层。
     202（PCT-AL10，Android 10）实测：底部导航 tab 文案不进无障碍树，只有
-    4 个无文案可点击节点；此时以「顶部 tab + 右上红包控件」兜底（红包
-    控件面板打开后消失，不会把面板误判成首页）。
+    4 个无文案可点击节点；此时用底部导航几何（≥3 个贴底的无文案可点 tab）
+    或底部「赚钱」浮标兜底。右上红包控件会镜像到左上（202 实测），不参与判定。
     """
     if screen.pkg != config.APP_PACKAGE:
         return False
@@ -69,7 +72,8 @@ def is_home_screen(screen: Screen) -> bool:
         return False
     if any(label in labels for label in config.HOME_TAB_LABELS):
         return True
-    return red_packet_bounds(screen) is not None
+    return (bottom_tab_bounds(screen) is not None
+            or float_bounds(screen) is not None)
 
 
 def panel_overlay_bounds(screen: Screen):
@@ -93,7 +97,8 @@ def panel_at_top(screen: Screen) -> bool:
     """面板是否停在第一屏（顶部）：限时任务首行（新人签到）的倒计时描述可见。
 
     面板是自绘 View，无障碍树里只有任务描述；「距N月N日签到结束还剩N天」
-    是限时任务首行描述，只在面板第一屏出现（201/202 实测，滚下去就消失）。
+    是限时任务首行描述，只在面板第一屏出现（201 实测；202 实测没有这条
+    描述，由 ``EarnView.at_top`` 用 OCR 标题「赚钱任务」兜底）。
     所有任务的起点和终点都是这一屏。
     """
     if screen.pkg != config.APP_PACKAGE:
@@ -113,7 +118,7 @@ def panel_visible(screen: Screen) -> bool:
 
 
 def float_bounds(screen: Screen):
-    """右下「开宝箱」浮标的可点击 bounds；取区域内面积最小的无文案可点击节点。"""
+    """底部「赚钱」浮标的可点击 bounds；取区域内面积最小的无文案可点击节点。"""
     width, height = screen_size(screen)
     if not width or not height:
         return None
@@ -138,8 +143,8 @@ def float_bounds(screen: Screen):
 def red_packet_bounds(screen: Screen):
     """右上「红包」控件的可点击 bounds；取区域内面积最小的无文案可点击节点。
 
-    201/202 实测：无文案可点击节点（内层图标 e5q 面积最小），点它打开赚钱
-    任务面板；面板打开后控件消失，所以也可当「只在首页」的锚点。
+    201 实测在右上（内层图标 e5q 面积最小），点它打开赚钱任务面板；202
+    实测会镜像到左上，所以只作备选入口（``open_earn_panel`` 的第二候选）。
     """
     width, height = screen_size(screen)
     if not width or not height:
@@ -237,7 +242,7 @@ class HomeModule(BaseModule):
         return ModuleMatch(self.id, score, signals)
 
     def leave_step(self, nav) -> bool:
-        """离开首页：点右上红包控件（失败再点底部浮标）打开赚钱任务面板。
+        """离开首页：点底部「赚钱」浮标（失败再点右上红包控件）打开赚钱任务面板。
 
         起点页是赚钱任务面板第一屏（``home_module = EARN``）；首页信息流
         按返回会退出应用，只能通过入口打开面板。
@@ -324,10 +329,11 @@ class HomeView:
         self.ensure_home_tab()
 
     def open_earn_panel(self, timeout: float = None) -> bool:
-        """打开赚钱任务面板：优先点右上红包控件，失败再点底部「开宝箱」浮标。
+        """打开赚钱任务面板：优先点底部「赚钱」浮标，失败再点右上红包控件。
 
-        两台机器实测右上红包控件都能打开面板，且面板打开后控件消失；
-        底部浮标 kfi 面板打开后仍在无障碍树里，作为兜底入口。
+        底部浮标是底部导航的固定槽位（201/202 都在 0.35~0.65w × 0.90~1.00h），
+        两台机器实测都能打开面板；右上红包控件 202 会镜像到左上，只作备选。
+        面板打开后浮标仍在无障碍树里（面板覆盖层已由 panel_visible 识别）。
         """
         screen = self.snapshot()
         if panel_visible(screen):
@@ -335,8 +341,8 @@ class HomeView:
         total = config.EARN_PANEL_ENTER_TIMEOUT if timeout is None else timeout
         deadline = time.time() + total
         candidates = (
+            ("底部「赚钱」浮标", float_bounds),
             ("右上红包控件", red_packet_bounds),
-            ("开宝箱浮标", float_bounds),
         )
         tried = 0
         for index, (label, finder) in enumerate(candidates):
@@ -357,7 +363,7 @@ class HomeView:
         if tried == 0:
             width, height = screen_size(screen)
             if not width or not height:
-                log.warning("未识别屏幕尺寸，无法定位「开宝箱」浮标")
+                log.warning("未识别屏幕尺寸，无法定位底部「赚钱」浮标")
                 return False
             point = (int(width * config.EARN_FLOAT_POINT[0]),
                      int(height * config.EARN_FLOAT_POINT[1]))

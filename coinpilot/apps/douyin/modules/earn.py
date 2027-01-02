@@ -242,6 +242,37 @@ def panel_hints(screen: Screen) -> list[str]:
     return [anchor for anchor in config.EARN_PANEL_ANCHORS if anchor in labels]
 
 
+def panel_ocr_keywords(lines) -> list[str]:
+    """OCR 行里命中的面板页识别关键字（赚钱任务 / 金币收益 / 现金收益）。
+
+    面板是自绘 View，标题与收益卡都不进无障碍树，只能靠 OCR 认页面。
+    """
+    hits: list[str] = []
+    for line in lines or ():
+        text = normalize_match_text(getattr(line, "text", "") or "")
+        for keyword in config.EARN_PANEL_OCR_KEYWORDS:
+            if (normalize_match_text(keyword) in text
+                    and keyword not in hits):
+                hits.append(keyword)
+    return hits
+
+
+def panel_ocr_hit(lines) -> bool:
+    """OCR 行是否命中面板页识别关键字（任一）。"""
+    return bool(panel_ocr_keywords(lines))
+
+
+def panel_at_top_ocr(lines) -> bool:
+    """OCR 行是否显示面板第一屏：标题「赚钱任务」只在第一屏出现。
+
+    滚下去后标题栏变成「金币收益 … 现金收益 … 返回顶部」，「金币收益 /
+    现金收益」吸顶常驻，不能用来判是否回顶。
+    """
+    keyword = normalize_match_text(config.EARN_PANEL_TOP_OCR_KEYWORD)
+    return any(keyword in normalize_match_text(getattr(line, "text", "") or "")
+               for line in lines or ())
+
+
 def _screen_signature(screen: Screen) -> tuple:
     """可见节点指纹：数字归一化后比较，用于判断面板是否还能滑。"""
     parts = []
@@ -303,7 +334,11 @@ class EarnView:
         screen = screen or self.capture()
         image = screen.image
         if image is None:
-            image = screen.ensure_image(self.device)
+            try:
+                image = screen.ensure_image(self.device)
+            except Exception as e:  # 截图失败按「读不到」处理
+                log.warning("截图失败，无法 OCR: %s", e)
+                return []
         try:
             return list(engine.recognize(image) or ())
         except Exception as e:  # 引擎异常按「读不到」处理
@@ -315,11 +350,30 @@ class EarnView:
         return self.nav.snapshot()
 
     def is_visible(self, screen: Screen = None) -> bool:
-        return home.panel_visible(screen or self.snapshot())
+        """是否在赚钱任务面板：无障碍覆盖层优先，OCR 关键字兜底。
+
+        面板是自绘 View，标题与收益卡都不进无障碍树；202 实测覆盖层
+        root_view 也可能取不到，用 OCR 关键字（赚钱任务 / 金币收益 /
+        现金收益）兜底，任一命中即认为在面板页。
+        """
+        screen = screen or self.snapshot()
+        if home.panel_visible(screen):
+            return True
+        return panel_ocr_hit(self.ocr_lines(screen))
 
     def is_start_page(self) -> bool:
-        """赚钱任务面板是起点页（所有任务的起点/终点）；无需视觉识别。"""
-        return self.is_visible()
+        """赚钱任务面板是起点页（所有任务的起点/终点）；无需视觉识别。
+
+        导航循环每轮都会调到这里，只走无障碍覆盖层，不做 OCR。
+        """
+        return home.panel_visible(self.snapshot())
+
+    def at_top(self, screen: Screen = None) -> bool:
+        """面板是否停在第一屏：无障碍描述（201）或 OCR 标题「赚钱任务」（202）。"""
+        screen = screen or self.snapshot()
+        if home.panel_at_top(screen):
+            return True
+        return panel_at_top_ocr(self.ocr_lines(screen))
 
     def ensure(self, timeout: float = None, restarts: int = None) -> bool:
         """回到赚钱任务面板第一屏（所有任务的起点/终点）：面板可见并回顶。"""
@@ -343,7 +397,7 @@ class EarnView:
         limit = (config.EARN_PANEL_SCROLL_TOP_MAX if times is None
                  else max(1, times))
         screen = self.snapshot()
-        if home.panel_at_top(screen):
+        if self.at_top(screen):
             return True
         width, height = self.device.window_size()
         prev = _screen_signature(screen)
@@ -355,7 +409,7 @@ class EarnView:
                 int(height * config.EARN_PANEL_SCROLL_FROM_RATIO), 0.3)
             time.sleep(0.5)
             screen = self.snapshot()
-            if home.panel_at_top(screen):
+            if self.at_top(screen):
                 return True
             sig = _screen_signature(screen)
             if sig and sig == prev:
