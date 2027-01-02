@@ -33,10 +33,13 @@
       「放弃福利」直接放弃按钮）；再不行按返回键；
     - 同一关闭控件（相同文案 + 相同 bounds）连点后画面指纹不变达到
       ``AD_CLICK_ESCALATE_AFTER`` 次即判无效，记入已尝试集合换下一个关闭方式；
-    - 同一画面连续 2 次返回键无效时升级：兜底点顶部角落关闭 X（右上、
-      左上各一次），仍无效则提前结束关闭循环，交框架重启恢复；
+    - 连续 2 次返回键无效（按次数计数，不比对画面指纹——动画广告页指纹
+      每步都变）时升级：兜底点顶部角落关闭 X（右上、左上各一次），仍无效
+      则提前结束关闭循环，交框架重启恢复；
     - 广告跳出河马应用（应用商店 / 外部 App）时先按返回，再经 Navigator
-      拉回福利中心；拉不回则返回 BLOCKED 交框架恢复。
+      拉回福利中心；拉不回则返回 BLOCKED 交框架恢复；
+    - 摇一摇 offer 落地页（``sdm_myoffer_*``，无任何关闭控件）不再点广告
+      控件，直接经 Navigator 拉回福利中心，拉不回提前结束交框架恢复。
 
 结束条件与结果语义
     - 翻完并领取成功 → ``TaskResult.done("翻卡领取成功")``（``done.completed``）；
@@ -173,8 +176,11 @@ class FlipCardTask(BaseTask):
         self.scroll_interval = scroll_interval
         self.close_step_wait = config.FLIP_CARD_CLOSE_STEP_WAIT
         self._ocr_engine = _UNSET
-        # 本次 run 内累计已翻位数：跨 attempt 保留（checkpoint），避免翻完
-        # 4 位后入口变成冷却卡片/消失时被误判成「未找到入口」。
+        # 本次作业累计已翻位数：只在实例创建时清零（任务实例按作业构造）。
+        # 跨 attempt、也跨框架恢复保留（recovery 是对同一实例再次调用
+        # run()）：否则广告无法关闭 → 重启恢复后计数归零，已翻出的位被
+        # 忘掉，扫描未确认时会被误记成 failed.recovery_exhausted
+        # （2027-01-02 深夜 201 现场：已翻 3 位、积分已到账却记 failed）。
         self._flips_total = 0
 
     # ---------- 生命周期 ----------
@@ -207,7 +213,8 @@ class FlipCardTask(BaseTask):
         return True
 
     def run(self, ctx) -> TaskResult:
-        self._flips_total = 0
+        # 注意：不要在这里清零 _flips_total —— 框架恢复（blocked → 重启应用）
+        # 会对同一任务实例再次调用 run()，清零会把恢复前已翻出的位数丢掉。
         view = self._view(ctx)
         if view is None:
             return TaskResult.blocked(
@@ -514,6 +521,21 @@ class FlipCardTask(BaseTask):
                 closed, info = self._wait_and_close_ad(ctx, ad_screen)
                 ad_events.append(info)
                 if not closed:
+                    if self._flips_total > 0:
+                        # 广告关不掉但本次已翻出 >=1 位（奖励已到账），
+                        # 不能再走 blocked → 恢复重启后计数/入口状态丢失，
+                        # 最终被记成 failed.recovery_exhausted
+                        # （2027-01-02 深夜 201 现场：已翻 3 位却记 failed）。
+                        log.warning(
+                            "翻卡广告无法关闭，但本次已翻 %d 位（奖励已到账），"
+                            "按已完成处理: %s", self._flips_total, info)
+                        return TaskResult.done(
+                            "翻卡完成",
+                            **_lookup_evidence(
+                                lookup, "ad_close_failed_after_flips",
+                                attempt=attempt, flips=self._flips_total,
+                                ad_events=ad_events, ad=info,
+                                dialog=dialog.evidence())), None
                     log.warning("翻卡广告无法关闭: %s", info)
                     return TaskResult.blocked(
                         "翻卡广告无法关闭",
@@ -766,8 +788,15 @@ class FlipCardTask(BaseTask):
             return False
 
     def _wait_ad(self, ctx, timeout: float):
-        """等待点击「继续看视频翻X位」后进入广告；返回 ``(pkg, activity)``。"""
+        """等待点击「继续看视频翻X位」后进入广告；返回 ``(pkg, activity)``。
+
+        部分 SDK 的 Activity 不在 ``AD_ACTIVITY_HINTS`` 里：等待期间每
+        ``FLIP_CARD_AD_SCREEN_POLL`` 秒抓一次快照做广告页识别，命中就提前
+        返回，不必等满 ``ad_enter_timeout``（2027-01-02 深夜实测快手/百度
+        等会被白等 20 秒）。
+        """
         deadline = time.monotonic() + max(0.0, timeout)
+        next_screen_at = time.monotonic() + config.FLIP_CARD_AD_SCREEN_POLL
         while True:
             task_progress(ctx, "等待翻卡广告")
             try:
@@ -778,15 +807,24 @@ class FlipCardTask(BaseTask):
                 return pkg, activity
             if ad.is_ad_activity(activity):
                 return pkg, activity
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            screen = _UNSET
+            if now >= deadline:
                 try:
                     screen = Screen.capture(ctx.device)
                 except Exception:
                     screen = None
-                if (screen is not None
-                        and screen.pkg == config.APP_PACKAGE
+            elif now >= next_screen_at:
+                next_screen_at = now + config.FLIP_CARD_AD_SCREEN_POLL
+                try:
+                    screen = Screen.capture(ctx.device)
+                except Exception:
+                    screen = None
+            if screen is not _UNSET and screen is not None:
+                if (screen.pkg == config.APP_PACKAGE
                         and ad.looks_like_ad_screen(screen)):
                     return screen.pkg, screen.activity
+            if now >= deadline:
                 return None
             time.sleep(0.4)
 
@@ -877,8 +915,7 @@ class FlipCardTask(BaseTask):
         tried_close_x = set()
         tried_actions = set()      # 已确认无效的 (label, bounds) 点击
         tried_corners = set()
-        back_sig = None
-        ineffective_backs = 0
+        ineffective_backs = 0      # 连续按返回键无效的次数（与画面是否变化无关）
         last_click = None          # 上一次点击的 (label, bounds)
         click_sig = None           # 上次点击时的画面指纹
         ineffective_clicks = 0
@@ -901,13 +938,29 @@ class FlipCardTask(BaseTask):
                     info["recovered_left"] += 1
                     info["steps"].append({"step": step,
                                           "action": "recover_left"})
-                    back_sig = None
                     ineffective_backs = 0
                     last_click = None
                     click_sig = None
                     ineffective_clicks = 0
                     continue
                 info["error"] = "left_app_unrecovered"
+                return False, info
+            if (state == "ad" and screen is not None
+                    and ad.is_ad_landing_screen(screen)):
+                # 摇一摇 offer 落地页（sdm_myoffer_*）：无障碍树里没有关闭/
+                # 跳过控件，点角落或正文会跳三方应用、返回键也无效。不再盲点，
+                # 直接经 Navigator 拉回福利中心；拉不回则提前结束交框架恢复。
+                info["landing"] = True
+                log.warning("翻卡广告进入摇一摇落地页（无可点关闭控件，%s），"
+                            "不再点击广告控件，尝试拉回福利中心", activity)
+                info["steps"].append({"step": step, "action": "landing",
+                                      "activity": activity})
+                if self._recover_from_landing(ctx):
+                    state2, _s2, _a2 = self._probe(ctx)
+                    if state2 == "closed":
+                        info["close_method"] = "landing"
+                        return True, info
+                info["error"] = "landing_page"
                 return False, info
 
             sig = self._ad_screen_signature(state, activity, screen)
@@ -999,15 +1052,13 @@ class FlipCardTask(BaseTask):
                     ineffective_clicks = 0
                 last_click = key
                 click_sig = sig
-                back_sig = None
                 ineffective_backs = 0
                 time.sleep(self.close_step_wait)
                 continue
 
-            if back_sig is not None and sig == back_sig:
-                ineffective_backs += 1
-            else:
-                ineffective_backs = 0
+            # 连续按返回键无效才升级到角落关闭：不能拿画面指纹比对——倒计时
+            # 数字、素材轮播、摇一摇动画都会让指纹每步都变，升级永远不触发
+            # （2027-01-02 深夜 0.201：smartdigimkt 广告空按返回 8 次）。
             if ineffective_backs >= config.AD_BACK_ESCALATE_AFTER:
                 corner = self._next_corner_close(ctx, tried_corners)
                 if corner is not None:
@@ -1020,7 +1071,6 @@ class FlipCardTask(BaseTask):
                                           "bounds": list(bounds),
                                           "activity": activity})
                     info["close_method"] = label
-                    back_sig = sig
                     time.sleep(self.close_step_wait)
                     continue
                 log.warning("翻卡广告返回键连续无效且角落兜底已用尽，"
@@ -1035,7 +1085,7 @@ class FlipCardTask(BaseTask):
             info["steps"].append({"step": step, "action": "back",
                                   "activity": activity})
             info["close_method"] = "back"
-            back_sig = sig
+            ineffective_backs += 1
             time.sleep(self.close_step_wait)
 
         # 最后一步点击后可能刚好关掉广告，步数上限用尽前再确认一次状态，
@@ -1167,6 +1217,20 @@ class FlipCardTask(BaseTask):
         except Exception:
             pkg = ""
         return pkg == config.APP_PACKAGE
+
+    def _recover_from_landing(self, ctx) -> bool:
+        """摇一摇 offer 落地页拉回福利中心：不点广告控件，只走 Navigator。
+
+        该页面在河马应用内（广告 Activity），返回键无效、点任何位置都会跳
+        三方应用，只能靠 Navigator 退出广告模块（必要时由框架恢复重启应用）。
+        """
+        log.warning("尝试从广告落地页经 Navigator 拉回福利中心")
+        try:
+            return bool(ctx.nav.ensure(ModuleId.WELFARE, timeout=8.0,
+                                       restarts=0))
+        except Exception:
+            log.debug("从广告落地页拉回福利中心失败", exc_info=True)
+            return False
 
     # ---------- OCR 兜底 ----------
     def _get_ocr_engine(self):

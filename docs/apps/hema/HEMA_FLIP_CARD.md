@@ -120,15 +120,16 @@
 | UBiX 激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.ubix.ssp.open.comm.UBiXVideoActivity` | 结束卡「恭喜获得奖励 … / 关闭广告」，`关闭广告` 节点 `clickable=false`；右上角匿名 X 无效，左上角是静音图标，返回键无效 | `find_labeled_close_action` 精确文案「关闭广告/关闭」不要求 clickable（可点节点仍优先），点 bounds 中心 |
 | Octopus 插屏（0.201，2027-01-01） | `com.dz.hmjc/com.octopus.ad.internal.activity.StopoverDialogActivity` | 「点击去逛 即刻提前领取」+「15秒」+「立即前往」（陷阱，会跳落地页），底部可点 TextView「继续播放视频内容」（`com.dz.hmjc:id/tv_continue`）；返回键无效、角落没有 X | 点「继续播放视频内容」关闭插屏回内容页；`find_resume_action` 仅在 Octopus Activity 下生效（避免误点激励视频挽留弹窗的「继续观看」） |
 | 快手联盟激励视频（0.201，2027-01-02） | `com.dz.hmjc/com.kwad.sdk.api.proxy.app.KsRewardVideoActivity` | 顶部「NS后可领取奖励」+「跳过」；点「跳过」弹挽留弹窗「体验几秒就能获得奖励 / 确定退出吗？」+「坚持退出」/「去领奖励」，弹窗后「跳过」节点仍残留；右侧信息流素材卡片会轮播（文案 + 1px bounds） | 点「坚持退出」（`AD_ABANDON_PROMPT_HINTS` 加入「确定退出」后由 `find_abandon_confirm_action` 识别）；「去领奖励」是陷阱不点；广告页画面指纹只看控件骨架（长素材文案忽略、bounds 量化），素材轮播不再让「同一控件连点无变化」的升级规则失效 |
+| smartdigimkt 激励视频摇一摇落地页（0.201，2027-01-02 深夜） | `com.dz.hmjc/com.smartdigimkt.sdk.basead.ui.ATPortraitActivity` | 点顶部角落「X」/静音后进入 `sdm_myoffer_*` 摇一摇 offer 页（「摇动或点击后跳转三方应用/详情页」+「点击查看详情」），无障碍树里**没有任何关闭/跳过控件**；点角落会跳出应用，返回键 8 次无效 | `is_ad_landing_screen` 识别（rid 前缀 `sdm_myoffer` / 文案「摇动或点击后跳转」）后不再点广告控件，经 Navigator 拉回福利中心（`_recover_from_landing`），拉不回提前结束交框架恢复 |
 
 实测注意：
 
 - 「跳过」节点 `clickable=false`，点其 bounds 中心有效，不能按 clickable 过滤。
 - 2026-12-30 现场：Maplehaze 互动福利浮层里返回键完全无效，原逻辑会空按
-  10 次返回（约 50 秒）后判「广告无法关闭」。现在同一画面（忽略倒计时数字）
-  连续 2 次返回无效即升级：OCR 认顶部角落 X / 直接放弃按钮，再兜底点右上、
-  左上角落各一次（`AD_CORNER_CLOSE_POINTS`），仍无效提前结束交框架重启恢复
-  （`back_ineffective`）。
+  10 次返回（约 50 秒）后判「广告无法关闭」。现在连续 2 次返回无效即升级
+  （按返回次数计数，不再比对画面指纹）：OCR 认顶部角落 X / 直接放弃按钮，
+  再兜底点右上、左上角落各一次（`AD_CORNER_CLOSE_POINTS`），仍无效提前结束
+  交框架重启恢复（`back_ineffective`）。
 - 广告加载可能超过 8 秒（实测 0.201 约 9~10 秒才切到 `TTRewardVideoActivity`），
   `ad_enter_timeout` 默认 20 秒。
 - 2026-12-30 22:07 服务器 0.202 实测 BeiZi 激励视频：结束卡「已经获得奖励 ｜
@@ -347,5 +348,31 @@ python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hem
    起手位置（`WELFARE_SCAN_ALT_FROM_RATIOS = (0.94, 0.55)`，终点同步平移）
    重试，仍无变化才判 `stuck`；另外 `unconfirmed` 且本次 `_flips_total > 0`
    时按 `done.completed` 收尾（`scan_unconfirmed_after_flips`），不再记 failed。
+
+### 2027-01-02 深夜复盘（0.201 18:43 作业 + 部署后 22:28 / 22:58 两次恢复）
+
+**主因：`_flips_total` 被框架恢复清零**。`run()` 开头无条件
+`self._flips_total = 0`，但框架恢复（blocked → 重启应用）是对同一任务实例
+再次调用 `run()`：18:44 那次已翻 3 位（积分到账），广告无法关闭触发恢复后
+计数归零，重进扫描又滑不动 → `unconfirmed` → `_flips_total == 0` 的兜底不
+命中 → 记 `failed.recovery_exhausted`。现在只在 `__init__` 清零，跨 attempt
+与跨恢复都保留；广告关不掉但 `_flips_total > 0` 时直接按 `done.completed`
+收尾（`ad_close_failed_after_flips`），不再 blocked 重启丢进度。
+
+**广告 Activity 识别不全**：快手 `kwad` / 百度 `mobads` / `smartdigimkt` /
+`UBiX` 不在 `AD_ACTIVITY_HINTS`，`is_ad_activity` 为 False，`_wait_ad` 只能
+等满 `ad_enter_timeout=20s`（一次 4 位翻卡白等约 80 秒）。现在提示词补全，
+且 `_wait_ad` 轮询期间每 `FLIP_CARD_AD_SCREEN_POLL`（3s）抓一次快照做
+`looks_like_ad_screen` 早退。
+
+**smartdigimkt 摇一摇落地页**：22:58 第 3 位点顶部角落「X」后跳出河马，
+回到 `ATPortraitActivity` 的 `sdm_myoffer_*` 页（无障碍树只有 4 个节点，
+无任何关闭/跳过控件），再点左上角静音图标后连按 8 次返回全无效 →
+`max_steps`。现在 `is_ad_landing_screen` 命中后不再点广告控件，直接经
+Navigator 拉回福利中心（`_recover_from_landing`），拉不回提前结束交框架恢复。
+
+**返回键升级不再依赖画面指纹**：`ineffective_backs` 改为「连续按返回次数」，
+点击其他控件 / 跳转恢复 / 状态回到 confirm 时归零。动画广告页指纹每步都变，
+旧逻辑升级永不触发（22:58 现场 8 次返回空耗）。
 
 > 真机测试前确认设备已解锁；锁屏时 `uiautomator dump` 只能看到系统锁屏。

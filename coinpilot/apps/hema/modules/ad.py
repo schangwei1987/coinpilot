@@ -140,6 +140,28 @@ def find_direct_abandon_action(screen: Screen):
     return None
 
 
+def is_ad_landing_screen(screen: Screen) -> bool:
+    """是否广告落地页/摇一摇 offer 页（没有可用的关闭控件）。
+
+    2027-01-02 深夜 0.201 实测 smartdigimkt 激励视频
+    （``com.smartdigimkt.sdk.basead.ui.ATPortraitActivity``）：点顶部角落
+    「X」/静音后进入 ``sdm_myoffer_*`` 摇一摇 offer 页（「摇动或点击后跳转
+    三方应用/详情页」+「点击查看详情」），无障碍树里没有任何关闭/跳过控件，
+    点任何位置都会跳落地页、返回键无效。命中后关闭循环不应再盲点角落。
+    """
+    if screen is None:
+        return False
+    for node in _visible_nodes(screen):
+        rid = (node.rid or "").lower()
+        if any(hint in rid for hint in config.AD_LANDING_RID_HINTS):
+            return True
+        label = _node_label(node)
+        if label and any(hint in label
+                         for hint in config.AD_LANDING_TEXT_HINTS):
+            return True
+    return False
+
+
 _COUNTDOWN_RE = re.compile(r"(\d+)\s*[Ss秒]?\s*后可领取奖励")
 
 

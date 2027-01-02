@@ -327,6 +327,30 @@ def kwad_xml(with_dialog: bool = False,
     return "".join(parts)
 
 
+SMARTDIGIMKT_ACTIVITY = ("com.dz.hmjc/com.smartdigimkt.sdk.basead.ui."
+                         "ATPortraitActivity")
+
+
+def landing_xml() -> str:
+    """2027-01-02 深夜现场：smartdigimkt 摇一摇 offer 落地页。
+
+    页面里只有 ``sdm_myoffer_*`` 素材与「点击查看详情」，没有任何关闭/跳过
+    控件；点角落或正文都会跳三方应用，返回键也无效。
+    """
+    return (node("消解一天疲惫，平复心情，夜夜安稳",
+                 bounds="[109,1412][971,1473]", clickable=True,
+                 rid="sdm_myoffer_tv_banner_title")
+            + node("安抚躁动情绪，清空杂念，静享深睡",
+                   bounds="[109,1508][971,1549]", clickable=True,
+                   rid="sdm_myoffer_tv_banner_desc")
+            + node("摇动或点击后跳转三方应用/详情页",
+                   bounds="[296,1987][835,2034]",
+                   rid="sdm_myoffer_shake_text_hint_title")
+            + node("点击查看详情", bounds="[110,2081][970,2202]",
+                   cls="android.widget.Button",
+                   rid="sdm_myoffer_cta_button_major"))
+
+
 class FakeClock:
     def __init__(self):
         self.now = 1000.0
@@ -951,6 +975,23 @@ class AdCloseHelperTest(unittest.TestCase):
         self.assertTrue(ad.is_ad_activity(AD_FULLSCREEN_ACTIVITY))
         self.assertTrue(ad.is_ad_activity(OCTOPUS_ACTIVITY))
         self.assertFalse(ad.is_ad_activity(config.WELFARE_ACTIVITY))
+
+    def test_ad_activity_hints_cover_more_sdks(self):
+        """2027-01-02 深夜：快手/百度/smartdigimkt/UBiX 之前都不算广告页。"""
+        for activity in (KWAD_ACTIVITY, BAIDU_ACTIVITY,
+                         SMARTDIGIMKT_ACTIVITY, UBIX_ACTIVITY,
+                         BEIZI_ACTIVITY):
+            self.assertTrue(ad.is_ad_activity(activity), activity)
+
+    def test_landing_screen_detection(self):
+        """摇一摇 offer 落地页（sdm_myoffer_*）不能当普通广告页盲点角落。"""
+        screen = make_screen(landing_xml(), SMARTDIGIMKT_ACTIVITY)
+        self.assertTrue(ad.is_ad_landing_screen(screen))
+        self.assertIsNone(find_skip_action(screen, WINDOW))
+        self.assertIsNone(ad.find_labeled_close_action(screen))
+        self.assertEqual(ad.find_ad_close_candidates(screen, WINDOW), [])
+        self.assertFalse(ad.is_ad_landing_screen(
+            make_screen(ad_xml(), AD_ACTIVITY)))
 
 
 class FlipCardTaskTest(unittest.TestCase):
@@ -2217,6 +2258,104 @@ class FlipCardTaskTest(unittest.TestCase):
         with self.assertRaises(TaskUnavailableError) as cm:
             run_with_clock(make_task(max_scrolls=0), ctx)
         self.assertEqual(cm.exception.code, "unavailable.entry_missing")
+
+    def test_flips_total_survives_framework_recovery(self):
+        """框架恢复对同一实例再次 run()，不能把已翻位数清零。"""
+        xml = (node("日常任务", bounds="[27,522][1053,636]")
+               + node("今日签到 3888", bounds="[63,663][789,729]")
+               + node("《活动规则》", bounds="[27,2000][300,2040]"))
+        ctx = make_ctx(xml=xml)
+        task = make_task(max_scrolls=0)
+        task._flips_total = 3       # 恢复前已翻出 3 位（奖励已到账）
+        result = run_with_clock(task, ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "翻卡完成")
+        self.assertEqual(result.evidence.get("state"),
+                         "entry_gone_after_flips")
+        self.assertEqual(result.evidence.get("flips"), 3)
+
+    def test_ad_close_failed_after_flips_finishes_done(self):
+        """广告关不掉但本次已翻出位：按完成收尾，不再 blocked 重启丢进度。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
+        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="继续看视频翻百位"))
+        stuck_ad = make_screen(ad_xml(with_skip=False), AD_ACTIVITY)
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"continues": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                ctx.view.screen = initial
+            elif bounds == DIALOG_CONTINUE:
+                state["continues"] += 1
+                ctx.view.screen = (ad_screen if state["continues"] == 1
+                                   else stuck_ad)
+            elif bounds == SKIP_BOUNDS:
+                ctx.view.screen = confirm
+            elif bounds == CONFIRM_EXIT:
+                ctx.view.screen = result_next
+            elif bounds in (DIALOG_LEFT, DIALOG_CLOSE):
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_close_steps=3), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "翻卡完成")
+        self.assertEqual(result.evidence.get("state"),
+                         "ad_close_failed_after_flips")
+        self.assertEqual(result.evidence.get("flips"), 1)
+        self.assertEqual(result.evidence["ad_events"][-1]["error"],
+                         "max_steps")
+
+    def test_landing_page_recovers_without_clicking(self):
+        """摇一摇落地页没有可点关闭控件：不盲点，直接拉回福利中心。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        landing = make_screen(landing_xml(), SMARTDIGIMKT_ACTIVITY)
+        claim_dialog = make_screen(dialog_xml("initial", has_continue=False))
+        ctx = make_ctx(screen=welfare_screen)
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                ctx.view.screen = initial
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = landing
+            elif bounds == DIALOG_LEFT:
+                ctx.view.screen = welfare_screen
+        ctx.device.on_click = on_click
+
+        def ensure(target=None, timeout=None, restarts=None):
+            ctx.nav.ensure_targets.append(target)
+            ctx.view.screen = claim_dialog
+            return True
+        ctx.nav.ensure = ensure
+
+        result = run_with_clock(make_task(), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.reason, "翻卡领取成功")
+        info = result.evidence["ad_events"][0]
+        self.assertTrue(info["landing"])
+        self.assertEqual(info["close_method"], "landing")
+        # 不再盲点顶部角落 X / 静音图标，也不空按返回
+        self.assertNotIn(CORNER_RIGHT, ctx.device.clicks)
+        self.assertNotIn(CORNER_LEFT, ctx.device.clicks)
+        self.assertEqual(ctx.device.backs, 0)
+
+    def test_wait_ad_early_detection_without_activity_hint(self):
+        """Activity 不在 hints 里时，等广告期间靠快照识别提前返回。"""
+        activity = "com.dz.hmjc/.NewPlayDetailActivity"
+        ctx = make_ctx(screen=make_screen(ad_xml(), activity))
+        task = make_task()
+        clock = FakeClock()
+        fake_time = SimpleNamespace(sleep=clock.sleep,
+                                    monotonic=clock.monotonic)
+        with mock.patch.object(flip_module, "time", fake_time), \
+                mock.patch.object(config, "FLIP_CARD_AD_SCREEN_POLL", 0):
+            got = task._wait_ad(ctx, timeout=20.0)
+        self.assertEqual(got, (config.APP_PACKAGE, activity))
+        self.assertLess(clock.now - 1000.0, 1.0)
 
     def test_finish_closes_dialog_with_abandon_or_x(self):
         for variant, expected in (("result", DIALOG_LEFT),

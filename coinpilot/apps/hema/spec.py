@@ -102,9 +102,15 @@ FULL_CHAPTER_POLL_INTERVAL = 0.5
 # ---- 广告 / 看视频页 ----
 # 信息流会插入穿山甲/BeiZi 等广告。广告页没有金币控件，而且整屏都会把
 # 上滑当成「打开详情」跳到抖音/闲鱼/落地页，所以只能用返回键关闭。
+# 2027-01-02 深夜实测补全：快手联盟 com.kwad...KsRewardVideoActivity、
+# smartdigimkt com.smartdigimkt...ATPortraitActivity、UBiX
+# com.ubix...UBiXVideoActivity、百度 com.baidu.mobads...MobRewardVideoActivity
+# 不在旧提示词里，is_ad_activity 返回 False，_wait_ad 只能等满
+# ad_enter_timeout（20 秒）再靠截图兜底，一次 4 位翻卡白等约 80 秒。
 AD_ACTIVITY_HINTS = ("openadsdk", "bytedance", "adsdk", "adactivity", "beizi",
                      "adbid", "rewardedvideoactivity", "sigmob", "qq.e",
-                     "octopus")
+                     "octopus", "kwad", "ksrewardvideo", "smartdigimkt",
+                     "ubix", "mobrewardvideo")
 # 播放页里的原生/激励广告仍停留在 NewPlayDetailActivity，只靠 Activity 和
 # 旧文案识别不到。实测（2026-12-16，202）覆盖在播放页上的广告会暴露
 # cl_ad_container / tv_slide_up 等容器，以及「广告 / 点击查看 /
@@ -507,6 +513,16 @@ AD_CLOSE_RID_HINTS = ("beizi_reward_video_ad_end_car_close_tv",
 AD_NEVER_CLICK_LABELS = ("继续试玩", "继续浏览", "继续观看", "领取",
                          "立即领取", "立即前往", "免费下载", "立即下载",
                          "重玩", "反馈")
+# 2027-01-02 深夜 0.201 实测 smartdigimkt 激励视频（com.smartdigimkt.sdk.
+# basead.ui.ATPortraitActivity）：点顶部角落「X」/静音后进入
+# sdm_myoffer_* 摇一摇 offer 落地页（「摇动或点击后跳转三方应用/详情页」
+# +「点击查看详情」），无障碍树里没有任何关闭/跳过控件，点角落会跳出应用，
+# 返回键 8 次无效。命中后不再点广告控件，直接拉回福利中心。
+AD_LANDING_RID_HINTS = ("sdm_myoffer",)
+AD_LANDING_TEXT_HINTS = ("摇动或点击后跳转", "点击后跳转三方应用")
+# 点击「继续看视频翻X位」后等待广告期间，每隔这么久抓一次快照看是否
+# 已经是广告页（部分 SDK Activity 不命中 AD_ACTIVITY_HINTS 时提前结束等待）。
+FLIP_CARD_AD_SCREEN_POLL = 3.0
 # 2026-12-30 0.201 实测 Maplehaze 互动激励视频
 # （com.maplehaze.adsdk.video.MHRewardVideoNewActivity）：
 # 「恭喜获得限时福利 / 点击宝箱 解锁福利」浮层，左上「N秒后可领取奖励」，
