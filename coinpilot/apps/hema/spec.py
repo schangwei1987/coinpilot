@@ -193,6 +193,10 @@ WELFARE_TOP_FROM_RATIO = 0.30        # 回顶下拉起点（手指按下的 y �
 WELFARE_TOP_TO_RATIO = 0.82          # 回顶下拉终点
 WELFARE_SCAN_FROM_RATIO = 0.72       # 扫描下滑起点（手指按下的 y 比例）
 WELFARE_SCAN_TO_RATIO = 0.34         # 扫描下滑终点（一步约 0.38 屏，保留大量重叠）
+# 2027-01-02 实测：福利中心列表里插的原生广告行（resource-id nativeView，
+# clickable=true）会吃掉从它身上起手的拖拽，WebView 不滚 → 误判「滑不动」。
+# 滑动无变化时换这些起手位置重试（终点同步下移，保持一步距离）。
+WELFARE_SCAN_ALT_FROM_RATIOS = (0.94, 0.55)
 WELFARE_SCAN_DURATION = 0.35         # 无惯性拖拽时长
 WELFARE_SCAN_HOLD = 0.18             # 抬手前停顿，让速度归零（u2 分段注入用）
 WELFARE_SCAN_SETTLE = 1.2            # 扫描每次滑动后的稳定等待
@@ -455,10 +459,14 @@ FLIP_CARD_SAFE_Y_MAX_RATIO = 0.65     # 待做任务滚到屏幕中部：下边�
 #   - 其它 SDK：Sigmob「跳过」→「是否放弃领奖？」→「是」；
 #     腾讯「X」→「完整观看即可获得奖励 确认要离开吗？」→「放弃奖励离开」。
 AD_SKIP_MAX_Y_RATIO = 0.30            # 「跳过」只在屏幕顶部区域查找
+# 2027-01-02 0.201 实测快手联盟激励视频（com.kwad.sdk.api.proxy.app.
+# KsRewardVideoActivity）：点「跳过」弹原生挽留弹窗「体验几秒就能获得奖励 /
+# 确定退出吗？」+「坚持退出」/「去领奖励」；该弹窗文案不在原提示词里，
+# 无法识别为 confirm 弹窗 → 只在弹窗背后空点「跳过」，10 步耗尽。
 AD_ABANDON_PROMPT_HINTS = ("再玩一会", "奖励马上到手", "是否放弃领奖",
                            "确认要离开", "完整观看即可获得奖励",
                            "可获得奖励", "可得奖励", "温馨提示",
-                           "确认要放弃")
+                           "确认要放弃", "确定退出")
 # 2026-12-31 0.201 实测百度激励视频（com.baidu.mobads.sdk.api.
 # MobRewardVideoActivity）：点「跳过」弹挽留弹窗「确认要放弃本次加速机会吗？」
 # +「继续观看」/「残忍离开」，弹窗后仍残留「跳过」节点。

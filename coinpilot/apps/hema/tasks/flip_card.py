@@ -79,12 +79,30 @@ _DIGITS_RE = re.compile(r"\d+")
 # 广告结束卡里图片节点的 text 是内容哈希（每次渲染/动画都变），画面指纹
 # 必须忽略，否则返回键无效升级永远不会触发。
 _HEX_RE = re.compile(r"[0-9a-fA-F]{16,}")
+# 广告页画面指纹只留短控件文案（「跳过」「坚持退出」等）；更长的都是素材
+# 正文，会随信息流轮播变化。bounds 按 8px 量化，吸收素材卡片 1px 抖动。
+_AD_SIG_LABEL_MAX_LEN = 8
+_AD_SIG_BOUNDS_GRID = 8
 
 
 def _adb_dump_mode(device):
     """福利中心长 H5 列表定位期间临时切到 adb dump（不支持时为空操作）。"""
     fn = getattr(device, "adb_dump_mode", None)
     return fn() if callable(fn) else nullcontext()
+
+
+def _skeleton(bounds, grid: int) -> tuple:
+    """节点 bounds 的粗粒度骨架：中心点与宽高按 ``grid`` 量化。
+
+    素材卡片 1px 的抖动（如 ``[807,2117][1013,2160]`` 与
+    ``[808,2117][1012,2160]``）量化后相同，而弹窗出现/消失这类真实
+    画面变化仍然能区分。
+    """
+    if not bounds or len(bounds) != 4:
+        return ()
+    x1, y1, x2, y2 = (int(v) for v in bounds)
+    return ((x1 + x2) // 2 // grid, (y1 + y2) // 2 // grid,
+            (x2 - x1) // grid, (y2 - y1) // grid)
 
 
 def _lookup_evidence(lookup, state: str, **extra) -> dict:
@@ -296,6 +314,17 @@ class FlipCardTask(BaseTask):
                     "未找到任务入口", evidence,
                     code="unavailable.entry_missing")
             if not lookup.found:
+                if self._flips_total > 0:
+                    # 2027-01-02 实测：扫描被原生广告行劫持判 stuck（unconfirmed），
+                    # 但本次已翻出 N 位、奖励已到账；继续判 blocked 会让恢复重试
+                    # 耗尽后记成 failed.recovery_exhausted，与实际结果相反。
+                    log.info("翻卡状态无法确认，但本次已翻 %d 位，按已完成处理",
+                             self._flips_total)
+                    return TaskResult.done(
+                        "翻卡完成",
+                        **_lookup_evidence(lookup, "scan_unconfirmed_after_flips",
+                                           attempt=attempt,
+                                           flips=self._flips_total)), None
                 return TaskResult.blocked(
                     "无法确认翻卡领积分入口状态",
                     **lookup.evidence()), None
@@ -1020,16 +1049,30 @@ class FlipCardTask(BaseTask):
         info["error"] = "max_steps"
         return False, info
 
-    @staticmethod
-    def _ad_screen_signature(state, activity, screen) -> str:
-        """广告页画面指纹（忽略数字变化与内容哈希，避免动画/倒计时误判）。"""
+    @classmethod
+    def _ad_screen_signature(cls, state, activity, screen) -> str:
+        """广告页画面指纹：只留控件骨架，忽略数字、哈希、素材文案与抖动。
+
+        快手联盟广告（``KsRewardVideoActivity``）右侧的信息流素材卡片会
+        轮播：文案与个别控件 bounds 每次都差 1px。把素材文案算进指纹会让
+        「同一控件连点画面无变化」的升级规则永远不触发（2027-01-02 实测
+        连点「跳过」10 次关不掉）。因此：
+
+        - 超过 ``_AD_SIG_LABEL_MAX_LEN`` 的长文案一律按 ``#long`` 忽略，
+          只保留「跳过」「坚持退出」这类短控件文案；
+        - bounds 不直接用原始坐标（1px 抖动就会变），而是把中心点与宽高
+          按 ``_AD_SIG_BOUNDS_GRID`` 量化。
+        """
+        grid = _AD_SIG_BOUNDS_GRID
         parts = [state or "", activity or ""]
         for node in (getattr(screen, "nodes", None) or ()):
             label = _DIGITS_RE.sub(
                 "#", _HEX_RE.sub(
                     "#", ((node.text or "") + " " + (node.desc or "")).strip()))
+            if len(label) > _AD_SIG_LABEL_MAX_LEN:
+                label = "#long"
             parts.append(
-                f"{node.rid}|{label}|{node.clickable}|{node.bounds}")
+                f"{node.rid}|{label}|{node.clickable}|{_skeleton(node.bounds, grid)}")
         return hashlib.md5("\n".join(parts).encode("utf-8")).hexdigest()
 
     @staticmethod

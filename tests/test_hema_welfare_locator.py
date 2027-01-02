@@ -715,6 +715,43 @@ class StrictScanTest(unittest.TestCase):
         self.assertEqual(report.row.title, "今日签到 3888")
         self.assertFalse(report.reached_bottom)
 
+    def test_stuck_swipe_retries_with_alternate_origin(self):
+        """2027-01-02 实测：起手点落在原生广告行上滑不动 → 换起手位置重试。"""
+        top = self._page(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + row_xml("看小视频领积分 最高858", "[63,663][789,729]",
+                      "观看小视频，得丰厚积分奖励（0/9）",
+                      "[63,738][636,780]", "去观看", "[807,672][1017,774]"))
+        found = self._page(
+            node("日常任务", bounds="[27,522][1053,636]")
+            + node("今日签到 3888", bounds="[63,663][789,729]")
+            + node("去签到", bounds="[807,672][1017,774]", clickable=True))
+        height = 2340
+        state = {"screen": top, "origins": []}
+
+        class AdBlockedDevice(FakeDevice):
+            def swipe(self, *args, **kwargs):
+                super().swipe(*args, **kwargs)
+                y1 = args[1]
+                state["origins"].append(y1)
+                primary = int(height * config.WELFARE_SCAN_FROM_RATIO)
+                if abs(y1 - primary) > 20 and state["screen"] is top:
+                    state["screen"] = found
+
+        device = AdBlockedDevice(window=(1080, height))
+        locator = WelfareTaskLocator(device,
+                                     snapshot=lambda: state["screen"],
+                                     use_ocr=False)
+        with mock.patch("coinpilot.apps.hema.modules."
+                        "welfare_locator.time.sleep"):
+            report = locator.scan_query(
+                welfare.SIGNIN_ROW_QUERY, max_swipes=6, settle=0)
+        self.assertIsNotNone(report.row)
+        self.assertEqual(report.row.key, "daily-signin-row")
+        self.assertFalse(report.stuck)
+        alt = int(height * config.WELFARE_SCAN_ALT_FROM_RATIOS[0])
+        self.assertIn(alt, state["origins"])
+
     def test_daily_signin_scrolls_to_bottom_when_entry_absent(self):
         top = self._page(
             node("日常任务", bounds="[27,522][1053,636]")

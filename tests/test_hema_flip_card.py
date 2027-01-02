@@ -287,6 +287,46 @@ def confirm_xml() -> str:
                    desc="exit_button"))
 
 
+KWAD_ACTIVITY = ("com.dz.hmjc/com.kwad.sdk.api.proxy.app."
+                 "KsRewardVideoActivity")
+KWAD_SKIP = (919, 174, 999, 228)
+KWAD_EXIT = (137, 1282, 523, 1429)
+KWAD_REWARD = (558, 1282, 944, 1429)
+
+
+def kwad_xml(with_dialog: bool = False,
+             creative: str = "张姐瞧侽题（回私信）",
+             countdown: str = "7秒后可领取奖励",
+             jitter: int = 0,
+             with_close_ad: bool = False) -> str:
+    """2027-01-02 0.201 现场：快手联盟激励视频 KsRewardVideoActivity。
+
+    点「跳过」弹挽留弹窗「体验几秒就能获得奖励 / 确定退出吗？」+
+    「坚持退出」/「去领奖励」；右侧信息流素材会轮播（文案与 1px bounds）。
+    """
+    parts = [
+        node(countdown, bounds="[520,161][860,242]"),
+        node("跳过", bounds="[919,174][999,228]", clickable=True),
+        node(creative, bounds="[106,1226][973,1312]"),
+        node("私信咨询",
+             bounds=f"[{807 + jitter},2117][{1013 - jitter},2160]",
+             clickable=True),
+        node("奖励马上到", bounds="[106,728][973,852]"),
+        node("广告", bounds="[131,1998][187,2032]"),
+    ]
+    if with_close_ad:
+        parts.append(node("关闭广告", bounds="[203,1569][876,1674]",
+                          clickable=True))
+    if with_dialog:
+        parts.extend([
+            node("体验几秒就能获得奖励", bounds="[225,1052][855,1137]"),
+            node("确定退出吗？", bounds="[351,1137][729,1213]"),
+            node("坚持退出", bounds="[137,1282][523,1429]", clickable=True),
+            node("去领奖励", bounds="[558,1282][944,1429]", clickable=True),
+        ])
+    return "".join(parts)
+
+
 class FakeClock:
     def __init__(self):
         self.now = 1000.0
@@ -763,6 +803,21 @@ class AdCloseHelperTest(unittest.TestCase):
             AD_ACTIVITY)
         self.assertEqual(find_abandon_confirm_action(screen),
                          ("坚持退出", (413, 1432, 666, 1570)))
+
+    def test_abandon_confirm_kwad_exit_dialog(self):
+        """2027-01-02 0.201 实测：快手联盟挽留弹窗「确定退出吗？」。"""
+        confirm = make_screen(kwad_xml(with_dialog=True), KWAD_ACTIVITY)
+        self.assertEqual(find_abandon_confirm_action(confirm),
+                         ("坚持退出", KWAD_EXIT))
+        # 只有「去领奖励」/「跳过」的普通广告页不能被当成挽留弹窗
+        self.assertIsNone(find_abandon_confirm_action(
+            make_screen(kwad_xml(), KWAD_ACTIVITY)))
+
+    def test_abandon_confirm_kwad_ignores_trap_button(self):
+        """「去领奖励」是陷阱按钮，绝不作为确认按钮返回。"""
+        confirm = make_screen(kwad_xml(with_dialog=True), KWAD_ACTIVITY)
+        action = find_abandon_confirm_action(confirm)
+        self.assertNotEqual(action[1], KWAD_REWARD)
 
     def test_live_ad_close_x_candidates(self):
         screen = make_screen(live_ad_xml(), AD_FULLSCREEN_ACTIVITY)
@@ -1335,6 +1390,21 @@ class FlipCardTaskTest(unittest.TestCase):
         self.assertEqual(sig("ad", AD_ACTIVITY, a),
                          sig("ad", AD_ACTIVITY, b))
 
+    def test_ad_signature_ignores_rotating_creative(self):
+        """快手联盟素材轮播（文案 + 1px 抖动）不改变指纹，弹窗出现要改变。"""
+        a = make_screen(kwad_xml(creative="张姐瞧侽题（回私信）",
+                                 countdown="7秒后可领取奖励", jitter=0),
+                        KWAD_ACTIVITY)
+        b = make_screen(kwad_xml(creative="哈尔滨李姐（可俬信）",
+                                 countdown="10秒后可领取奖励", jitter=1),
+                        KWAD_ACTIVITY)
+        dialog = make_screen(kwad_xml(with_dialog=True), KWAD_ACTIVITY)
+        sig = FlipCardTask._ad_screen_signature
+        self.assertEqual(sig("ad", KWAD_ACTIVITY, a),
+                         sig("ad", KWAD_ACTIVITY, b))
+        self.assertNotEqual(sig("ad", KWAD_ACTIVITY, a),
+                            sig("ad", KWAD_ACTIVITY, dialog))
+
     def test_maplehaze_countdown_waits_before_closing_x(self):
         """2027-01-02 0.201 实测：倒计时结束前点 X 会打开落地页，必须先等待。"""
         welfare_screen = make_screen(flip_welfare_xml())
@@ -1894,6 +1964,127 @@ class FlipCardTaskTest(unittest.TestCase):
         steps = result.evidence["ad_events"][0]["steps"]
         self.assertEqual([s["action"] for s in steps[:3]],
                          ["跳过", "跳过", "关闭广告"])
+
+    def test_kwad_exit_dialog_closes_ad(self):
+        """2027-01-02 0.201 实测：快手联盟「跳过」→「确定退出吗？」→「坚持退出」。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(kwad_xml(), KWAD_ACTIVITY)
+        confirm = make_screen(kwad_xml(with_dialog=True), KWAD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="继续看视频翻十位"))
+        cooldown = make_screen(cooldown_xml())
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"exits": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                ctx.view.screen = initial
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = cooldown if state["exits"] else ad_screen
+            elif bounds == KWAD_SKIP:
+                ctx.view.screen = confirm
+            elif bounds == KWAD_EXIT:
+                state["exits"] += 1
+                ctx.view.screen = result_next
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.completed")
+        steps = result.evidence["ad_events"][0]["steps"]
+        self.assertEqual([s["action"] for s in steps], ["跳过", "坚持退出"])
+        self.assertNotIn(KWAD_REWARD, ctx.device.clicks)
+
+    def test_skip_escalates_when_kwad_creative_rotates(self):
+        """素材轮播时「跳过」连点无效仍要升级：不能因为文案变化一直空点。"""
+        close_ad = (203, 1569, 876, 1674)
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(
+            kwad_xml(with_close_ad=True), KWAD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="继续看视频翻十位"))
+        cooldown = make_screen(cooldown_xml())
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"dumps": 0, "closed": 0}
+
+        def dump_xml():
+            state["dumps"] += 1
+            creative = ("张姐瞧侽题（回私信）" if state["dumps"] % 2
+                        else "哈尔滨李姐（可俬信）")
+            return kwad_xml(with_close_ad=True, creative=creative,
+                            countdown=f"{7 - state['dumps'] % 5}秒后可领取奖励",
+                            jitter=state["dumps"] % 2)
+        ctx.device.dump_xml = dump_xml
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                ctx.view.screen = initial
+            elif bounds == DIALOG_CONTINUE:
+                ctx.view.screen = (cooldown if state["closed"]
+                                   else ad_screen)
+            elif bounds == close_ad:
+                state["closed"] += 1
+                ctx.view.screen = result_next
+        ctx.device.on_click = on_click
+        result = run_with_clock(make_task(max_attempts=1, max_close_steps=6),
+                                ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(ctx.device.clicks.count(KWAD_SKIP), 2)
+        self.assertIn(close_ad, ctx.device.clicks)
+        steps = result.evidence["ad_events"][0]["steps"]
+        self.assertEqual([s["action"] for s in steps[:3]],
+                         ["跳过", "跳过", "关闭广告"])
+
+    def test_stuck_scan_after_flips_completes(self):
+        """扫描判 stuck（unconfirmed）但本次已翻出 1 位 → 按已完成，不再 failed。"""
+        welfare_screen = make_screen(flip_welfare_xml())
+        initial = make_screen(dialog_xml("initial"))
+        ad_screen = make_screen(ad_xml(), AD_ACTIVITY)
+        confirm = make_screen(confirm_xml(), AD_ACTIVITY)
+        result_next = make_screen(
+            dialog_xml("result", continue_text="继续看视频翻十位"))
+        stuck = make_screen(
+            node("福利中心", bounds="[50,156][273,212]")
+            + node("日常任务", bounds="[27,522][1053,636]")
+            + node("看小视频领积分 最高930", bounds="[63,663][789,729]")
+            + node("去观看", bounds="[807,672][1017,774]", clickable=True))
+        left_page = make_screen(
+            node("首页", bounds="[62,2231][154,2285]"),
+            activity=config.HOME_ACTIVITY)
+        ctx = make_ctx(screen=welfare_screen)
+        state = {"continue_clicks": 0}
+
+        def on_click(bounds):
+            if bounds == ROW_BUTTON:
+                ctx.view.screen = initial
+            elif bounds == DIALOG_CONTINUE:
+                state["continue_clicks"] += 1
+                ctx.view.screen = (ad_screen
+                                   if state["continue_clicks"] == 1
+                                   else left_page)
+            elif bounds == SKIP_BOUNDS:
+                ctx.view.screen = confirm
+            elif bounds == CONFIRM_EXIT:
+                ctx.view.screen = result_next
+        ctx.device.on_click = on_click
+
+        def ensure(target=None, timeout=None, restarts=None):
+            ctx.nav.ensure_targets.append(target)
+            ctx.view.screen = stuck
+            return True
+        ctx.nav.ensure = ensure
+
+        result = run_with_clock(make_task(max_attempts=2, max_scrolls=3), ctx)
+        self.assertEqual(result.status, TaskStatus.DONE,
+                         (result.reason, result.evidence))
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.reason, "翻卡完成")
+        self.assertEqual(result.evidence.get("state"),
+                         "scan_unconfirmed_after_flips")
+        self.assertEqual(result.evidence.get("flips"), 1)
 
     def test_entry_gone_after_flips_completes(self):
         """翻出结果后入口行消失且读不到冷却文案 → 按已完成，不再报 unavailable。"""

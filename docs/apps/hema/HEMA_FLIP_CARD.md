@@ -119,6 +119,7 @@
 | 百度激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.baidu.mobads.sdk.api.MobRewardVideoActivity` | 点顶部「跳过」后弹挽留弹窗「确认要放弃本次加速机会吗？」+「继续观看」/「残忍离开」，弹窗后仍残留「跳过」节点 | `AD_ABANDON_PROMPT_HINTS` 加入「确认要放弃」→ 识别为 confirm 弹窗，点「残忍离开」 |
 | UBiX 激励视频（0.201，2026-12-31） | `com.dz.hmjc/com.ubix.ssp.open.comm.UBiXVideoActivity` | 结束卡「恭喜获得奖励 … / 关闭广告」，`关闭广告` 节点 `clickable=false`；右上角匿名 X 无效，左上角是静音图标，返回键无效 | `find_labeled_close_action` 精确文案「关闭广告/关闭」不要求 clickable（可点节点仍优先），点 bounds 中心 |
 | Octopus 插屏（0.201，2027-01-01） | `com.dz.hmjc/com.octopus.ad.internal.activity.StopoverDialogActivity` | 「点击去逛 即刻提前领取」+「15秒」+「立即前往」（陷阱，会跳落地页），底部可点 TextView「继续播放视频内容」（`com.dz.hmjc:id/tv_continue`）；返回键无效、角落没有 X | 点「继续播放视频内容」关闭插屏回内容页；`find_resume_action` 仅在 Octopus Activity 下生效（避免误点激励视频挽留弹窗的「继续观看」） |
+| 快手联盟激励视频（0.201，2027-01-02） | `com.dz.hmjc/com.kwad.sdk.api.proxy.app.KsRewardVideoActivity` | 顶部「NS后可领取奖励」+「跳过」；点「跳过」弹挽留弹窗「体验几秒就能获得奖励 / 确定退出吗？」+「坚持退出」/「去领奖励」，弹窗后「跳过」节点仍残留；右侧信息流素材卡片会轮播（文案 + 1px bounds） | 点「坚持退出」（`AD_ABANDON_PROMPT_HINTS` 加入「确定退出」后由 `find_abandon_confirm_action` 识别）；「去领奖励」是陷阱不点；广告页画面指纹只看控件骨架（长素材文案忽略、bounds 量化），素材轮播不再让「同一控件连点无变化」的升级规则失效 |
 
 实测注意：
 
@@ -324,5 +325,27 @@ python main.py -s 192.168.0.201:5555 --config configs/daily.toml --only-apps hem
 - 其余非规则问题：0.202 11:51 一轮里 uiautomator 层级连续为空自动重置 3 次
   （每次约 2 分钟，框架自动重连后完成）；「去完成」点击未出浮层后改点
   「翻个位」卡片已能兜底。
+
+### 2027-01-02 18:44 失败复盘（0.201，记录 1099，`failed.recovery_exhausted`）
+
+实际已翻出 3 位（积分到账，余额 15887），被记成 failed，是三个缺陷叠加：
+
+1. **快手联盟挽留弹窗未识别**：`KsRewardVideoActivity` 点「跳过」后弹
+   「体验几秒就能获得奖励 / 确定退出吗？」+「坚持退出」/「去领奖励」；
+   `AD_ABANDON_PROMPT_HINTS` 没有「确定退出」，`find_abandon_confirm_action`
+   返回 None → 判成普通广告页 → 只认顶部残留的「跳过」，连点 10 次全点在
+   弹窗背后 → `max_steps`。现在提示词表加「确定退出」，「坚持退出」本来就在
+   `AD_ABANDON_CONFIRM_LABELS` 里；「去领奖励」不在白名单，不会误点。
+2. **素材轮播让指纹升级失效**：`_ad_screen_signature` 原先把素材文案和原始
+   bounds 算进指纹，快手右侧信息流卡片轮播（「张姐瞧侽题」↔「哈尔滨李姐」，
+   按钮 bounds 差 1px）导致每次 md5 都变，`AD_CLICK_ESCALATE_AFTER` 永不
+   触发。现在 >8 字长文案归一化为 `#long`，bounds 改为「中心点 + 宽高」按
+   8px 量化。
+3. **扫描滑不动（`stuck`）+ 进度丢失**：`_swipe_content_up` 固定从 0.72 屏高
+   起手，正好落在原生广告行 `nativeView [29,1663][1051,1879]`（clickable）
+   上，拖拽被广告吃掉 → 连续 2 屏无变化 → `unconfirmed`。现在无变化时先换
+   起手位置（`WELFARE_SCAN_ALT_FROM_RATIOS = (0.94, 0.55)`，终点同步平移）
+   重试，仍无变化才判 `stuck`；另外 `unconfirmed` 且本次 `_flips_total > 0`
+   时按 `done.completed` 收尾（`scan_unconfirmed_after_flips`），不再记 failed。
 
 > 真机测试前确认设备已解锁；锁屏时 `uiautomator dump` 只能看到系统锁屏。

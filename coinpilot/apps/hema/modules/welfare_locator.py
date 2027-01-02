@@ -837,14 +837,23 @@ class WelfareTaskLocator:
         elif self.view is not None and hasattr(self.view, "scroll_to_top"):
             self.view.scroll_to_top(times=1)
 
-    def _swipe_content_up(self) -> None:
-        """手指上滑 = 内容向下翻一小步，保留重叠。"""
+    def _swipe_content_up(self, from_ratio: float | None = None) -> None:
+        """手指上滑 = 内容向下翻一小步，保留重叠。
+
+        ``from_ratio`` 可换起手位置：列表里插的原生广告行（``nativeView``，
+        clickable=true）会吃掉从它身上起手的拖拽，换一个起手点才能滚动。
+        终点同步下移，保持一步距离不变。
+        """
         dev = self.device or getattr(self.view, "device", None)
         w, h = self.window_size()
+        origin = (config.WELFARE_SCAN_FROM_RATIO
+                  if from_ratio is None else from_ratio)
+        target = config.WELFARE_SCAN_TO_RATIO - (
+            config.WELFARE_SCAN_FROM_RATIO - origin)
+        target = min(max(target, 0.05), origin - 0.05)
         if dev is not None and (callable(getattr(dev, "scroll_drag", None))
                                 or callable(getattr(dev, "swipe", None))):
-            self._drag(w // 2, int(h * config.WELFARE_SCAN_FROM_RATIO),
-                       w // 2, int(h * config.WELFARE_SCAN_TO_RATIO))
+            self._drag(w // 2, int(h * origin), w // 2, int(h * target))
         elif self.view is not None and hasattr(self.view, "scroll_down"):
             self.view.scroll_down()
 
@@ -997,6 +1006,8 @@ class WelfareTaskLocator:
         stuck = False
         saw_task_list = False
         done_hint = ""
+        alt_ratios = list(config.WELFARE_SCAN_ALT_FROM_RATIOS)
+        alt_index = 0
         prev_sig = screen_signature(screen)
         prev_image = self._screen_image(screen) if not prev_sig else None
         for index in range(max(0, max_swipes) + 1):
@@ -1059,10 +1070,39 @@ class WelfareTaskLocator:
                 prev_image = image
             prev_sig = sig
             if unchanged >= config.WELFARE_SCAN_STUCK_LIMIT:
+                # 起手点可能落在原生广告行（nativeView）等可点容器上，手势被
+                # 广告吃掉、WebView 不滚。换起手位置再试，仍无变化才判滑不动
+                # （2027-01-02 实测：否则翻卡入口在下一屏也会被判 stuck）。
+                while alt_index < len(alt_ratios):
+                    ratio = alt_ratios[alt_index]
+                    alt_index += 1
+                    base = screen
+                    self._swipe_content_up(from_ratio=ratio)
+                    if settle > 0:
+                        time.sleep(settle)
+                    screen = self.snapshot()
+                    retry_sig = screen_signature(screen)
+                    if retry_sig and sig:
+                        moved = retry_sig != sig
+                    else:
+                        moved = self._image_changed(
+                            self._screen_image(base),
+                            self._screen_image(screen)) is True
+                    if moved:
+                        log.info(
+                            "福利中心列表连续 %d 次无变化，换成起手位置 %.2f 屏高"
+                            "后滑动成功（%s）", unchanged, ratio, query.key)
+                        unchanged = 0
+                        prev_sig = retry_sig
+                        prev_image = None
+                        break
+                    sig = retry_sig
+                if unchanged == 0:
+                    continue
                 stuck = True
                 log.warning(
-                    "福利中心列表滑不动（连续 %d 次画面无变化），停止扫描"
-                    "「%s」（已扫 %d 屏）",
+                    "福利中心列表滑不动（连续 %d 次画面无变化，已换起手位置），"
+                    "停止扫描「%s」（已扫 %d 屏）",
                     unchanged, query.key, pages)
                 break
         dom = dom_task_present(screen, query)
