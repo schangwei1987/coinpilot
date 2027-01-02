@@ -712,18 +712,35 @@ class WelfareTaskLocator:
         ratio = (sum(stat.mean) / 3.0 / 255.0) if stat.mean else 0.0
         return ratio >= threshold
 
+    def needs_ocr(self, screen: Screen) -> bool:
+        """当前屏是否需要 OCR 兜底。
+
+        - 无障碍树里 H5 文本缺失（``is_h5_ready`` 为 False）；
+        - 或 H5 树残缺：只有标题/原生壳、解析不出任何任务行。
+
+        第二种是 0.202（Android 10 + 华为 WebView 99）的典型现场：新的
+        uiautomator2 连接接入已加载的福利中心时，树里常只剩「日常任务」
+        标题或顶部余额节点，任务行全是空 View，``is_h5_ready`` 仍为 True，
+        但没有任何可读行，此时也必须合并 OCR 文本。
+        """
+        if not is_h5_ready(screen):
+            return True
+        nodes = getattr(screen, "nodes", ()) or ()
+        return not rows_from_nodes(nodes, self.window_size())
+
     def visible_nodes(self, screen: Screen | None = None,
                       allow_ocr: bool = True) -> list[Node]:
-        """当前屏可见节点；H5 节点缺失时追加 OCR 文字节点（``cls='ocr'``）。
+        """当前屏可见节点；H5 节点缺失/残缺时追加 OCR 文字节点（``cls='ocr'``）。
 
         现场（0.202）长 H5 列表滚动后无障碍树只剩原生壳，任务行与卡片都
         只能从 OCR 文本里拿 bounds；``clickable`` 无从得知，调用方需结合
-        文案判断（例如翻卡首次状态看卡片上的「开」）。
+        文案判断（例如翻卡首次状态看卡片上的「开」）。新连接接入已加载
+        页面时树可能只剩标题（见 :meth:`needs_ocr`），同样走 OCR 合并。
         """
         screen = screen or self.snapshot()
         nodes = list(_visible_nodes(screen))
         if (allow_ocr and self.ocr_engine is not None
-                and not is_h5_ready(screen)):
+                and self.needs_ocr(screen)):
             lines = self._ocr_lines(screen)
             if lines:
                 nodes.extend(
@@ -755,7 +772,7 @@ class WelfareTaskLocator:
         nodes = getattr(screen, "nodes", ()) or ()
         node_texts = tuple((n.text or "").strip() for n in nodes
                            if (n.text or "").strip())
-        if is_h5_ready(screen) or rows_from_nodes(nodes, self.window_size()):
+        if not self.needs_ocr(screen):
             return node_texts
         if self.ocr_engine is not None:
             lines = self._ocr_lines(screen)

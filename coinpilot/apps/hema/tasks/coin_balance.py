@@ -363,6 +363,125 @@ class CoinBalanceTask(BaseTask):
         locator.scroll_to_top(screen=screen)
         return locator.last_screen or screen
 
+    def _read_loop(self, ctx, view, window_size, screen):
+        """按尝试上限读取余额；读不到返回 ``(None, saw_strip)``。"""
+        pending_coins = None
+        pending_raw = ""
+        saw_strip = False
+        scrolled = False
+        for attempt in range(config.BALANCE_READ_ATTEMPTS):
+            if attempt > 0:
+                screen = ctx.nav.snapshot()
+                if not welfare.in_welfare_screen(screen):
+                    return (TaskResult.blocked(
+                        "当前不在福利中心",
+                        **_balance_evidence("left")), saw_strip)
+            coins, raw = parse_coin_balance(screen, window_size)
+            if coins is not None:
+                log.info("读取到金币余额：%d（%s）", coins, raw)
+                return (TaskResult.done(
+                    "已读取金币余额",
+                    **_balance_evidence("read", coins=coins, source=raw)),
+                    saw_strip)
+            strip = find_coin_strip_node(screen, window_size)
+            if strip is not None:
+                saw_strip = True
+                coins, raw = self._read_from_image(ctx, screen, window_size)
+            if coins is not None:
+                if pending_coins == coins:
+                    log.info("读取到金币余额：%d（%s）", coins, raw)
+                    return (TaskResult.done(
+                        "已读取金币余额",
+                        **_balance_evidence("read", coins=coins, source=raw)),
+                        saw_strip)
+                pending_coins, pending_raw = coins, raw
+            else:
+                pending_coins = None
+            if coins is None and not scrolled and attempt > 0:
+                # 先给页面一屏渲染时间；仍未找到余额区说明不在顶部，回顶重读。
+                scrolled = True
+                screen = self._scroll_to_top(ctx, view, screen)
+                if not welfare.in_welfare_screen(screen):
+                    return (TaskResult.blocked(
+                        "当前不在福利中心",
+                        **_balance_evidence("left")), saw_strip)
+                continue
+            if attempt < config.BALANCE_READ_ATTEMPTS - 1:
+                time.sleep(config.BALANCE_READ_INTERVAL)
+                task_progress(ctx, "等待金币余额渲染")
+        if pending_coins is not None:
+            log.info("读取到金币余额：%d（%s）", pending_coins, pending_raw)
+            return (TaskResult.done(
+                "已读取金币余额",
+                **_balance_evidence("read", coins=pending_coins,
+                                    source=pending_raw)), saw_strip)
+        return None, saw_strip
+
+    @staticmethod
+    def _reveal_sticky_balance(ctx, window_size):
+        """小滑一段露出 H5 吸顶栏的「N积分」文本，返回新快照（失败返回 None）。
+
+        0.202 的 WebView 99 在新连接接入已加载的福利中心时，无障碍树常缺
+        顶部余额标签或数字条；但向下轻滑约 0.07 屏后，吸顶栏的纯文本
+        ``N积分`` 会出现在树里（真机实测 ``14225积分``），可直接解析。
+        位移不能大：滑太远（一屏）时吸顶文本反而会丢。
+        """
+        w, h = window_size
+        try:
+            ctx.device.swipe(
+                w // 2, int(h * config.BALANCE_STICKY_FROM_RATIO),
+                w // 2, int(h * config.BALANCE_STICKY_TO_RATIO),
+                duration=0.3)
+        except Exception as e:
+            log.debug("小滑露出吸顶余额失败（忽略）: %s", e)
+            return None
+        time.sleep(config.BALANCE_STICKY_WAIT)
+        screen = ctx.nav.snapshot()
+        return screen if welfare.in_welfare_screen(screen) else None
+
+    def _read_sticky_balance(self, ctx, window_size):
+        """顶部余额节点缺失时，小滑露出吸顶「N积分」文本再读。"""
+        screen = self._reveal_sticky_balance(ctx, window_size)
+        if screen is None:
+            return None
+        for attempt in range(max(1, config.BALANCE_STICKY_ATTEMPTS)):
+            if attempt > 0:
+                time.sleep(config.BALANCE_STICKY_INTERVAL)
+                screen = ctx.nav.snapshot()
+                if not welfare.in_welfare_screen(screen):
+                    return None
+            coins, raw = parse_coin_balance(screen, window_size)
+            if coins is not None:
+                log.info("从吸顶余额读取到金币余额：%d（%s）", coins, raw)
+                return TaskResult.done(
+                    "已读取金币余额",
+                    **_balance_evidence("read", coins=coins, source=raw))
+        return None
+
+    def _reload_welfare(self, ctx, view) -> bool:
+        """重载福利中心页面：离开再重新进入（残缺 H5 无障碍树兜底）。
+
+        0.202 实测：页面在 uiautomator2 连接存活期间重新加载时，WebView
+        返回的 H5 无障碍树是完整的（余额标签 + 数字条 + 任务行齐全）；
+        新连接接入已加载页面则可能是残缺树。
+        """
+        try:
+            welfare.leave_welfare(ctx)
+        except Exception as e:
+            log.debug("离开福利中心失败（忽略）: %s", e)
+            return False
+        if welfare.in_welfare_screen(ctx.nav.snapshot()):
+            log.debug("未能离开福利中心，跳过页面重载")
+            return False
+        if not self.start(ctx):
+            log.warning("重载福利中心失败")
+            return False
+        if not welfare.in_welfare_screen(ctx.nav.snapshot()):
+            log.warning("重载后不在福利中心")
+            return False
+        log.info("已重载福利中心页面，重新读取金币余额")
+        return True
+
     def run(self, ctx) -> TaskResult:
         task_progress(ctx, "读取金币余额")
         view = ctx.nav.view(ModuleId.WELFARE)
@@ -381,54 +500,27 @@ class CoinBalanceTask(BaseTask):
             return TaskResult.blocked(
                 "当前不在福利中心",
                 **_balance_evidence("left"))
-        pending_coins = None
-        pending_raw = ""
-        saw_strip = False
-        scrolled = False
-        for attempt in range(config.BALANCE_READ_ATTEMPTS):
-            if attempt > 0:
-                screen = ctx.nav.snapshot()
-                if not welfare.in_welfare_screen(screen):
-                    return TaskResult.blocked(
-                        "当前不在福利中心",
-                        **_balance_evidence("left"))
-            coins, raw = parse_coin_balance(screen, window_size)
-            if coins is not None:
-                log.info("读取到金币余额：%d（%s）", coins, raw)
-                return TaskResult.done(
-                    "已读取金币余额",
-                    **_balance_evidence("read", coins=coins, source=raw))
-            strip = find_coin_strip_node(screen, window_size)
-            if strip is not None:
-                saw_strip = True
-                coins, raw = self._read_from_image(ctx, screen, window_size)
-            if coins is not None:
-                if pending_coins == coins:
-                    log.info("读取到金币余额：%d（%s）", coins, raw)
-                    return TaskResult.done(
-                        "已读取金币余额",
-                        **_balance_evidence("read", coins=coins, source=raw))
-                pending_coins, pending_raw = coins, raw
-            else:
-                pending_coins = None
-            if coins is None and not scrolled and attempt > 0:
-                # 先给页面一屏渲染时间；仍未找到余额区说明不在顶部，回顶重读。
-                scrolled = True
-                screen = self._scroll_to_top(ctx, view, screen)
-                if not welfare.in_welfare_screen(screen):
-                    return TaskResult.blocked(
-                        "当前不在福利中心",
-                        **_balance_evidence("left"))
-                continue
-            if attempt < config.BALANCE_READ_ATTEMPTS - 1:
-                time.sleep(config.BALANCE_READ_INTERVAL)
-                task_progress(ctx, "等待金币余额渲染")
-        if pending_coins is not None:
-            log.info("读取到金币余额：%d（%s）", pending_coins, pending_raw)
-            return TaskResult.done(
-                "已读取金币余额",
-                **_balance_evidence("read", coins=pending_coins,
-                                    source=pending_raw))
+        result, saw_strip = self._read_loop(ctx, view, window_size, screen)
+        if result is not None:
+            return result
+        # 残缺 H5 树兜底 1：小滑露出吸顶「N积分」文本再读。
+        result = self._read_sticky_balance(ctx, window_size)
+        if result is not None:
+            return result
+        # 兜底 2：重载福利中心页面（连接存活时加载的页面无障碍树完整）。
+        for _ in range(max(0, config.BALANCE_RELOAD_ATTEMPTS)):
+            if not self._reload_welfare(ctx, view):
+                break
+            screen = ctx.nav.snapshot()
+            result, saw_strip2 = self._read_loop(
+                ctx, view, window_size, screen)
+            saw_strip = saw_strip or saw_strip2
+            if result is not None:
+                return result
+            # 重载后仍无余额节点时再试一次吸顶文本。
+            result = self._read_sticky_balance(ctx, window_size)
+            if result is not None:
+                return result
         if saw_strip:
             log.warning("金币余额识别失败（置信度不足或字形不完整）")
             return TaskResult.blocked(

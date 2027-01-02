@@ -237,6 +237,68 @@ class OcrFallbackTest(unittest.TestCase):
         self.assertIn("日常任务", locator.visible_texts(screen))
 
 
+class PartialH5TreeOcrTest(unittest.TestCase):
+    """0.202 残缺 H5 树：有「日常任务」标题但任务行全空，也要合并 OCR。"""
+
+    PARTIAL_XML = (
+        node("福利中心", bounds="[0,0][1080,267]")
+        + node("积分余额", bounds="[63,303][540,354]")
+        + node("日常任务", bounds="[27,522][1053,636]")
+        + node("", bounds="[63,663][1017,783]",
+               cls="android.view.View")
+    )
+
+    def _locator(self, ocr):
+        screen = make_screen(
+            self.PARTIAL_XML,
+            image=Image.new("RGB", (1080, 2310), (255, 255, 255)))
+        return screen, WelfareTaskLocator(
+            FakeDevice(), snapshot=lambda: screen, ocr_engine=ocr)
+
+    def test_visible_nodes_merges_ocr_when_only_header_present(self):
+        ocr = FakeOcr([OcrLine("翻个位", (63, 1719, 219, 1908)),
+                       OcrLine("开", (100, 1760, 160, 1820))])
+        screen, locator = self._locator(ocr)
+
+        self.assertTrue(locator.needs_ocr(screen))
+        nodes = locator.visible_nodes(screen)
+
+        ocr_nodes = [n for n in nodes if n.cls == "ocr"]
+        self.assertTrue(any("翻个位" in n.text for n in ocr_nodes))
+        self.assertEqual(ocr.calls, 1)
+
+    def test_visible_texts_uses_ocr_when_only_header_present(self):
+        ocr = FakeOcr([
+            OcrLine("日常任务", (27, 522, 200, 560)),
+            OcrLine("看小视频领积分 最高3207", (63, 663, 789, 729)),
+        ])
+        screen, locator = self._locator(ocr)
+
+        texts = locator.visible_texts(screen)
+
+        self.assertIn("看小视频领积分 最高3207", texts)
+        self.assertEqual(ocr.calls, 1)
+
+    def test_full_a11y_rows_do_not_trigger_ocr(self):
+        screen = make_screen(RowParserTest.XML)
+        ocr = FakeOcr([OcrLine("不该调用", (0, 0, 10, 10))])
+        locator = WelfareTaskLocator(FakeDevice(), snapshot=lambda: screen,
+                                     ocr_engine=ocr)
+
+        self.assertFalse(locator.needs_ocr(screen))
+        locator.visible_nodes(screen)
+        locator.visible_texts(screen)
+
+        self.assertEqual(ocr.calls, 0)
+
+    def test_missing_h5_nodes_still_need_ocr(self):
+        screen = make_screen(node("福利中心", bounds="[0,0][1080,267]"))
+        locator = WelfareTaskLocator(FakeDevice(), snapshot=lambda: screen,
+                                     ocr_engine=FakeOcr([]))
+
+        self.assertTrue(locator.needs_ocr(screen))
+
+
 class SnapshotSequence:
     def __init__(self, screens):
         self.screens = list(screens)

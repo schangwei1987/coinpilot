@@ -455,6 +455,18 @@ BALANCE_DIGIT_MAX_DIFF = 0.06     # 最佳模板平均像素差上限（0~1）
 BALANCE_DIGIT_MIN_MARGIN = 0.04   # 最佳与次佳数字的分差下限（0~1）
 BALANCE_READ_ATTEMPTS = 6
 BALANCE_READ_INTERVAL = 0.8
+# 残缺 H5 无障碍树兜底（0.202：Android 10 + 华为 WebView 99 新连接接入已加载
+# 页面时，树里常缺顶部余额标签/数字条或只剩「日常任务」标题）：
+# 1) 顶部读不到时先小滑一段，让 H5 吸顶栏露出纯文本「N积分」再读；
+#    吸顶栏在滚动约 100px 后出现，位移太大反而可能丢节点，故只滑约 0.07 屏。
+BALANCE_STICKY_FROM_RATIO = 0.40   # 小滑起点（手指按下 y 比例）
+BALANCE_STICKY_TO_RATIO = 0.33     # 小滑终点（抬起 y 比例）
+BALANCE_STICKY_WAIT = 0.8          # 小滑后等待吸顶栏进入无障碍树
+BALANCE_STICKY_ATTEMPTS = 2        # 吸顶栏读取重试次数（含首次）
+BALANCE_STICKY_INTERVAL = 0.6      # 吸顶栏读取重试间隔
+# 2) 仍读不到时离开福利中心再重新进入（重载 H5 页面，连接存活时加载的页面
+#    无障碍树完整），重读一次；只重载一次，避免循环。
+BALANCE_RELOAD_ATTEMPTS = 1
 
 # ---- 福利中心入口弹窗守卫（参考快手 TaskCenterPopupGuard）----
 # 规则表见 overlays/welfare_popups.py；只落地真机确认过的弹窗，不盲点未知遮挡层。

@@ -100,6 +100,19 @@ pip install rapidocr_onnxruntime
 也可在测试/调用方显式传入自定义 `ocr_engine`（实现 `recognize(image)`
 返回 `OcrLine` 列表）。
 
+> 2027-01-02 补充（0.202，Android 10 + 华为 WebView 99）：
+> 新的 uiautomator2 连接接入**已加载**的福利中心时，WebView 返回的 H5
+> 无障碍树可能残缺——只剩「日常任务」标题/部分头部节点，任务行全是空
+> View（logcat 为 `Null child 0/3..2/3, parent: WebView`），`is_h5_ready`
+> 仍为 True 导致旧逻辑跳过 OCR。现 `WelfareTaskLocator.needs_ocr()` 把
+> 「H5 节点缺失」或「有标题但解析不出任何任务行」都判为需要 OCR，
+> `visible_nodes` / `visible_texts` 同步合并 OCR 文本；`visible_rows` 原有
+> OCR 兜底不变。该机 adb `uiautomator dump` 会在
+> `AccessibilityNodeInfoDumper.childNafCheck` 空指针崩溃（输出 `Killed`），
+> `adb_dump_mode` 在 Android 10 上不可用；页面在连接存活期间重新加载
+> （离开福利中心再进入）后无障碍树恢复完整，`coin-balance` 用「小滑露出
+> 吸顶 `N积分` 文本 → 重载页面再读」两级兜底。
+
 ## 3. 测试
 
 `tests/test_hema_welfare_locator.py` 覆盖：

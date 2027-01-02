@@ -758,6 +758,8 @@ class CoinBalanceEvidenceTest(unittest.TestCase):
         ctx = make_ctx(view, xml=xml)
 
         with mock.patch.object(config, "BALANCE_READ_ATTEMPTS", 1), \
+                mock.patch("coinpilot.apps.hema.tasks.coin_balance.time.sleep"), \
+                mock.patch("coinpilot.apps.hema.modules.welfare.time.sleep"), \
                 mock.patch("coinpilot.apps.hema.modules.welfare_locator.time.sleep"):
             result = CoinBalanceTask().run(ctx)
 
@@ -766,6 +768,103 @@ class CoinBalanceEvidenceTest(unittest.TestCase):
         for key in ("title", "description", "button", "state"):
             self.assertIn(key, result.evidence)
         self.assertEqual(result.evidence.get("state"), "missing")
+
+    def test_sticky_balance_fallback_when_top_nodes_missing(self):
+        # 0.202 残缺 H5 树：顶部只有「日常任务」标题，余额标签/数字条缺失；
+        # 小滑一段后吸顶栏的纯文本「N积分」进入无障碍树即可读取。
+        partial_xml = (node("福利中心", bounds="[0,0][1080,267]")
+                       + node("日常任务", bounds="[27,522][1053,636]"))
+        sticky_xml = (node("福利中心", bounds="[0,0][1080,267]")
+                      + node("14225积分", bounds="[84,273][270,324]")
+                      + node("日常任务", bounds="[27,522][1053,636]"))
+        sticky = make_screen(sticky_xml)
+        view = FakeWelfareView(make_screen(partial_xml))
+        ctx = make_ctx(view, xml=partial_xml)
+
+        def swipe():
+            ctx.nav.screen = sticky
+            view.screen = sticky
+            ctx.device.screen = sticky
+
+        ctx.device.on_swipe = swipe
+
+        with mock.patch.object(config, "BALANCE_READ_ATTEMPTS", 1), \
+                mock.patch("coinpilot.apps.hema.tasks.coin_balance.time.sleep"), \
+                mock.patch("coinpilot.apps.hema.modules.welfare_locator.time.sleep"):
+            result = CoinBalanceTask().run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.code, "done.completed")
+        self.assertEqual(result.evidence.get("coins"), 14225)
+        self.assertEqual(result.evidence.get("source"), "14225积分")
+        self.assertEqual(result.evidence.get("state"), "read")
+        self.assertEqual(ctx.device.swipes, 1)
+
+    def test_reload_welfare_fallback_when_partial_tree(self):
+        # 吸顶文本也读不到时，离开并重新进入福利中心（重载 H5 页面）再读。
+        partial_xml = (node("福利中心", bounds="[0,0][1080,267]")
+                       + node("日常任务", bounds="[27,522][1053,636]"))
+        reloaded_xml = (node("福利中心", bounds="[0,0][1080,267]")
+                        + node("16067积分", bounds="[84,273][270,324]")
+                        + node("日常任务", bounds="[27,522][1053,636]"))
+        partial = make_screen(partial_xml)
+        drama = make_screen(partial_xml, activity=config.PLAYER_ACTIVITY)
+        reloaded = make_screen(reloaded_xml)
+        view = FakeWelfareView(partial)
+        ctx = make_ctx(view, xml=partial_xml)
+        leaves = []
+        enters = []
+
+        def leave(_ctx):
+            leaves.append(1)
+            view.visible = False
+            ctx.nav.screen = drama
+            ctx.device.screen = drama
+            ctx.device._activity = config.PLAYER_ACTIVITY
+
+        def enter(timeout=None):
+            enters.append(timeout)
+            view.visible = True
+            view.screen = reloaded
+            ctx.nav.screen = reloaded
+            ctx.device.screen = reloaded
+            ctx.device._activity = config.WELFARE_ACTIVITY
+            return True
+
+        with mock.patch.object(welfare, "leave_welfare", side_effect=leave), \
+                mock.patch.object(view, "enter", side_effect=enter), \
+                mock.patch.object(config, "BALANCE_READ_ATTEMPTS", 1), \
+                mock.patch("coinpilot.apps.hema.tasks.coin_balance.time.sleep"), \
+                mock.patch("coinpilot.apps.hema.modules.welfare_locator.time.sleep"):
+            result = CoinBalanceTask().run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.DONE)
+        self.assertEqual(result.evidence.get("coins"), 16067)
+        self.assertEqual(result.evidence.get("source"), "16067积分")
+        self.assertEqual(result.evidence.get("state"), "read")
+        self.assertEqual(len(leaves), 1)
+        self.assertEqual(len(enters), 1)
+        self.assertEqual(ctx.device.swipes, 1)  # 吸顶兜底小滑一次
+
+    def test_reload_skipped_when_still_in_welfare(self):
+        # 无法离开福利中心时不重载页面，避免原地循环。
+        xml = (node("福利中心", bounds="[0,0][1080,267]")
+               + node("日常任务", bounds="[27,522][1053,636]"))
+        view = FakeWelfareView(make_screen(xml))
+        ctx = make_ctx(view, xml=xml)
+        enters = []
+
+        with mock.patch.object(welfare, "leave_welfare", return_value=None), \
+                mock.patch.object(view, "enter",
+                                  side_effect=lambda timeout=None: enters.append(1) or True), \
+                mock.patch.object(config, "BALANCE_READ_ATTEMPTS", 1), \
+                mock.patch("coinpilot.apps.hema.tasks.coin_balance.time.sleep"), \
+                mock.patch("coinpilot.apps.hema.modules.welfare_locator.time.sleep"):
+            result = CoinBalanceTask().run(ctx)
+
+        self.assertEqual(result.status, TaskStatus.BLOCKED)
+        self.assertEqual(result.evidence.get("state"), "missing")
+        self.assertEqual(enters, [])
 
     def test_reads_jifen_balance_top_text(self):
         xml = (node("福利中心", bounds="[0,0][1080,267]")
