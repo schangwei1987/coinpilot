@@ -125,20 +125,59 @@ def in_welfare_screen(screen: Screen) -> bool:
 
 
 # ---------- 进入/退出 ----------
-def entry_bounds(screen: Screen, ring=None):
-    """看剧页上打开福利中心的入口（金币文案/容器/环均可点）。"""
-    for rid in (config.WELFARE_TEXT_RID,
-                config.WELFARE_CONTAINER_RID,
-                config.WELFARE_RING_RID,
-                config.WELFARE_BKG_RID):
-        node = find_rid(screen, rid)
-        if node is not None and node.bounds:
-            return node.bounds
+def _cta_band(bounds: Bounds) -> Bounds | None:
+    """金币控件容器底部的「领N金币」文案条（避开环形进度和关闭 X）。"""
+    if not bounds or len(bounds) != 4:
+        return None
+    x1, y1, x2, y2 = (int(v) for v in bounds)
+    width, height = x2 - x1, y2 - y1
+    if width <= 0 or height <= 0:
+        return None
+    margin = int(width * config.WELFARE_CTA_BAND_X_MARGIN_RATIO)
+    top_ratio, bottom_ratio = config.WELFARE_CTA_BAND_Y_RATIO
+    return (x1 + margin, y1 + int(height * top_ratio),
+            x2 - margin, y1 + int(height * bottom_ratio))
+
+
+def entry_targets(screen: Screen, ring=None) -> list[tuple[str, Bounds]]:
+    """按可靠性排序的「进入福利中心」点击目标。
+
+    2027-01-02 真机实测：容器 ``cl_welfare`` 自身不可点，中心落在环形进度
+    和「再看 00:41」倒计时上，右上角还有绝不能点的关闭 X。文案节点缺失时
+    202 历史 18 次点击容器有 11 次进不去；201 上同样是文案缺失后只点容器
+    底部文案条 4 次全部没反应，而点环形进度 4 次全部进入。因此顺序是
+    文案 → 环 → 文案条 → 底部赚钱 tab。
+    """
+    targets: list[tuple[str, Bounds]] = []
+
+    def _add(label: str, bounds) -> None:
+        if not bounds or len(bounds) != 4:
+            return
+        x1, y1, x2, y2 = (int(v) for v in bounds)
+        if x2 <= x1 or y2 <= y1:
+            return
+        value = (x1, y1, x2, y2)
+        if any(value == existing for _, existing in targets):
+            return
+        targets.append((label, value))
+
+    _add("金币控件文案", getattr(
+        find_rid(screen, config.WELFARE_TEXT_RID), "bounds", None))
+    for rid in (config.WELFARE_RING_RID, config.WELFARE_BKG_RID):
+        _add("金币控件环", getattr(find_rid(screen, rid), "bounds", None))
     if ring is not None:
         widget = ring.find(screen)
-        if widget is not None and widget.bounds:
-            return widget.bounds
-    return None
+        _add("金币控件环", getattr(widget, "bounds", None))
+    _add("金币控件文案条", _cta_band(getattr(
+        find_rid(screen, config.WELFARE_CONTAINER_RID), "bounds", None)))
+    _add("底部福利 tab", welfare_tab_bounds(screen))
+    return targets
+
+
+def entry_bounds(screen: Screen, ring=None):
+    """看剧页上打开福利中心的入口（优先文案，其次环/文案条/底部 tab）。"""
+    targets = entry_targets(screen, ring)
+    return targets[0][1] if targets else None
 
 
 WELFARE_BOTTOM_TAB_RID = "com.dz.hmjc:id/lv_welfare_bottom"
@@ -227,24 +266,67 @@ def wait_welfare(device, timeout: float = None) -> bool:
         interval=0.5, desc="等待福利中心"))
 
 
+def _in_drama_activity(activity: str) -> bool:
+    activity = activity or ""
+    return (config.HOME_ACTIVITY in activity
+            or config.PLAYER_ACTIVITY in activity)
+
+
+def _leave_ad_if_needed(device) -> None:
+    """点击入口把界面带到广告或其它应用时，先按返回回到河马看剧页。
+
+    201 实测：点金币控件偶发会被广告 SDK 接管（百度激励视频
+    ``com.baidu.mobads.sdk.api.AppActivity`` 等），界面不在看剧页时
+    不能继续往同一个屏幕上点下一个候选。
+    """
+    try:
+        pkg, activity = device.app_current()
+    except Exception:
+        return
+    if pkg == config.APP_PACKAGE and _in_drama_activity(activity):
+        return
+    log.info("点击入口后离开看剧页（%s），按返回恢复", activity or pkg)
+    try:
+        device.press_back()
+        timing.wait_until(
+            lambda: (device.app_current()[0] == config.APP_PACKAGE
+                     and _in_drama_activity(device.app_current()[1])),
+            config.WELFARE_ENTER_RECOVER_WAIT, interval=0.5,
+            desc="从广告返回看剧页")
+    except Exception as e:
+        log.debug("从广告返回失败（忽略）: %s", e)
+
+
 def enter_welfare_device(device, nav=None, ring=None, timeout: float = None,
                          screen: Screen = None) -> bool:
-    """基于 device/nav 的进入福利中心辅助（供模块与页面门面共用）。"""
+    """基于 device/nav 的进入福利中心辅助（供模块与页面门面共用）。
+
+    按 ``entry_targets`` 的顺序逐个尝试：文案节点/环在 dump 里读得到的
+    时候命中第一个就进；201 上文案缺失后只点文案条完全没反应，必须换环
+    再试，否则会一直卡在同一个死目标上重试到导航超时。
+    """
     if in_welfare_device(device):
         return True
     if screen is None:
         screen = nav.snapshot() if nav is not None else Screen.capture(device)
-    bounds = entry_bounds(screen, ring)
-    source = "金币控件"
-    if bounds is None:
-        bounds = welfare_tab_bounds(screen)
-        source = "底部福利 tab"
-    if bounds is None:
+    targets = entry_targets(screen, ring)
+    if not targets:
         log.warning("未找到金币控件/福利 tab，无法进入福利中心")
         return False
-    log.info("点击%s进入福利中心 @ %s", source, bounds)
-    device.click_bounds(bounds)
-    return wait_welfare(device, timeout)
+    for index, (label, bounds) in enumerate(targets):
+        log.info("点击%s进入福利中心 @ %s", label, bounds)
+        device.click_bounds(bounds)
+        if index == 0:
+            wait = timeout
+        elif timeout is None:
+            wait = config.WELFARE_ENTER_RETRY_WAIT
+        else:
+            wait = min(timeout, config.WELFARE_ENTER_RETRY_WAIT)
+        if wait_welfare(device, wait):
+            return True
+        _leave_ad_if_needed(device)
+    log.warning("%d 个候选入口点击后仍未进入福利中心", len(targets))
+    return False
 
 
 def enter_welfare(ctx, ring=None, timeout: float = None) -> bool:

@@ -922,5 +922,136 @@ class CoinBalanceEvidenceTest(unittest.TestCase):
                          (None, ""))
 
 
+class EntryDevice:
+    """记录点击的假设备：点中 ``enters_on`` 这个 bounds 才算进入福利中心。"""
+
+    def __init__(self, enters_on=None, activity=config.HOME_ACTIVITY):
+        self.enters_on = enters_on
+        self.activity = activity
+        self.clicks = []
+        self.backs = 0
+
+    def app_current(self):
+        return config.APP_PACKAGE, self.activity
+
+    def click_bounds(self, bounds):
+        self.clicks.append(bounds)
+        if bounds == self.enters_on:
+            self.activity = config.WELFARE_ACTIVITY
+
+    def press_back(self):
+        self.backs += 1
+        self.activity = config.HOME_ACTIVITY
+
+
+class WelfareEntryTargetTest(unittest.TestCase):
+    """2027-01-02 真机实测几何：容器中心是环形进度/倒计时，入口只点文案或环。"""
+
+    CONTAINER = (860, 605, 1080, 922)
+    CLOSE_X = (1008, 695, 1051, 738)
+    CTA = (879, 850, 1028, 910)
+
+    def _home_xml(self, cta: bool = True) -> str:
+        parts = [
+            node("", bounds="[860,605][1080,922]",
+                 rid=config.WELFARE_CONTAINER_RID,
+                 cls="android.widget.ViewGroup"),
+            node("", bounds="[1008,695][1051,738]", clickable=True,
+                 rid=config.WELFARE_CLOSE_RID, cls="android.widget.ImageView"),
+            node("", bounds="[884,738][1022,876]", clickable=True,
+                 rid=config.WELFARE_BKG_RID, cls="android.widget.Button"),
+            node("", bounds="[884,738][1022,876]",
+                 rid=config.WELFARE_RING_RID, cls="android.widget.View"),
+        ]
+        if cta:
+            parts.append(node("领40金币", bounds="[879,850][1028,910]",
+                              clickable=True, rid=config.WELFARE_TEXT_RID))
+        return "".join(parts)
+
+    def test_prefers_cta_text(self):
+        screen = make_screen(self._home_xml())
+        self.assertEqual(welfare.entry_bounds(screen), self.CTA)
+
+    def test_container_falls_back_to_ring(self):
+        # 文案节点缺失时先点环形进度（201 实测 4/4，文案条 0/4）。
+        screen = make_screen(self._home_xml(cta=False))
+        self.assertEqual(welfare.entry_bounds(screen), (884, 738, 1022, 876))
+
+    def test_cta_band_avoids_container_center_and_close_x(self):
+        # 文案条只能当环之后的后备，且不能覆盖容器整体/关闭 X。
+        screen = make_screen(self._home_xml(cta=False))
+        targets = welfare.entry_targets(screen)
+        labels = [label for label, _ in targets]
+        self.assertIn("金币控件文案条", labels)
+        self.assertLess(labels.index("金币控件环"),
+                        labels.index("金币控件文案条"))
+        x1, y1, x2, y2 = dict(targets)["金币控件文案条"]
+        self.assertGreaterEqual(y1, self.CTA[1])
+        self.assertLessEqual(y2, self.CONTAINER[3])
+        self.assertTrue(self.CONTAINER[0] < x1 < x2 < self.CONTAINER[2])
+        self.assertFalse(
+            x1 < self.CLOSE_X[2] and x2 > self.CLOSE_X[0]
+            and y1 < self.CLOSE_X[3] and y2 > self.CLOSE_X[1],
+            "文案条不能覆盖关闭 X")
+        self.assertNotEqual((x1, y1, x2, y2), self.CONTAINER)
+
+    def test_targets_never_include_close_x(self):
+        for cta in (True, False):
+            screen = make_screen(self._home_xml(cta=cta))
+            targets = welfare.entry_targets(screen)
+            self.assertTrue(targets)
+            self.assertNotIn(self.CLOSE_X, [bounds for _, bounds in targets])
+
+    def test_enter_tries_next_target_until_success(self):
+        # 201 实测：环没点中时（例如界面被广告抢走/无反应）换文案条再试。
+        ring = (884, 738, 1022, 876)
+        screen = make_screen(self._home_xml(cta=False))
+        band = dict(welfare.entry_targets(screen))["金币控件文案条"]
+        device = EntryDevice(enters_on=band)
+
+        with mock.patch.object(config, "WELFARE_ENTER_RETRY_WAIT", 0.01), \
+                mock.patch("coinpilot.timing.time.sleep"):
+            ok = welfare.enter_welfare_device(device, timeout=0.01,
+                                             screen=screen)
+
+        self.assertTrue(ok)
+        self.assertEqual(device.clicks, [ring, band])
+
+    def test_enter_returns_false_after_all_targets(self):
+        device = EntryDevice(enters_on=None)
+        screen = make_screen(self._home_xml())
+
+        with mock.patch.object(config, "WELFARE_ENTER_RETRY_WAIT", 0.01), \
+                mock.patch("coinpilot.timing.time.sleep"):
+            ok = welfare.enter_welfare_device(device, timeout=0.01,
+                                             screen=screen)
+
+        self.assertFalse(ok)
+        self.assertEqual(len(device.clicks), 3)
+
+    def test_enter_recovers_when_tap_opens_ad(self):
+        # 201 上点入口可能把界面带到百度激励广告；换下一个目标前先按返回。
+        ring = (884, 738, 1022, 876)
+        screen = make_screen(self._home_xml(cta=False))
+        band = dict(welfare.entry_targets(screen))["金币控件文案条"]
+        device = EntryDevice(enters_on=band)
+
+        original = device.click_bounds
+
+        def click_then_ad(bounds):
+            original(bounds)
+            if bounds == ring:
+                device.activity = "com.baidu.mobads.sdk.api.AppActivity"
+
+        device.click_bounds = click_then_ad
+        with mock.patch.object(config, "WELFARE_ENTER_RETRY_WAIT", 0.01), \
+                mock.patch("coinpilot.timing.time.sleep"):
+            ok = welfare.enter_welfare_device(device, timeout=0.01,
+                                             screen=screen)
+
+        self.assertTrue(ok)
+        self.assertEqual(device.backs, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

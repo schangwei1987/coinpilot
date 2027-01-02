@@ -131,6 +131,15 @@ class DramaModuleTest(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match.score, 68)
 
+    def test_home_feed_by_coin_widget_only(self):
+        # 202 上信息流锚点与底栏文案都可能缺失，只看得到金币控件时也得认出首页。
+        xml = (node("", config.WELFARE_CONTAINER_RID, "[860,605][1080,922]")
+               + node("", config.WELFARE_RING_RID, "[884,738][1022,876]"))
+        match = self.module.detect(make_screen(xml, config.HOME_ACTIVITY))
+        self.assertIsNotNone(match)
+        self.assertIs(match.module, ModuleId.DRAMA)
+        self.assertEqual(match.score, 66)
+
     def test_welfare_center_on_main_activity_is_not_drama(self):
         xml = (node("福利中心", bounds="[0,0][10,10]")
                + node("日常任务", bounds="[0,20][10,30]")

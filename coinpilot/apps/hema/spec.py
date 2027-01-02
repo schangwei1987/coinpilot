@@ -47,6 +47,15 @@ HOME_FEED_ANCHOR_RIDS = (
     SEEK_BAR_RID,
 )
 WELFARE_CENTER_HINTS = ("福利中心", "日常任务")
+# 2027-01-02 202 实测：首页信息流/底部导航的锚点在无障碍树里经常缺席（底栏
+# 节点是 text_only_tab 且 text 为空），整屏只剩金币控件。金币控件只在看剧
+# 首页/播放页出现，用它兜住 MainActivity 的识别，否则会被判成 other，入口
+# 点击失败后 Navigator 只能空等超时再重启应用。
+HOME_WIDGET_ANCHOR_RIDS = (
+    WELFARE_CONTAINER_RID,
+    WELFARE_RING_RID,
+    WELFARE_BKG_RID,
+)
 
 # ---- 福利中心「今日签到」----
 # 福利中心「日常任务」第一行：`今日签到 3888` + 「已连签N/7天」+ 右侧
@@ -173,6 +182,18 @@ FULL_RING_EPISODES = 2        # 连续 N 集满环 → 视为奖励可领取
 MAX_CLAIM_STEPS = 30          # 单次满环最多连续领取步数（防止死循环）
 WELFARE_ENTER_WAIT = 5.0      # 点击金币控件后等待福利中心
 WELFARE_ENTER_CLICK_COOLDOWN = 3.0  # 金币控件点击未进入福利中心后的冷却
+# 2027-01-02 202 实测：cl_welfare [860,605][1080,922] 把环形进度、「再看
+# 00:41」倒计时和底部「领N金币」文案团在一起，容器自身不可点，右上角
+# iv_welfare_progress_close [1008,695][1051,738] 绝对不能点。容器中心落在
+# 环形/倒计时上，历史 18 次点击失败 11 次；同一屏改点文案 bounds 的 197 次
+# 只失败 14 次。文案节点缺失时先点环形进度，仍不行才点这条文案条（避开关闭 X）。
+WELFARE_CTA_BAND_Y_RATIO = (0.78, 0.95)
+WELFARE_CTA_BAND_X_MARGIN_RATIO = 0.10
+# 2027-01-02 201 实测：文案节点缺失时点上面这条文案条 4 次全部没反应，
+# 改点环形进度 4/4 进入。成功时 WelfareActivity 几乎瞬时切换，所以换下一个
+# 候选目标只需短等；点击若把界面带到广告/其它应用，按返回的恢复等待另算。
+WELFARE_ENTER_RETRY_WAIT = 2.5
+WELFARE_ENTER_RECOVER_WAIT = 3.0
 WELFARE_RENDER_WAIT = 1.5     # 福利中心 H5 渲染等待
 WELFARE_CONTENT_WAIT = 6.0    # 等待 H5 日常任务文本进入无障碍树的超时
 WELFARE_CONTENT_POLL = 0.5    # 等待 H5 文本时的轮询间隔

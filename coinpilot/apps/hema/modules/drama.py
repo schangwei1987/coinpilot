@@ -103,6 +103,15 @@ class DramaModule(BaseModule):
             score = max(score, 62)
             signals.append(f"rid:{config.WELFARE_TEXT_RID}")
 
+        # 202 上首页信息流锚点和底部导航经常不在 dump 里（底栏是 text_only_tab
+        # 且 text 为空），整屏只能看到金币控件；它同样只在看剧页出现，用它兜住
+        # 识别，避免入口点击失败后退化成 other 直接空等导航超时。
+        widget = [rid for rid in config.HOME_WIDGET_ANCHOR_RIDS
+                  if has_rid(screen, rid)]
+        if widget:
+            score = max(score, 66)
+            signals.extend(f"rid:{rid}" for rid in widget)
+
         if score == 0:
             return None
         return ModuleMatch(self.id, score, signals)
