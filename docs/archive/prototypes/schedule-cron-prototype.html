@@ -1,0 +1,1969 @@
+<title>定时规则原型</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="coinpilot 控制台「计划调度 → 定时」页面的前端交互原型。定时列表平铺显示每条规则及其多个 Cron 时间点；编辑器里一条规则可添加多条触发时间，模板、目标、时区和各项策略由所有时间点共用，并实时合并预览接下来 5 次触发。页面使用示例数据，仅用于评审，不影响真实控制台。">
+<style>
+  /* ---------------------------------------------------------------
+     设计计划（与 web/style.css 同一套令牌）
+     色彩：中性面 + 单一靛蓝强调；绿/蓝/琥珀/红只作语义状态
+     字体：系统 UI 栈（与应用一致）；等宽栈用于 cron 表达式与时间
+     布局：单列页面（最大 1040px）→ 评审要点 → 平铺规则列表 / 规则编辑器
+     --------------------------------------------------------------- */
+  :root {
+    color-scheme: light;
+    --bg: #f4f4f6;
+    --card: #ffffff;
+    --card-2: #f9f9fb;
+    --pill: #f1f1f4;
+    --pill-hover: #e9e9ee;
+    --line: #e3e3e8;
+    --line-2: #ececf0;
+    --fg: #1c1c21;
+    --fg-2: #4b4b53;
+    --muted: #68686f;
+    --faint: #6e6e76;
+    --accent: #4f46e5;
+    --accent-soft: #eeedfd;
+    --accent-fg: #ffffff;
+    --green: #189a58;
+    --green-soft: #e4f6ec;
+    --red: #d64545;
+    --red-soft: #fbe9e9;
+    --danger-fg: #ffffff;
+    --amber: #b45309;
+    --amber-soft: #fbf0df;
+    --blue: #1d4ed8;
+    --blue-soft: #e8effd;
+    --radius: 12px;
+    --radius-sm: 7px;
+    --shadow: 0 1px 2px rgba(20, 22, 30, .06), 0 0 0 .5px rgba(20, 22, 30, .04);
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+      "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --code: ui-monospace, "SF Mono", Menlo, Consolas, "Microsoft YaHei", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #1a1a1e;
+      --card: #232327;
+      --card-2: #1f1f23;
+      --pill: #2d2d33;
+      --pill-hover: #36363d;
+      --line: #333339;
+      --line-2: #2c2c32;
+      --fg: #ededf1;
+      --fg-2: #b9b9c1;
+      --muted: #9c9ca6;
+      --faint: #90909a;
+      --accent: #a5b4fc;
+      --accent-soft: #2b2c47;
+      --accent-fg: #14142a;
+      --green: #6fd99b;
+      --green-soft: #1e3a2b;
+      --red: #f28b82;
+      --red-soft: #45272a;
+      --danger-fg: #1f1416;
+      --amber: #f2b544;
+      --amber-soft: #3f3220;
+      --blue: #9cc0ff;
+      --blue-soft: #1d2a45;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 0 0 .5px rgba(255, 255, 255, .05);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #1a1a1e;
+    --card: #232327;
+    --card-2: #1f1f23;
+    --pill: #2d2d33;
+    --pill-hover: #36363d;
+    --line: #333339;
+    --line-2: #2c2c32;
+    --fg: #ededf1;
+    --fg-2: #b9b9c1;
+    --muted: #9c9ca6;
+    --faint: #90909a;
+    --accent: #a5b4fc;
+    --accent-soft: #2b2c47;
+    --accent-fg: #14142a;
+    --green: #6fd99b;
+    --green-soft: #1e3a2b;
+    --red: #f28b82;
+    --red-soft: #45272a;
+    --danger-fg: #1f1416;
+    --amber: #f2b544;
+    --amber-soft: #3f3220;
+    --blue: #9cc0ff;
+    --blue-soft: #1d2a45;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 0 0 .5px rgba(255, 255, 255, .05);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px/1.45 var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    padding-block: 18px 52px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  .page { max-width: 1040px; margin: 0 auto; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  h2, h3, p, ol, ul { margin: 0; }
+  ol, ul { padding: 0; list-style: none; }
+  code { font-family: var(--code); }
+
+  /* ---------------------------------------------------------- 按钮 */
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 3px 9px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--fg-2);
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: background .12s, color .12s, border-color .12s;
+  }
+  button:hover:not(:disabled) { background: var(--pill); color: var(--fg); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 500;
+    padding: 3px 12px;
+    min-height: 29px;
+  }
+  button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); color: var(--accent-fg); }
+  button.danger { color: var(--muted); }
+  button.danger:hover:not(:disabled) { background: var(--red-soft); color: var(--red); }
+  button.small { min-height: 26px; padding: 2px 8px; font-size: 12px; }
+  button.icon-button { width: 26px; height: 26px; min-height: 0; padding: 0; font-size: 13px; }
+  button.ghost-line { box-shadow: 0 0 0 1px var(--line); background: var(--card); }
+
+  /* ---------------------------------------------------------- 输入 */
+  input[type="text"], input[type="number"], input[type="time"], select {
+    min-height: 28px;
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    color: var(--fg);
+    font-size: 12.5px;
+    outline: none;
+    min-width: 0;
+    transition: border-color .12s, box-shadow .12s;
+  }
+  input:focus, select:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; }
+
+  /* ---------------------------------------------------------- 通用 */
+  .muted { color: var(--muted); }
+  .spacer { flex: 1; }
+  .error { color: var(--red); min-height: 1.2em; margin: 0; font-size: 12px; }
+  .page-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    min-height: 34px;
+    margin: 2px 0 10px;
+  }
+  .page-head h2 { font-size: 15px; font-weight: 600; letter-spacing: -.005em; }
+  .page-head h3 { font-size: 13px; font-weight: 600; }
+  .page-head .muted { font-size: 12px; }
+  .page-back { flex: none; }
+  .proto-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .proto-note { font-size: 11.5px; }
+
+  .tabs {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    margin-bottom: 10px;
+    border-radius: 8px;
+    background: var(--pill);
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .tabs button { flex: none; min-height: 24px; padding: 0 12px; border-radius: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .tabs button:hover:not(.active) { background: none; color: var(--fg-2); }
+  .tabs button.active { background: var(--card); color: var(--fg); box-shadow: var(--shadow); }
+
+  .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--pill); }
+  .seg button { min-height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .seg button:hover:not(.active) { background: none; color: var(--fg-2); }
+  .seg button.active { background: var(--card); color: var(--fg); box-shadow: var(--shadow); }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    margin-bottom: 10px;
+  }
+
+  /* ---------------------------------------------------------- 评审要点 */
+  .notes-card { padding: 10px 14px; }
+  .notes-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 7px; }
+  .notes-head h3 { font-size: 12.5px; font-weight: 600; }
+  .inline-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-2); cursor: pointer; }
+  .notes-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 18px; font-size: 12px; color: var(--fg-2); }
+  .notes-list li { display: flex; gap: 7px; align-items: baseline; padding: 2px 5px; border-radius: 6px; cursor: pointer; min-width: 0; }
+  .notes-list li:hover { background: var(--pill); }
+  .notes-list li b { color: var(--fg); font-weight: 600; }
+  .notes-list .n {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: 10px;
+    font-weight: 600;
+    position: relative;
+    top: 2px;
+  }
+
+  .note-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font);
+    flex: none;
+  }
+  body.no-notes .note-dot { display: none; }
+
+  /* ---------------------------------------------------------- 列表条 */
+  .list-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 10px; }
+  .list-bar .muted { font-size: 12px; }
+  .empty-state { padding: 34px 16px; text-align: center; color: var(--muted); }
+  .empty-state b { display: block; margin-bottom: 3px; color: var(--fg); font-weight: 500; }
+
+  /* ---------------------------------------------------------- 列表 */
+  .list {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  .list > .row:first-child { border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+  .list > .row:last-child { border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
+  .list > .row:only-child { border-radius: calc(var(--radius) - 1px); }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 10px 8px 13px; }
+  .row + .row { border-top: 1px solid var(--line-2); }
+  .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .row-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+  .row-name { font-weight: 500; letter-spacing: -.005em; overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+  .row-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); min-width: 0; }
+  .row-sub > span { min-width: 0; }
+  .row-crons { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+  .row-side { flex: none; display: flex; align-items: center; gap: 2px; }
+  .row.off .row-name { color: var(--fg-2); }
+  .row.off .cron-chip { opacity: .6; }
+  .row:hover { background: var(--card-2); }
+  .confirm-text { font-size: 12px; color: var(--fg-2); }
+
+  /* ---------------------------------------------------------- 徽标 */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 8px;
+    height: 18px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    background: var(--pill);
+    color: var(--fg-2);
+  }
+  .status-online { background: var(--blue-soft); color: var(--blue); }
+  .status-offline { background: var(--pill); color: var(--fg-2); }
+  .badge.rev { font-family: var(--code); font-size: 10.5px; padding: 0 6px; }
+  .badge.stale { background: var(--amber-soft); color: var(--amber); }
+
+  /* ---------------------------------------------------------- cron 元素 */
+  .cron-chip {
+    display: inline-block;
+    font-family: var(--code);
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--pill);
+    color: var(--fg-2);
+    white-space: nowrap;
+  }
+  .cron-chip.big { font-size: 13px; padding: 2px 9px; background: var(--accent-soft); color: var(--accent); }
+  .cron-desc { color: var(--fg-2); }
+
+  /* ---------------------------------------------------------- 触发记录 */
+  .occ-panel { padding: 8px 13px 10px; background: var(--card-2); border-top: 1px solid var(--line-2); }
+  .occ-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; margin-bottom: 5px; }
+  .occ-head b { font-weight: 600; }
+  .occ-head .muted { font-size: 11.5px; }
+  .occ-list { display: flex; flex-direction: column; gap: 4px; }
+  .occ-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; min-height: 22px; }
+  .occ-time { font-family: var(--code); font-size: 11.5px; color: var(--fg-2); white-space: nowrap; }
+  .occ-detail { color: var(--muted); font-size: 11.5px; }
+  .job-id { font-family: var(--code); font-size: 11px; color: var(--faint); }
+
+  /* ---------------------------------------------------------- 编辑器 */
+  .copy-banner {
+    display: flex;
+    gap: 6px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+  }
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-2); min-width: 0; }
+  .field small { color: var(--muted); font-size: 11.5px; }
+  .field > input, .field > select { width: 100%; }
+  .field.checkbox { flex-direction: row; align-items: center; gap: 7px; }
+  .field.checkbox input { width: 15px; height: 15px; }
+  .field small code {
+    font-size: 11px;
+    background: var(--pill);
+    padding: 0 4px;
+    border-radius: 4px;
+    color: var(--fg-2);
+  }
+  .form-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .mono { font-family: var(--code) !important; }
+
+  /* 时间点区块 */
+  .section-block { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-2); }
+  .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .section-head h4 { margin: 0; font-size: 12.5px; font-weight: 600; }
+  .section-head .muted { font-size: 11.5px; }
+  .shared-hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    margin-bottom: 10px;
+    border-radius: 8px;
+    background: var(--card-2);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .cron-entry {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    margin-bottom: 8px;
+    overflow: hidden;
+  }
+  .entry-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    background: var(--card-2);
+    border-bottom: 1px solid var(--line-2);
+  }
+  .entry-no { font-size: 11.5px; color: var(--muted); font-weight: 500; white-space: nowrap; }
+  .entry-head .entry-switch { margin-left: auto; }
+  .entry-switch { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--fg-2); cursor: pointer; white-space: nowrap; user-select: none; }
+  .entry-switch input { width: 14px; height: 14px; margin: 0; }
+  .cron-entry.off { background: var(--card-2); }
+  .cron-entry.off .entry-body { opacity: .55; }
+  .cron-entry.off .cron-chip.big { opacity: .55; text-decoration: line-through; }
+  .cron-entry.off .cron-human { opacity: .6; }
+  .cron-chip.off { opacity: .55; text-decoration: line-through; }
+  .entry-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .entry-error { min-height: 0; font-size: 11.5px; }
+  .entry-error:empty { display: none; }
+
+  .preset-grid { display: flex; align-items: flex-end; gap: 10px 16px; flex-wrap: wrap; }
+  .preset-grid .field { min-width: 108px; }
+  .day-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+  .day-chip {
+    width: 28px;
+    min-height: 26px;
+    padding: 0;
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--fg-2);
+    box-shadow: 0 0 0 1px var(--line);
+    font-size: 12px;
+  }
+  .day-chip:hover:not(.on) { background: var(--pill); }
+  .day-chip.on { background: var(--accent); color: var(--accent-fg); box-shadow: none; font-weight: 600; }
+  .cron-fields { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px 10px; }
+  .cron-fields input { width: 100%; font-family: var(--code); text-align: center; }
+  .cron-hint { font-size: 11.5px; color: var(--muted); }
+  .cron-hint code { font-size: 11px; background: var(--pill); padding: 0 4px; border-radius: 4px; }
+
+  /* 合并预览 */
+  .cron-next { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); }
+  .cron-next-title { font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
+  #cron-next-list { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+  #cron-next-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex-wrap: wrap; }
+  #cron-next-list .idx { flex: none; width: 14px; text-align: right; color: var(--faint); font-variant-numeric: tabular-nums; font-size: 11px; }
+  #cron-next-list .when { font-family: var(--code); font-size: 11.5px; color: var(--fg); white-space: nowrap; }
+  #cron-next-list .rel { color: var(--muted); font-size: 11.5px; }
+  #cron-next-list .from { font-size: 10.5px; color: var(--faint); }
+  #cron-next-list li.empty { color: var(--muted); }
+  #cron-next-list li.dup-hint { color: var(--amber); font-size: 11.5px; }
+
+  /* ---------------------------------------------------------- 提示与高亮 */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: max(22px, env(safe-area-inset-bottom, 0px));
+    transform: translate(-50%, 12px);
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: var(--fg);
+    color: var(--bg);
+    font-size: 12.5px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .25);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .18s, transform .18s;
+    max-width: calc(100vw - 32px);
+    text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @keyframes flash-ring {
+    0% { box-shadow: 0 0 0 0 var(--accent-soft); }
+    35% { box-shadow: 0 0 0 4px var(--accent); }
+    100% { box-shadow: 0 0 0 0 transparent; }
+  }
+  .flash { animation: flash-ring 1.1s ease-out 1; border-radius: 8px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .flash { animation: none; outline: 2px solid var(--accent); }
+    .toast { transition: none; }
+  }
+
+  /* ---------------------------------------------------------- 窄屏 */
+  @media (max-width: 720px) {
+    .form-grid { grid-template-columns: 1fr; }
+    .notes-list { grid-template-columns: 1fr; }
+    .cron-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .row-side { width: 100%; justify-content: flex-start; }
+    .tabs button, .seg button { min-height: 32px; }
+    button.small { min-height: 32px; }
+    .field > input, .field > select { min-height: 34px; }
+    .entry-head .seg { margin-left: 0; width: 100%; }
+  }
+</style>
+
+<div class="page" id="app">
+  <header class="page-head">
+    <h2>计划调度</h2>
+    <span class="muted">模板、设备组和定时规则</span>
+    <span class="proto-pill">交互原型</span>
+    <span class="spacer"></span>
+    <span class="muted proto-note">示例数据，不会保存到控制台</span>
+  </header>
+
+  <div class="tabs" id="plans-tabs" role="tablist" aria-label="计划调度">
+    <button type="button" role="tab" aria-selected="false" data-tab="templates">模板</button>
+    <button type="button" role="tab" aria-selected="false" data-tab="groups">设备组</button>
+    <button type="button" role="tab" aria-selected="true" class="active" data-tab="schedules">定时</button>
+  </div>
+
+  <section class="card notes-card" id="notes-card" aria-label="评审要点">
+    <div class="notes-head">
+      <h3>评审要点</h3>
+      <label class="inline-check"><input type="checkbox" id="show-notes" checked><span>显示编号标注</span></label>
+      <span class="spacer"></span>
+      <button type="button" class="small" id="simulate-template" data-act="simulate-template">模拟模板更新</button>
+    </div>
+    <ol class="notes-list">
+      <li class="note-item" data-flash="1">
+        <span class="n">1</span>
+        <span><b>一条规则多个时间点</b>：模板、目标、时区、断点/忙时/补跑策略只配一次，触发时间可以加多条，每条单独启用/停用、各自写 Cron。</span>
+      </li>
+      <li class="note-item" data-flash="2">
+        <span class="n">2</span>
+        <span><b>列表平铺</b>：不再按模板分组，一条规则一行；行内直接列出它的全部 Cron，多了折成「+N」。</span>
+      </li>
+      <li class="note-item" data-flash="3">
+        <span class="n">3</span>
+        <span><b>合并预览</b>：启用的时间点合并、排序、去重后显示接下来 5 次，并标注来自第几个时间点；停用的不参与下次触发和预览。</span>
+      </li>
+      <li class="note-item" data-flash="4">
+        <span class="n">4</span>
+        <span><b>复制规则</b>：点「复制」带入全部时间点和策略，改名字或时间点后保存即为新规则。</span>
+      </li>
+    </ol>
+  </section>
+
+  <div id="content"></div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var TZ_OFFSET = { "Asia/Shanghai": 480, "UTC": 0 };
+  var WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
+  var PRESET_KINDS = [
+    ["daily", "每天"],
+    ["weekdays", "工作日（周一至周五）"],
+    ["weekly", "每周指定几天"],
+    ["monthly", "每月某日"],
+    ["interval", "每隔 N 分钟"],
+    ["hourly", "每小时第 N 分"]
+  ];
+  var CRON_MODES = [["preset", "预设"], ["custom", "自定义"], ["raw", "原始表达式"]];
+  var MAX_ENTRIES = 20;
+
+  var state = {
+    notes: true,
+    templates: [
+      { id: "tpl-daily", name: "日常任务", revision: 4 },
+      { id: "tpl-morning", name: "早间签到", revision: 1 },
+      { id: "tpl-balance", name: "余额快照", revision: 1, builtin: true }
+    ],
+    devices: [
+      { id: "dev-1", name: "小米14", status: "online", statusLabel: "在线" },
+      { id: "dev-2", name: "红米 Note 12", status: "offline", statusLabel: "离线" }
+    ],
+    groups: [
+      { id: "grp-all", name: "全部设备", deviceIds: ["dev-1", "dev-2"] }
+    ],
+    rules: [
+      {
+        id: "r1", name: "日常任务 · 早晚两班",
+        templateId: "tpl-daily", templateRev: 4,
+        targetType: "device", targetId: "dev-1",
+        crons: [{ cron: "0 8 * * *", enabled: true }, { cron: "0 20 * * *", enabled: true }],
+        timezone: "Asia/Shanghai", resume: "continue", busy: "skip",
+        misfire: "skip", grace: 0, priority: 0, enabled: true, builtin: false
+      },
+      {
+        id: "r2", name: "午间补跑",
+        templateId: "tpl-daily", templateRev: 3,
+        targetType: "device", targetId: "dev-1",
+        crons: [{ cron: "30 12 * * *", enabled: true }, { cron: "0 15 * * 1-5", enabled: false }],
+        timezone: "Asia/Shanghai", resume: "continue", busy: "queue",
+        misfire: "latest", grace: 300, priority: 0, enabled: true, builtin: false
+      },
+      {
+        id: "r3", name: "余额快照",
+        templateId: "tpl-balance", templateRev: 1,
+        targetType: "device", targetId: "dev-1",
+        crons: [{ cron: "50 * * * *", enabled: true }],
+        timezone: "Asia/Shanghai", resume: "continue", busy: "skip",
+        misfire: "skip", grace: 0, priority: -1, enabled: true, builtin: true
+      },
+      {
+        id: "r4", name: "周末早间签到",
+        templateId: "tpl-morning", templateRev: 1,
+        targetType: "group", targetId: "grp-all",
+        crons: [{ cron: "0 10 * * 6,0", enabled: true }],
+        timezone: "Asia/Shanghai", resume: "fresh", busy: "skip",
+        misfire: "skip", grace: 0, priority: 0, enabled: false, builtin: false
+      }
+    ],
+    editor: null,
+    occFor: null,
+    confirmDelete: null,
+    seq: 20,
+    entrySeq: 1
+  };
+  var noteCtx = {};
+  var toastTimer = null;
+
+  // ------------------------------------------------------------ 基础
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+  function toast(msg) {
+    var el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove("show"); }, 2600);
+  }
+
+  function nextEntryUid() { return "e" + (state.entrySeq++); }
+
+  // ------------------------------------------------------------ Cron 解析
+  // 与后端 coinpilot/control/scheduling.py 同规则：5 字段、* 范围 列表 步长。
+  function parseCronField(raw, low, high, isDow) {
+    var text = String(raw).trim();
+    if (!text) throw new Error("cron 字段不能为空");
+    var values = {};
+    var parts = text.split(",");
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].trim();
+      if (!part) throw new Error("cron 字段格式错误: " + raw);
+      var step = 1;
+      var base = part;
+      if (part.indexOf("/") >= 0) {
+        var pair = part.split("/");
+        base = pair[0];
+        var stepText = pair[1];
+        if (!/^\d+$/.test(stepText) || parseInt(stepText, 10) <= 0) {
+          throw new Error("cron 步长无效: " + part);
+        }
+        step = parseInt(stepText, 10);
+      }
+      var start, end;
+      if (base === "*") {
+        start = low;
+        end = high;
+      } else if (base.indexOf("-") >= 0) {
+        var range = base.split("-");
+        if (!/^\d+$/.test(range[0]) || !/^\d+$/.test(range[1])) {
+          throw new Error("cron 范围无效: " + part);
+        }
+        start = parseInt(range[0], 10);
+        end = parseInt(range[1], 10);
+        if (part.indexOf("/") >= 0 && start > end) throw new Error("cron 范围无效: " + part);
+      } else if (/^\d+$/.test(base)) {
+        start = parseInt(base, 10);
+        end = part.indexOf("/") >= 0 ? high : start;
+      } else {
+        throw new Error("cron 字段格式错误: " + part);
+      }
+      if (start < low || end > high || start > end) {
+        throw new Error("cron 数值超出范围 " + low + "-" + high + ": " + part);
+      }
+      for (var v = start; v <= end; v += step) {
+        values[isDow && v === 7 ? 0 : v] = true;
+      }
+    }
+    return values;
+  }
+
+  function keysSorted(obj) {
+    return Object.keys(obj).map(Number).sort(function (a, b) { return a - b; });
+  }
+
+  function parseCron(text) {
+    var fields = String(text == null ? "" : text).trim().split(/\s+/).filter(Boolean);
+    if (fields.length !== 5) throw new Error("cron 必须包含 5 个字段：分 时 日 月 周");
+    var bounds = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
+    var parsed = fields.map(function (field, index) {
+      return parseCronField(field, bounds[index][0], bounds[index][1], index === 4);
+    });
+    var domWild = fields[2].trim() === "*" || fields[2].trim() === "*/1";
+    var dowWild = fields[4].trim() === "*" || fields[4].trim() === "*/1";
+    return {
+      fields: fields,
+      minutes: keysSorted(parsed[0]),
+      hours: keysSorted(parsed[1]),
+      days: keysSorted(parsed[2]),
+      months: keysSorted(parsed[3]),
+      weekdays: keysSorted(parsed[4]),
+      domWild: domWild,
+      dowWild: dowWild
+    };
+  }
+
+  function dayMatches(spec, year, month, day) {
+    var dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    var domMatch = spec.days.indexOf(day) >= 0;
+    var dowMatch = spec.weekdays.indexOf(dow) >= 0;
+    if (spec.domWild && spec.dowWild) return true;
+    if (spec.domWild) return dowMatch;
+    if (spec.dowWild) return domMatch;
+    return domMatch || dowMatch;
+  }
+
+  function tzOffsetMs(tzName) {
+    var minutes = TZ_OFFSET[tzName] === undefined ? 480 : TZ_OFFSET[tzName];
+    return minutes * 60000;
+  }
+
+  function nextFireMs(spec, tzName, afterMs) {
+    var off = tzOffsetMs(tzName);
+    var local = new Date(afterMs + off);
+    var startDay = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+    for (var i = 0; i <= 366 * 5; i++) {
+      var dt = new Date(startDay + i * 86400000);
+      var yy = dt.getUTCFullYear(), mm = dt.getUTCMonth() + 1, dd = dt.getUTCDate();
+      if (spec.months.indexOf(mm) < 0) continue;
+      if (!dayMatches(spec, yy, mm, dd)) continue;
+      for (var hi = 0; hi < spec.hours.length; hi++) {
+        for (var mi = 0; mi < spec.minutes.length; mi++) {
+          var cand = Date.UTC(yy, mm - 1, dd, spec.hours[hi], spec.minutes[mi]) - off;
+          if (cand > afterMs) return cand;
+        }
+      }
+    }
+    throw new Error("未来 5 年内没有符合 cron 的触发时间");
+  }
+
+  function nextFires(spec, tzName, count, afterMs) {
+    var out = [];
+    var cursor = afterMs;
+    for (var i = 0; i < count; i++) {
+      var nf = nextFireMs(spec, tzName, cursor);
+      out.push(nf);
+      cursor = nf;
+    }
+    return out;
+  }
+
+  function previousFires(spec, tzName, count, nowMs) {
+    var cursor = nowMs - 10 * 86400000;
+    var out = [];
+    for (var n = 0; n < 800; n++) {
+      var nf;
+      try { nf = nextFireMs(spec, tzName, cursor); } catch (e) { break; }
+      if (nf > nowMs) break;
+      out.push(nf);
+      cursor = nf;
+    }
+    return out.reverse().slice(0, count);
+  }
+
+  function fmtLocal(ms, tzName, opts) {
+    var off = tzOffsetMs(tzName);
+    var d = new Date(ms + off);
+    var prefix = opts && opts.year ? d.getUTCFullYear() + "-" : "";
+    return prefix + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) +
+      " 周" + WEEKDAY_NAMES[d.getUTCDay()] +
+      " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+  }
+
+  function relLabel(ms, nowMs) {
+    var diff = ms - nowMs;
+    if (diff < 0) return "已过期";
+    var mins = Math.round(diff / 60000);
+    if (mins < 1) return "不到 1 分钟";
+    if (mins < 60) return "还有 " + mins + " 分钟";
+    var hours = Math.floor(mins / 60);
+    var rem = mins % 60;
+    if (hours < 24) return "还有 " + hours + " 小时" + (rem ? " " + rem + " 分" : "");
+    var days = Math.floor(hours / 24);
+    var rh = hours % 24;
+    return "还有 " + days + " 天" + (rh ? " " + rh + " 小时" : "");
+  }
+
+  function describeCron(fields) {
+    var mi = fields[0].trim(), hh = fields[1].trim();
+    var dom = fields[2].trim(), mon = fields[3].trim(), dow = fields[4].trim();
+    if (mon !== "*") return "";
+    if (/^\*\/\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      return "每隔 " + mi.split("/")[1] + " 分钟";
+    }
+    if (/^\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      return "每小时第 " + parseInt(mi, 10) + " 分";
+    }
+    if (!/^\d+$/.test(mi) || !/^\d+$/.test(hh)) return "";
+    var t = pad2(parseInt(hh, 10)) + ":" + pad2(parseInt(mi, 10));
+    if (dom === "*" && dow === "*") return "每天 " + t;
+    if (dom === "*" && dow === "1-5") return "工作日 " + t;
+    if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) {
+      var uniq = [];
+      dow.split(",").forEach(function (n) {
+        var v = parseInt(n, 10) === 7 ? 0 : parseInt(n, 10);
+        if (uniq.indexOf(v) < 0) uniq.push(v);
+      });
+      uniq.sort(function (a, b) { return (a === 0 ? 7 : a) - (b === 0 ? 7 : b); });
+      if (uniq.length === 2 && uniq.indexOf(0) >= 0 && uniq.indexOf(6) >= 0) return "周末 " + t;
+      return "每周" + uniq.map(function (n) { return WEEKDAY_NAMES[n]; }).join("、") + " " + t;
+    }
+    if (/^\d+$/.test(dom) && dow === "*") return "每月 " + parseInt(dom, 10) + " 日 " + t;
+    return "";
+  }
+
+  function describeText(text) {
+    try { return describeCron(parseCron(text).fields) || "自定义表达式"; }
+    catch (e) { return ""; }
+  }
+
+  function buildPresetCron(p) {
+    var parts = String(p.time || "08:00").split(":");
+    var hh = parseInt(parts[0], 10);
+    if (isNaN(hh)) hh = 8;
+    var mi = parseInt(parts[1], 10);
+    if (isNaN(mi)) mi = 0;
+    if (p.kind === "daily") return mi + " " + hh + " * * *";
+    if (p.kind === "weekdays") return mi + " " + hh + " * * 1-5";
+    if (p.kind === "weekly") {
+      var days = p.days.slice().sort(function (a, b) {
+        return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+      });
+      if (!days.length) return null;
+      var joined = days.join(",");
+      if (joined === "1,2,3,4,5") joined = "1-5";
+      return mi + " " + hh + " * * " + joined;
+    }
+    if (p.kind === "monthly") return mi + " " + hh + " " + (p.dom || 1) + " * *";
+    if (p.kind === "interval") {
+      var step = Math.max(1, Math.min(59, Math.round(Number(p.interval) || 1)));
+      return "*/" + step + " * * * *";
+    }
+    if (p.kind === "hourly") {
+      var minute = Math.max(0, Math.min(59, Math.round(Number(p.minute) || 0)));
+      return minute + " * * * *";
+    }
+    return mi + " " + hh + " * * *";
+  }
+
+  function defaultPreset() {
+    return { kind: "daily", time: "08:00", days: [1, 2, 3, 4, 5], dom: 1, interval: 30, minute: 0 };
+  }
+
+  function detectPreset(text) {
+    var p;
+    try { p = parseCron(text); } catch (e) { return null; }
+    var mi = p.fields[0].trim(), hh = p.fields[1].trim();
+    var dom = p.fields[2].trim(), mon = p.fields[3].trim(), dow = p.fields[4].trim();
+    if (mon !== "*") return null;
+    if (/^\*\/\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      var interval = defaultPreset();
+      interval.kind = "interval";
+      interval.interval = parseInt(mi.split("/")[1], 10);
+      return interval;
+    }
+    if (/^\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      var hourly = defaultPreset();
+      hourly.kind = "hourly";
+      hourly.minute = parseInt(mi, 10);
+      return hourly;
+    }
+    if (!/^\d+$/.test(mi) || !/^\d+$/.test(hh)) return null;
+    var time = pad2(parseInt(hh, 10)) + ":" + pad2(parseInt(mi, 10));
+    if (dom === "*" && dow === "*") {
+      var daily = defaultPreset();
+      daily.kind = "daily";
+      daily.time = time;
+      return daily;
+    }
+    if (dom === "*" && dow === "1-5") {
+      var weekdays = defaultPreset();
+      weekdays.kind = "weekdays";
+      weekdays.time = time;
+      return weekdays;
+    }
+    if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) {
+      var days = [];
+      dow.split(",").forEach(function (n) {
+        var v = parseInt(n, 10) === 7 ? 0 : parseInt(n, 10);
+        if (days.indexOf(v) < 0) days.push(v);
+      });
+      days.sort(function (a, b) { return (a === 0 ? 7 : a) - (b === 0 ? 7 : b); });
+      var weekly = defaultPreset();
+      weekly.kind = "weekly";
+      weekly.time = time;
+      weekly.days = days;
+      return weekly;
+    }
+    if (/^\d+$/.test(dom) && dow === "*") {
+      var monthly = defaultPreset();
+      monthly.kind = "monthly";
+      monthly.time = time;
+      monthly.dom = parseInt(dom, 10);
+      return monthly;
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------ 数据辅助
+  function ruleById(id) {
+    return state.rules.find(function (r) { return r.id === id; }) || null;
+  }
+
+  function templateOf(id) {
+    return state.templates.find(function (t) { return t.id === id; }) || null;
+  }
+
+  function targetOptionsHtml(type, selected) {
+    var items = type === "group" ? state.groups : state.devices;
+    return items.map(function (item) {
+      var label = type === "group"
+        ? item.name + "（" + item.deviceIds.length + " 台）"
+        : item.name + (item.statusLabel ? " · " + item.statusLabel : "");
+      return '<option value="' + esc(item.id) + '"' + (item.id === selected ? " selected" : "") + ">" + esc(label) + "</option>";
+    }).join("");
+  }
+
+  function targetLabel(rule) {
+    if (rule.targetType === "group") {
+      var g = state.groups.find(function (x) { return x.id === rule.targetId; });
+      return "设备组 " + (g ? g.name + "（" + g.deviceIds.length + " 台）" : rule.targetId);
+    }
+    var d = state.devices.find(function (x) { return x.id === rule.targetId; });
+    return "设备 " + (d ? d.name : rule.targetId);
+  }
+
+  function copyName(base) {
+    var candidate = base + " 副本";
+    var n = 2;
+    while (state.rules.some(function (r) { return r.name === candidate; })) {
+      candidate = base + " 副本 " + n;
+      n += 1;
+    }
+    return candidate;
+  }
+
+  function fakeJobId(ruleIdx, i) {
+    var n = (((ruleIdx + 1) * 7919) + ((i + 1) * 104729)) % 0xffffffff;
+    var s = n.toString(16);
+    while (s.length < 8) s = "0" + s;
+    return s.slice(0, 8);
+  }
+
+  // 一条规则所有时间点的下一次触发（去重升序）；items 为 [{text, idx}]，只传启用的
+  function mergedNext(items, timezone, count, now) {
+    var all = [];
+    items.forEach(function (item) {
+      var spec;
+      try { spec = parseCron(item.text); } catch (e) { return; }
+      try {
+        nextFires(spec, timezone, count, now).forEach(function (t) {
+          all.push({ ms: t, idx: item.idx });
+        });
+      } catch (e) { /* 无未来触发 */ }
+    });
+    all.sort(function (a, b) { return a.ms - b.ms; });
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < all.length && out.length < count; i++) {
+      if (seen[all[i].ms]) continue;
+      seen[all[i].ms] = true;
+      out.push(all[i]);
+    }
+    return out;
+  }
+
+  function occurrencesFor(rule) {
+    var all = [];
+    rule.crons.forEach(function (item, idx) {
+      if (item.enabled === false) return;
+      var spec;
+      try { spec = parseCron(item.cron); } catch (e) { return; }
+      try {
+        previousFires(spec, rule.timezone, 6, Date.now()).forEach(function (t) {
+          all.push({ ms: t, idx: idx });
+        });
+      } catch (e) { /* 忽略 */ }
+    });
+    var seen = {};
+    var uniq = [];
+    all.sort(function (a, b) { return b.ms - a.ms; });
+    all.forEach(function (item) {
+      if (seen[item.ms]) return;
+      seen[item.ms] = true;
+      uniq.push(item);
+    });
+    var seed = state.rules.indexOf(rule);
+    return uniq.slice(0, 6).map(function (item, i) {
+      if ((i + seed) % 4 === 2) {
+        return { time: item.ms, idx: item.idx, outcome: "skipped", reasonLabel: "设备忙，按「跳过本次」处理" };
+      }
+      return { time: item.ms, idx: item.idx, outcome: "queued", jobId: fakeJobId(seed, i) };
+    });
+  }
+
+  // ------------------------------------------------------------ 渲染：列表
+  function renderList() {
+    var now = Date.now();
+    noteCtx = {};
+    var parts = [listBarHtml()];
+    if (!state.rules.length) {
+      parts.push('<div class="card empty-state"><b>还没有定时规则</b>按 Cron 表达式把模板定期投给设备或设备组。</div>');
+      return parts.join("");
+    }
+    parts.push('<div class="list">' + state.rules.map(function (rule) {
+      return renderRuleWithOcc(rule, now);
+    }).join("") + "</div>");
+    return parts.join("");
+  }
+
+  function listBarHtml() {
+    return '<div class="list-bar">' +
+      '<span class="muted">共 ' + state.rules.length + " 条规则</span>" +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="primary small" data-act="new">新建定时规则</button>' +
+      "</div>";
+  }
+
+  function renderRuleWithOcc(rule, now) {
+    var out = renderRuleRow(rule, now);
+    if (state.occFor === rule.id) out += renderOccPanel(rule);
+    return out;
+  }
+
+  function renderCronChips(rule) {
+    var max = 3;
+    var shown = rule.crons.slice(0, max);
+    var chips = shown.map(function (item) {
+      var off = item.enabled === false;
+      return '<code class="cron-chip' + (off ? " off" : "") + '"' +
+        (off ? ' title="这个时间点已停用"' : "") + ">" + esc(item.cron) + "</code>";
+    }).join("");
+    if (rule.crons.length > max) {
+      chips += '<span class="badge">+' + (rule.crons.length - max) + "</span>";
+    }
+    return '<span class="row-crons">' + chips + "</span>";
+  }
+
+  function renderRuleRow(rule, now) {
+    var tpl = templateOf(rule.templateId);
+    var rev = tpl ? tpl.revision : 0;
+    var stale = rule.templateRev < rev;
+    var activeCrons = rule.crons.map(function (c, i) {
+      return { text: c.cron, idx: i, enabled: c.enabled !== false };
+    }).filter(function (x) { return x.enabled; });
+    var nextText = "";
+    if (rule.enabled) {
+      var next = mergedNext(activeCrons, rule.timezone, 1, now)[0];
+      if (next) {
+        nextText = "下次 " + fmtLocal(next.ms, rule.timezone) + "（" + relLabel(next.ms, now) + "）";
+      }
+    }
+    var policies = [
+      rule.resume === "fresh" ? "忽略已完成记录重新执行" : "继续原断点",
+      "忙时" + (rule.busy === "queue" ? "排队" : "跳过"),
+      rule.misfire === "latest"
+        ? "补最近一次（宽限 " + rule.grace + " 秒）"
+        : "不补触发"
+    ].join(" · ");
+
+    var copyNote = "";
+    if (!noteCtx.copy) { noteCtx.copy = true; copyNote = ' data-note="4"'; }
+
+    var confirming = state.confirmDelete === rule.id;
+    var sideHtml;
+    if (confirming) {
+      sideHtml = '<span class="confirm-text">删除「' + esc(rule.name) + "」？</span>" +
+        '<button type="button" class="small" style="background:var(--red);color:var(--danger-fg)" data-act="delete-confirm" data-id="' + esc(rule.id) + '">删除</button>' +
+        '<button type="button" class="small" data-act="delete-cancel">取消</button>';
+    } else {
+      sideHtml =
+        '<button type="button" class="small" data-act="copy" data-id="' + esc(rule.id) + '"' + copyNote +
+        ' title="带入全部时间点和策略，新建一条规则">复制' + (copyNote ? '<span class="note-dot">4</span>' : "") + "</button>" +
+        '<button type="button" class="small" data-act="edit" data-id="' + esc(rule.id) + '">编辑</button>' +
+        '<button type="button" class="small" data-act="toggle" data-id="' + esc(rule.id) + '">' +
+        (rule.enabled ? "停用" : "启用") + "</button>" +
+        '<button type="button" class="small" data-act="occ" data-id="' + esc(rule.id) + '">触发记录</button>' +
+        '<button type="button" class="small danger" data-act="delete" data-id="' + esc(rule.id) + '"' +
+        (rule.builtin ? ' disabled title="内置规则不可删除"' : "") + ">删除</button>";
+    }
+
+    var cronsNote = "";
+    if (!noteCtx.crons) { noteCtx.crons = true; cronsNote = ' data-note="2"'; }
+
+    var enabledCount = activeCrons.length;
+    var offCount = rule.crons.length - enabledCount;
+    var pointBadge = rule.crons.length + " 个时间点" +
+      (offCount ? '（' + offCount + " 停用）" : "");
+
+    return '<div class="row' + (rule.enabled ? "" : " off") + '" data-rule="' + esc(rule.id) + '">' +
+      '<div class="row-main">' +
+      '<div class="row-title">' +
+      '<span class="row-name">' + esc(rule.name) + "</span>" +
+      '<span class="badge ' + (rule.enabled ? "status-online" : "status-offline") + '">' +
+      (rule.enabled ? "已启用" : "已停用") + "</span>" +
+      '<span class="badge">' + esc(pointBadge) + "</span>" +
+      (stale
+        ? '<span class="badge stale" title="规则仍在使用模板 r' + rule.templateRev + ' 的快照">快照 r' + rule.templateRev + "</span>"
+        : "") +
+      (rule.builtin ? '<span class="badge">内置</span>' : "") +
+      "</div>" +
+      '<div class="row-sub"' + cronsNote + ">" +
+      renderCronChips(rule) +
+      (rule.enabled
+        ? (nextText
+          ? "<span>·</span><span>" + esc(nextText) + "</span>"
+          : (activeCrons.length ? "" : "<span>·</span><span>全部时间点已停用</span>"))
+        : "<span>·</span><span>停用中</span>") +
+      "</div>" +
+      '<div class="row-sub">' +
+      "<span>" + esc(tpl ? tpl.name : rule.templateId) + "</span>" +
+      "<span>·</span><span>" + esc(targetLabel(rule)) + "</span>" +
+      "<span>·</span><span>" + esc(policies) + "</span>" +
+      (stale ? '<span>·</span><button type="button" class="small" data-act="sync-rule" data-id="' + esc(rule.id) + '">同步到 r' + rev + "</button>" : "") +
+      "</div>" +
+      "</div>" +
+      '<div class="row-side">' + sideHtml + "</div>" +
+      "</div>";
+  }
+
+  function renderOccPanel(rule) {
+    var items = occurrencesFor(rule);
+    var rows = items.map(function (o) {
+      var st = o.outcome === "queued" ? "status-online" : "status-offline";
+      var stLabel = o.outcome === "queued" ? "已生成作业" : "已跳过";
+      var detail = o.outcome === "queued"
+        ? '作业 <code class="job-id">' + esc(o.jobId) + "</code>"
+        : esc(o.reasonLabel);
+      return '<div class="occ-row">' +
+        '<span class="badge ' + st + '">' + stLabel + "</span>" +
+        '<span class="occ-time">' + esc(fmtLocal(o.time, rule.timezone)) + "</span>" +
+        '<span class="occ-detail">' + detail + "</span>" +
+        '<span class="occ-detail">· 时间点 ' + (o.idx + 1) + "</span>" +
+        "</div>";
+    }).join("");
+    var hint = rule.enabled ? "" : '<span class="muted">· 规则已停用，不会再产生新的触发</span>';
+    return '<div class="occ-panel">' +
+      '<div class="occ-head">' +
+      "<b>「" + esc(rule.name) + "」触发记录</b>" +
+      '<span class="muted">最近 ' + items.length + " 次 · " + esc(rule.timezone) + "</span>" + hint +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="small" data-act="occ-close">关闭</button>' +
+      "</div>" +
+      '<div class="occ-list">' + (rows || '<div class="muted">暂无触发记录</div>') + "</div>" +
+      "</div>";
+  }
+
+  // ------------------------------------------------------------ 渲染：编辑器
+  function newEntry(text, enabled) {
+    var preset = detectPreset(text);
+    var custom = { minute: "0", hour: "8", dom: "*", month: "*", dow: "*" };
+    try {
+      var p = parseCron(text);
+      custom = { minute: p.fields[0], hour: p.fields[1], dom: p.fields[2], month: p.fields[3], dow: p.fields[4] };
+    } catch (e) { /* 保留默认 */ }
+    return {
+      uid: nextEntryUid(),
+      mode: preset ? "preset" : "raw",
+      preset: preset || defaultPreset(),
+      custom: custom,
+      text: text || "0 8 * * *",
+      enabled: enabled !== false,
+      buildError: ""
+    };
+  }
+
+  function entryControlsHtml(en) {
+    var uid = en.uid;
+    if (en.mode === "preset") {
+      var p = en.preset;
+      var kindOptions = PRESET_KINDS.map(function (pair) {
+        return '<option value="' + pair[0] + '"' + (p.kind === pair[0] ? " selected" : "") + ">" + pair[1] + "</option>";
+      }).join("");
+      var showTime = p.kind === "daily" || p.kind === "weekdays" || p.kind === "weekly" || p.kind === "monthly";
+      var dayOrder = [[1, "一"], [2, "二"], [3, "三"], [4, "四"], [5, "五"], [6, "六"], [0, "日"]];
+      var dayChips = dayOrder.map(function (pair) {
+        var on = p.days.indexOf(pair[0]) >= 0;
+        return '<button type="button" class="day-chip' + (on ? " on" : "") + '" data-act="toggle-day" data-uid="' + uid +
+          '" data-day="' + pair[0] + '" aria-pressed="' + (on ? "true" : "false") + '">' + pair[1] + "</button>";
+      }).join("");
+      var domOptions = "";
+      for (var d = 1; d <= 31; d++) {
+        domOptions += '<option value="' + d + '"' + (p.dom === d ? " selected" : "") + ">" + d + " 日</option>";
+      }
+      return '<div class="preset-grid">' +
+        '<label class="field">频率<select id="kind-' + uid + '" data-uid="' + uid + '">' + kindOptions + "</select></label>" +
+        '<label class="field" id="f-time-' + uid + '"' + (showTime ? "" : " hidden") + '>时间' +
+        '<input id="time-' + uid + '" data-uid="' + uid + '" type="time" value="' + esc(p.time) + '"></label>' +
+        '<label class="field" id="f-dom-' + uid + '"' + (p.kind === "monthly" ? "" : " hidden") + ">每月第几天" +
+        '<select id="dom-' + uid + '" data-uid="' + uid + '">' + domOptions + "</select></label>" +
+        '<div class="field" id="f-week-' + uid + '"' + (p.kind === "weekly" ? "" : " hidden") + ">星期" +
+        '<div class="day-chips">' + dayChips + "</div></div>" +
+        '<label class="field" id="f-interval-' + uid + '"' + (p.kind === "interval" ? "" : " hidden") + ">间隔（分钟）" +
+        '<input id="interval-' + uid + '" data-uid="' + uid + '" type="number" min="1" max="59" step="1" value="' + esc(p.interval) + '"></label>' +
+        '<label class="field" id="f-minute-' + uid + '"' + (p.kind === "hourly" ? "" : " hidden") + ">每小时第几分钟" +
+        '<input id="minute-' + uid + '" data-uid="' + uid + '" type="number" min="0" max="59" step="1" value="' + esc(p.minute) + '"></label>' +
+        "</div>";
+    }
+    if (en.mode === "custom") {
+      var c = en.custom;
+      return '<div class="cron-fields">' +
+        '<label class="field"><span>分</span><input id="cfm-' + uid + '" data-uid="' + uid + '" data-cf="minute" value="' + esc(c.minute) + '" inputmode="numeric" autocomplete="off"><small>0–59</small></label>' +
+        '<label class="field"><span>时</span><input id="cfh-' + uid + '" data-uid="' + uid + '" data-cf="hour" value="' + esc(c.hour) + '" inputmode="numeric" autocomplete="off"><small>0–23</small></label>' +
+        '<label class="field"><span>日</span><input id="cfd-' + uid + '" data-uid="' + uid + '" data-cf="dom" value="' + esc(c.dom) + '" inputmode="numeric" autocomplete="off"><small>1–31</small></label>' +
+        '<label class="field"><span>月</span><input id="cfmon-' + uid + '" data-uid="' + uid + '" data-cf="month" value="' + esc(c.month) + '" inputmode="numeric" autocomplete="off"><small>1–12</small></label>' +
+        '<label class="field"><span>周</span><input id="cfw-' + uid + '" data-uid="' + uid + '" data-cf="dow" value="' + esc(c.dow) + '" inputmode="numeric" autocomplete="off"><small>0–7，0=周日</small></label>' +
+        "</div>" +
+        '<p class="cron-hint">每格支持 <code>*</code>、列表 <code>1,3</code>、范围 <code>1-5</code>、步长 <code>*/10</code>。</p>';
+    }
+    return '<label class="field">表达式' +
+      '<input id="raw-' + uid + '" data-uid="' + uid + '" class="mono" value="' + esc(en.text) + '" placeholder="分 时 日 月 周，例如 0 8 * * *" autocomplete="off" spellcheck="false">' +
+      '<small>五个字段：分 时 日 月 周。例：<code>*/30 * * * *</code>（每 30 分钟）、<code>0 19 * * 1-5</code>（工作日 19:00）。</small>' +
+      "</label>";
+  }
+
+  function entryHtml(en, index) {
+    var modeButtons = CRON_MODES.map(function (pair) {
+      var on = en.mode === pair[0];
+      return '<button type="button" role="tab" aria-selected="' + (on ? "true" : "false") +
+        '" class="' + (on ? "active" : "") + '" data-act="entry-mode" data-uid="' + en.uid +
+        '" data-mode="' + pair[0] + '">' + pair[1] + "</button>";
+    }).join("");
+    var desc = describeText(en.text);
+    var on = en.enabled !== false;
+    return '<div class="cron-entry' + (on ? "" : " off") + '" data-entry="' + en.uid + '">' +
+      '<div class="entry-head">' +
+      '<span class="entry-no">时间点 ' + (index + 1) + "</span>" +
+      '<code class="cron-chip big" data-role="chip">' + esc(en.text || "（空）") + "</code>" +
+      '<span class="cron-human" data-role="desc">' + esc(desc || "自定义表达式") + "</span>" +
+      '<label class="entry-switch" title="单独控制这个时间点是否触发">' +
+      '<input type="checkbox" id="en-' + en.uid + '" data-uid="' + en.uid + '"' + (on ? " checked" : "") + ">" +
+      '<span data-role="en-label">' + (on ? "启用" : "已停用") + "</span></label>" +
+      '<div class="seg" role="tablist" aria-label="时间点填写方式">' + modeButtons + "</div>" +
+      (index > 0
+        ? '<button type="button" class="small icon-button danger" data-act="entry-remove" data-uid="' + en.uid + '" title="删除这个时间点" aria-label="删除时间点 ' + (index + 1) + '">✕</button>'
+        : '<span style="width:26px;flex:none"></span>') +
+      "</div>" +
+      '<div class="entry-body">' +
+      '<div data-role="controls">' + entryControlsHtml(en) + "</div>" +
+      '<p class="entry-error error" data-role="error" role="alert"></p>' +
+      "</div>" +
+      "</div>";
+  }
+
+  function renderEditor() {
+    var ed = state.editor;
+    var tplOptions = state.templates.map(function (t) {
+      return '<option value="' + esc(t.id) + '"' + (t.id === ed.templateId ? " selected" : "") + ">" +
+        esc(t.name + " · r" + t.revision) + "</option>";
+    }).join("");
+    var timezoneOptions = Object.keys(TZ_OFFSET).map(function (z) {
+      var label = z === "Asia/Shanghai" ? "Asia/Shanghai（UTC+8）" : z;
+      return '<option value="' + esc(z) + '"' + (z === ed.timezone ? " selected" : "") + ">" + esc(label) + "</option>";
+    }).join("");
+    var title = ed.id ? "编辑定时规则" : (ed.copyFrom ? "复制定时规则" : "新建定时规则");
+    var copyBanner = ed.copyFrom
+      ? '<div class="copy-banner">已带入「' + esc(ed.copyFrom) + "」的模板、目标、策略和 " + ed.entries.length +
+        " 个时间点。修改名称或时间点后点「保存规则」生成新规则。</div>"
+      : "";
+    var entriesHtml = ed.entries.map(function (en, index) {
+      return entryHtml(en, index);
+    }).join("");
+
+    return '<div class="page-head">' +
+      '<button type="button" class="small page-back" data-act="cancel">← 定时列表</button>' +
+      "<h3>" + esc(title) + "</h3>" +
+      '<span class="spacer"></span>' +
+      (ed.copyFrom ? '<span class="badge">复制自「' + esc(ed.copyFrom) + "」</span>" : "") +
+      "</div>" +
+      copyBanner +
+      '<form id="schedule-form" class="card" novalidate>' +
+      '<div class="form-grid">' +
+      '<label class="field">名称<input id="sch-name" type="text" value="' + esc(ed.name) + '" placeholder="例如：日常任务早晚两班" required></label>' +
+      '<label class="field">模板<select id="sch-template">' + tplOptions + "</select>" +
+      "<small>保存时复制模板当前版本的快照</small></label>" +
+      '<label class="field">目标类型<select id="sch-target-type">' +
+      '<option value="device"' + (ed.targetType === "device" ? " selected" : "") + ">单台设备</option>" +
+      '<option value="group"' + (ed.targetType === "group" ? " selected" : "") + ">设备组</option>" +
+      "</select></label>" +
+      '<label class="field">目标<select id="sch-target">' + targetOptionsHtml(ed.targetType, ed.targetId) + "</select></label>" +
+      '<label class="field">时区<select id="sch-timezone">' + timezoneOptions + "</select>" +
+      "<small>所有时间点共用这个时区</small></label>" +
+      '<label class="field">断点方式<select id="sch-resume">' +
+      '<option value="continue"' + (ed.resume !== "fresh" ? " selected" : "") + ">继续原断点</option>" +
+      '<option value="fresh"' + (ed.resume === "fresh" ? " selected" : "") + ">忽略已完成记录重新执行</option>" +
+      "</select></label>" +
+      '<label class="field">设备忙时<select id="sch-busy">' +
+      '<option value="skip"' + (ed.busy !== "queue" ? " selected" : "") + ">跳过本次</option>" +
+      '<option value="queue"' + (ed.busy === "queue" ? " selected" : "") + ">排队</option>" +
+      "</select></label>" +
+      '<label class="field">错过触发<select id="sch-misfire">' +
+      '<option value="skip"' + (ed.misfire !== "latest" ? " selected" : "") + ">不补</option>" +
+      '<option value="latest"' + (ed.misfire === "latest" ? " selected" : "") + ">宽限期内补最近一次</option>" +
+      "</select></label>" +
+      '<label class="field">补跑宽限（秒）<input id="sch-grace" type="number" min="0" step="1" value="' + esc(ed.grace) + '"></label>' +
+      '<label class="field">优先级<input id="sch-priority" type="number" step="1" value="' + esc(ed.priority) + '"></label>' +
+      '<label class="field checkbox"><input id="sch-enabled" type="checkbox"' + (ed.enabled ? " checked" : "") + "><span>启用规则</span></label>" +
+      "</div>" +
+      '<div class="section-block" data-note="1">' +
+      '<div class="section-head">' +
+      '<span class="note-dot">1</span>' +
+      "<h4>触发时间</h4>" +
+      '<span class="muted" id="point-summary"></span>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="small ghost-line" data-act="entry-add">＋ 添加时间点</button>' +
+      "</div>" +
+      '<div class="shared-hint">上面的模板、目标、时区和各项策略由下面所有时间点共用；每条时间点只决定什么时候触发。</div>' +
+      '<div id="entries">' + entriesHtml + "</div>" +
+      '<div class="cron-next" data-note="3">' +
+      '<div class="cron-next-title">全部时间点合并后，接下来 5 次触发 · <span id="cron-tz-label">' + esc(ed.timezone) + "</span></div>" +
+      '<ol id="cron-next-list"></ol>' +
+      "</div>" +
+      "</div>" +
+      '<div class="form-actions">' +
+      '<button type="submit" class="primary">保存规则</button>' +
+      '<button type="button" data-act="cancel">取消</button>' +
+      "</div>" +
+      '<p id="form-error" class="error" role="alert"></p>' +
+      "</form>";
+  }
+
+  // ------------------------------------------------------------ 编辑器状态
+  function findEntry(uid) {
+    var ed = state.editor;
+    if (!ed) return null;
+    for (var i = 0; i < ed.entries.length; i++) {
+      if (ed.entries[i].uid === uid) return ed.entries[i];
+    }
+    return null;
+  }
+
+  function entryIndexOf(uid) {
+    var ed = state.editor;
+    if (!ed) return -1;
+    for (var i = 0; i < ed.entries.length; i++) {
+      if (ed.entries[i].uid === uid) return i;
+    }
+    return -1;
+  }
+
+  function computeEntry(en) {
+    if (en.mode === "preset") {
+      if (en.preset.kind === "weekly" && !en.preset.days.length) {
+        en.text = "";
+        en.buildError = "每周至少选择一天";
+        return;
+      }
+      en.buildError = "";
+      var built = buildPresetCron(en.preset);
+      en.text = built == null ? "" : built;
+      if (!built) en.buildError = "无法生成表达式";
+    } else if (en.mode === "custom") {
+      en.buildError = "";
+      var c = en.custom;
+      en.text = [c.minute, c.hour, c.dom, c.month, c.dow].map(function (x) {
+        var s = String(x == null ? "" : x).trim();
+        return s || "*";
+      }).join(" ");
+    } else {
+      en.buildError = "";
+    }
+  }
+
+  function updateEntryDom(en) {
+    var root = document.querySelector('.cron-entry[data-entry="' + en.uid + '"]');
+    if (!root) return;
+    root.classList.toggle("off", en.enabled === false);
+    var enLabel = root.querySelector('[data-role="en-label"]');
+    if (enLabel) enLabel.textContent = en.enabled === false ? "已停用" : "启用";
+    var chip = root.querySelector('[data-role="chip"]');
+    if (chip) chip.textContent = en.text || "（空）";
+    var desc = root.querySelector('[data-role="desc"]');
+    if (desc) desc.textContent = describeText(en.text) || "自定义表达式";
+    var errEl = root.querySelector('[data-role="error"]');
+    if (!errEl) return;
+    if (en.buildError) {
+      errEl.textContent = en.buildError;
+      return;
+    }
+    if (!String(en.text || "").trim()) {
+      errEl.textContent = "请填写 Cron 表达式";
+      return;
+    }
+    try {
+      parseCron(en.text);
+      errEl.textContent = "";
+    } catch (e) {
+      errEl.textContent = e.message;
+    }
+  }
+
+  function updateEntryVisibility(en) {
+    var uid = en.uid;
+    var k = en.preset.kind;
+    function set(id, show) {
+      var el = document.getElementById(id + "-" + uid);
+      if (el) el.hidden = !show;
+    }
+    set("f-time", ["daily", "weekdays", "weekly", "monthly"].indexOf(k) >= 0);
+    set("f-dom", k === "monthly");
+    set("f-week", k === "weekly");
+    set("f-interval", k === "interval");
+    set("f-minute", k === "hourly");
+  }
+
+  function rerenderEntryControls(en) {
+    var root = document.querySelector('.cron-entry[data-entry="' + en.uid + '"]');
+    if (!root) return;
+    var box = root.querySelector('[data-role="controls"]');
+    if (box) box.innerHTML = entryControlsHtml(en);
+    var seg = root.querySelectorAll('.entry-head .seg button');
+    for (var i = 0; i < seg.length; i++) {
+      var on = seg[i].dataset.mode === en.mode;
+      seg[i].classList.toggle("active", on);
+      seg[i].setAttribute("aria-selected", on ? "true" : "false");
+    }
+    updateEntryDom(en);
+    refreshPreview();
+  }
+
+  function refreshPreview() {
+    var ed = state.editor;
+    if (!ed) return;
+    var listEl = document.getElementById("cron-next-list");
+    var tzLabel = document.getElementById("cron-tz-label");
+    if (tzLabel) tzLabel.textContent = ed.timezone;
+    if (!listEl) return;
+    var seen = {};
+    var dupHtml = "";
+    ed.entries.forEach(function (en, i) {
+      if (en.enabled === false) return;
+      var t = String(en.text || "").trim();
+      if (!t) return;
+      if (seen[t] !== undefined) {
+        dupHtml += '<li class="dup-hint">时间点 ' + (i + 1) + " 与时间点 " + (seen[t] + 1) + " 表达式相同，请修改或删除其中一个</li>";
+      } else {
+        seen[t] = i;
+      }
+    });
+    var active = [];
+    ed.entries.forEach(function (en, i) {
+      if (en.enabled === false) return;
+      var t = String(en.text || "").trim();
+      if (t) active.push({ text: t, idx: i });
+    });
+    var summary = document.getElementById("point-summary");
+    if (summary) {
+      var enabledCount = ed.entries.filter(function (en) { return en.enabled !== false; }).length;
+      summary.textContent = "共 " + ed.entries.length + " 个时间点（" + enabledCount + " 个启用）· 最多 " + MAX_ENTRIES + " 个";
+    }
+    if (!active.length) {
+      var anyEnabled = ed.entries.some(function (en) { return en.enabled !== false; });
+      listEl.innerHTML = dupHtml + '<li class="empty">' +
+        esc(anyEnabled ? "先添加一个有效的时间点" : "所有时间点都已停用，不会触发") + "</li>";
+      return;
+    }
+    var now = Date.now();
+    var items;
+    try {
+      items = mergedNext(active, ed.timezone, 5, now);
+    } catch (e) {
+      listEl.innerHTML = dupHtml + '<li class="empty">' + esc(e.message) + "</li>";
+      return;
+    }
+    if (!items.length) {
+      listEl.innerHTML = dupHtml + '<li class="empty">这些时间点在可预见范围内都不会触发</li>';
+      return;
+    }
+    var off = tzOffsetMs(ed.timezone);
+    var nowYear = new Date(now + off).getUTCFullYear();
+    listEl.innerHTML = dupHtml + items.map(function (item, i) {
+      var candYear = new Date(item.ms + off).getUTCFullYear();
+      return "<li>" +
+        '<span class="idx">' + (i + 1) + "</span>" +
+        '<span class="when">' + esc(fmtLocal(item.ms, ed.timezone, { year: candYear !== nowYear })) + "</span>" +
+        '<span class="rel">' + esc(relLabel(item.ms, now)) + "</span>" +
+        '<span class="from">· 时间点 ' + (item.idx + 1) + "</span>" +
+        "</li>";
+    }).join("");
+  }
+
+  function syncSharedFields() {
+    var ed = state.editor;
+    if (!ed) return;
+    function val(id) {
+      var el = document.getElementById(id);
+      return el ? el.value : undefined;
+    }
+    var v;
+    v = val("sch-name"); if (v !== undefined) ed.name = v;
+    v = val("sch-template"); if (v !== undefined) ed.templateId = v;
+    v = val("sch-target-type"); if (v !== undefined) ed.targetType = v;
+    v = val("sch-target"); if (v !== undefined) ed.targetId = v;
+    v = val("sch-timezone"); if (v !== undefined) ed.timezone = v;
+    v = val("sch-resume"); if (v !== undefined) ed.resume = v;
+    v = val("sch-busy"); if (v !== undefined) ed.busy = v;
+    v = val("sch-misfire"); if (v !== undefined) ed.misfire = v;
+    v = val("sch-grace"); if (v !== undefined) ed.grace = Number(v) || 0;
+    v = val("sch-priority"); if (v !== undefined) ed.priority = Number(v) || 0;
+    var en = document.getElementById("sch-enabled");
+    if (en) ed.enabled = en.checked;
+  }
+
+  function switchEntryMode(uid, mode) {
+    var en = findEntry(uid);
+    if (!en || en.mode === mode) return;
+    if (mode === "custom") {
+      try {
+        var p = parseCron(en.text);
+        en.custom = { minute: p.fields[0], hour: p.fields[1], dom: p.fields[2], month: p.fields[3], dow: p.fields[4] };
+      } catch (e) { /* 保留上次值 */ }
+    } else if (mode === "preset") {
+      var preset = detectPreset(en.text);
+      if (!preset) {
+        preset = defaultPreset();
+        try {
+          var q = parseCron(en.text);
+          if (/^\d+$/.test(q.fields[0]) && /^\d+$/.test(q.fields[1])) {
+            preset.time = pad2(parseInt(q.fields[1], 10)) + ":" + pad2(parseInt(q.fields[0], 10));
+          }
+        } catch (e2) { /* 默认时间 */ }
+      }
+      en.preset = preset;
+    }
+    en.mode = mode;
+    computeEntry(en);
+    rerenderEntryControls(en);
+  }
+
+  function toggleEntryDay(uid, day) {
+    var en = findEntry(uid);
+    if (!en) return;
+    var days = en.preset.days;
+    var idx = days.indexOf(day);
+    if (idx >= 0) days.splice(idx, 1); else days.push(day);
+    var btn = document.querySelector('.day-chip[data-uid="' + uid + '"][data-day="' + day + '"]');
+    if (btn) {
+      var on = idx < 0;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    computeEntry(en);
+    updateEntryDom(en);
+    refreshPreview();
+  }
+
+  function addEntry() {
+    var ed = state.editor;
+    if (!ed) return;
+    if (ed.entries.length >= MAX_ENTRIES) {
+      toast("一条规则最多 " + MAX_ENTRIES + " 个时间点");
+      return;
+    }
+    syncSharedFields();
+    var en = newEntry("0 20 * * *");
+    ed.entries.push(en);
+    render();
+    var root = document.querySelector('.cron-entry[data-entry="' + en.uid + '"]');
+    if (root) root.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  function removeEntry(uid) {
+    var ed = state.editor;
+    if (!ed) return;
+    syncSharedFields();
+    var idx = entryIndexOf(uid);
+    if (idx < 0) return;
+    if (ed.entries.length <= 1) {
+      toast("至少要保留一个时间点");
+      return;
+    }
+    ed.entries.splice(idx, 1);
+    render();
+    toast("已删除时间点 " + (idx + 1));
+  }
+
+  // ------------------------------------------------------------ 打开 / 保存
+  function openNewEditor(prefill) {
+    var base = prefill || {};
+    var templateId = base.templateId || (state.templates[0] && state.templates[0].id) || "";
+    var targetType = base.targetType || "device";
+    var items = targetType === "group" ? state.groups : state.devices;
+    var targetId = base.targetId || (items[0] && items[0].id) || "";
+    state.editor = {
+      id: null,
+      name: base.name || "",
+      copyFrom: base.copyFrom || null,
+      templateId: templateId,
+      targetType: targetType,
+      targetId: targetId,
+      timezone: "Asia/Shanghai",
+      resume: "continue",
+      busy: "skip",
+      misfire: "skip",
+      grace: 0,
+      priority: 0,
+      enabled: true,
+      entries: (base.crons || ["0 8 * * *"]).map(function (c) { return newEntry(c); }),
+      error: ""
+    };
+    state.occFor = null;
+    state.confirmDelete = null;
+    render();
+  }
+
+  function openEditor(rule, copy) {
+    state.editor = {
+      id: copy ? null : rule.id,
+      name: copy ? copyName(rule.name) : rule.name,
+      copyFrom: copy ? rule.name : null,
+      templateId: rule.templateId,
+      targetType: rule.targetType,
+      targetId: rule.targetId,
+      timezone: rule.timezone,
+      resume: rule.resume,
+      busy: rule.busy,
+      misfire: rule.misfire,
+      grace: rule.grace,
+      priority: rule.priority,
+      enabled: rule.enabled,
+      entries: rule.crons.map(function (c) { return newEntry(c.cron, c.enabled !== false); }),
+      error: ""
+    };
+    state.occFor = null;
+    state.confirmDelete = null;
+    render();
+  }
+
+  function saveEditor() {
+    syncSharedFields();
+    var ed = state.editor;
+    if (!ed) return;
+    var errEl = document.getElementById("form-error");
+    function fail(msg) {
+      if (errEl) errEl.textContent = msg;
+    }
+    if (!ed.name.trim()) {
+      fail("请填写规则名称");
+      var nameEl = document.getElementById("sch-name");
+      if (nameEl) nameEl.focus();
+      return;
+    }
+    if (!ed.templateId) { fail("请选择模板"); return; }
+    if (!ed.targetId) { fail("请选择目标设备或设备组"); return; }
+
+    var crons = [];
+    var problems = [];
+    var seenText = {};
+    ed.entries.forEach(function (en, i) {
+      computeEntry(en);
+      updateEntryDom(en);
+      var text = String(en.text || "").trim();
+      var off = en.enabled === false;
+      if (!text) {
+        if (off) return; // 停用且空白的行保存时忽略
+        problems.push("第 " + (i + 1) + " 个时间点还没有填写");
+        return;
+      }
+      try {
+        parseCron(text);
+      } catch (e) {
+        problems.push("第 " + (i + 1) + " 个时间点：" + e.message);
+        return;
+      }
+      if (seenText[text] !== undefined) {
+        var prev = seenText[text];
+        if (!off && !prev.off) {
+          problems.push("第 " + (i + 1) + " 个时间点与时间点 " + (prev.i + 1) + " 重复");
+        } else if (!off && prev.off) {
+          prev.entry.enabled = true;
+        }
+        return;
+      }
+      var record = { cron: text, enabled: !off };
+      seenText[text] = { i: i, off: off, entry: record };
+      crons.push(record);
+    });
+    if (problems.length) {
+      fail(problems.join("；"));
+      return;
+    }
+    if (!crons.length) { fail("至少添加一个时间点"); return; }
+    if (!crons.some(function (c) { return c.enabled; })) { fail("至少启用一个时间点"); return; }
+
+    var tpl = templateOf(ed.templateId);
+    var payload = {
+      name: ed.name.trim(),
+      templateId: ed.templateId,
+      templateRev: tpl ? tpl.revision : 1,
+      targetType: ed.targetType,
+      targetId: ed.targetId,
+      crons: crons,
+      timezone: ed.timezone,
+      resume: ed.resume,
+      busy: ed.busy,
+      misfire: ed.misfire,
+      grace: ed.grace,
+      priority: ed.priority,
+      enabled: ed.enabled
+    };
+    if (ed.id) {
+      var existing = ruleById(ed.id);
+      if (existing) {
+        Object.keys(payload).forEach(function (k) { existing[k] = payload[k]; });
+        toast("定时规则已保存");
+      }
+    } else {
+      payload.id = "r" + (state.seq++);
+      payload.builtin = false;
+      state.rules.push(payload);
+      toast(ed.copyFrom ? "已复制为「" + payload.name + "」" : "定时规则已保存");
+    }
+    state.editor = null;
+    render();
+  }
+
+  // ------------------------------------------------------------ 渲染入口
+  function updateSimulateLabel() {
+    var btn = document.getElementById("simulate-template");
+    var tpl = templateOf("tpl-daily");
+    if (btn && tpl) btn.textContent = "模拟模板更新（r" + tpl.revision + " → r" + (tpl.revision + 1) + "）";
+  }
+
+  function render() {
+    var content = document.getElementById("content");
+    var notesCard = document.getElementById("notes-card");
+    if (!content) return;
+    if (state.editor) {
+      if (notesCard) notesCard.hidden = true;
+      content.innerHTML = renderEditor();
+      refreshPreview();
+    } else {
+      if (notesCard) notesCard.hidden = false;
+      content.innerHTML = renderList();
+    }
+    updateSimulateLabel();
+  }
+
+  function flashElement(el) {
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.remove("flash");
+    void el.offsetWidth;
+    el.classList.add("flash");
+    setTimeout(function () { el.classList.remove("flash"); }, 1400);
+  }
+
+  function flashNote(n) {
+    if (n === 1 || n === 3) {
+      if (!state.editor) openNewEditor();
+      var target = n === 1
+        ? document.querySelector('#content [data-note="1"]')
+        : document.querySelector('#content [data-note="3"]');
+      flashElement(target);
+      return;
+    }
+    var el = document.querySelector('#content [data-note="' + n + '"]');
+    if (!el) {
+      if (state.editor) state.editor = null;
+      render();
+      el = document.querySelector('#content [data-note="' + n + '"]');
+    }
+    flashElement(el);
+  }
+
+  // ------------------------------------------------------------ 事件
+  function onClick(e) {
+    var noteItem = e.target.closest ? e.target.closest(".note-item") : null;
+    if (noteItem) {
+      flashNote(Number(noteItem.dataset.flash));
+      return;
+    }
+    var tab = e.target.closest ? e.target.closest("#plans-tabs button") : null;
+    if (tab && !tab.classList.contains("active")) {
+      toast("原型只演示「定时」页");
+      return;
+    }
+    var el = e.target.closest ? e.target.closest("[data-act]") : null;
+    if (!el || el.tagName === "FORM" || el.tagName === "INPUT" || el.tagName === "SELECT") return;
+    var act = el.dataset.act;
+    var id = el.dataset.id;
+    var uid = el.dataset.uid;
+    var rule;
+
+    if (act === "new") { openNewEditor(); return; }
+    if (act === "edit") { rule = ruleById(id); if (rule) openEditor(rule, false); return; }
+    if (act === "copy") { rule = ruleById(id); if (rule) openEditor(rule, true); return; }
+    if (act === "toggle") {
+      rule = ruleById(id);
+      if (rule) {
+        rule.enabled = !rule.enabled;
+        toast(rule.enabled ? "已启用「" + rule.name + "」" : "已停用「" + rule.name + "」");
+        render();
+      }
+      return;
+    }
+    if (act === "occ") {
+      state.occFor = state.occFor === id ? null : id;
+      state.confirmDelete = null;
+      render();
+      return;
+    }
+    if (act === "occ-close") { state.occFor = null; render(); return; }
+    if (act === "delete") { state.confirmDelete = id; state.occFor = null; render(); return; }
+    if (act === "delete-cancel") { state.confirmDelete = null; render(); return; }
+    if (act === "delete-confirm") {
+      var idx = state.rules.findIndex(function (x) { return x.id === id; });
+      if (idx >= 0) {
+        var removed = state.rules.splice(idx, 1)[0];
+        state.confirmDelete = null;
+        toast("已删除「" + removed.name + "」");
+        render();
+      }
+      return;
+    }
+    if (act === "sync-rule") {
+      rule = ruleById(id);
+      var tpl = rule ? templateOf(rule.templateId) : null;
+      if (rule && tpl) {
+        rule.templateRev = tpl.revision;
+        toast("「" + rule.name + "」已同步到模板 r" + tpl.revision);
+        render();
+      }
+      return;
+    }
+    if (act === "simulate-template") {
+      var dt = templateOf("tpl-daily");
+      if (dt) {
+        dt.revision += 1;
+        toast("模板「" + dt.name + "」已更新到 r" + dt.revision + "，请查看规则行的同步提示");
+        render();
+      }
+      return;
+    }
+    if (act === "cancel") { state.editor = null; render(); return; }
+    if (act === "entry-add") { addEntry(); return; }
+    if (act === "entry-remove") { removeEntry(uid); return; }
+    if (act === "entry-mode") { switchEntryMode(uid, el.dataset.mode); return; }
+    if (act === "toggle-day") { toggleEntryDay(uid, Number(el.dataset.day)); return; }
+  }
+
+  function onInput(e) {
+    if (!state.editor) return;
+    var el = e.target;
+    if (!el || !el.id) return;
+    if (el.id === "sch-name" || el.id === "sch-grace" || el.id === "sch-priority") {
+      syncSharedFields();
+      return;
+    }
+    var uid = el.dataset ? el.dataset.uid : null;
+    if (!uid) return;
+    var en = findEntry(uid);
+    if (!en) return;
+    if (el.id === "raw-" + uid) {
+      en.text = el.value;
+      en.buildError = "";
+    } else if (el.id === "time-" + uid) {
+      en.preset.time = el.value || "08:00";
+      computeEntry(en);
+    } else if (el.id === "interval-" + uid) {
+      en.preset.interval = Number(el.value) || 1;
+      computeEntry(en);
+    } else if (el.id === "minute-" + uid) {
+      en.preset.minute = Number(el.value) || 0;
+      computeEntry(en);
+    } else if (el.dataset.cf) {
+      en.custom[el.dataset.cf] = el.value;
+      computeEntry(en);
+    } else {
+      return;
+    }
+    updateEntryDom(en);
+    refreshPreview();
+  }
+
+  function onChange(e) {
+    var el = e.target;
+    if (!el || !el.id) return;
+    if (el.id === "show-notes") {
+      state.notes = el.checked;
+      document.body.classList.toggle("no-notes", !state.notes);
+      return;
+    }
+    if (!state.editor) return;
+    var ed = state.editor;
+    if (el.id === "sch-target-type") {
+      syncSharedFields();
+      var items = ed.targetType === "group" ? state.groups : state.devices;
+      var exists = items.some(function (it) { return it.id === ed.targetId; });
+      if (!exists) ed.targetId = items[0] ? items[0].id : "";
+      var sel = document.getElementById("sch-target");
+      if (sel) {
+        sel.innerHTML = targetOptionsHtml(ed.targetType, ed.targetId);
+        sel.value = ed.targetId;
+      }
+      return;
+    }
+    if (el.id === "sch-template" || el.id === "sch-target" || el.id === "sch-resume" ||
+        el.id === "sch-busy" || el.id === "sch-misfire" || el.id === "sch-enabled") {
+      syncSharedFields();
+      return;
+    }
+    if (el.id === "sch-timezone") {
+      syncSharedFields();
+      refreshPreview();
+      return;
+    }
+    var uid = el.dataset ? el.dataset.uid : null;
+    if (!uid) return;
+    var en = findEntry(uid);
+    if (!en) return;
+    if (el.id === "en-" + uid) {
+      en.enabled = el.checked;
+      updateEntryDom(en);
+      refreshPreview();
+      return;
+    }
+    if (el.id === "kind-" + uid) {
+      en.preset.kind = el.value;
+      updateEntryVisibility(en);
+      computeEntry(en);
+      updateEntryDom(en);
+      refreshPreview();
+      return;
+    }
+    if (el.id === "dom-" + uid) {
+      en.preset.dom = Number(el.value) || 1;
+      computeEntry(en);
+      updateEntryDom(en);
+      refreshPreview();
+    }
+  }
+
+  function onSubmit(e) {
+    if (!e.target || e.target.id !== "schedule-form") return;
+    e.preventDefault();
+    saveEditor();
+  }
+
+  function boot() {
+    document.addEventListener("click", onClick);
+    document.addEventListener("input", onInput);
+    document.addEventListener("change", onChange);
+    document.addEventListener("submit", onSubmit);
+    render();
+  }
+
+  if (typeof document !== "undefined") boot();
+})();
+</script>

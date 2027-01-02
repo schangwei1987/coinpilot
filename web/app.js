@@ -84,7 +84,6 @@
     templateSubmitKey: null,
     groupEditor: null,
     scheduleEditor: null,
-    schedulePreviewTimes: [],
     occurrencesScheduleId: null,
     scheduleOccurrences: null,
     screenDeviceId: null,
@@ -411,13 +410,43 @@
       templateId: schedule.template_id || "",
       targetType: schedule.target_type,
       targetId: schedule.target_id,
-      cron: schedule.cron, timezone: schedule.timezone,
+      timezone: schedule.timezone,
       resume: schedule.resume || "continue",
       busyPolicy: schedule.busy_policy,
       misfirePolicy: schedule.misfire_policy,
       graceSeconds: schedule.grace_seconds,
       priority: schedule.priority,
       enabled: Boolean(schedule.enabled),
+      entries: window.CoinpilotPlan.scheduleEntries(schedule.cron).map((item) =>
+        window.CoinpilotPlan.newScheduleEntry(item.cron, item.enabled)),
+    };
+  }
+
+  /* 新建规则时的编辑器默认值，支持带入模板/目标（复制或按组新建）。 */
+  function newScheduleEditor(prefill) {
+    const base = prefill || {};
+    const templateId = base.templateId !== undefined
+      ? base.templateId
+      : (state.templates[0] ? state.templates[0].id : "");
+    const targetType = base.targetType || (state.devices.length ? "device" : "group");
+    const items = targetType === "group" ? state.groups : state.devices;
+    const targetId = base.targetId !== undefined
+      ? base.targetId
+      : (items[0] ? items[0].id : "");
+    const entries = base.entries && base.entries.length
+      ? base.entries
+      : [window.CoinpilotPlan.newScheduleEntry(base.cron || "0 8 * * *", true)];
+    return {
+      id: null, name: base.name || "",
+      templateId, targetType, targetId,
+      timezone: base.timezone || "Asia/Shanghai",
+      resume: base.resume || "continue",
+      busyPolicy: base.busyPolicy || "skip",
+      misfirePolicy: base.misfirePolicy || "skip",
+      graceSeconds: base.graceSeconds !== undefined ? base.graceSeconds : 300,
+      priority: base.priority !== undefined ? base.priority : 0,
+      enabled: true,
+      entries,
     };
   }
 
@@ -447,7 +476,6 @@
         state.templateEditor = null;
         state.groupEditor = null;
         state.scheduleEditor = null;
-        state.schedulePreviewTimes = [];
         state.occurrencesScheduleId = null;
         state.scheduleOccurrences = null;
         state.planSheetOpen = false;
@@ -469,21 +497,7 @@
           }
         } else if (st.scheduleId) {
           if (st.scheduleId === "new") {
-            const firstTemplate = state.templates[0];
-            const firstDevice = state.devices[0];
-            const firstGroup = state.groups[0];
-            const targetType = firstDevice ? "device" : "group";
-            state.scheduleEditor = {
-              id: null, name: "",
-              templateId: firstTemplate ? firstTemplate.id : "",
-              targetType,
-              targetId: targetType === "device"
-                ? (firstDevice ? firstDevice.id : "")
-                : (firstGroup ? firstGroup.id : ""),
-              cron: "0 8 * * *", timezone: "Asia/Shanghai",
-              resume: "continue", busyPolicy: "skip", misfirePolicy: "skip",
-              graceSeconds: 300, priority: 0, enabled: true,
-            };
+            state.scheduleEditor = newScheduleEditor();
           } else {
             const schedule = state.schedules.find((item) => item.id === st.scheduleId);
             if (schedule) state.scheduleEditor = scheduleEditorFrom(schedule);
@@ -998,7 +1012,6 @@
     state.templateEditor = null;
     state.groupEditor = null;
     state.scheduleEditor = null;
-    state.schedulePreviewTimes = [];
     state.occurrencesScheduleId = null;
     state.scheduleOccurrences = null;
     state.planSheetOpen = false;
@@ -4529,9 +4542,11 @@
     } else if (state.plansTab === "groups") {
       box.innerHTML = state.groupEditor
         ? renderGroupEditor() : renderGroupList();
+    } else if (state.scheduleEditor) {
+      box.innerHTML = renderScheduleEditor();
+      refreshSchedulePreview();
     } else {
-      box.innerHTML = state.scheduleEditor
-        ? renderScheduleEditor() : renderScheduleList();
+      box.innerHTML = renderScheduleList();
     }
     if (state.view === "plans") updateBreadcrumb();
   }
@@ -5157,6 +5172,8 @@
         </div>
         ${occRows ? `<div class="list">${occRows}</div>` : `<div class="card empty">暂无触发记录</div>`}`;
     }
+    const P = window.CoinpilotPlan;
+    const now = Date.now();
     const rows = state.schedules.map((schedule) => {
       const target = !schedule.target_id
         ? "未选择目标"
@@ -5170,22 +5187,45 @@
         schedule.misfire_policy === "latest"
           ? "补最近一次（宽限 " + schedule.grace_seconds + " 秒）" : "不补触发",
       ].join(" · ");
+      const entries = P.scheduleEntries(schedule.cron);
+      const active = entries.filter((item) => item.enabled);
+      const offCount = entries.length - active.length;
+      const chips = entries.slice(0, 3).map((item) =>
+        `<code class="cron-chip${item.enabled ? "" : " off"}"${item.enabled ? "" : ' title="这个时间点已停用"'}>${esc(item.cron)}</code>`).join("");
+      const moreChip = entries.length > 3
+        ? `<span class="badge">+${entries.length - 3}</span>` : "";
+      const pointBadge = `${entries.length} 个时间点${offCount ? `（${offCount} 停用）` : ""}`;
+      // 下次触发直接用服务端算好的 next_fire_at，避免前端另算一套。
+      let nextText = "";
+      if (schedule.enabled) {
+        if (!active.length) {
+          nextText = "全部时间点已停用";
+        } else if (schedule.next_fire_at) {
+          const nextMs = Date.parse(schedule.next_fire_at);
+          if (Number.isFinite(nextMs)) {
+            nextText = "下次 " + P.formatLocal(nextMs, schedule.timezone) +
+              "（" + P.relativeLabel(nextMs, now) + "）";
+          }
+        }
+      }
       return `
       <div class="row row-clickable" role="button" tabindex="0" title="点击编辑定时规则" data-action="schedule-edit" data-schedule-id="${esc(schedule.id)}">
         <div class="row-main">
           <div class="row-title">
             <span class="row-name">${esc(schedule.name)}</span>
             <span class="badge ${schedule.enabled ? "status-online" : "status-offline"}">${schedule.enabled ? "已启用" : "已停用"}</span>
+            <span class="badge">${esc(pointBadge)}</span>
             ${schedule.id === SYSTEM_BALANCE_SCHEDULE_ID ? `<span class="badge status-online">内置</span>` : ""}
           </div>
           <div class="row-sub">
-            <span class="job-id">${esc(schedule.cron)}</span>
+            <span class="row-crons">${chips || `<span class="muted">未设置时间点</span>`}${moreChip}</span>
             <span>·</span>
-            <span>${esc(target)}</span>
-            <span>·</span>
+            <span>${esc(schedule.enabled ? (nextText || "下次触发未知") : "停用中")}</span>
+          </div>
+          <div class="row-sub">
             <span>${esc(templateName(schedule.template_id))}</span>
             <span>·</span>
-            <span>下次 ${esc(fmtTime(schedule.next_fire_at))}</span>
+            <span>${esc(target)}</span>
             <span>·</span>
             <span>${esc(policies)}</span>
           </div>
@@ -5216,6 +5256,70 @@
       ${rows ? `<div class="list">${rows}</div>` : `<div class="card empty-state"><b>还没有定时规则</b>按 Cron 表达式把模板定期投给设备或设备组。</div>`}`;
   }
 
+  function scheduleEntryControls(entry) {
+    const P = window.CoinpilotPlan;
+    const uid = entry.uid;
+    if (entry.mode === "preset") {
+      const preset = entry.preset;
+      const kinds = P.cronPresets().map((pair) =>
+        `<option value="${pair[0]}"${preset.kind === pair[0] ? " selected" : ""}>${esc(pair[1])}</option>`).join("");
+      const showTime = ["daily", "weekdays", "weekly", "monthly"].includes(preset.kind);
+      const dayChips = [[1, "一"], [2, "二"], [3, "三"], [4, "四"], [5, "五"], [6, "六"], [0, "日"]]
+        .map((pair) => {
+          const on = preset.days.includes(pair[0]);
+          return `<button type="button" class="day-chip${on ? " on" : ""}" data-action="schedule-entry-day" data-uid="${esc(uid)}" data-day="${pair[0]}" aria-pressed="${on}">${pair[1]}</button>`;
+        }).join("");
+      const domOptions = Array.from({ length: 31 }, (_, index) => index + 1).map((day) =>
+        `<option value="${day}"${preset.dom === day ? " selected" : ""}>${day} 日</option>`).join("");
+      return `<div class="preset-grid">
+        <label class="field">频率<select data-sched-uid="${esc(uid)}" data-sched-field="kind">${kinds}</select></label>
+        <label class="field" data-sched-part="time"${showTime ? "" : " hidden"}>时间<input type="time" data-sched-uid="${esc(uid)}" data-sched-field="time" value="${esc(preset.time)}"></label>
+        <label class="field" data-sched-part="dom"${preset.kind === "monthly" ? "" : " hidden"}>每月第几天<select data-sched-uid="${esc(uid)}" data-sched-field="dom">${domOptions}</select></label>
+        <div class="field" data-sched-part="week"${preset.kind === "weekly" ? "" : " hidden"}>星期<div class="day-chips">${dayChips}</div></div>
+        <label class="field" data-sched-part="interval"${preset.kind === "interval" ? "" : " hidden"}>间隔（分钟）<input type="number" min="1" max="59" step="1" data-sched-uid="${esc(uid)}" data-sched-field="interval" value="${esc(preset.interval)}"></label>
+        <label class="field" data-sched-part="minute"${preset.kind === "hourly" ? "" : " hidden"}>每小时第几分钟<input type="number" min="0" max="59" step="1" data-sched-uid="${esc(uid)}" data-sched-field="minute" value="${esc(preset.minute)}"></label>
+      </div>`;
+    }
+    if (entry.mode === "custom") {
+      const fields = [["minute", "分", "0–59"], ["hour", "时", "0–23"],
+        ["dom", "日", "1–31"], ["month", "月", "1–12"], ["dow", "周", "0–7"]];
+      return `<div class="cron-fields">${fields.map((item) =>
+        `<label class="field"><span>${item[1]}</span><input class="mono" data-sched-uid="${esc(uid)}" data-sched-field="custom-${item[0]}" value="${esc(entry.custom[item[0]])}" autocomplete="off"><small>${item[2]}</small></label>`).join("")}</div>
+        <p class="cron-hint">每格支持 <code>*</code>、列表 <code>1,3</code>、范围 <code>1-5</code>、步长 <code>*/10</code>。</p>`;
+    }
+    return `<label class="field">表达式
+      <input class="mono" data-sched-uid="${esc(uid)}" data-sched-field="text" value="${esc(entry.text)}" placeholder="分 时 日 月 周，例如 0 8 * * *" autocomplete="off" spellcheck="false">
+      <small>五个字段：分 时 日 月 周。</small></label>`;
+  }
+
+  function scheduleEntryHtml(entry, index, total) {
+    const P = window.CoinpilotPlan;
+    const uid = entry.uid;
+    const on = entry.enabled !== false;
+    const desc = P.describeCron(entry.text) || "自定义表达式";
+    const modes = P.cronModes().map((pair) => {
+      const active = entry.mode === pair[0];
+      return `<button type="button" role="tab" aria-selected="${active}" class="${active ? "active" : ""}" data-action="schedule-entry-mode" data-uid="${esc(uid)}" data-mode="${pair[0]}">${esc(pair[1])}</button>`;
+    }).join("");
+    return `<div class="cron-entry${on ? "" : " off"}" data-entry="${esc(uid)}">
+      <div class="entry-head">
+        <span class="entry-no">时间点 ${index + 1}</span>
+        <code class="cron-chip big" data-role="chip">${esc(entry.text || "（空）")}</code>
+        <span class="cron-human" data-role="desc">${esc(desc)}</span>
+        <label class="entry-switch" title="单独控制这个时间点是否触发">
+          <input type="checkbox" data-sched-uid="${esc(uid)}" data-sched-field="enabled"${on ? " checked" : ""}>
+          <span data-role="en-label">${on ? "启用" : "已停用"}</span>
+        </label>
+        <div class="seg" role="tablist" aria-label="时间点填写方式">${modes}</div>
+        <button type="button" class="small icon-button danger" data-action="schedule-entry-remove" data-uid="${esc(uid)}"${total <= 1 ? " disabled" : ""} title="删除这个时间点" aria-label="删除时间点 ${index + 1}">✕</button>
+      </div>
+      <div class="entry-body">
+        <div data-sched-controls="${esc(uid)}">${scheduleEntryControls(entry)}</div>
+        <p class="entry-error error" data-role="error" role="alert"></p>
+      </div>
+    </div>`;
+  }
+
   function renderScheduleEditor() {
     const editor = state.scheduleEditor;
     const templateOptions = [`<option value="">保留当前执行计划</option>`].concat(
@@ -5223,9 +5327,9 @@
         `<option value="${esc(template.id)}" ${template.id === editor.templateId ? "selected" : ""}>${esc(template.name)} · r${esc(template.revision)}</option>`)
     ).join("");
     const deviceOptions = scheduleTargetOptions(editor.targetType, editor.targetId);
-    const preview = state.schedulePreviewTimes.length
-      ? state.schedulePreviewTimes.map((text) => `<div>${esc(text)}</div>`).join("")
-      : "";
+    const entries = editor.entries || [];
+    const entriesHtml = entries.map((entry, index) =>
+      scheduleEntryHtml(entry, index, entries.length)).join("");
     return `
       <form id="schedule-form" class="card" novalidate>
         <div class="page-head">
@@ -5248,11 +5352,9 @@
           <label class="field">目标
             <select id="schedule-target">${deviceOptions}</select>
           </label>
-          <label class="field">Cron（分 时 日 月 周）
-            <input id="schedule-cron" type="text" value="${esc(editor.cron)}" required>
-          </label>
           <label class="field">时区
             <input id="schedule-timezone" type="text" value="${esc(editor.timezone)}" required>
+            <small>所有时间点共用这个时区</small>
           </label>
           <label class="field">断点方式
             <select id="schedule-resume">
@@ -5280,16 +5382,142 @@
           </label>
           <label class="field checkbox"><input id="schedule-enabled" type="checkbox" ${editor.enabled ? "checked" : ""}><span>启用规则</span></label>
         </div>
-        <div class="actions-row">
-          <button type="button" class="small" data-action="schedule-preview">预览后续 5 次触发</button>
+        <div class="section-block">
+          <div class="section-head">
+            <h4>触发时间</h4>
+            <span class="muted" id="schedule-entry-summary"></span>
+            <span class="spacer"></span>
+            <button type="button" class="small ghost-line" data-action="schedule-entry-add">＋ 添加时间点</button>
+          </div>
+          <div class="shared-hint">上面的模板、目标、时区和各项策略由下面所有时间点共用；每条时间点只决定什么时候触发，可单独停用。</div>
+          <div id="schedule-entries">${entriesHtml}</div>
+          <div class="cron-next">
+            <div class="cron-next-title">全部启用的时间点合并后，接下来 5 次触发 · <span id="schedule-preview-tz">${esc(editor.timezone)}</span></div>
+            <ol id="schedule-preview-list"></ol>
+          </div>
         </div>
-        <div id="schedule-preview-result" class="muted">${preview}</div>
         <div class="form-actions">
           <button type="submit" class="primary">保存规则</button>
           <button type="button" data-action="schedule-cancel">取消</button>
         </div>
         <p id="schedule-form-error" class="error"></p>
       </form>`;
+  }
+
+  function scheduleEntryByUid(uid) {
+    const editor = state.scheduleEditor;
+    if (!editor) return null;
+    return (editor.entries || []).find((entry) => entry.uid === uid) || null;
+  }
+
+  function refreshScheduleEntryDom(entry) {
+    const root = document.querySelector(`.cron-entry[data-entry="${entry.uid}"]`);
+    if (!root) return;
+    const on = entry.enabled !== false;
+    root.classList.toggle("off", !on);
+    const chip = root.querySelector('[data-role="chip"]');
+    if (chip) chip.textContent = entry.text || "（空）";
+    const desc = root.querySelector('[data-role="desc"]');
+    if (desc) {
+      desc.textContent = window.CoinpilotPlan.describeCron(entry.text) || "自定义表达式";
+    }
+    const enLabel = root.querySelector('[data-role="en-label"]');
+    if (enLabel) enLabel.textContent = on ? "启用" : "已停用";
+    const errorEl = root.querySelector('[data-role="error"]');
+    if (errorEl) errorEl.textContent = window.CoinpilotPlan.scheduleEntryError(entry);
+  }
+
+  function refreshSchedulePreview() {
+    const editor = state.scheduleEditor;
+    if (!editor) return;
+    const listEl = $("schedule-preview-list");
+    const tzEl = $("schedule-preview-tz");
+    const summaryEl = $("schedule-entry-summary");
+    if (tzEl) tzEl.textContent = editor.timezone;
+    const entries = editor.entries || [];
+    const active = entries.filter((entry) => entry.enabled !== false);
+    if (summaryEl) {
+      summaryEl.textContent = `共 ${entries.length} 个时间点（${active.length} 个启用）· 最多 ${window.CoinpilotPlan.cronMaxEntries} 个`;
+    }
+    if (!listEl) return;
+    const seen = {};
+    let dupHtml = "";
+    active.forEach((entry) => {
+      const text = String(entry.text || "").trim();
+      if (!text) return;
+      if (seen[text] !== undefined) {
+        dupHtml += `<li class="dup-hint">时间点 ${entries.indexOf(entry) + 1} 与时间点 ${seen[text] + 1} 表达式相同，请修改或删除其中一个</li>`;
+      } else {
+        seen[text] = entries.indexOf(entry);
+      }
+    });
+    const crons = active.map((entry) => entry.text).filter((text) => String(text || "").trim());
+    if (!crons.length) {
+      listEl.innerHTML = dupHtml + `<li class="empty">${active.length ? "先添加一个有效的时间点" : "所有时间点都已停用，不会触发"}</li>`;
+      return;
+    }
+    const now = Date.now();
+    const items = window.CoinpilotPlan.schedulePreview(crons, editor.timezone, 5, now);
+    if (!items.length) {
+      listEl.innerHTML = dupHtml + `<li class="empty">这些时间点在可预见范围内都不会触发</li>`;
+      return;
+    }
+    const offset = new Date(now).getUTCFullYear();
+    listEl.innerHTML = dupHtml + items.map((item, index) => {
+      const when = window.CoinpilotPlan.formatLocal(item.ms, editor.timezone, {
+        year: new Date(item.ms).getUTCFullYear() !== offset,
+      });
+      return `<li>
+        <span class="idx">${index + 1}</span>
+        <span class="when">${esc(when)}</span>
+        <span class="rel">${esc(window.CoinpilotPlan.relativeLabel(item.ms, now))}</span>
+        <span class="from">· 时间点 ${item.idx + 1}</span>
+      </li>`;
+    }).join("");
+  }
+
+  function applyScheduleEntryInput(target) {
+    const uid = target.dataset.schedUid;
+    const field = target.dataset.schedField;
+    const entry = scheduleEntryByUid(uid);
+    if (!entry || !field) return;
+    if (field === "enabled") {
+      entry.enabled = target.checked;
+      refreshScheduleEntryDom(entry);
+      refreshSchedulePreview();
+      return;
+    }
+    if (field === "text") {
+      entry.text = target.value;
+      entry.buildError = "";
+    } else if (field === "kind") {
+      entry.preset.kind = target.value;
+      window.CoinpilotPlan.computeScheduleEntry(entry);
+      const box = document.querySelector(`[data-sched-controls="${uid}"]`);
+      if (box) box.innerHTML = scheduleEntryControls(entry);
+      refreshScheduleEntryDom(entry);
+      refreshSchedulePreview();
+      return;
+    } else if (field === "time") {
+      entry.preset.time = target.value || "08:00";
+      window.CoinpilotPlan.computeScheduleEntry(entry);
+    } else if (field === "dom") {
+      entry.preset.dom = Number(target.value) || 1;
+      window.CoinpilotPlan.computeScheduleEntry(entry);
+    } else if (field === "interval") {
+      entry.preset.interval = Number(target.value) || 1;
+      window.CoinpilotPlan.computeScheduleEntry(entry);
+    } else if (field === "minute") {
+      entry.preset.minute = Number(target.value) || 0;
+      window.CoinpilotPlan.computeScheduleEntry(entry);
+    } else if (field.indexOf("custom-") === 0) {
+      entry.custom[field.slice(7)] = target.value;
+      window.CoinpilotPlan.computeScheduleEntry(entry);
+    } else {
+      return;
+    }
+    refreshScheduleEntryDom(entry);
+    refreshSchedulePreview();
   }
 
   function collectScheduleEditor() {
@@ -5300,7 +5528,6 @@
     editor.templateId = read("schedule-template", editor.templateId);
     editor.targetType = read("schedule-target-type", editor.targetType);
     editor.targetId = read("schedule-target", editor.targetId);
-    editor.cron = read("schedule-cron", editor.cron);
     editor.timezone = read("schedule-timezone", editor.timezone);
     editor.resume = read("schedule-resume", editor.resume);
     editor.busyPolicy = read("schedule-busy", editor.busyPolicy);
@@ -5310,24 +5537,44 @@
     editor.enabled = $("schedule-enabled") ? $("schedule-enabled").checked : editor.enabled;
   }
 
-  async function previewScheduleForm() {
-    collectScheduleEditor();
+  /* 收集并校验时间点，返回 {crons, problems}；停用且空白的行直接忽略。 */
+  function collectScheduleEntries() {
     const editor = state.scheduleEditor;
-    const resultEl = $("schedule-preview-result");
-    const errorEl = $("schedule-form-error");
-    errorEl.textContent = "";
-    try {
-      const data = await api("/api/schedules/preview", {
-        method: "POST",
-        body: { cron: editor.cron, timezone: editor.timezone, count: 5 },
-      });
-      state.schedulePreviewTimes = data.times || [];
-      resultEl.innerHTML = state.schedulePreviewTimes.map((text) =>
-        `<div>${esc(text)}</div>`).join("");
-    } catch (e) {
-      resultEl.textContent = "";
-      errorEl.textContent = e.message;
+    const P = window.CoinpilotPlan;
+    const crons = [];
+    const problems = [];
+    const seen = {};
+    (editor.entries || []).forEach((entry, index) => {
+      P.computeScheduleEntry(entry);
+      refreshScheduleEntryDom(entry);
+      const text = String(entry.text || "").trim();
+      const off = entry.enabled === false;
+      if (!text) {
+        if (!off) problems.push(`第 ${index + 1} 个时间点还没有填写`);
+        return;
+      }
+      const error = P.scheduleEntryError(entry);
+      if (error) {
+        problems.push(`第 ${index + 1} 个时间点：${error}`);
+        return;
+      }
+      if (seen[text] !== undefined) {
+        const prev = seen[text];
+        if (!off && !prev.off) {
+          problems.push(`第 ${index + 1} 个时间点与时间点 ${prev.index + 1} 重复`);
+        } else if (!off && prev.off) {
+          prev.record.enabled = true;
+        }
+        return;
+      }
+      const record = { cron: text, enabled: !off };
+      seen[text] = { index, off, record };
+      crons.push(record);
+    });
+    if (!crons.some((item) => item.enabled)) {
+      problems.push("至少启用一个时间点");
     }
+    return { crons, problems };
   }
 
   async function submitScheduleForm() {
@@ -5335,9 +5582,26 @@
     const editor = state.scheduleEditor;
     const errorEl = $("schedule-form-error");
     errorEl.textContent = "";
+    if (!editor.name.trim()) {
+      errorEl.textContent = "请填写规则名称";
+      return;
+    }
+    if (!editor.templateId && !editor.id) {
+      errorEl.textContent = "请选择模板";
+      return;
+    }
+    if (!editor.targetId) {
+      errorEl.textContent = "请选择目标设备或设备组";
+      return;
+    }
+    const { crons, problems } = collectScheduleEntries();
+    if (problems.length) {
+      errorEl.textContent = problems.join("；");
+      return;
+    }
     const body = {
-      name: editor.name,
-      cron: editor.cron,
+      name: editor.name.trim(),
+      crons,
       timezone: editor.timezone,
       target_type: editor.targetType,
       target_id: editor.targetId,
@@ -5349,10 +5613,6 @@
       enabled: editor.enabled,
     };
     if (editor.templateId) body.template_id = editor.templateId;
-    else if (!editor.id) {
-      errorEl.textContent = "请选择模板";
-      return;
-    }
     try {
       if (editor.id) {
         await api("/api/schedules/" + encodeURIComponent(editor.id), {
@@ -5363,7 +5623,6 @@
       }
       toast("定时规则已保存");
       state.scheduleEditor = null;
-      state.schedulePreviewTimes = [];
       await loadPlanData();
       renderPlansContent();
       updateBreadcrumb();
@@ -5667,7 +5926,6 @@
       state.templateEditor = null;
       state.groupEditor = null;
       state.scheduleEditor = null;
-      state.schedulePreviewTimes = [];
       state.occurrencesScheduleId = null;
       state.scheduleOccurrences = null;
       state.templateSubmitId = null;
@@ -6113,22 +6371,7 @@
       return;
     }
     if (action === "schedule-new") {
-      const firstTemplate = state.templates[0];
-      const firstDevice = state.devices[0];
-      const firstGroup = state.groups[0];
-      const targetType = firstDevice ? "device" : "group";
-      state.scheduleEditor = {
-        id: null, name: "",
-        templateId: firstTemplate ? firstTemplate.id : "",
-        targetType,
-        targetId: targetType === "device"
-          ? (firstDevice ? firstDevice.id : "")
-          : (firstGroup ? firstGroup.id : ""),
-        cron: "0 8 * * *", timezone: "Asia/Shanghai",
-        resume: "continue", busyPolicy: "skip", misfirePolicy: "skip",
-        graceSeconds: 300, priority: 0, enabled: true,
-      };
-      state.schedulePreviewTimes = [];
+      state.scheduleEditor = newScheduleEditor();
       renderPlansContent();
       updateBreadcrumb();
       pushRoute();
@@ -6138,20 +6381,7 @@
       const schedule = state.schedules.find(
         (item) => item.id === target.dataset.scheduleId);
       if (schedule) {
-        state.scheduleEditor = {
-          id: schedule.id, name: schedule.name,
-          templateId: schedule.template_id || "",
-          targetType: schedule.target_type,
-          targetId: schedule.target_id,
-          cron: schedule.cron, timezone: schedule.timezone,
-          resume: schedule.resume || "continue",
-          busyPolicy: schedule.busy_policy,
-          misfirePolicy: schedule.misfire_policy,
-          graceSeconds: schedule.grace_seconds,
-          priority: schedule.priority,
-          enabled: Boolean(schedule.enabled),
-        };
-        state.schedulePreviewTimes = [];
+        state.scheduleEditor = scheduleEditorFrom(schedule);
         renderPlansContent();
         updateBreadcrumb();
         pushRoute();
@@ -6161,12 +6391,90 @@
     if (action === "schedule-cancel") {
       closePlanSubpage(() => {
         state.scheduleEditor = null;
-        state.schedulePreviewTimes = [];
       });
       return;
     }
-    if (action === "schedule-preview") {
-      await previewScheduleForm();
+    if (action === "schedule-entry-add") {
+      const editor = state.scheduleEditor;
+      if (!editor) return;
+      collectScheduleEditor();
+      const P = window.CoinpilotPlan;
+      if (editor.entries.length >= P.cronMaxEntries) {
+        toast(`一条规则最多 ${P.cronMaxEntries} 个时间点`);
+        return;
+      }
+      const entry = P.newScheduleEntry("0 20 * * *", true);
+      editor.entries.push(entry);
+      renderPlansContent();
+      requestAnimationFrame(() => {
+        const root = document.querySelector(`.cron-entry[data-entry="${entry.uid}"]`);
+        if (root) root.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+      return;
+    }
+    if (action === "schedule-entry-remove") {
+      const editor = state.scheduleEditor;
+      if (!editor) return;
+      collectScheduleEditor();
+      const index = editor.entries.findIndex(
+        (entry) => entry.uid === target.dataset.uid);
+      if (index < 0) return;
+      if (editor.entries.length <= 1) {
+        toast("至少要保留一个时间点");
+        return;
+      }
+      editor.entries.splice(index, 1);
+      renderPlansContent();
+      toast(`已删除时间点 ${index + 1}`);
+      return;
+    }
+    if (action === "schedule-entry-mode") {
+      const entry = scheduleEntryByUid(target.dataset.uid);
+      if (!entry) return;
+      const P = window.CoinpilotPlan;
+      const mode = target.dataset.mode;
+      if (mode === "custom") {
+        try {
+          const spec = P.parseCron(entry.text);
+          entry.custom = {
+            minute: spec.fields[0], hour: spec.fields[1], dom: spec.fields[2],
+            month: spec.fields[3], dow: spec.fields[4],
+          };
+        } catch (e) { /* 保留上次的结构化值 */ }
+      } else if (mode === "preset") {
+        const preset = P.detectCronPreset(entry.text);
+        if (preset) entry.preset = preset;
+      }
+      entry.mode = mode;
+      P.computeScheduleEntry(entry);
+      const box = document.querySelector(`[data-sched-controls="${entry.uid}"]`);
+      if (box) box.innerHTML = scheduleEntryControls(entry);
+      const root = document.querySelector(`.cron-entry[data-entry="${entry.uid}"]`);
+      if (root) {
+        root.querySelectorAll(".entry-head .seg button").forEach((button) => {
+          const active = button.dataset.mode === entry.mode;
+          button.classList.toggle("active", active);
+          button.setAttribute("aria-selected", active ? "true" : "false");
+        });
+      }
+      refreshScheduleEntryDom(entry);
+      refreshSchedulePreview();
+      return;
+    }
+    if (action === "schedule-entry-day") {
+      const entry = scheduleEntryByUid(target.dataset.uid);
+      if (!entry) return;
+      const day = Number(target.dataset.day);
+      const days = entry.preset.days;
+      const index = days.indexOf(day);
+      if (index >= 0) days.splice(index, 1);
+      else days.push(day);
+      window.CoinpilotPlan.computeScheduleEntry(entry);
+      const on = index < 0;
+      target.classList.toggle("on", on);
+      target.setAttribute("aria-pressed", on ? "true" : "false");
+      refreshScheduleEntryDom(entry);
+      refreshSchedulePreview();
       return;
     }
     if (action === "schedule-toggle") {
@@ -7637,7 +7945,6 @@
       state.templateEditor = null;
       state.groupEditor = null;
       state.scheduleEditor = null;
-      state.schedulePreviewTimes = [];
       state.occurrencesScheduleId = null;
       state.scheduleOccurrences = null;
     }
@@ -8754,6 +9061,10 @@
         renderLogs(false);
         return;
       }
+      if (event.target.dataset && event.target.dataset.schedUid) {
+        applyScheduleEntryInput(event.target);
+        return;
+      }
       if (event.target.closest && event.target.closest("[data-device-targets]")) {
         window.CoinpilotPlan.syncDeviceTargets(event.target);
         return;
@@ -8768,6 +9079,10 @@
       syncDeviceEditors(event.target);
     });
     main.addEventListener("change", (event) => {
+      if (event.target.dataset && event.target.dataset.schedUid) {
+        applyScheduleEntryInput(event.target);
+        return;
+      }
       syncDeviceEditors(event.target);
     });
     main.addEventListener("submit", handleMainSubmit);

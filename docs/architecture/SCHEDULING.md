@@ -57,6 +57,12 @@ cron 表达式触发的定时规则。
 
 调度器和预览共用 `coinpilot/control/scheduling.py` 中的同一套计算：
 
+- 一条规则可配置多个时间点：`schedules.cron` 存多行文本，每行一个 5 字段
+  cron；`#` 开头的行表示该时间点已停用（单行旧数据行为不变，无需迁移）。
+  模板、目标、时区和断点/忙时/补跑策略由所有时间点共用，最多 20 个时间点；
+- 触发与预览只取启用的时间点合并计算：下一次触发取各表达式最近一次的
+  最小值，预览按时间升序去重后取前 N 次（同一时刻只返回一次）；
+- 校验逐行解析，多行时报错带行号；全部时间点停用时拒绝保存；
 - 5 字段 cron：`分 时 日 月 周`，支持 `*`、列表、范围和步长；
 - 周字段 `0` 和 `7` 都表示周日；日和周同时受限时按 cron 习惯取“或”；
 - 时间按规则时区解释，例如 `0 8 * * *` + `Asia/Shanghai` 表示每天
@@ -111,10 +117,13 @@ Europe/London、Europe/Berlin、Europe/Paris 等常用时区，其中美国和�
 | `GET/POST /api/groups/{id}` | 查看/更新设备组成员 |
 | `GET/POST /api/schedules` | 列出/创建定时规则 |
 | `GET/POST /api/schedules/{id}` | 查看/更新规则 |
-| `GET /api/schedules/preview` | 查询参数预览 cron |
-| `POST /api/schedules/preview` | JSON 请求体预览 cron |
-| `GET /api/schedules/{id}/preview` | 预览已保存规则 |
+| `GET /api/schedules/preview` | 查询参数预览 cron（支持多行） |
+| `POST /api/schedules/preview` | JSON 请求体预览 cron，支持 `crons: [{cron, enabled}]` |
+| `GET /api/schedules/{id}/preview` | 预览已保存规则（合并启用的时间点） |
 | `GET /api/schedules/{id}/occurrences` | 查看触发记录（含跳过） |
+
+创建/更新规则时 `cron` 传多行文本或 `crons` 传 `[{cron, enabled}]` 数组
+都可以；停用时间点在存储里写成 `# 表达式` 行，读回时原样返回 `cron` 字段。
 
 所有写接口沿用登录会话和 CSRF 校验；模板、设备和规则管理都只能通过接口
 修改，不能传任意执行路径或命令。

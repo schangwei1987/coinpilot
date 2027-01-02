@@ -58,6 +58,50 @@ class CronTimezoneTest(unittest.TestCase):
         self.assertEqual(times[1].isoformat(), "2026-12-28T09:30:00+08:00")
 
 
+class MultiCronTest(unittest.TestCase):
+    """一条规则多个时间点：合并预览、去重、停用行与校验。"""
+
+    def test_preview_merges_enabled_entries(self):
+        text = "0 8 * * *\n# 0 20 * * *\n30 12 * * *"
+        times = preview_next(text, "Asia/Shanghai", 4, BASE)
+        self.assertEqual([item.isoformat() for item in times], [
+            "2026-12-15T08:00:00+08:00",
+            "2026-12-15T12:30:00+08:00",
+            "2026-12-16T08:00:00+08:00",
+            "2026-12-16T12:30:00+08:00"])
+
+    def test_same_instant_deduplicated(self):
+        # 12-15 是周二，两条都命中 08:00，只返回一次。
+        times = preview_next("0 8 * * *\n0 8 * * 2", "Asia/Shanghai", 3, BASE)
+        self.assertEqual([item.isoformat() for item in times], [
+            "2026-12-15T08:00:00+08:00",
+            "2026-12-16T08:00:00+08:00",
+            "2026-12-17T08:00:00+08:00"])
+
+    def test_serialize_round_trip_and_disabled(self):
+        from coinpilot.control.scheduling import (serialize_cron_entries,
+                                                  split_cron_entries)
+        text = serialize_cron_entries([
+            {"cron": "0 8 * * *", "enabled": True},
+            {"cron": "0 20 * * *", "enabled": False},
+        ])
+        self.assertEqual(text, "0 8 * * *\n# 0 20 * * *")
+        self.assertEqual(split_cron_entries(text),
+                         [("0 8 * * *", True), ("0 20 * * *", False)])
+
+    def test_validation_reports_line_and_requires_enabled(self):
+        from coinpilot.control.scheduling import validate_cron_entries
+        with self.assertRaises(ScheduleRuleError) as ctx:
+            validate_cron_entries("0 8 * * *\n61 * * * *")
+        self.assertIn("第 2 行", str(ctx.exception))
+        with self.assertRaises(ScheduleRuleError):
+            validate_cron_entries("0 8 * * 8")
+        with self.assertRaises(ScheduleRuleError):
+            validate_cron_entries("# 0 8 * * *\n# 0 20 * * *")
+        with self.assertRaises(ScheduleRuleError):
+            validate_cron_entries("\n".join(["0 8 * * *"] * 21))
+
+
 class SchedulerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -228,6 +272,39 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(
             datetime.fromisoformat(changed["next_fire_at"]).astimezone(UTC),
             datetime(2026, 12, 15, 2, 0, tzinfo=UTC))
+
+    def test_multi_cron_advances_through_enabled_entries(self):
+        schedule = create_schedule(
+            self.store, "多时间点", "0 8 * * *\n# 0 20 * * *\n30 12 * * *",
+            "Asia/Shanghai", "device", "d1", SNAPSHOT, schedule_id="s-multi",
+            busy_policy="queue", misfire_policy="skip", grace_seconds=0,
+            now=BASE)
+        self.assertEqual(schedule["cron"],
+                         "0 8 * * *\n# 0 20 * * *\n30 12 * * *")
+        self.assertEqual(
+            datetime.fromisoformat(schedule["next_fire_at"]).astimezone(UTC),
+            self.due)
+        # 08:00 触发后，下一次应落在当天 12:30，而不是被停用的 20:00。
+        self.scheduler.tick(self.due.replace(second=1))
+        self.assertEqual(
+            datetime.fromisoformat(
+                self.store.get_schedule("s-multi")["next_fire_at"]
+            ).astimezone(UTC),
+            datetime(2026, 12, 15, 4, 30, tzinfo=UTC))
+        self.scheduler.tick(datetime(2026, 12, 15, 4, 30, 1, tzinfo=UTC))
+        jobs = [job for job in self.store.list_jobs()
+                if job["schedule_id"] == "s-multi"]
+        self.assertEqual(len(jobs), 2)
+        occurrences = self.store.list_schedule_occurrences("s-multi")
+        self.assertEqual(
+            sorted(item["scheduled_for"] for item in occurrences),
+            ["2026-12-15T00:00:00.000+00:00",
+             "2026-12-15T04:30:00.000+00:00"])
+        # 20:00 那条已停用：停到当晚也不产生新作业。
+        self.scheduler.tick(datetime(2026, 12, 15, 12, 0, 1, tzinfo=UTC))
+        self.assertEqual(
+            len([job for job in self.store.list_jobs()
+                 if job["schedule_id"] == "s-multi"]), 2)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,10 @@ _FIELD_BOUNDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 _FIELD_RE = re.compile(r"^\*|\d")
 _ON_TIME_TOLERANCE_SECONDS = 2.0
 _MAX_DUE_PER_TICK = 500
+# 一条定时规则最多包含的时间点数与单行长度上限：多行 cron 是纯文本，不设
+# 上限时粘贴一大段会拖慢每 0.5 秒一次的调度 tick。
+MAX_CRON_ENTRIES = 20
+MAX_CRON_LINE = 120
 
 
 class ScheduleRuleError(ControlError):
@@ -98,6 +102,76 @@ def parse_cron(text: str) -> CronSpec:
     )
 
 
+def split_cron_entries(text) -> list[tuple[str, bool]]:
+    """把多行 cron 文本拆成 ``(表达式, 是否启用)`` 列表。
+
+    ``#`` 开头的行表示停用该时间点：一条规则的多个触发时间共用模板、目标和
+    各项策略，但每个时间点可以单独停用。单行文本（旧数据）解析结果不变。
+    """
+    entries: list[tuple[str, bool]] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        enabled = True
+        if line.startswith("#"):
+            enabled = False
+            line = line[1:].strip()
+            if not line:
+                continue
+        entries.append((line, enabled))
+    return entries
+
+
+def serialize_cron_entries(entries) -> str:
+    """把 ``(表达式, 是否启用)`` 或 ``{cron, enabled}`` 列表还原成多行文本。"""
+    lines: list[str] = []
+    for entry in entries or ():
+        if isinstance(entry, dict):
+            text = str(entry.get("cron") or "").strip()
+            enabled = bool(entry.get("enabled", True))
+        else:
+            text, enabled = entry
+            text = str(text or "").strip()
+        if not text:
+            continue
+        lines.append(text if enabled else f"# {text}")
+    return "\n".join(lines)
+
+
+def validate_cron_entries(text) -> list[tuple[str, bool]]:
+    """校验多行 cron：逐行解析，报错带行号；至少保留一个启用的时间点。"""
+    entries = split_cron_entries(serialize_cron_entries(text)
+                                 if isinstance(text, (list, tuple)) else text)
+    if not entries:
+        raise ScheduleRuleError("cron 不能为空")
+    if len(entries) > MAX_CRON_ENTRIES:
+        raise ScheduleRuleError(
+            f"一条规则最多 {MAX_CRON_ENTRIES} 个时间点")
+    multiple = len(entries) > 1
+    enabled_count = 0
+    for index, (line, enabled) in enumerate(entries, start=1):
+        if len(line) > MAX_CRON_LINE:
+            raise ScheduleRuleError(
+                f"第 {index} 行 cron 过长（最多 {MAX_CRON_LINE} 字符）")
+        try:
+            parse_cron(line)
+        except ScheduleRuleError as e:
+            raise ScheduleRuleError(
+                f"第 {index} 行 {e}" if multiple else str(e)) from e
+        if enabled:
+            enabled_count += 1
+    if not enabled_count:
+        raise ScheduleRuleError("至少需要启用一个时间点")
+    return entries
+
+
+def cron_specs(text) -> list[CronSpec]:
+    """解析文本（或列表）中所有启用的表达式。"""
+    entries = validate_cron_entries(text)
+    return [parse_cron(line) for line, enabled in entries if enabled]
+
+
 def _day_matches(spec: CronSpec, day) -> bool:
     dom_match = day.day in spec.days
     cron_dow = (day.weekday() + 1) % 7
@@ -162,21 +236,44 @@ def next_fire(cron: str | CronSpec, timezone_name: str, after=None
     raise ScheduleRuleError("未来 5 年内没有符合 cron 的触发时间")
 
 
-def preview_next(cron: str, timezone_name: str, count: int = 5,
+def _coerce_specs(crons) -> list[CronSpec]:
+    """接受多行文本、``(表达式, 启用)`` 列表或已解析的 CronSpec 列表。"""
+    if isinstance(crons, str):
+        return cron_specs(crons)
+    if not isinstance(crons, (list, tuple)):
+        raise ScheduleRuleError("cron 必须是字符串或数组")
+    if all(isinstance(item, CronSpec) for item in crons):
+        if not crons:
+            raise ScheduleRuleError("至少需要启用一个时间点")
+        return list(crons)
+    return cron_specs(crons)
+
+
+def next_fire_many(crons, timezone_name: str, after=None) -> datetime:
+    """返回所有启用时间点里最早的下一次触发（严格晚于 after）。"""
+    return min(next_fire(spec, timezone_name, after)
+               for spec in _coerce_specs(crons))
+
+
+def preview_next(cron, timezone_name: str, count: int = 5,
                  after=None) -> list[datetime]:
+    """按启用时间点合并后的后续 count 次触发（升序、同一时刻不重复）。"""
     count = max(1, min(20, int(count)))
+    specs = _coerce_specs(cron)
     cursor = _as_utc(after)
     results: list[datetime] = []
     for _ in range(count):
-        nxt = next_fire(cron, timezone_name, cursor)
+        # next_fire 严格晚于游标，所以多个表达式命中同一时刻只返回一次。
+        nxt = min(next_fire(spec, timezone_name, cursor) for spec in specs)
         results.append(nxt)
         cursor = nxt.astimezone(timezone.utc)
     return results
 
 
-def validate_rule(cron: str, timezone_name: str, after=None) -> datetime:
+def validate_rule(cron, timezone_name: str, after=None) -> datetime:
+    validate_cron_entries(cron)
     try:
-        return next_fire(cron, timezone_name, after)
+        return next_fire_many(cron, timezone_name, after)
     except ScheduleRuleError:
         raise
     except Exception as e:
@@ -201,14 +298,15 @@ def _validate_target(store, target_type: str, target_id: str, *,
         raise ControlError("启用定时规则前请先选择目标设备或设备组")
 
 
-def create_schedule(store, name: str, cron: str, timezone_name: str,
+def create_schedule(store, name: str, cron, timezone_name: str,
                     target_type: str, target_id: str, plan_snapshot,
                     *, now=None, **kwargs) -> dict:
     _validate_target(store, target_type, target_id,
                      enabled=bool(kwargs.get("enabled", True)))
-    following = validate_rule(cron, timezone_name, now)
+    cron_text = serialize_cron_entries(validate_cron_entries(cron))
+    following = validate_rule(cron_text, timezone_name, now)
     return store.create_schedule(
-        name, cron, timezone_name, target_type, target_id, plan_snapshot,
+        name, cron_text, timezone_name, target_type, target_id, plan_snapshot,
         next_fire_at=_utc_text(following), now=now, **kwargs)
 
 
@@ -219,6 +317,9 @@ def update_schedule(store, schedule_id: str, *, now=None, **changes) -> dict:
     enabled = bool(changes.get("enabled", bool(current["enabled"])))
     _validate_target(store, target_type, target_id, enabled=enabled)
     cron = changes.get("cron", current["cron"])
+    if "cron" in changes:
+        cron = serialize_cron_entries(validate_cron_entries(cron))
+        changes["cron"] = cron
     timezone_name = changes.get("timezone_name", current["timezone"])
     rule_changed = (
         cron != current["cron"]
@@ -318,11 +419,16 @@ class ScheduleScheduler:
         return created
 
     def _process_schedule(self, schedule: dict, now_utc: datetime) -> int:
-        spec = parse_cron(schedule["cron"])
+        specs = cron_specs(schedule["cron"])
         tz = get_timezone(schedule["timezone"])
+
+        def following_after(after) -> datetime:
+            return min(next_fire(spec, schedule["timezone"], after)
+                       for spec in specs)
+
         next_fire_text = schedule.get("next_fire_at")
         if not next_fire_text:
-            following = next_fire(spec, schedule["timezone"], now_utc)
+            following = following_after(now_utc)
             self.store.set_schedule_next_fire(
                 schedule["id"],
                 following.astimezone(timezone.utc).isoformat(
@@ -336,8 +442,7 @@ class ScheduleScheduler:
         due_list: list[datetime] = []
         while cursor <= now_utc and len(due_list) < _MAX_DUE_PER_TICK:
             due_list.append(cursor)
-            nxt = next_fire(spec, schedule["timezone"], cursor)
-            cursor = nxt.astimezone(timezone.utc)
+            cursor = following_after(cursor).astimezone(timezone.utc)
 
         actions: list[tuple[datetime, str | None]] = []
         missed: list[datetime] = []
@@ -370,7 +475,7 @@ class ScheduleScheduler:
                 schedule, due, now_utc, skip_reason=skip_reason)
 
         after = due_list[-1]
-        following = next_fire(spec, schedule["timezone"], after)
+        following = following_after(after)
         next_text = following.astimezone(timezone.utc).isoformat(
             timespec="milliseconds")
         self.store.set_schedule_next_fire(

@@ -526,6 +526,78 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(data["error"]["code"], "invalid_schedule")
 
+    def test_schedule_multi_cron_api(self):
+        self.add_device()
+        self.login()
+        status, data, _ = self.client.request(
+            "POST", "/api/templates", {
+                "name": "模板多时间点", "rounds": 1,
+                "tasks": [{"app": "kuaishou", "task": "walk-coin"}],
+            })
+        self.assertEqual(status, 201, data)
+        template_id = data["template"]["id"]
+
+        # 预览支持 crons 数组：合并排序，停用项不参与。
+        status, data, _ = self.client.request(
+            "POST", "/api/schedules/preview", {
+                "crons": [
+                    {"cron": "0 8 * * *", "enabled": True},
+                    {"cron": "0 20 * * *", "enabled": False},
+                    {"cron": "30 12 * * *", "enabled": True},
+                ],
+                "timezone": "Asia/Shanghai", "count": 3,
+                "after": "2026-12-14T23:00:00Z",
+            })
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["times"], [
+            "2026-12-15T08:00:00+08:00",
+            "2026-12-15T12:30:00+08:00",
+            "2026-12-16T08:00:00+08:00"])
+
+        status, data, _ = self.client.request(
+            "POST", "/api/schedules", {
+                "name": "多时间点", "crons": [
+                    {"cron": "0 8 * * *", "enabled": True},
+                    {"cron": "0 20 * * *", "enabled": False},
+                    {"cron": "30 12 * * *", "enabled": True},
+                ],
+                "timezone": "Asia/Shanghai",
+                "target_type": "device", "target_id": "serial:DEV1",
+                "template_id": template_id,
+            })
+        self.assertEqual(status, 201, data)
+        schedule = data["schedule"]
+        self.assertEqual(schedule["cron"],
+                         "0 8 * * *\n# 0 20 * * *\n30 12 * * *")
+
+        # 全部时间点停用被拒绝。
+        status, data, _ = self.client.request(
+            "POST", f"/api/schedules/{schedule['id']}", {
+                "crons": [{"cron": "0 8 * * *", "enabled": False}],
+            })
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "invalid_schedule")
+
+        # 多行里的非法行给出所在行号。
+        status, data, _ = self.client.request(
+            "POST", f"/api/schedules/{schedule['id']}", {
+                "cron": "0 8 * * *\n61 * * * *",
+            })
+        self.assertEqual(status, 400)
+        self.assertIn("第 2 行", data["error"]["message"])
+
+        # 改回单条表达式后，规则预览仍可用。
+        status, data, _ = self.client.request(
+            "POST", f"/api/schedules/{schedule['id']}", {
+                "crons": [{"cron": "0 8 * * *", "enabled": True}],
+            })
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["schedule"]["cron"], "0 8 * * *")
+        status, data, _ = self.client.request(
+            "GET", f"/api/schedules/{schedule['id']}/preview?count=2")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["times"]), 2)
+
     def test_crud_delete_copy_archive_users_and_backup(self):
         self.add_device()
         self.login()

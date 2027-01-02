@@ -831,6 +831,432 @@
     return (prefix || "s") + "-" + random;
   }
 
+  // ---- 定时规则：Cron 解析、可视化填写与多时间点预览 ----
+  var CRON_PRESETS = [
+    ["daily", "每天"],
+    ["weekdays", "工作日（周一至周五）"],
+    ["weekly", "每周指定几天"],
+    ["monthly", "每月某日"],
+    ["interval", "每隔 N 分钟"],
+    ["hourly", "每小时第 N 分"]
+  ];
+  var CRON_MODES = [["preset", "预设"], ["custom", "自定义"], ["raw", "原始表达式"]];
+  var CRON_DOW = ["日", "一", "二", "三", "四", "五", "六"];
+  var CRON_BOUNDS = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
+  var CRON_MAX_ENTRIES = 20;
+
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+  /* 单个 cron 字段：支持 *、列表、范围、步长，与后端 scheduling.py 同规则。 */
+  function parseCronField(raw, low, high, isDow) {
+    var text = String(raw == null ? "" : raw).trim();
+    if (!text) throw new Error("cron 字段不能为空");
+    var values = {};
+    text.split(",").forEach(function (rawPart) {
+      var part = rawPart.trim();
+      if (!part) throw new Error("cron 字段格式错误: " + raw);
+      var step = 1;
+      var base = part;
+      if (part.indexOf("/") >= 0) {
+        var pair = part.split("/");
+        base = pair[0];
+        if (!/^\d+$/.test(pair[1]) || parseInt(pair[1], 10) <= 0) {
+          throw new Error("cron 步长无效: " + part);
+        }
+        step = parseInt(pair[1], 10);
+      }
+      var start;
+      var end;
+      if (base === "*") {
+        start = low;
+        end = high;
+      } else if (base.indexOf("-") >= 0) {
+        var range = base.split("-");
+        if (!/^\d+$/.test(range[0]) || !/^\d+$/.test(range[1])) {
+          throw new Error("cron 范围无效: " + part);
+        }
+        start = parseInt(range[0], 10);
+        end = parseInt(range[1], 10);
+        if (part.indexOf("/") >= 0 && start > end) {
+          throw new Error("cron 范围无效: " + part);
+        }
+      } else if (/^\d+$/.test(base)) {
+        start = parseInt(base, 10);
+        end = part.indexOf("/") >= 0 ? high : start;
+      } else {
+        throw new Error("cron 字段格式错误: " + part);
+      }
+      if (start < low || end > high || start > end) {
+        throw new Error("cron 数值超出范围 " + low + "-" + high + ": " + part);
+      }
+      for (var value = start; value <= end; value += step) {
+        values[isDow && value === 7 ? 0 : value] = true;
+      }
+    });
+    return values;
+  }
+
+  function sortedKeys(map) {
+    return Object.keys(map).map(Number).sort(function (a, b) { return a - b; });
+  }
+
+  function parseCron(text) {
+    var fields = String(text == null ? "" : text).trim()
+      .split(/\s+/).filter(Boolean);
+    if (fields.length !== 5) {
+      throw new Error("cron 必须包含 5 个字段：分 时 日 月 周");
+    }
+    var parsed = fields.map(function (field, index) {
+      return parseCronField(field, CRON_BOUNDS[index][0],
+        CRON_BOUNDS[index][1], index === 4);
+    });
+    return {
+      fields: fields,
+      minutes: sortedKeys(parsed[0]),
+      hours: sortedKeys(parsed[1]),
+      days: sortedKeys(parsed[2]),
+      months: sortedKeys(parsed[3]),
+      weekdays: sortedKeys(parsed[4]),
+      domWild: fields[2].trim() === "*" || fields[2].trim() === "*/1",
+      dowWild: fields[4].trim() === "*" || fields[4].trim() === "*/1"
+    };
+  }
+
+  /* 把表达式翻译成中文；认不出的表达式返回空串。 */
+  function describeCron(text) {
+    var spec;
+    try { spec = parseCron(text); } catch (e) { return ""; }
+    var mi = spec.fields[0].trim();
+    var hh = spec.fields[1].trim();
+    var dom = spec.fields[2].trim();
+    var mon = spec.fields[3].trim();
+    var dow = spec.fields[4].trim();
+    if (mon !== "*") return "";
+    if (/^\*\/\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      return "每隔 " + mi.split("/")[1] + " 分钟";
+    }
+    if (/^\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      return "每小时第 " + parseInt(mi, 10) + " 分";
+    }
+    if (!/^\d+$/.test(mi) || !/^\d+$/.test(hh)) return "";
+    var time = pad2(parseInt(hh, 10)) + ":" + pad2(parseInt(mi, 10));
+    if (dom === "*" && dow === "*") return "每天 " + time;
+    if (dom === "*" && dow === "1-5") return "工作日 " + time;
+    if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) {
+      var days = [];
+      dow.split(",").forEach(function (part) {
+        var value = parseInt(part, 10) === 7 ? 0 : parseInt(part, 10);
+        if (days.indexOf(value) < 0) days.push(value);
+      });
+      days.sort(function (a, b) {
+        return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+      });
+      if (days.length === 2 && days.indexOf(0) >= 0 && days.indexOf(6) >= 0) {
+        return "周末 " + time;
+      }
+      return "每周" + days.map(function (value) {
+        return CRON_DOW[value];
+      }).join("、") + " " + time;
+    }
+    if (/^\d+$/.test(dom) && dow === "*") {
+      return "每月 " + parseInt(dom, 10) + " 日 " + time;
+    }
+    return "";
+  }
+
+  function defaultCronPreset() {
+    return { kind: "daily", time: "08:00", days: [1, 2, 3, 4, 5],
+             dom: 1, interval: 30, minute: 0 };
+  }
+
+  /* 由预设选项拼出表达式；每周一天都没选时返回 null。 */
+  function buildCronPreset(preset) {
+    var p = preset || defaultCronPreset();
+    var parts = String(p.time || "08:00").split(":");
+    var hour = parseInt(parts[0], 10);
+    if (isNaN(hour)) hour = 8;
+    var minute = parseInt(parts[1], 10);
+    if (isNaN(minute)) minute = 0;
+    if (p.kind === "daily") return minute + " " + hour + " * * *";
+    if (p.kind === "weekdays") return minute + " " + hour + " * * 1-5";
+    if (p.kind === "weekly") {
+      var days = (p.days || []).slice().sort(function (a, b) {
+        return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+      });
+      if (!days.length) return null;
+      var joined = days.join(",");
+      if (joined === "1,2,3,4,5") joined = "1-5";
+      return minute + " " + hour + " * * " + joined;
+    }
+    if (p.kind === "monthly") return minute + " " + hour + " " + (p.dom || 1) + " * *";
+    if (p.kind === "interval") {
+      var step = Math.max(1, Math.min(59, Math.round(Number(p.interval) || 1)));
+      return "*/" + step + " * * * *";
+    }
+    if (p.kind === "hourly") {
+      var only = Math.max(0, Math.min(59, Math.round(Number(p.minute) || 0)));
+      return only + " * * * *";
+    }
+    return minute + " " + hour + " * * *";
+  }
+
+  /* 反向识别：表达式能落到某个预设就返回该预设，否则 null。 */
+  function detectCronPreset(text) {
+    var spec;
+    try { spec = parseCron(text); } catch (e) { return null; }
+    var mi = spec.fields[0].trim();
+    var hh = spec.fields[1].trim();
+    var dom = spec.fields[2].trim();
+    var mon = spec.fields[3].trim();
+    var dow = spec.fields[4].trim();
+    if (mon !== "*") return null;
+    if (/^\*\/\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      var interval = defaultCronPreset();
+      interval.kind = "interval";
+      interval.interval = parseInt(mi.split("/")[1], 10);
+      return interval;
+    }
+    if (/^\d+$/.test(mi) && hh === "*" && dom === "*" && dow === "*") {
+      var hourly = defaultCronPreset();
+      hourly.kind = "hourly";
+      hourly.minute = parseInt(mi, 10);
+      return hourly;
+    }
+    if (!/^\d+$/.test(mi) || !/^\d+$/.test(hh)) return null;
+    var time = pad2(parseInt(hh, 10)) + ":" + pad2(parseInt(mi, 10));
+    if (dom === "*" && dow === "*") {
+      var daily = defaultCronPreset();
+      daily.kind = "daily";
+      daily.time = time;
+      return daily;
+    }
+    if (dom === "*" && dow === "1-5") {
+      var weekdays = defaultCronPreset();
+      weekdays.kind = "weekdays";
+      weekdays.time = time;
+      return weekdays;
+    }
+    if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) {
+      var days = [];
+      dow.split(",").forEach(function (part) {
+        var value = parseInt(part, 10) === 7 ? 0 : parseInt(part, 10);
+        if (days.indexOf(value) < 0) days.push(value);
+      });
+      days.sort(function (a, b) {
+        return (a === 0 ? 7 : a) - (b === 0 ? 7 : b);
+      });
+      var weekly = defaultCronPreset();
+      weekly.kind = "weekly";
+      weekly.time = time;
+      weekly.days = days;
+      return weekly;
+    }
+    if (/^\d+$/.test(dom) && dow === "*") {
+      var monthly = defaultCronPreset();
+      monthly.kind = "monthly";
+      monthly.time = time;
+      monthly.dom = parseInt(dom, 10);
+      return monthly;
+    }
+    return null;
+  }
+
+  /* 多行 cron（停用行以 # 前缀）拆成时间点数组，与后端一致。 */
+  function scheduleEntries(text) {
+    var entries = [];
+    String(text == null ? "" : text).split(/\r?\n/).forEach(function (raw) {
+      var line = raw.trim();
+      if (!line) return;
+      var enabled = true;
+      if (line.charAt(0) === "#") {
+        enabled = false;
+        line = line.slice(1).trim();
+        if (!line) return;
+      }
+      entries.push({ cron: line, enabled: enabled });
+    });
+    return entries;
+  }
+
+  /* 编辑器里的一个时间点：表达式 + 各自的填写模式与启用状态。 */
+  function newScheduleEntry(text, enabled) {
+    var value = text || "0 8 * * *";
+    var preset = detectCronPreset(value);
+    var custom = { minute: "0", hour: "8", dom: "*", month: "*", dow: "*" };
+    try {
+      var spec = parseCron(value);
+      custom = {
+        minute: spec.fields[0], hour: spec.fields[1], dom: spec.fields[2],
+        month: spec.fields[3], dow: spec.fields[4]
+      };
+    } catch (e) { /* 保留默认值，交给 raw 模式修正 */ }
+    return {
+      uid: nextId("ce"),
+      mode: preset ? "preset" : "raw",
+      preset: preset || defaultCronPreset(),
+      custom: custom,
+      text: value,
+      enabled: enabled !== false,
+      buildError: ""
+    };
+  }
+
+  /* 按当前填写模式重算表达式文本；返回 true 表示文本有变化。 */
+  function computeScheduleEntry(entry) {
+    var before = entry.text;
+    if (entry.mode === "preset") {
+      if (entry.preset.kind === "weekly" && !(entry.preset.days || []).length) {
+        entry.text = "";
+        entry.buildError = "每周至少选择一天";
+        return before !== entry.text;
+      }
+      entry.buildError = "";
+      var built = buildCronPreset(entry.preset);
+      entry.text = built == null ? "" : built;
+      if (!built) entry.buildError = "无法生成表达式";
+      return before !== entry.text;
+    }
+    if (entry.mode === "custom") {
+      entry.buildError = "";
+      var c = entry.custom;
+      entry.text = [c.minute, c.hour, c.dom, c.month, c.dow].map(function (part) {
+        var value = String(part == null ? "" : part).trim();
+        return value || "*";
+      }).join(" ");
+      return before !== entry.text;
+    }
+    entry.buildError = "";
+    return false;
+  }
+
+  /* 时间点自身的错误提示（构建失败或表达式非法）。 */
+  function scheduleEntryError(entry) {
+    if (entry.buildError) return entry.buildError;
+    var text = String(entry.text || "").trim();
+    if (!text) return "请填写 Cron 表达式";
+    try { parseCron(text); } catch (e) { return e.message; }
+    return "";
+  }
+
+  /* 指定时区在某一时刻相对 UTC 的偏移（毫秒）；取不到时退回本机时区。 */
+  function tzOffsetMs(tzName, atMs) {
+    try {
+      var parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tzName, hour12: false,
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit"
+      }).formatToParts(new Date(atMs));
+      var map = {};
+      parts.forEach(function (part) { map[part.type] = part.value; });
+      var asUtc = Date.UTC(Number(map.year), Number(map.month) - 1,
+        Number(map.day), Number(map.hour) % 24, Number(map.minute),
+        Number(map.second));
+      return asUtc - atMs;
+    } catch (e) {
+      return -new Date(atMs).getTimezoneOffset() * 60000;
+    }
+  }
+
+  function cronDayMatches(spec, year, month, day) {
+    var weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    var domMatch = spec.days.indexOf(day) >= 0;
+    var dowMatch = spec.weekdays.indexOf(weekday) >= 0;
+    if (spec.domWild && spec.dowWild) return true;
+    if (spec.domWild) return dowMatch;
+    if (spec.dowWild) return domMatch;
+    return domMatch || dowMatch;
+  }
+
+  /* 严格晚于 afterMs 的下一次触发（毫秒时间戳）。 */
+  function nextCronFire(spec, tzName, afterMs) {
+    var offset = tzOffsetMs(tzName, afterMs);
+    var local = new Date(afterMs + offset);
+    var startDay = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(),
+      local.getUTCDate());
+    for (var i = 0; i <= 366 * 5; i += 1) {
+      var day = new Date(startDay + i * 86400000);
+      var year = day.getUTCFullYear();
+      var month = day.getUTCMonth() + 1;
+      var date = day.getUTCDate();
+      if (spec.months.indexOf(month) < 0) continue;
+      if (!cronDayMatches(spec, year, month, date)) continue;
+      for (var h = 0; h < spec.hours.length; h += 1) {
+        for (var m = 0; m < spec.minutes.length; m += 1) {
+          var localMs = Date.UTC(year, month - 1, date,
+            spec.hours[h], spec.minutes[m]);
+          var guess = tzOffsetMs(tzName, localMs - offset);
+          var candidate = localMs - guess;
+          var precise = tzOffsetMs(tzName, candidate);
+          if (precise !== guess) candidate = localMs - precise;
+          if (candidate > afterMs) return candidate;
+        }
+      }
+    }
+    return null;
+  }
+
+  /* 多个表达式合并后接下来 count 次触发：升序、同一时刻去重。 */
+  function schedulePreview(crons, tzName, count, afterMs) {
+    var limit = Math.max(1, Math.min(20, Math.round(Number(count) || 5)));
+    var now = typeof afterMs === "number" ? afterMs : Date.now();
+    var specs = [];
+    (crons || []).forEach(function (text, index) {
+      try {
+        specs.push({ spec: parseCron(text), index: index });
+      } catch (e) { /* 非法表达式不参与预览 */ }
+    });
+    if (!specs.length) return [];
+    var results = [];
+    var cursor = now;
+    var seen = {};
+    var guard = limit * 8;
+    while (results.length < limit && guard > 0) {
+      guard -= 1;
+      var best = null;
+      specs.forEach(function (item) {
+        var fire = nextCronFire(item.spec, tzName || "Asia/Shanghai", cursor);
+        if (fire == null) return;
+        if (!best || fire < best.ms) best = { ms: fire, idx: item.index };
+      });
+      if (!best) break;
+      cursor = best.ms;
+      if (seen[best.ms]) continue;
+      seen[best.ms] = true;
+      results.push(best);
+    }
+    return results;
+  }
+
+  /* 按指定时区显示 MM-DD 周X HH:MM；跨年时补年份。 */
+  function formatLocal(ms, tzName, options) {
+    if (typeof ms !== "number" || !isFinite(ms)) return "-";
+    var offset = tzOffsetMs(tzName || "Asia/Shanghai", ms);
+    var date = new Date(ms + offset);
+    var prefix = "";
+    if (options && options.year) prefix = date.getUTCFullYear() + "-";
+    return prefix + pad2(date.getUTCMonth() + 1) + "-" + pad2(date.getUTCDate()) +
+      " 周" + CRON_DOW[date.getUTCDay()] +
+      " " + pad2(date.getUTCHours()) + ":" + pad2(date.getUTCMinutes());
+  }
+
+  /* 距离触发还有多久，用于列表和预览。 */
+  function relativeLabel(ms, nowMs) {
+    var now = typeof nowMs === "number" ? nowMs : Date.now();
+    var diff = ms - now;
+    if (diff < 0) return "已过期";
+    var minutes = Math.round(diff / 60000);
+    if (minutes < 1) return "不到 1 分钟";
+    if (minutes < 60) return "还有 " + minutes + " 分钟";
+    var hours = Math.floor(minutes / 60);
+    var restMin = minutes % 60;
+    if (hours < 24) {
+      return "还有 " + hours + " 小时" + (restMin ? " " + restMin + " 分" : "");
+    }
+    var days = Math.floor(hours / 24);
+    var restHour = hours % 24;
+    return "还有 " + days + " 天" + (restHour ? " " + restHour + " 小时" : "");
+  }
+
   function escapeHtml(value) {
     return String(value == null ? "" : value)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -869,5 +1295,20 @@
     escapeHtml: escapeHtml,
     setTaskLookup: setTaskLookup,
     appColorClass: appColorClass,
+    cronPresets: function () { return CRON_PRESETS; },
+    cronModes: function () { return CRON_MODES; },
+    cronMaxEntries: CRON_MAX_ENTRIES,
+    parseCron: parseCron,
+    describeCron: describeCron,
+    defaultCronPreset: defaultCronPreset,
+    buildCronPreset: buildCronPreset,
+    detectCronPreset: detectCronPreset,
+    scheduleEntries: scheduleEntries,
+    newScheduleEntry: newScheduleEntry,
+    computeScheduleEntry: computeScheduleEntry,
+    scheduleEntryError: scheduleEntryError,
+    schedulePreview: schedulePreview,
+    formatLocal: formatLocal,
+    relativeLabel: relativeLabel,
   };
 })();

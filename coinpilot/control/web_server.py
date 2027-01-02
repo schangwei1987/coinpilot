@@ -38,8 +38,9 @@ from .db import LATEST_SCHEMA_VERSION, backup_database
 from .income import enqueue_balance_jobs
 from .templates import plan_definition_from_text
 from .scheduling import (ScheduleRuleError, create_schedule as create_rule,
-                         preview_rule,
-                         update_schedule as update_rule)
+                         preview_rule, serialize_cron_entries,
+                         update_schedule as update_rule,
+                         validate_cron_entries)
 from .screen_hub import ScreenUnavailable
 from .store import (FAILED_STEP_OUTCOMES, INTERNAL_TASK_KEYS, ControlError,
                     ControlStore, IdempotencyConflict, InvalidTransition,
@@ -121,6 +122,40 @@ _JOB_TITLE_MAX = 40
 
 # 应用版本查询走 adb，面板重绘频繁；控制面做短 TTL 缓存，避免重复 dumpsys。
 _APPS_CACHE_TTL = 60.0
+
+
+def _cron_text_from_body(body: dict, *, default=None) -> str:
+    """把请求体里的定时时间点统一成多行 cron 文本。
+
+    前端传 ``crons: [{cron, enabled}]``，旧调用方传单行 ``cron`` 字符串；
+    两者最终都落到 ``schedules.cron`` 同一列（停用行用 ``#`` 前缀）。
+    """
+    if "crons" in body:
+        value = body["crons"]
+        if not isinstance(value, list):
+            raise ApiError(400, "bad_request", "crons 必须是数组")
+        entries = []
+        for item in value:
+            if isinstance(item, str):
+                entries.append((item, True))
+                continue
+            if not isinstance(item, dict):
+                raise ApiError(400, "bad_request",
+                               "crons 的每一项必须是字符串或对象")
+            enabled = item.get("enabled", True)
+            if not isinstance(enabled, bool):
+                raise ApiError(400, "bad_request", "enabled 必须是布尔值")
+            entries.append((item.get("cron"), enabled))
+        text = serialize_cron_entries(entries)
+        if not text:
+            raise ApiError(400, "bad_request", "cron 不能为空")
+        return text
+    if "cron" in body:
+        value = body["cron"]
+        if not isinstance(value, str) or not value.strip():
+            raise ApiError(400, "bad_request", "cron 必须是非空字符串")
+        return value.strip()
+    return default
 
 
 def _job_title_from_snapshot(plan_snapshot, *, fallback: str = "") -> str:
@@ -2591,8 +2626,9 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
         count = body.get("count", 5)
         if isinstance(count, bool) or not isinstance(count, int):
             raise ApiError(400, "bad_request", "count 必须是整数")
+        cron = _cron_text_from_body(body)
         self._send_json(200, self._preview_response(
-            body.get("cron"), body.get("timezone", "Asia/Shanghai"),
+            cron, body.get("timezone", "Asia/Shanghai"),
             max(1, min(20, count)), body.get("after")))
 
     def _schedule_common_fields(self, body: dict, *, defaults: bool) -> dict:
@@ -2609,7 +2645,13 @@ class CoinpilotRequestHandler(BaseHTTPRequestHandler):
             fields[name] = value.strip()
 
         take_text("name")
-        take_text("cron")
+        if "crons" in body or "cron" in body:
+            cron_text = _cron_text_from_body(body)
+            try:
+                entries = validate_cron_entries(cron_text)
+            except ControlError as e:
+                raise ApiError(400, "invalid_schedule", str(e))
+            fields["cron"] = serialize_cron_entries(entries)
         if "timezone" in body or defaults:
             take_text("timezone", "Asia/Shanghai")
         take_text("target_type")
