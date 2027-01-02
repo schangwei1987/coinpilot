@@ -72,10 +72,15 @@ TASK_CENTER_POPUP_BROWSE_HINTS = (
     "浏览内容领金币",
 )
 TASK_CENTER_POPUP_KUAIYING_HINTS = (
-    # 2026-12-31：「打开快影必得金币」弹窗；标题父节点所在的父布局下有 3 个
-    # ViewGroup，标题父容器最小、关闭按钮容器最大，由 parent_sibling_largest
-    # 策略取面积最大的兄弟节点点击。
+    # 2026-12-31：「打开快影必得金币」弹窗；标题父节点与右上角 X 容器同属
+    # 一个父布局，由 parent_sibling 策略按层级+方位评分定位 X 点击。
     "打开快影必得金币",
+)
+# 任务中心任务列表所在容器 class：列表行里的同名文案是普通任务行，不能当作
+# 入口弹窗处理（2026-12-31/2027-01-02 实测「浏览内容领金币」「打开快影必得金币」
+# 任务行位于 ScrollView 或任务中心 H5 WebView 内被误判为入口弹窗）。
+TASK_CENTER_POPUP_LIST_ANCESTOR_CLASSES = (
+    "android.widget.ScrollView", "android.webkit.WebView",
 )
 TASK_CENTER_POPUP_TEMPLATE_DIR = "assets/popups"
 TASK_CENTER_POPUP_TEMPLATE_THRESHOLD = 20.0  # 缩略灰度图平均绝对差（0~255）
@@ -370,6 +375,24 @@ XIFAN_ACTION_TIMEOUT = 10.0            # 等待任务行变为已完成
 XIFAN_COUNTDOWN_GRACE = 15.0           # 倒计时归零后的额外缓冲
 XIFAN_LEFT_CONFIRM = 3                 # 连续 N 次读不到倒计时控件才认定结束
 XIFAN_MAX_WAIT = 300.0                 # 单次等待安全上限
+
+# ---- 打开xx8秒必得金币（open-app-8s）----
+# 任务中心行标题形如「打开京东8秒必得金币」「打开美团8秒必得金币」
+# 「打开千问8秒必得金币」，xx 随任务刷新变化且可能同时存在多行。点击后
+# 跳转到对应外部 APP，停留 9~10 秒凑足 8 秒时长再拉回快手任务中心；完成后
+# 任务行刷新为另一个 APP（位置也可能变化），需要重新滑动查找。
+OPEN_APP_TASK_TITLE = "打开xx8秒必得金币"
+OPEN_APP_TASK_TITLE_RULE = {
+    "patterns": (r"^打开.+8秒必得金币$",),
+}
+OPEN_APP_DONE_BUTTONS = ("已完成", "已领取", "已查看", "明日再来", "明日继续")
+OPEN_APP_DONE_HINTS = ("已完成", "已领取", "明日再来")
+OPEN_APP_ENTRY_SCROLLS = 30             # 任务中心入口最多下滑查找屏数
+OPEN_APP_LAUNCH_TIMEOUT = 12.0          # 点击后等待跳转外部 APP 的秒数
+OPEN_APP_STAY_SECONDS_MIN = 9.0         # 外部 APP 最短停留秒数
+OPEN_APP_STAY_SECONDS_MAX = 10.0        # 外部 APP 最长停留秒数
+OPEN_APP_ROUND_SETTLE = 1.0             # 拉回任务中心后到下一轮查找前的等待秒数
+OPEN_APP_MAX_ROUNDS = 10                # 最多执行轮数；0 = 直到没有待执行行
 
 # ---- 连续打卡白拿好礼（checkin-phone）----
 # 入口：任务中心行标题，通配匹配「连续打卡…白拿…」（兼容新旧标题与运营改名）；
@@ -1071,6 +1094,7 @@ TASK_TITLE_RULES = {
     "watch-short-drama": SHORT_DRAMA_TASK_TITLE_RULE,
     "watch-hot-drama": HOT_DRAMA_TASK_TITLE_RULE,
     "open-xifan": XIFAN_TASK_TITLE_RULE,
+    "open-app-8s": OPEN_APP_TASK_TITLE_RULE,
     "checkin-phone": CHECKIN_TASK_TITLE_RULE,
     "gold-challenge": GOLD_CHALLENGE_TASK_TITLE_RULE,
     "coin-split": COIN_SPLIT_TASK_TITLE_RULE,

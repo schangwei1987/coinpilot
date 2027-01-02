@@ -132,6 +132,14 @@ TASK_PARAM_CLI: dict[str, dict[str, str]] = {
         "entry_scrolls": "xifan_entry_scrolls",
         "launch_timeout": "xifan_launch_timeout",
     },
+    "open-app-8s": {
+        "max_rounds": "open_app_max_rounds",
+        "entry_scrolls": "open_app_entry_scrolls",
+        "launch_timeout": "open_app_launch_timeout",
+        "stay_seconds_min": "open_app_stay_min",
+        "stay_seconds_max": "open_app_stay_max",
+        "round_settle": "open_app_round_settle",
+    },
     "coin-balance": {},
 }
 
@@ -383,6 +391,32 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    default=config.XIFAN_LAUNCH_TIMEOUT,
                    help=f"点击后等待跳转外部应用的秒数，"
                         f"默认 {config.XIFAN_LAUNCH_TIMEOUT:g}")
+
+    oa = p.add_argument_group("打开xx8秒必得金币")
+    oa.add_argument("--open-app-max-rounds", type=int,
+                    default=config.OPEN_APP_MAX_ROUNDS,
+                    help=f"最多执行轮数（0 = 直到找不到待执行行），"
+                         f"默认 {config.OPEN_APP_MAX_ROUNDS}")
+    oa.add_argument("--open-app-entry-scrolls", type=int,
+                    default=config.OPEN_APP_ENTRY_SCROLLS,
+                    help=f"查找任务入口最多下滑屏数，"
+                         f"默认 {config.OPEN_APP_ENTRY_SCROLLS}")
+    oa.add_argument("--open-app-launch-timeout", type=float,
+                    default=config.OPEN_APP_LAUNCH_TIMEOUT,
+                    help=f"点击后等待跳转外部应用的秒数，"
+                         f"默认 {config.OPEN_APP_LAUNCH_TIMEOUT:g}")
+    oa.add_argument("--open-app-stay-min", type=float,
+                    default=config.OPEN_APP_STAY_SECONDS_MIN,
+                    help=f"外部应用最短停留秒数，"
+                         f"默认 {config.OPEN_APP_STAY_SECONDS_MIN:g}")
+    oa.add_argument("--open-app-stay-max", type=float,
+                    default=config.OPEN_APP_STAY_SECONDS_MAX,
+                    help=f"外部应用最长停留秒数，"
+                         f"默认 {config.OPEN_APP_STAY_SECONDS_MAX:g}")
+    oa.add_argument("--open-app-round-settle", type=float,
+                    default=config.OPEN_APP_ROUND_SETTLE,
+                    help=f"拉回任务中心后到下一轮查找前的等待秒数，"
+                         f"默认 {config.OPEN_APP_ROUND_SETTLE:g}")
 
     ld = p.add_argument_group("天天抽大奖")
     ld.add_argument("--lucky-draw-targets",

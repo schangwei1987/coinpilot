@@ -40,6 +40,49 @@ log = logging.getLogger(__name__)
 _SHORT_LABEL_MAX = 40
 
 
+def _inside_excluded_ancestor(elem, parent_map,
+                              excluded_classes: tuple[str, ...]) -> bool:
+    """节点是否位于 class 命中 excluded_classes 的祖先容器内。"""
+    if not excluded_classes:
+        return False
+    parent = parent_map.get(elem)
+    while parent is not None:
+        cls = parent.attrib.get("class") or ""
+        if any(bad in cls for bad in excluded_classes):
+            return True
+        parent = parent_map.get(parent)
+    return False
+
+
+def _xml_anchor_outside_ancestors(screen: Screen, anchors: tuple[str, ...],
+                                  excluded_classes: tuple[str, ...]) -> bool:
+    """XML 文本锚点命中且节点不在被排除的祖先容器内。
+
+    例：任务中心列表行「浏览内容领金币」位于 ScrollView 内，不是弹窗；
+    真正的弹窗标题节点不在任务列表的 ScrollView 里。
+    """
+    xml = getattr(screen, "xml", "") or ""
+    if not xml:
+        return False
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as e:
+        log.debug("弹窗 XML 解析失败（忽略）: %s", e)
+        return False
+    parent_map = {child: parent for parent in root.iter() for child in parent}
+    labels = tuple(anchor for anchor in anchors if anchor)
+    if not labels:
+        return False
+    for elem in root.iter():
+        text = ((elem.attrib.get("text") or "")
+                + " " + (elem.attrib.get("content-desc") or ""))
+        if not any(anchor in text for anchor in labels):
+            continue
+        if not _inside_excluded_ancestor(elem, parent_map, excluded_classes):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class PopupTimings:
     """一个弹窗作用域的时序参数（不同页面沿用各自原有节奏）。"""
@@ -70,6 +113,9 @@ class PopupRule:
     anchor_mode: str = "exact"          # exact | contains | xml
     anchor_max_len: int = _SHORT_LABEL_MAX
     exclude_rids: tuple[str, ...] = ()
+    # XML 锚点位于这些 class 的祖先容器内时不算命中（如任务中心列表行在
+    # ScrollView 里，避免与弹窗同名文案误判）；空元组表示不做祖先排除。
+    exclude_ancestor_classes: tuple[str, ...] = ()
     confirm_texts: tuple[str, ...] = ()
     confirm_rids: tuple[str, ...] = ()
     # 确认按钮必须是可点击节点（奖励确认弹窗用，避免点到说明文案）
@@ -156,6 +202,9 @@ class PopupRule:
         if not self.anchors:
             return False
         if self.anchor_mode == "xml":
+            if self.exclude_ancestor_classes:
+                return _xml_anchor_outside_ancestors(
+                    screen, self.anchors, self.exclude_ancestor_classes)
             if hasattr(screen, "contains_text"):
                 return screen.contains_text(*self.anchors)
             xml = getattr(screen, "xml", "") or ""
@@ -303,17 +352,15 @@ def _sibling_click_bounds(elem) -> Bounds | None:
 
 def find_parent_sibling_close(screen: Screen,
                               anchor_text: str,
-                              prefer_largest: bool = False) -> Bounds | None:
+                              exclude_ancestor_classes: tuple[str, ...] = ()
+                              ) -> Bounds | None:
     """按「锚点文本的父节点的兄弟节点是关闭按钮」定位关闭控件 bounds。
 
     适用结构：标题节点 ``<parent><text>锚点</text></parent>`` 与关闭按钮
     同属一个父布局（即标题父节点的兄弟节点就是关闭按钮）。按 XML 层级
-    精确定位，不依赖坐标或文案猜测。
-
-    - 默认（``prefer_largest=False``）：多个兄弟时优先可点击/图片类/无文案
-      且位于锚点右上方的节点；
-    - ``prefer_largest=True``：父布局下通常有多个 ViewGroup 兄弟（标题父
-      容器最小、关闭按钮容器最大），直接取 bounds 面积最大的兄弟节点。
+    精确定位，不依赖坐标或文案猜测：多个兄弟时优先可点击/图片类/无文案
+    且位于锚点右上方的节点（关闭按钮通常在标题右上方，弹窗横幅/卡片
+    面积更大但不在右上方位）。
     """
     if screen is None or not anchor_text:
         return None
@@ -329,6 +376,9 @@ def find_parent_sibling_close(screen: Screen,
     parent_map = {child: parent for parent in root.iter() for child in parent}
     anchor = None
     for elem in root.iter():
+        if _inside_excluded_ancestor(elem, parent_map,
+                                     exclude_ancestor_classes):
+            continue
         text = (elem.attrib.get("text") or "").strip()
         desc = (elem.attrib.get("content-desc") or "").strip()
         if anchor_text in (text, desc) or anchor_text in text:
@@ -379,15 +429,7 @@ def find_parent_sibling_close(screen: Screen,
             if cy < anchor_cy:
                 score += 1
         area = max(0, x2 - x1) * max(0, y2 - y1)
-        if prefer_largest:
-            # 比较兄弟容器自身面积（不是点击目标的子树面积）
-            own = parse_bounds(sibling.attrib.get("bounds", ""))
-            size = own or bounds
-            size_area = (max(0, size[2] - size[0])
-                         * max(0, size[3] - size[1]))
-            key = (size_area, score)
-        else:
-            key = (score, -area)
+        key = (score, -area)
         if best is None or key > best[0]:
             best = (key, bounds)
     return best[1] if best else None
@@ -523,7 +565,6 @@ class PopupGuard:
             "confirm": self._strategy_confirm,
             "confirm_rid": self._strategy_confirm_rid,
             "parent_sibling": self._strategy_parent_sibling,
-            "parent_sibling_largest": self._strategy_parent_sibling_largest,
             "positive_rid": self._strategy_confirm_rid,
             "label": self._strategy_label,
             "close_view": self._strategy_close_view,
@@ -777,21 +818,12 @@ class PopupGuard:
     def _strategy_parent_sibling(self, match: PopupMatch,
                                  screen: Screen | None) -> bool:
         """锚点文本父节点的兄弟节点即关闭按钮（如「浏览内容领金币」弹窗 X）。"""
-        return self._click_parent_sibling(match, screen, prefer_largest=False)
-
-    def _strategy_parent_sibling_largest(self, match: PopupMatch,
-                                         screen: Screen | None) -> bool:
-        """父布局下多个 ViewGroup 兄弟时，取面积最大的兄弟作为关闭按钮。"""
-        return self._click_parent_sibling(match, screen, prefer_largest=True)
-
-    def _click_parent_sibling(self, match: PopupMatch,
-                              screen: Screen | None,
-                              prefer_largest: bool) -> bool:
         if screen is None:
             return False
         for anchor in match.rule.anchors:
             bounds = find_parent_sibling_close(
-                screen, anchor, prefer_largest=prefer_largest)
+                screen, anchor,
+                exclude_ancestor_classes=match.rule.exclude_ancestor_classes)
             if bounds is None:
                 continue
             log.info("  点击锚点「%s」父级兄弟关闭控件 @ %s", anchor, bounds)

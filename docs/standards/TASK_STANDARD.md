@@ -152,12 +152,14 @@
 | `watch-short-drama` | 🚧 | 第二批：入口缺失改 `TaskUnavailableError`；任务中心入口改为 `start()` 回顶逐屏查找（`entry_scrolls`），`can_start` 不再因当前屏看不到行而跳过；后续复核“离开任务中心未识别控件”的瞬态处理 |
 | `watch-hot-drama` | 🚧 | 第二批：入口缺失/今日已完成改 `TaskUnavailableError`；后续复核入口奖励视频流程 |
 | `open-xifan` | ✅ | 任务中心「打开喜番看剧1分钟」→「去看剧」跳转喜番短剧，读取外部倒计时结束后拉回快手；读不到倒计时兜底 90 秒；完成后任务行改名「看喜番短剧赚金币」按钮「已完成」；真机验证倒计时与完成态 |
+| `open-app-8s` | 🚧 | 新增：任务中心正则 `^打开.+8秒必得金币$` 匹配多行（xx 为京东/美团/千问等），点击跳转外部 APP 停留 9~10 秒后拉回任务中心，重新滑动查找刷新后的下一条待执行行；全部处理完 `done.completed`，只找到已完成行 `done.already_done`，无入口 `unavailable.entry_missing`，未跳转/拉回失败 `blocked`，轮次上限 `limit.rounds`；单测 `tests/test_open_app_8s.py`，待真机验证按钮文案与跳转行为 |
 | `watch-video` | 🚧 | 第三批：连续无产出且挂件全程缺失返回 `BLOCKED`，不再误判 `DONE`；`run` 统一返回 `TaskResult` |
 | `claim-chest` | 🚧 | 第三批：`run` 清除裸 `return`，无宝箱返回 `DONE`、回不了任务中心返回 `BLOCKED`，带轮次证据 |
 | `gold-challenge` | 🚧 | 第三批：`GoldChallengeStageError` 改为 `TaskFailedError`；入口缺失 `TaskUnavailableError`；入口按钮未定义/多行歧义终态失败；`run` 返回 `UNAVAILABLE/DONE` |
 | `coin-balance` | ✅ | 内部只读任务：停在任务中心读「我的金币」/左上角「金币: N」写入 `evidence.coins`，不点击；不在任务中心或未找到余额返回 BLOCKED；成功 DONE `done.completed`；`resume_policy="always"`、`max_recoveries=0` |
 | `coin-split` | ✅ | 入口完整匹配「投币瓜分百亿金币」（避开横幅）；入口「明天再来」/描述「打卡成功」→ DONE `done.already_done`；签到与投币浮层坐标一律来自实时 OCR（缺 `rapidocr_onnxruntime` 抛 `failed.env`）；投币只点一次，结果未确认 `failed.side_effect_unconfirmed` 绝不重投；`max_recoveries=0`；真机 43.1 实测，单测 `tests/test_coin_split.py` |
 | `watch-live` | 🚧 | 入口精确标题进直播间，读挂件 `pendant_task_status` 倒计时到「已完成」→ `done("今日已完成", code="done.already_done")`；调试时长 `limit.cap`；挂件缺失/读数停滞按 `blocked`；后续把任务内重进（`recovery_attempts`）收敛到框架恢复 |
+| `watch-live-90s` | 🚧 | 新增：任务中心「看直播90秒」行点击「看精彩直播领金币」进直播间，每 5 秒读挂件倒计时，剩余 ≤5 秒再等 3 秒判本轮完成，按返回键关闭「退出直播间」确认框退出，默认最多 3 轮；任务行已完成 `done.already_done`，入口消失 `done.completed`，达到轮次上限 `limit.rounds`，等待超时 `limit.timeout`，回任务中心/进直播间/退直播间失败 `blocked`；单测 `tests/test_watch_live_90s.py`，待真机验证退出确认框与多轮刷新 |
 | `lucky-draw` | 🚧 | 新增：朋友消息搜索助力 + 活动页私信分享 + 抽奖；页面解析/状态机单测覆盖，待真机全流程验收 |
 
 ### 河马剧场

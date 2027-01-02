@@ -12,6 +12,7 @@ from coinpilot.apps.kuaishou.modules.ids import ModuleId
 from coinpilot.apps.kuaishou.overlays import (
     DEFAULT_POPUP_RULES, OverlayRegistry, PopupRule,
     TaskCenterPopupGuard)
+from coinpilot.apps.kuaishou.overlays.task_center_popups import match_xml_rules
 from coinpilot.apps.kuaishou.overlays.detection import detect_overlays
 from coinpilot.navigator import Navigator
 from coinpilot.screen import Screen, parse_nodes
@@ -174,6 +175,72 @@ class DetectTest(GuardTestBase, unittest.TestCase):
         self.assertEqual(match.key, "browse_content")
         self.assertEqual(match.source, "xml")
 
+    def test_browse_content_task_row_in_scrollview_is_not_popup(self):
+        # 2026-12-31 实测：任务中心列表行「浏览内容领金币」在 ScrollView 内，
+        # 兄弟节点是「去浏览」按钮，不是弹窗，不能触发弹窗守卫阻塞导航。
+        row_xml = (
+            '<hierarchy>'
+            '<node class="android.widget.FrameLayout" bounds="[0,0][1260,2800]">'
+            '<node class="android.widget.ScrollView" bounds="[0,273][1260,2800]">'
+            '<node class="android.view.ViewGroup" bounds="[0,2282][1260,2528]">'
+            '<node class="android.view.ViewGroup" clickable="true" '
+            'bounds="[48,2282][1212,2473]">'
+            '<node class="android.view.ViewGroup" bounds="[64,2300][160,2380]"/>'
+            '<node text="浏览内容领金币" content-desc="浏览内容领金币" '
+            'class="android.widget.TextView" bounds="[193,2336][550,2404]"/>'
+            '<node text="最高2400000" class="android.widget.TextView" '
+            'bounds="[560,2300][800,2360]"/>'
+            '<node text="单日最高赚240万金币，0/1500" '
+            'class="android.widget.TextView" bounds="[193,2410][800,2460]"/>'
+            '<node class="android.view.ViewGroup" clickable="true" '
+            'content-desc="去浏览" bounds="[993,2350][1212,2459]"/>'
+            '</node>'
+            '</node>'
+            '</node>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(row_xml)
+        guard = TaskCenterPopupGuard(device)
+        self.assertIsNone(guard.detect(visual=False))
+        self.assertIsNone(match_xml_rules(screen(row_xml)))
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [])
+
+    def test_browse_content_popup_outside_scrollview_closes_real_x(self):
+        # 列表行同名文案与真实弹窗共存时，只点弹窗的 X，不点任务行的「去浏览」
+        xml = (
+            '<hierarchy>'
+            '<node class="android.widget.FrameLayout" bounds="[0,0][1260,2800]">'
+            '<node class="android.widget.ScrollView" bounds="[0,273][1260,2800]">'
+            '<node class="android.view.ViewGroup" bounds="[0,2282][1260,2528]">'
+            '<node class="android.view.ViewGroup" clickable="true" '
+            'bounds="[48,2282][1212,2473]">'
+            '<node text="浏览内容领金币" class="android.widget.TextView" '
+            'bounds="[193,2336][550,2404]"/>'
+            '<node class="android.view.ViewGroup" clickable="true" '
+            'content-desc="去浏览" bounds="[993,2350][1212,2459]"/>'
+            '</node>'
+            '</node>'
+            '</node>'
+            '<node class="android.widget.FrameLayout" bounds="[100,500][980,1400]">'
+            '<node class="android.widget.LinearLayout" bounds="[200,600][880,900]">'
+            '<node text="浏览内容领金币" class="android.widget.TextView" '
+            'bounds="[300,620][780,680]"/>'
+            '</node>'
+            '<node class="android.widget.ImageView" clickable="true" '
+            'bounds="[900,540][980,620]"/>'
+            '</node>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(900, 540, 980, 620)])
+        self.assertEqual(guard.last_cleared_count, 1)
+
     def test_open_kuaiying_popup_detected_by_xml(self):
         device = FakeDevice(hierarchy(node(text="打开快影必得金币")))
         guard = TaskCenterPopupGuard(device)
@@ -181,6 +248,51 @@ class DetectTest(GuardTestBase, unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match.key, "open_kuaiying")
         self.assertEqual(match.source, "xml")
+
+    def test_open_kuaiying_task_row_in_scrollview_is_not_popup(self):
+        # 2027-01-02 实测：任务中心原生列表行「打开快影必得金币」在 ScrollView 内
+        row_xml = (
+            '<hierarchy>'
+            '<node class="android.widget.FrameLayout" bounds="[0,0][1080,2408]">'
+            '<node class="android.widget.ScrollView" bounds="[0,228][1080,2408]">'
+            '<node class="android.view.ViewGroup" bounds="[0,2205][1080,2408]">'
+            '<node class="android.view.ViewGroup" clickable="true" '
+            'bounds="[41,2205][1039,2369]">'
+            '<node text="打开快影必得金币" class="android.widget.TextView" '
+            'bounds="[165,2251][517,2310]"/>'
+            '</node>'
+            '</node>'
+            '</node>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(row_xml)
+        guard = TaskCenterPopupGuard(device)
+        self.assertIsNone(guard.detect(visual=False))
+        self.assertIsNone(match_xml_rules(screen(row_xml)))
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [])
+
+    def test_open_kuaiying_task_row_in_webview_is_not_popup(self):
+        # 任务中心 H5 WebView 里的「打开快影必得金币」任务行（兄弟节点「去打开」）
+        row_xml = (
+            '<hierarchy>'
+            '<node class="android.webkit.WebView" bounds="[0,0][1080,2262]">'
+            '<node class="android.view.View" bounds="[0,1908][1080,2085]">'
+            '<node class="android.view.View" bounds="[39,1908][1041,2034]">'
+            '<node text="打开快影必得金币" class="android.widget.TextView" '
+            'bounds="[165,1908][522,1974]"/>'
+            '<node text="去打开" class="android.widget.TextView" clickable="true" '
+            'bounds="[849,1923][1041,2019]"/>'
+            '</node>'
+            '</node>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(row_xml)
+        guard = TaskCenterPopupGuard(device)
+        self.assertIsNone(guard.detect(visual=False))
+        self.assertIsNone(match_xml_rules(screen(row_xml)))
 
     def test_background_task_row_does_not_false_match(self):
         # 背景任务行里有「连续签到14天得5.4元」，但它不是弹窗独有文案
@@ -329,19 +441,27 @@ class DismissTest(GuardTestBase, unittest.TestCase):
         self.assertTrue(guard.clear(settle=0.0, visual=False))
         self.assertEqual(device.clicks, [(900, 540, 980, 620)])
 
-    def test_open_kuaiying_closes_via_largest_sibling_viewgroup(self):
-        # 标题父节点与关闭按钮同属一个父布局，共 3 个 ViewGroup：
-        # 标题父容器最小、中间兄弟中等（可点击）、关闭按钮容器最大。
+    def test_open_kuaiying_closes_via_top_right_x_sibling(self):
+        # 2027-01-02 真机弹窗结构：标题卡片（最大）是标题父节点，兄弟节点
+        # 依次是右上角 X 容器（最小）和横幅容器（中等）；应点 X 而不是横幅。
         popup_xml = (
             '<hierarchy>'
-            '<node class="android.widget.FrameLayout" bounds="[0,0][1080,2310]">'
-            '<node class="android.view.ViewGroup" bounds="[300,600][780,680]">'
-            '<node text="打开快影必得金币" class="android.widget.TextView" '
-            'bounds="[320,610][760,670]"/>'
-            '</node>'
+            '<node class="android.widget.FrameLayout" bounds="[0,0][1080,2408]">'
             '<node class="android.view.ViewGroup" clickable="true" '
-            'bounds="[200,700][880,900]"/>'
-            '<node class="android.view.ViewGroup" bounds="[100,500][980,1400]"/>'
+            'bounds="[0,480][1080,1928]">'
+            '<node class="android.view.ViewGroup" bounds="[962,480][1066,584]">'
+            '<node class="android.widget.ImageView" bounds="[962,480][1066,584]"/>'
+            '</node>'
+            '<node class="android.view.ViewGroup" bounds="[148,584][930,845]">'
+            '<node class="android.widget.ImageView" bounds="[148,584][930,845]"/>'
+            '</node>'
+            '<node class="android.view.ViewGroup" bounds="[143,845][937,1928]">'
+            '<node text="打开快影必得金币" class="android.widget.TextView" '
+            'bounds="[308,928][772,1015]"/>'
+            '<node text="去打开" class="android.widget.TextView" '
+            'bounds="[460,1689][619,1760]"/>'
+            '</node>'
+            '</node>'
             '</node>'
             '</hierarchy>'
         )
@@ -349,7 +469,41 @@ class DismissTest(GuardTestBase, unittest.TestCase):
         device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
         guard = TaskCenterPopupGuard(device)
         self.assertTrue(guard.clear(settle=0.0, visual=False))
-        self.assertEqual(device.clicks, [(100, 500, 980, 1400)])
+        self.assertEqual(device.clicks, [(962, 480, 1066, 584)])
+        self.assertEqual(guard.last_cleared_count, 1)
+
+    def test_open_kuaiying_popup_with_systemui_node_still_closes(self):
+        # 真实 dump 混有系统状态栏节点时，Screen 过滤后 XML 仍需可解析，
+        # 否则 parent_sibling 层级定位会静默失败。
+        popup_xml = (
+            '<hierarchy rotation="0">'
+            '<node class="android.widget.FrameLayout" package="com.android.systemui" '
+            'bounds="[0,0][1080,114]">'
+            '<node class="android.widget.ImageView" package="com.android.systemui" '
+            'bounds="[448,21][487,108]"/>'
+            '</node>'
+            '<node class="android.widget.FrameLayout" package="com.kuaishou.nebula" '
+            'bounds="[0,0][1080,2408]">'
+            '<node class="android.view.ViewGroup" clickable="true" '
+            'package="com.kuaishou.nebula" bounds="[0,480][1080,1928]">'
+            '<node class="android.view.ViewGroup" package="com.kuaishou.nebula" '
+            'bounds="[962,480][1066,584]"/>'
+            '<node class="android.view.ViewGroup" package="com.kuaishou.nebula" '
+            'bounds="[148,584][930,845]"/>'
+            '<node class="android.view.ViewGroup" package="com.kuaishou.nebula" '
+            'bounds="[143,845][937,1928]">'
+            '<node text="打开快影必得金币" class="android.widget.TextView" '
+            'package="com.kuaishou.nebula" bounds="[308,928][772,1015]"/>'
+            '</node>'
+            '</node>'
+            '</node>'
+            '</hierarchy>'
+        )
+        device = FakeDevice(popup_xml)
+        device.on_click = lambda b: setattr(device, "xml", "<hierarchy/>")
+        guard = TaskCenterPopupGuard(device)
+        self.assertTrue(guard.clear(settle=0.0, visual=False))
+        self.assertEqual(device.clicks, [(962, 480, 1066, 584)])
         self.assertEqual(guard.last_cleared_count, 1)
 
     def test_centered_bottom_x_closes_invite_reward_popup(self):

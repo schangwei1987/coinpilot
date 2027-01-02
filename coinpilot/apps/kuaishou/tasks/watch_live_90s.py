@@ -136,7 +136,12 @@ class WatchLive90sTask(WatchLiveTask):
             if rounds > 0:
                 if self.max_rounds and rounds >= self.max_rounds:
                     break
-                row = self._locate_entry(ctx)
+                center_ok, row = self._locate_entry(ctx)
+                if not center_ok:
+                    log.warning("未能回到任务中心查找「%s」入口", self.title)
+                    return TaskResult.blocked(
+                        "未能回到任务中心", rounds=rounds, completed=completed,
+                        timeouts=timeouts, last_pendant=last_pendant)
                 if row is None:
                     log.info("任务中心未找到「%s」入口，结束", self.title)
                     return TaskResult.done(
@@ -177,7 +182,12 @@ class WatchLive90sTask(WatchLiveTask):
                 time.sleep(self.round_settle)
 
         # 达到轮次上限：再看一眼任务行是否已完成/入口已消失
-        row = self._locate_entry(ctx)
+        center_ok, row = self._locate_entry(ctx)
+        if not center_ok:
+            log.warning("未能回到任务中心核对「%s」入口", self.title)
+            return TaskResult.blocked(
+                "未能回到任务中心", rounds=rounds, completed=completed,
+                timeouts=timeouts, last_pendant=last_pendant)
         if row is None:
             return TaskResult.done(
                 "任务入口已消失，视为完成", code="done.completed",
@@ -200,16 +210,24 @@ class WatchLive90sTask(WatchLiveTask):
 
     # ---------- 入口 ----------
     def _locate_entry(self, ctx):
+        """回到任务中心并查找入口，返回 ``(是否在任务中心, 入口行或 None)``。
+
+        导航/查找异常按瞬态处理（``False``），不能误判为「入口消失，视为
+        完成」；只有在任务中心确认找不到入口时才返回 ``(True, None)``。
+        """
         try:
-            ctx.center.ensure()
+            center_ok = bool(ctx.center.ensure())
         except Exception as e:
             log.debug("任务中心 ensure 异常: %s", e)
+            center_ok = False
+        if not center_ok:
+            return False, None
         try:
-            return ctx.center.find_task_row(
+            return True, ctx.center.find_task_row(
                 TASK_KEY, scrolls=self.entry_scrolls)
         except Exception as e:
-            log.debug("查找「%s」入口失败: %s", self.title, e)
-            return None
+            log.warning("查找「%s」入口失败: %s", self.title, e)
+            return False, None
 
     def _enter_live(self, ctx, entry) -> bool:
         """点击入口进入直播间：优先点右侧「看精彩直播领金币」按钮，标题兜底。"""

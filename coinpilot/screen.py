@@ -18,8 +18,49 @@ from typing import Optional
 from PIL import Image
 
 _NODE_RE = re.compile(r"<node\b[^>]*>")
+_NODE_TAG_RE = re.compile(r"<node\b[^>]*>|</node>")
 _ATTR_RE = re.compile(r'([\w-]+)="([^"]*)"')
 _BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+
+def _strip_foreign_nodes(xml: str, pkg: str) -> str:
+    """从原始 dump 中移除不属于当前应用的 <node> 子树。
+
+    uiautomator dump 会混入状态栏/导航栏等系统窗口节点；只删开始标签会
+    留下孤立的 ``</node>`` 让 XML 无法解析（弹窗守卫的 XML 层级定位依赖
+    ``ET.fromstring``），因此按子树整体剔除并保持结构完整。
+    """
+    out: list[str] = []
+    pos = 0
+    skip_start = None
+    skip_depth = 0
+    for match in _NODE_TAG_RE.finditer(xml):
+        tag = match.group(0)
+        if skip_start is not None:
+            if tag == "</node>":
+                skip_depth -= 1
+                if skip_depth == 0:
+                    out.append(xml[pos:skip_start])
+                    pos = match.end()
+                    skip_start = None
+            elif not tag.rstrip().endswith("/>"):
+                skip_depth += 1
+            continue
+        if tag == "</node>":
+            continue
+        node_pkg = re.search(r'\bpackage="([^"]*)"', tag)
+        if node_pkg and node_pkg.group(1) and node_pkg.group(1) != pkg:
+            if tag.rstrip().endswith("/>"):
+                out.append(xml[pos:match.start()])
+                pos = match.end()
+            else:
+                skip_start = match.start()
+                skip_depth = 1
+    if skip_start is not None:
+        out.append(xml[pos:skip_start])
+        pos = len(xml)
+    out.append(xml[pos:])
+    return "".join(out)
 
 Bounds = tuple[int, int, int, int]
 
@@ -95,14 +136,7 @@ class Screen:
             if not node.package or node.package == self.pkg
         )
         if self.xml:
-            self.xml = _NODE_RE.sub(self._keep_app_node_tag, self.xml)
-
-    def _keep_app_node_tag(self, match) -> str:
-        tag = match.group(0)
-        pkg = re.search(r'\bpackage="([^"]*)"', tag)
-        if pkg and pkg.group(1) and pkg.group(1) != self.pkg:
-            return ""
-        return tag
+            self.xml = _strip_foreign_nodes(self.xml, self.pkg)
 
     # ---------- 采集 ----------
     @classmethod

@@ -349,6 +349,21 @@ sample_interval = 2.0         # 倒计时采样间隔（秒）
 action_timeout = 10.0         # 返回后等待任务行完成（秒）
 poll_interval = 0.5           # 校验任务行状态轮询间隔（秒）
 
+# 15.1 打开xx8秒必得金币：任务中心查找标题「打开xx8秒必得金币」（xx 为京东/
+#      美团/千问等外部应用），点击跳转后停留 9~10 秒凑足时长，再拉回快手
+#      任务中心重新滑动查找下一条待执行行，直到没有待执行行。
+[[tasks]]
+id = "ks-open-app-8s"
+app = "kuaishou"
+task = "open-app-8s"
+[tasks.params]
+max_rounds = 10               # 最多执行轮数；0 = 直到找不到待执行行
+entry_scrolls = 30            # 查找入口最多上滑屏数
+launch_timeout = 12.0         # 点击后等待跳转外部应用（秒）
+stay_seconds_min = 9.0        # 外部应用最短停留（秒）
+stay_seconds_max = 10.0       # 外部应用最长停留（秒）
+round_settle = 1.0            # 拉回任务中心后到下一轮查找前的等待（秒）
+
 # 16. 读取金币余额（内部只读任务）：停在任务中心读取余额快照，供收益统计使用。
 [[tasks]]
 id = "ks-coin-balance"

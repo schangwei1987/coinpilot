@@ -74,9 +74,11 @@ class PopupRule:
                  threshold: float | None = None,
                  close: tuple[str, ...] | None = None,
                  relative_tap: tuple[float, float] | None = None,
-                 back_safe: bool = False, enabled: bool = True):
+                 back_safe: bool = False, enabled: bool = True,
+                 exclude_ancestor_classes: tuple[str, ...] = ()):
         self.key = key
         self.xml_anchors = xml_anchors
+        self.exclude_ancestor_classes = exclude_ancestor_classes
         self.template = template
         self.threshold = (config.TASK_CENTER_POPUP_TEMPLATE_THRESHOLD
                           if threshold is None else threshold)
@@ -99,6 +101,7 @@ class PopupRule:
             enabled=self.enabled,
             anchors=self.xml_anchors,
             anchor_mode="xml",
+            exclude_ancestor_classes=self.exclude_ancestor_classes,
             template=self.template,
             threshold=self.threshold,
             close=self.close,
@@ -153,18 +156,22 @@ DEFAULT_POPUP_RULES = (
     ),
     # 「浏览内容领金币」弹窗：标题文本节点的父节点的兄弟节点是 X 关闭按钮，
     # 用 parent_sibling 策略按 XML 层级精确点击，不依赖坐标/文案猜测。
+    # 任务中心列表里也有同名任务行（在 ScrollView / H5 WebView 内），需排除。
     PopupRule(
         key="browse_content",
         xml_anchors=config.TASK_CENTER_POPUP_BROWSE_HINTS,
         close=("parent_sibling",) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
+        exclude_ancestor_classes=config.TASK_CENTER_POPUP_LIST_ANCESTOR_CLASSES,
     ),
-    # 「打开快影必得金币」弹窗：标题父节点的兄弟共 3 个 ViewGroup，标题父容器
-    # 最小、关闭按钮容器最大，用 parent_sibling_largest 取最大兄弟点击。
+    # 「打开快影必得金币」弹窗：标题父节点与右上角 X 容器同属一个父布局
+    # （2027-01-02 真机实测：X 容器最小且位于标题右上方，横幅容器中等，
+    # 标题卡片容器最大），用 parent_sibling 的方位评分定位 X；任务中心列表
+    # 里的同名任务行同样需排除 ScrollView / WebView 祖先。
     PopupRule(
         key="open_kuaiying",
         xml_anchors=config.TASK_CENTER_POPUP_KUAIYING_HINTS,
-        close=("parent_sibling_largest",
-               ) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
+        close=("parent_sibling",) + config.TASK_CENTER_POPUP_CLOSE_STRATEGIES,
+        exclude_ancestor_classes=config.TASK_CENTER_POPUP_LIST_ANCESTOR_CLASSES,
     ),
     # 任务中心「请选择宝箱奖励」选择框：X 是文案为「关闭弹窗」的按钮，
     # 由默认关闭策略里的 label 命中（content-desc/text 含「关闭」）。

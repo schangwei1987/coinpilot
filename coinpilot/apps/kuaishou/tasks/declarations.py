@@ -252,6 +252,12 @@ _META = {
     "fallback_seconds": _meta(
         "float", "兜底等待", "读不到外部应用倒计时时的兜底等待时间。",
         minimum=0, unit="秒"),
+    "stay_seconds_min": _meta(
+        "float", "最短停留时间", "跳转到外部应用后最短停留多少秒再拉回快手。",
+        minimum=0, unit="秒"),
+    "stay_seconds_max": _meta(
+        "float", "最长停留时间", "跳转到外部应用后最长停留多少秒再拉回快手。",
+        minimum=0, unit="秒"),
     "max_pages": _meta(
         "int", "最多页数", "最多翻阅多少页；0 表示不限制。",
         minimum=0, advanced=True, unit="页"),
@@ -654,6 +660,32 @@ TASK_DECLARATIONS = {
             P("sample_interval", 2.0),
             P("action_timeout", 10.0),
             P("poll_interval", 0.5),
+        ),
+    ),
+    "open-app-8s": TaskDeclaration(
+        key="open-app-8s",
+        label="打开xx8秒必得金币",
+        description="任务中心查找「打开xx8秒必得金币」任务行（xx 可为京东、美团、千问等），"
+                    "点击跳转外部应用后停留 9~10 秒凑足任务时长，再拉回快手任务中心"
+                    "继续滑动查找下一条待执行行，直到没有待执行行。",
+        resume_policy="auto",
+        estimate_minutes=(1, 8),
+        params=(
+            P("max_rounds", 10,
+              label="最大轮数",
+              description="最多执行多少轮；0 表示直到找不到待执行任务行。",
+              minimum=0, unit="轮"),
+            P("entry_scrolls", 30),
+            P("launch_timeout", 12.0),
+            P("stay_seconds_min", 9.0,
+              label="最短停留时间",
+              description="跳转到外部应用后最短停留多少秒再拉回快手。",
+              minimum=0, unit="秒"),
+            P("stay_seconds_max", 10.0,
+              label="最长停留时间",
+              description="跳转到外部应用后最长停留多少秒再拉回快手。",
+              minimum=0, unit="秒"),
+            P("round_settle", 1.0),
         ),
     ),
     "coin-split": TaskDeclaration(

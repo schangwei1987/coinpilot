@@ -109,13 +109,14 @@ class FakeCenter:
     def __init__(self, rows=None):
         self.rows = list(rows) if rows is not None else [entry()]
         self.ensured = 0
+        self.ensure_ok = True
 
     def is_task_center(self):
         return True
 
     def ensure(self):
         self.ensured += 1
-        return True
+        return self.ensure_ok
 
     def find_task_row(self, key, scrolls=0):
         self.key = key
@@ -233,6 +234,36 @@ class FlowTest(unittest.TestCase):
         ctx = FakeCtx(FakeDevice(), center)
         with self.assertRaises(TaskUnavailableError):
             WatchLive90sTask().start(ctx)
+
+    def test_round_navigation_failure_returns_blocked_not_done(self):
+        # 退出直播间后回不了任务中心属于瞬态，不能误报「入口消失，视为完成」
+        device = FakeDevice()
+        center = FakeCenter(rows=[entry()])
+        ctx = FakeCtx(device, center)
+        task = WatchLive90sTask(max_rounds=3)
+        self.assertTrue(task.start(ctx))
+        device.screen = live_screen("倒计时00:03")
+        center.ensure_ok = False
+        with mock.patch("time.monotonic", side_effect=self._mono):
+            res = task.run(ctx)
+        self.assertEqual(res.status, TaskStatus.BLOCKED)
+        self.assertEqual(res.reason, "未能回到任务中心")
+        self.assertEqual(res.evidence["rounds"], 1)
+        self.assertEqual(res.evidence["completed"], 1)
+
+    def test_max_rounds_with_pending_row_returns_limit_rounds(self):
+        device = FakeDevice()
+        center = FakeCenter(rows=[entry()])
+        ctx = FakeCtx(device, center)
+        task = WatchLive90sTask(max_rounds=1)
+        self.assertTrue(task.start(ctx))
+        device.screen = live_screen("倒计时00:03")
+        with mock.patch("time.monotonic", side_effect=self._mono):
+            res = task.run(ctx)
+        self.assertEqual(res.status, TaskStatus.LIMIT)
+        self.assertEqual(res.code, "limit.rounds")
+        self.assertEqual(res.evidence["rounds"], 1)
+        self.assertEqual(res.evidence["completed"], 1)
 
     def test_already_done_row_returns_done(self):
         ctx = FakeCtx(FakeDevice(), FakeCenter(rows=[entry(button="已完成")]))
